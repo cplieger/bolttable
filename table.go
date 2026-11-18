@@ -194,6 +194,20 @@ func (t *Table[K, V]) Subject(k K) Subject {
 	return t.key.AppendKey([]byte{t.def.prefix}, k)
 }
 
+// Key returns the key of the row s names. It fails for a subject of another
+// table or a synthetic one, and with ErrCorrupt for a key ParseKey refuses.
+func (t *Table[K, V]) Key(s Subject) (K, error) {
+	var zero K
+	if len(s) == 0 || s[0] != t.def.prefix {
+		return zero, fmt.Errorf("bolttable: table %s: subject is not one of its rows", t.def.qname)
+	}
+	k, err := t.key.ParseKey(bytes.Clone(s[1:]))
+	if err != nil {
+		return zero, corruptRow(t.def.qname, s[1:])
+	}
+	return k, nil
+}
+
 // NextID returns the table's next sequence number, starting at 1. It records
 // no subject; on a non-silent table it fails the transaction inside
 // BeforeCommit, as a write does. After Open resets the namespace it stays

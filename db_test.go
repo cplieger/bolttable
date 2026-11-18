@@ -306,3 +306,13 @@ func TestCloseAfterPanickedWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestDBRetention(t *testing.T) {
+	f := newFixture(t)
+	for _, n := range []int{0, 1, 20000} {
+		db := mustOpen(t, tempPath(t), f.schema, Options{Retention: n})
+		if got := db.Retention(); got != n {
+			t.Errorf("Retention() = %d, want %d", got, n)
+		}
+	}
+}

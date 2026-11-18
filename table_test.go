@@ -534,3 +534,48 @@ func TestVerifySilentTable(t *testing.T) {
 		return nil
 	})
 }
+
+func TestTableKeyOfSubject(t *testing.T) {
+	f := newFixture(t)
+	t.Run("round trip", func(t *testing.T) {
+		for _, k := range []uint64{0, 1, 1 << 40, ^uint64(0)} {
+			got, err := f.items.Key(f.items.Subject(k))
+			if err != nil || got != k {
+				t.Errorf("Key(Subject(%d)) = %d, %v; want %d, nil", k, got, err, k)
+			}
+		}
+	})
+	t.Run("bytes key", func(t *testing.T) {
+		bf := newBytesFixture()
+		got, err := bf.kv.Key(bf.kv.Subject([]byte("abc")))
+		if err != nil || string(got) != "abc" {
+			t.Errorf("Key = %q, %v; want abc, nil", got, err)
+		}
+	})
+	refused := []struct {
+		name string
+		sub  Subject
+	}{
+		{"another table", f.other.Subject(1)},
+		{"synthetic", Synthetic([]byte{0, 0, 0, 0, 0, 0, 0, 1})},
+		{"empty", Subject{}},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := f.items.Key(tc.sub); err == nil || errors.Is(err, ErrCorrupt) {
+				t.Errorf("Key = %v, want an error that is not ErrCorrupt", err)
+			}
+		})
+	}
+	t.Run("truncated key", func(t *testing.T) {
+		sub := f.items.Subject(7)
+		if _, err := f.items.Key(sub[:len(sub)-1]); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("Key of a truncated subject = %v, want ErrCorrupt", err)
+		}
+	})
+	t.Run("prefix only", func(t *testing.T) {
+		if _, err := f.items.Key(Subject{f.items.Prefix()}); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("Key of a bare prefix = %v, want ErrCorrupt", err)
+		}
+	})
+}

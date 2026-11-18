@@ -274,3 +274,6 @@ func (db *DB) exitCall() {
 // Epoch returns the random identity of this open: a reader holding a
 // revision from another epoch must resync.
 func (db *DB) Epoch() [16]byte { return db.epoch }
+
+// Retention returns the open's Options.Retention.
+func (db *DB) Retention() int { return db.opts.Retention }

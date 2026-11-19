@@ -102,7 +102,7 @@ func TestMigrationRunsOnceOnEmptyStore(t *testing.T) {
 	migrated := func() testDoc {
 		d := testDefaults()
 		d.Arr.URL = "http://old.local"
-		d.Arr.APIKey = entered("old-key")
+		d.Arr.APIKey = NewSecret("old-key")
 		d.Library.Port = 7000
 		return d
 	}
@@ -458,5 +458,75 @@ func TestCurrentIsACopy(t *testing.T) {
 	again := s.Current()
 	if again.Document.Arr.Indexers[0].ID != "a" || again.RestartPending["library.port"] != "host:h1" {
 		t.Errorf("Current = %+v after a caller changed an earlier answer, want it unchanged", again)
+	}
+}
+
+func TestFirstWriteSealsNewSecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	c, _ := testConfigAt(t, path)
+	c.defaults = func() testDoc {
+		d := testDefaults()
+		d.Arr.APIKey = NewSecret("default-key")
+		return d
+	}
+	s := openStore(t, c)
+	if v, ok := s.Current().Document.Arr.APIKey.Value(); !ok || v != "default-key" {
+		t.Errorf("APIKey.Value() = %q, %v; want the default secret", v, ok)
+	}
+	raw := liveRow(t, c.live)
+	if bytes.Contains(raw, []byte("default-key")) || !bytes.Contains(raw, []byte(`"api_key":"a:`)) {
+		t.Errorf("row %s, want the default secret sealed under key a and no plaintext", raw)
+	}
+}
+
+func TestFirstWriteSealFailureCommitsNothing(t *testing.T) {
+	migrated := func() (testDoc, bool, error) {
+		d := testDefaults()
+		d.Arr.APIKey = NewSecret("old-key")
+		d.Arr.Indexers = []indexer{{ID: "x", Key: NewSecret("idx-key")}}
+		return d, true, nil
+	}
+	for name, fail := range map[string]error{
+		"no_key":      errors.New("fake sealer: no key"),
+		"other_error": errors.New("fake sealer: broken"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.db")
+			c, _ := testConfigAt(t, path)
+			c.seal = &fakeSealer{key: "a", fail: fail}
+			c.migrate = &Migration[testDoc]{From: "v2", RemoveIn: "v4", Read: migrated}
+			var logs bytes.Buffer
+			c.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			s, err := open(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.live.Open()
+			if err == nil {
+				t.Fatal("Open wrote a document whose seal failed")
+			}
+			if class, _ := bolttable.OpenFailure(err); class != "unreadable" || !errors.Is(err, fail) {
+				t.Errorf("Open = %v, class %q; want the seal's error, unreadable", err, class)
+			}
+			line := logs.String()
+			if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "arr.api_key") || !strings.Contains(line, "arr.indexers[0].key") {
+				t.Errorf("log = %q, want one ERROR line naming both paths", line)
+			}
+			for _, plain := range []string{"old-key", "idx-key"} {
+				if strings.Contains(line, plain) || strings.Contains(err.Error(), plain) {
+					t.Errorf("log %q or error %v holds the plaintext %q", line, err, plain)
+				}
+			}
+			if s.state.Load() != nil {
+				t.Error("the store kept the document whose seal failed")
+			}
+			if !reflect.DeepEqual(s.Current().Document, testDefaults()) {
+				t.Errorf("Current = %+v, want the defaults", s.Current().Document)
+			}
+			_ = c.live.Close()
+			if _, found, entries := fileState(t, path); found || len(entries) != 0 {
+				t.Errorf("row found %v, audit %+v; want nothing written", found, entries)
+			}
+		})
 	}
 }

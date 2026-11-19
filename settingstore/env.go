@@ -9,6 +9,8 @@ import (
 	"os"
 	"reflect"
 	"slices"
+
+	"github.com/cplieger/go/masked"
 )
 
 // envValue is one set variable's value, decoded into its member's type.
@@ -28,7 +30,7 @@ var envJSON = json.JoinOptions(
 		case null:
 			*s = Secret{}
 		default:
-			*s = Secret{plain: text, state: secretSet}
+			*s = Secret{plain: masked.NewSecret(text), state: secretSet}
 		}
 		return nil
 	})),
@@ -71,7 +73,7 @@ func decodeEnv(v reflect.Value, text string) error {
 	v = settable(v)
 	switch {
 	case v.Type() == secretType:
-		v.Set(reflect.ValueOf(Secret{plain: text, state: secretSet}))
+		v.Set(reflect.ValueOf(Secret{plain: masked.NewSecret(text), state: secretSet}))
 	case v.Kind() == reflect.String:
 		v.SetString(text)
 	default:

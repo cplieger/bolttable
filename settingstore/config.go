@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/sse/v2/feedwire"
 )
 
@@ -222,22 +223,23 @@ func isCode(s string) bool {
 // is bound to its store, not to its field.
 func (c *engineConfig[D]) purpose() string { return "bolttable/settingstore/" + c.name }
 
-// sealEntered seals each secret of doc a save entered. Its error names the
-// secret's path, never its value.
-func (c *engineConfig[D]) sealEntered(doc *D) error {
+// sealEntered seals each secret of doc a save entered, answering the paths
+// whose seal failed. Its error names those paths, never a value.
+func (c *engineConfig[D]) sealEntered(doc *D) (failed []string, err error) {
 	var errs []error
 	eachSecret(reflect.ValueOf(doc).Elem(), "", func(path string, s *Secret) {
 		if s.state != secretEntered {
 			return
 		}
-		sealed, err := c.seal.SealAtRest(c.purpose(), []byte(s.plain))
+		sealed, err := c.seal.SealAtRest(c.purpose(), []byte(s.plain.Reveal()))
 		if err != nil {
+			failed = append(failed, path)
 			errs = append(errs, fmt.Errorf("settingstore: seal the secret at %s: %w", path, err))
 			return
 		}
 		s.sealed, s.state, s.stale = sealed, secretSet, false
 	})
-	return errors.Join(errs...)
+	return failed, errors.Join(errs...)
 }
 
 // openSealed opens each stored secret of doc, answering the paths that did
@@ -250,11 +252,11 @@ func (c *engineConfig[D]) openSealed(doc *D) []string {
 		}
 		payload, current, err := c.seal.OpenAtRest(c.purpose(), s.sealed)
 		if err != nil {
-			s.plain, s.state = "", secretUnreadable
+			s.plain, s.state = masked.Secret{}, secretUnreadable
 			bad = append(bad, path)
 			return
 		}
-		s.plain, s.state, s.stale = string(payload), secretSet, !current
+		s.plain, s.state, s.stale = masked.NewSecret(string(payload)), secretSet, !current
 	})
 	return bad
 }

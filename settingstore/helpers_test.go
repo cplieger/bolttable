@@ -170,9 +170,6 @@ func storedRow(schema int, document, marks string) string {
 // defaultDocument is testDefaults as the stored row holds it.
 const defaultDocument = `{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":8080,"ceiling":4}}`
 
-// entered is a secret as a save body carries new plaintext.
-func entered(plain string) Secret { return Secret{plain: plain, state: secretEntered} }
-
 var errForeign = errors.New("fake sealer: not sealed under a key it holds")
 
 // fakeSealer seals under one current key and opens under it or a previous

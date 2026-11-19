@@ -4,16 +4,22 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+
+	"github.com/cplieger/go/masked"
 )
 
 // Secret is a settings value sealed at rest: the store keeps its sealed text
-// and the plaintext it opened at the handle's last open. Every encoder but
-// the store's own writes it as null, so a document marshalled anywhere else
-// never carries the plaintext. A Secret field's struct tag may name the
+// and the plaintext it opened at the handle's last open, masked in memory.
+// Every encoder but the store's own writes it as null and every printer as
+// "[redacted]", so a document marshalled or logged anywhere else never
+// carries the plaintext. A Secret field's struct tag may name the
 // sibling member holding the address it is sent to: `settings:"address=url"`.
 type Secret struct {
+	plain  masked.Secret
 	sealed string
-	plain  string
 	state  secretState
 	// stale reports an open that answered current false: the value is
 	// sealed again at the next save.
@@ -34,13 +40,46 @@ const (
 	secretEntered
 )
 
+// NewSecret answers a secret holding plaintext, which the store seals at
+// its first write of an empty file. Only Migration.Read and the defaults
+// hand the store a document, so they are its only use; the plaintext stays
+// unsealed only until that write, and a seal that fails there writes
+// nothing. NewSecret("") is an unset secret.
+func NewSecret(plaintext string) Secret {
+	if plaintext == "" {
+		return Secret{}
+	}
+	return Secret{plain: masked.NewSecret(plaintext), state: secretEntered}
+}
+
+const redacted = "[redacted]"
+
+func (s Secret) render() string {
+	if s.state == secretUnset {
+		return ""
+	}
+	return redacted
+}
+
+// String answers "[redacted]", or "" for an unset secret.
+func (s Secret) String() string { return s.render() }
+
+// GoString answers String's text.
+func (s Secret) GoString() string { return s.render() }
+
+// Format writes String's text for every verb fmt routes to it.
+func (s Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.render()) }
+
+// LogValue answers String's text.
+func (s Secret) LogValue() slog.Value { return slog.StringValue(s.render()) }
+
 // Value answers the plaintext; ok is false when the secret is unset or did
 // not open under the store's sealer, so a service treats both as unset.
 func (s Secret) Value() (value string, ok bool) {
-	if s.state != secretSet {
+	if s.state != secretSet && s.state != secretEntered {
 		return "", false
 	}
-	return s.plain, true
+	return s.plain.Reveal(), true
 }
 
 // MarshalJSON writes null, whatever the secret holds.
@@ -105,7 +144,7 @@ func unmarshalBody(d *jsontext.Decoder, s *Secret) error {
 	case null || text == "":
 		*s = Secret{}
 	default:
-		*s = Secret{plain: text, state: secretEntered}
+		*s = NewSecret(text)
 	}
 	return nil
 }

@@ -277,3 +277,6 @@ func (db *DB) Epoch() [16]byte { return db.epoch }
 
 // Retention returns the open's Options.Retention.
 func (db *DB) Retention() int { return db.opts.Retention }
+
+// Path returns the path Open was given, after Close too.
+func (db *DB) Path() string { return db.path }

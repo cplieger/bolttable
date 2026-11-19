@@ -52,6 +52,23 @@ func TestEpochDiffersPerOpen(t *testing.T) {
 	}
 }
 
+func TestDBPath(t *testing.T) {
+	path := tempPath(t)
+	db, err := Open(path, newFixture(t).schema, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Path(); got != path {
+		t.Errorf("Path() = %q, want %q", got, path)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Path(); got != path {
+		t.Errorf("Path() after Close = %q, want %q", got, path)
+	}
+}
+
 func TestOpenInitializesEmptyFile(t *testing.T) {
 	path := tempPath(t)
 	if err := os.WriteFile(path, nil, 0o600); err != nil {

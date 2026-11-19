@@ -29,6 +29,8 @@ type Store[D any] struct {
 	shape   *shape
 	// elsewhere lists the paths env sets, sorted.
 	elsewhere []string
+	// runner makes the derive runs; nil when the store derives nothing.
+	runner *runner[D]
 	// hold is what quiesce holds; mu guards it.
 	hold quietHold
 	// mu serializes the writes and the open hook, so a write's state is
@@ -49,6 +51,7 @@ type opened[D any] struct {
 	row        *row
 	unreadable []string
 	snap       Snapshot[D]
+	epoch      [16]byte
 }
 
 // Snapshot is the document as a read answers it.
@@ -66,8 +69,9 @@ type Snapshot[D any] struct {
 	Revision uint64
 }
 
-// open checks c and registers the store's hook on c.live, which must not
-// have opened yet.
+// open checks c and registers the store's hooks on c.live and the derive
+// handle, neither of which may have opened yet, and starts the derive
+// runner, which Close stops.
 func open[D any](c *engineConfig[D]) (*Store[D], error) {
 	sh, err := c.check()
 	if err != nil {
@@ -90,6 +94,14 @@ func open[D any](c *engineConfig[D]) (*Store[D], error) {
 	ch := make(chan struct{})
 	s.changed.Store(&ch)
 	c.live.OnOpen(s.onOpen)
+	if c.derive != nil {
+		s.runner = newRunner(c.derive)
+		c.derive.live.OnOpen(func(*bolttable.DB) error {
+			s.runner.opened()
+			return nil
+		})
+		go s.derive()
+	}
 	return s, nil
 }
 
@@ -162,6 +174,9 @@ func (s *Store[D]) onOpen(db *bolttable.DB) error {
 		return fmt.Errorf("settingstore %s: %w", s.c.name, err)
 	}
 	s.replace(o)
+	if s.runner != nil {
+		s.runner.opened()
+	}
 	return nil
 }
 
@@ -323,6 +338,7 @@ func (s *Store[D]) build(epoch [16]byte, r *row, stored D, unreadable []string) 
 	doc := cloneDoc(&stored)
 	s.applyEnv(&doc)
 	return &opened[D]{
+		epoch:      epoch,
 		row:        r,
 		stored:     stored,
 		unreadable: unreadable,

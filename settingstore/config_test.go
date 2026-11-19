@@ -1,8 +1,10 @@
 package settingstore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -148,6 +150,15 @@ func TestOpenRefusesConfig(t *testing.T) {
 		}, "RemoveIn"},
 		"migration_without_read":   {func(c *engineConfig[testDoc]) { c.migrate = &Migration[testDoc]{From: "v2", RemoveIn: "v4"} }, "migration has no Read"},
 		"seal_nil_beside_a_secret": {func(c *engineConfig[testDoc]) { c.seal = nil }, "no sealer"},
+		"derive_without_a_handle": {func(c *engineConfig[testDoc]) {
+			c.derive = &deriveSpec[testDoc]{run: func(context.Context, *testDoc, *testDoc, tag) error { return nil }}
+		}, "derive has no handle"},
+		"derive_on_the_settings_handle": {func(c *engineConfig[testDoc]) {
+			c.derive = &deriveSpec[testDoc]{live: c.live, run: func(context.Context, *testDoc, *testDoc, tag) error { return nil }}
+		}, "derive's handle is the settings handle"},
+		"derive_without_a_run": {func(c *engineConfig[testDoc]) {
+			c.derive = &deriveSpec[testDoc]{live: newProduct(t, filepath.Join(t.TempDir(), "data.db")).live}
+		}, "derive has no run"},
 		"audit_nil_with_another_table": {func(c *engineConfig[testDoc]) {
 			ns := bolttable.Must(bolttable.NewSchema("other").Namespace("other"))
 			c.table = bolttable.Must(bolttable.Define(ns, 1, "doc", stringKey{}, rawValue{}, bolttable.TableOptions{}))
@@ -211,6 +222,12 @@ func TestOpenRefusesConfig(t *testing.T) {
 		if _, err := open(other); err != nil {
 			t.Errorf("open over another file's table with an audit function = %v", err)
 		}
+		derived, _ := testConfig(t)
+		derived.derive = &deriveSpec[testDoc]{
+			live: newProduct(t, filepath.Join(t.TempDir(), "data.db")).live,
+			run:  func(context.Context, *testDoc, *testDoc, tag) error { return nil },
+		}
+		startStore(t, derived)
 	})
 }
 

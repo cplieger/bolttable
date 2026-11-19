@@ -65,5 +65,6 @@ func (s *Store[D]) answer(o *opened[D]) (readAnswer, error) {
 		SetElsewhere:   slices.Clone(sn.SetElsewhere),
 		RestartPending: pending,
 		Secrets:        secrets,
+		DerivePending:  s.DerivePending(),
 	}, nil
 }

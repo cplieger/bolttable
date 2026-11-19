@@ -1,6 +1,7 @@
 package settingstore
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable"
 )
@@ -107,16 +109,32 @@ func envOf(vars map[string]string) func(string) (string, bool) {
 	}
 }
 
-// openStore starts a store over c and opens its handle.
+// openStore starts a store over c and opens its handle; the store is
+// closed when the test ends.
 func openStore[D any](t *testing.T, c *engineConfig[D]) *Store[D] {
+	t.Helper()
+	s := startStore(t, c)
+	if err := c.live.Open(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// startStore starts a store over c, leaving its handle as it is, and
+// closes it when the test ends.
+func startStore[D any](t *testing.T, c *engineConfig[D]) *Store[D] {
 	t.Helper()
 	s, err := open(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.live.Open(); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Close(ctx); err != nil {
+			t.Errorf("Close = %v", err)
+		}
+	})
 	return s
 }
 

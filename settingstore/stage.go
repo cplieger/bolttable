@@ -16,15 +16,14 @@ const (
 	codeSnapshotInvalid = "snapshot_invalid"
 )
 
-// stage checks the settings file staged for an import, which replaces the
-// live file whole, and readies it for the swap. Every section's validator
-// and then its warn run with the staged document as next and the running
-// one as prev, the defaults while the handle is closed. On success the
-// staged file's restart marks are replaced, in one transaction with its
-// import audit entry, by those of every path whose served value differs
-// from the running document; its document and revisions stay as they are.
-// stage answers warn's field errors, which the person confirms; a refused
-// stage answers a *refusal and writes nothing.
+// stage readies the settings file staged for an import's swap. Every
+// section's validator, then its warn, runs with the staged document as next
+// and the running one as prev, the defaults while the handle is closed. On
+// success one transaction of the staged file writes its import audit entry
+// and replaces its restart marks by those of every path whose served value
+// differs from the running document, its document and revisions kept. It
+// answers warn's field errors, which the person confirms; a refused stage
+// answers a *refusal and writes nothing.
 func (s *Store[D]) stage(ctx context.Context, staged *bolttable.DB) ([]fieldError, error) {
 	r, next, err := s.readStaged(ctx, staged)
 	if err != nil {

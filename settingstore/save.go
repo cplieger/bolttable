@@ -82,6 +82,7 @@ func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prior := s.state.Load()
 	var next *opened[D]
 	err := s.c.live.Update(ctx, func(tx *bolttable.Tx) error {
 		var err error
@@ -92,6 +93,9 @@ func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, erro
 		return readAnswer{}, err
 	}
 	s.replace(next)
+	if s.runner != nil {
+		s.runner.saved(prior)
+	}
 	return s.answer(next)
 }
 

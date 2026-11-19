@@ -60,6 +60,7 @@ type engineConfig[D any] struct {
 	table    *bolttable.Table[string, []byte]
 	seal     atRest
 	audit    func(*bolttable.Tx, Entry) error
+	derive   *deriveSpec[D]
 	// lookup reads the environment; nil is os.LookupEnv.
 	lookup   func(string) (string, bool)
 	logger   *slog.Logger
@@ -123,6 +124,25 @@ func (c *engineConfig[D]) checkFields(sh *shape) []string {
 	}
 	if c.audit == nil && c.table != nil && c.table != documentTable {
 		add("the table is not the settings file's and the store has no audit function")
+	}
+	return append(faults, c.checkDerive()...)
+}
+
+// checkDerive refuses derived state the runner cannot make.
+func (c *engineConfig[D]) checkDerive() []string {
+	d := c.derive
+	if d == nil {
+		return nil
+	}
+	var faults []string
+	switch d.live {
+	case nil:
+		faults = append(faults, "derive has no handle")
+	case c.live:
+		faults = append(faults, "derive's handle is the settings handle, and a run never writes the settings file")
+	}
+	if d.run == nil {
+		faults = append(faults, "derive has no run")
 	}
 	return faults
 }

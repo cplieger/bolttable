@@ -19,8 +19,10 @@ type quietHold struct {
 // quiesce holds every ClearPending call until the last resume of every
 // quiesce, which applies them in one commit only when the handle has not
 // opened again since the first: a reopen read a file whose marks describe
-// its own values, not what a component took before. It returns ctx's
-// error, holding nothing, when ctx has ended. resume is idempotent.
+// its own values, not what a component took before. At quietAll it also
+// holds the derive runner until its resume, returning once the run in
+// flight, cancelled, has returned. It returns ctx's error, holding
+// nothing, when ctx ends first. resume is idempotent.
 func (s *Store[D]) quiesce(ctx context.Context, q quiet) (resume func(), err error) {
 	if q != quietWrites && q != quietAll {
 		return nil, fmt.Errorf("settingstore: quiesce of level %d, not writes or all", q)
@@ -29,12 +31,22 @@ func (s *Store[D]) quiesce(ctx context.Context, q quiet) (resume func(), err err
 		return nil, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.hold.holders == 0 {
 		s.hold = quietHold{clears: map[string]struct{}{}, epoch: s.c.live.Epoch()}
 	}
 	s.hold.holders++
-	return sync.OnceFunc(s.release), nil
+	s.mu.Unlock()
+	if q != quietAll || s.runner == nil {
+		return sync.OnceFunc(s.release), nil
+	}
+	if err := s.runner.holdRuns(ctx); err != nil {
+		s.release()
+		return nil, err
+	}
+	return sync.OnceFunc(func() {
+		s.runner.releaseRuns()
+		s.release()
+	}), nil
 }
 
 // release ends one quiesce; the last applies the held clears.

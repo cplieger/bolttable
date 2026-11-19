@@ -45,11 +45,11 @@ func TestBootOnlyChangeMarksProcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", `{"port":8080,"ceiling":4}`); err != nil {
+	if _, err := saveSection(t, s, "library", `{"port":8080,"ceiling":4}`); err != nil {
 		t.Fatal(err)
 	}
 	wantPending(t, s, c.live, map[string]string{})
-	answer, err := saveKeeping(t, s, "library", `{"port":9090,"ceiling":4}`)
+	answer, err := saveSection(t, s, "library", `{"port":9090,"ceiling":4}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestBootOnlyChangeMarksProcess(t *testing.T) {
 		t.Errorf("answer restart_pending = %v, want %v", answer.RestartPending, marked)
 	}
 	wantPending(t, s, c.live, marked)
-	if _, err := saveKeeping(t, s, "arr", `{"url":"http://arr.lan","api_key":null,"indexers":[]}`); err != nil {
+	if _, err := saveSection(t, s, "arr", `{"url":"http://arr.lan","api_key":null,"indexers":[]}`); err != nil {
 		t.Fatal(err)
 	}
 	wantPending(t, s, c.live, marked)
@@ -84,7 +84,7 @@ func TestPendingMarkUntilClear(t *testing.T) {
 		}
 		c.live = newLiveWith(t, path, o)
 		s := openStore(t, c)
-		if _, err := saveKeeping(t, s, "library", `{"port":8080,"ceiling":6}`); err != nil {
+		if _, err := saveSection(t, s, "library", `{"port":8080,"ceiling":6}`); err != nil {
 			t.Fatal(err)
 		}
 		wantPending(t, s, c.live, marked)
@@ -98,7 +98,7 @@ func TestPendingMarkUntilClear(t *testing.T) {
 		wantPending(t, s, c.live, marked)
 		c, s = reopenProcess(t, c, path)
 		wantPending(t, s, c.live, marked)
-		if _, err := saveKeeping(t, s, "library", `{"port":9091,"ceiling":6}`); err != nil {
+		if _, err := saveSection(t, s, "library", `{"port":9091,"ceiling":6}`); err != nil {
 			t.Fatal(err)
 		}
 		both := map[string]string{"library.ceiling": "host:h1", "library.port": "process"}

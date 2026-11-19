@@ -39,12 +39,20 @@ func (s *Store[D]) upgradeRow(r *row) error {
 	}
 	version := s.c.version
 	r.Schema, r.Document = &version, doc
-	// A section's revision is kept; a section this schema adds starts at 1.
+	// A section's revision and changed time are kept; a section this schema
+	// adds starts at 1, changed now.
 	sections := make(map[string]uint64, len(s.c.sections))
+	changed := make(map[string]time.Time, len(s.c.sections))
+	now := time.Now().UTC()
 	for _, name := range s.sectionNames() {
 		sections[name] = max(r.Sections[name], 1)
+		if at, ok := r.Changed[name]; ok {
+			changed[name] = at
+		} else {
+			changed[name] = now
+		}
 	}
-	r.Sections = sections
+	r.Sections, r.Changed = sections, changed
 	maps.DeleteFunc(r.Marks, func(path, _ string) bool { return !hasMember(s.shape, path) })
 	return nil
 }
@@ -54,7 +62,11 @@ func (s *Store[D]) upgradeRow(r *row) error {
 // copy's path; on an error nothing is written but a failed copy's leftover.
 func (s *Store[D]) upgrade(ctx context.Context, db *bolttable.DB, r *row, doc *D, from int) (*Entry, string, error) {
 	defaults := s.c.defaults()
-	if fes := s.validateAll(ctx, doc, &defaults); len(fes) > 0 {
+	fes, err := s.validateIn(ctx, db, doc, &defaults)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(fes) > 0 {
 		return nil, "", formatError("the document upgraded from schema %d is refused: %s", from, describe(fes))
 	}
 	enc, err := json.Marshal(doc, storedJSON)

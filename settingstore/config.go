@@ -39,13 +39,13 @@ type Migration[D any] struct {
 type sectionSpec[D any] struct {
 	// validate answers the field errors of next, the document a write
 	// would commit, against prev, the one it replaces.
-	validate func(ctx context.Context, next, prev *D) []fieldError
+	validate func(ctx context.Context, tx *bolttable.ReadTx, next, prev *D) []fieldError
 	// warn answers what the person confirms before an import commits
 	// next; it never runs on a save.
-	warn func(ctx context.Context, next, prev *D) []fieldError
+	warn func(ctx context.Context, tx *bolttable.ReadTx, next, prev *D) []fieldError
 	// pending maps a changed path to the component that takes it; a
 	// boot-only path is never asked.
-	pending  func(path string) (component string, ok bool)
+	pending  func(path string) (Component, bool)
 	name     string
 	bootOnly []string
 }
@@ -59,11 +59,13 @@ type engineConfig[D any] struct {
 	live     *bolttable.Live
 	table    *bolttable.Table[string, []byte]
 	seal     atRest
-	audit    func(*bolttable.Tx, Entry) error
+	audit    func(context.Context, *bolttable.Tx, Entry) error
 	derive   *deriveSpec[D]
 	// lookup reads the environment; nil is os.LookupEnv.
-	lookup   func(string) (string, bool)
-	logger   *slog.Logger
+	lookup func(string) (string, bool)
+	logger *slog.Logger
+	// app names the process a boot-only change waits to restart.
+	app      string
 	name     string
 	kind     string
 	source   string
@@ -108,17 +110,13 @@ func (c *engineConfig[D]) checkFields(sh *shape) []string {
 	if c.defaults == nil {
 		add("no defaults")
 	}
+	if strings.TrimSpace(c.app) == "" {
+		add("no app name, which labels the restart a boot-only change waits for")
+	}
 	if c.live == nil {
 		add("no handle")
 	}
-	if c.migrate != nil {
-		if c.migrate.RemoveIn == "" {
-			add("migration from %s has no RemoveIn release", c.migrate.From)
-		}
-		if c.migrate.Read == nil {
-			add("migration has no Read")
-		}
-	}
+	faults = append(faults, c.checkMigration()...)
 	if c.seal == nil && sh.hasSecret {
 		add("the document holds a secret and the store has no sealer")
 	}
@@ -126,6 +124,22 @@ func (c *engineConfig[D]) checkFields(sh *shape) []string {
 		add("the table is not the settings file's and the store has no audit function")
 	}
 	return append(faults, c.checkDerive()...)
+}
+
+// checkMigration refuses a migration with no RemoveIn release or no Read.
+func (c *engineConfig[D]) checkMigration() []string {
+	m := c.migrate
+	if m == nil {
+		return nil
+	}
+	var faults []string
+	if m.RemoveIn == "" {
+		faults = append(faults, fmt.Sprintf("migration from %s has no RemoveIn release", m.From))
+	}
+	if m.Read == nil {
+		faults = append(faults, "migration has no Read")
+	}
+	return faults
 }
 
 // checkDerive refuses derived state the runner cannot make.

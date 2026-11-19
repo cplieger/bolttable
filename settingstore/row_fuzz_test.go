@@ -16,7 +16,7 @@ import (
 func FuzzStoredRow_roundtrip(f *testing.F) {
 	f.Add([]byte(storedRow(1, defaultDocument, `{}`)))
 	f.Add([]byte(storedRow(1, `{"arr":{"url":"u","api_key":"a:00:6869","indexers":[{"id":"x","key":"a:00:01"},{"id":"y","key":null}]},"library":{"port":1,"ceiling":2}}`, `{"library.port":"process","library.ceiling":"host:h1"}`)))
-	f.Add([]byte(`{"schema":1,"revision":9,"sections":{"library":7,"arr":4},"marks":{},"document":` + defaultDocument + `}`))
+	f.Add([]byte(`{"schema":1,"revision":9,"sections":{"library":7,"arr":4},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `}`))
 	f.Add([]byte(` { "document" : {"arr":{"url":"u","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":2}} , "schema":1,"revision":1,"sections":{"arr":1,"library":1},"marks":{}}`))
 	f.Add([]byte(storedRow(2, defaultDocument, `{}`)))
 	f.Add([]byte(`{"revision":1,"sections":{},"marks":{},"document":{}}`))

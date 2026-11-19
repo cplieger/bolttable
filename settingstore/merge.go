@@ -12,38 +12,42 @@ import (
 )
 
 // keeper fills the section a save body replaced with what the body keeps
-// from the stored document: each secret listed in unchanged, and each
-// set-elsewhere member the body echoes.
+// from the stored document: every secret sent as null or left out that
+// clear does not list, and each set-elsewhere member the body echoes.
 type keeper struct {
-	unchanged map[string]bool
-	// under holds every path a listed path lies inside.
-	under map[string]bool
-	// nulls holds the body's secret paths sent as null.
-	nulls    map[string]bool
+	clear map[string]bool
+	// used holds the clear paths that named a secret of the body.
 	used     map[string]bool
 	restored map[string]bool
 	moved    []addressCheck
 	fields   []fieldError
+	// ambiguous is set while merging a list element whose id does not name
+	// one stored element: a secret it would keep is refused.
+	ambiguous bool
 }
 
-// addressCheck is a kept secret's struct in the body and in the stored
+// addressCheck is a sent secret's struct in the body and in the stored
 // document, and the member naming the secret's address.
 type addressCheck struct {
 	body, stored reflect.Value
 	name         string
 }
 
-// merge fills next's section from stored, answering whether a kept secret's
-// address changed, which asks for a person, and the body's field errors.
-func (s *Store[D]) merge(next, stored *D, section string, unchanged []string, nulls map[string]bool) (retarget bool, fes []fieldError) {
-	k := newKeeper(unchanged, nulls)
+// merge fills next's section from stored, answering whether a secret the
+// save sends to an address it changes was not entered with it, which asks
+// for a person, and the body's field errors.
+func (s *Store[D]) merge(next, stored *D, section string, cleared []string) (retarget bool, fes []fieldError) {
+	k := &keeper{clear: map[string]bool{}, used: map[string]bool{}, restored: map[string]bool{}}
+	for _, p := range cleared {
+		k.clear[p] = true
+	}
 	nv, sv := reflect.ValueOf(next).Elem(), reflect.ValueOf(stored).Elem()
 	s.echoed(k, nv, section)
 	idx := s.shape.members[section].index
 	k.value(fieldAt(nv, idx), memberAt(sv, idx), section)
-	for _, p := range slices.Sorted(maps.Keys(k.unchanged)) {
+	for _, p := range slices.Sorted(maps.Keys(k.clear)) {
 		if !k.used[p] {
-			k.refuse(p, fieldMalformed, "not a secret of this section sent as null")
+			k.refuse(p, "not_secret", "clear lists only the secrets of the saved section")
 		}
 	}
 	s.restore(k, nv, sv)
@@ -53,19 +57,6 @@ func (s *Store[D]) merge(next, stored *D, section string, unchanged []string, nu
 		}
 	}
 	return retarget, k.fields
-}
-
-func newKeeper(unchanged []string, nulls map[string]bool) *keeper {
-	k := &keeper{unchanged: map[string]bool{}, under: map[string]bool{}, nulls: nulls, used: map[string]bool{}, restored: map[string]bool{}}
-	for _, p := range unchanged {
-		k.unchanged[p] = true
-		for i := range len(p) {
-			if p[i] == '.' || p[i] == '[' {
-				k.under[p[:i]] = true
-			}
-		}
-	}
-	return k
 }
 
 // restore sets each set-elsewhere member the body echoed to its stored
@@ -78,15 +69,22 @@ func (s *Store[D]) restore(k *keeper, next, stored reflect.Value) {
 	}
 }
 
-// echoed refuses each set-elsewhere member of section the body changes,
-// and records the ones it echoes, which keep their stored value. A read
-// shows the environment's value there, so a form sends it back unchanged.
+// echoed refuses each set-elsewhere member of section the body changes or
+// clears, and records the ones it echoes, which keep their stored value. A
+// read shows the environment's value there, so a form sends it back as it
+// read it.
 func (s *Store[D]) echoed(k *keeper, next reflect.Value, section string) {
 	for i, p := range s.elsewhere {
-		if p != section && !strings.HasPrefix(p, section+".") {
+		if !within(p, section) {
 			continue
 		}
-		if sameEcho(memberAt(next, s.env[i].index), s.env[i].value) {
+		cleared := false
+		for c := range k.clear {
+			if within(c, p) {
+				k.used[c], cleared = true, true
+			}
+		}
+		if !cleared && sameEcho(memberAt(next, s.env[i].index), s.env[i].value) {
 			k.restored[p] = true
 		} else {
 			k.refuse(p, "set_elsewhere", "set in the environment, which is where it changes")
@@ -94,17 +92,22 @@ func (s *Store[D]) echoed(k *keeper, next reflect.Value, section string) {
 	}
 }
 
+// within reports whether path is root or lies inside it.
+func within(path, root string) bool {
+	return path == root || strings.HasPrefix(path, root+".") || strings.HasPrefix(path, root+"[")
+}
+
 func (k *keeper) refuse(path, code, message string) {
 	k.fields = append(k.fields, fieldError{Path: path, Code: code, Message: message})
 }
 
 // value merges b, the body's value at path, with st, the stored one (the
-// zero Value when there is none), reporting whether b is now a secret
-// holding a stored value.
+// zero Value when there is none), reporting whether b is now a secret that
+// a save sends somewhere and the body did not enter: a kept one, or one
+// the environment sets.
 func (k *keeper) value(b, st reflect.Value, path string) bool {
 	if k.restored[path] {
-		k.useUnder(path)
-		return holdsStored(st)
+		return true
 	}
 	switch b.Kind() {
 	case reflect.Pointer:
@@ -115,51 +118,54 @@ func (k *keeper) value(b, st reflect.Value, path string) bool {
 		}
 		k.structure(b, st, path)
 	case reflect.Slice, reflect.Array:
-		if k.under[path] && b.CanInterface() {
-			k.list(b, st, path)
-		}
+		k.list(b, st, path)
 	}
 	return false
 }
 
-// useUnder marks every listed path at or inside path used.
-func (k *keeper) useUnder(path string) {
-	for p := range k.unchanged {
-		if p == path || strings.HasPrefix(p, path+".") || strings.HasPrefix(p, path+"[") {
-			k.used[p] = true
-		}
-	}
-}
-
 func (k *keeper) pointer(b, st reflect.Value, path string) bool {
-	if b.IsNil() {
-		// json/v2 decodes null into a nil pointer without calling the
-		// Secret unmarshaler, so a listed nil *Secret was sent as null.
-		if b.Type().Elem() != secretType || !k.unchanged[path] {
-			return false
-		}
-		b.Set(reflect.New(secretType))
-		k.nulls[path] = true
+	if !b.IsNil() {
+		return k.value(b.Elem(), elem(st), path)
 	}
-	return k.value(b.Elem(), elem(st), path)
-}
-
-// secret takes the stored value into b when path is listed in unchanged.
-func (k *keeper) secret(b, st reflect.Value, path string) bool {
-	if !k.unchanged[path] {
+	// json/v2 decodes null into a nil pointer without calling the Secret
+	// unmarshaler, so a nil *Secret was sent as null or left out.
+	if b.Type().Elem() != secretType {
 		return false
 	}
-	k.used[path] = true
-	if !k.nulls[path] {
-		k.refuse(path, fieldMalformed, "a kept secret is sent as null")
+	if k.clear[path] {
+		k.used[path] = true
+		return false
+	}
+	if k.ambiguous || holdsStored(st) {
+		b.Set(reflect.New(secretType))
+		return k.value(b.Elem(), elem(st), path)
+	}
+	return false
+}
+
+// secret keeps the stored value in b unless the body entered one or clear
+// lists path.
+func (k *keeper) secret(b, st reflect.Value, path string) bool {
+	sent, _ := reflect.TypeAssert[Secret](b)
+	if k.clear[path] {
+		k.used[path] = true
+		if sent.state == secretEntered {
+			k.refuse(path, "clear_and_set", "a secret is either cleared or entered")
+		}
+		return false
+	}
+	if sent.state == secretEntered {
 		return false
 	}
 	stored, ok := storedSecret(st)
 	switch {
+	case k.ambiguous:
+		k.refuse(path, "required", "a kept secret needs its element's id once in the saved list and once in the stored one; enter the value")
+		return false
 	case !ok || stored.state == secretUnset:
 		return false
 	case stored.state == secretUnreadable:
-		k.refuse(path, "secret_unreadable", "the stored value no longer opens; enter it again")
+		k.refuse(path, "secret_unreadable", "the stored value no longer opens; enter it again or clear it")
 		return false
 	}
 	b.Set(reflect.ValueOf(stored))
@@ -167,7 +173,7 @@ func (k *keeper) secret(b, st reflect.Value, path string) bool {
 }
 
 // structure merges each member of b, recording the address of each secret
-// that now holds a stored value.
+// a save sends that the body did not enter.
 func (k *keeper) structure(b, st reflect.Value, path string) {
 	eachMemberValue(b, st, func(f *reflect.StructField, name string, bf, sf reflect.Value) {
 		if !k.value(bf, sf, child(path, name)) {
@@ -179,29 +185,27 @@ func (k *keeper) structure(b, st reflect.Value, path string) {
 	})
 }
 
-// list merges each element of b holding a listed path with the one stored
-// element of the same id, which the id must name once in each list, so
-// deleting or reordering elements never moves a secret.
+// list merges each element of b with the one stored element of the same
+// id, so deleting or reordering elements never moves a secret. An element
+// whose id no stored element holds keeps nothing; one whose id is sent or
+// stored more than once cannot say what it keeps.
 func (k *keeper) list(b, st reflect.Value, path string) {
-	var sent, kept map[string][]int
+	if !(&walker{holds: map[reflect.Type]bool{}}).holdsSecret(b.Type().Elem()) {
+		return
+	}
+	sent, kept := idIndex(b), idIndex(st)
 	for i := range b.Len() {
 		at := path + "[" + strconv.Itoa(i) + "]"
-		if !k.under[at] {
-			continue
-		}
-		if sent == nil {
-			sent, kept = idIndex(b), idIndex(st)
-		}
-		id, ok := idText(b.Index(i))
-		if ok && len(sent[id]) == 1 && len(kept[id]) == 1 {
+		id, _ := idText(b.Index(i))
+		switch {
+		case len(kept[id]) == 0:
+			k.value(b.Index(i), reflect.Value{}, at)
+		case len(sent[id]) == 1 && len(kept[id]) == 1:
 			k.value(b.Index(i), st.Index(kept[id][0]), at)
-			continue
-		}
-		for _, p := range slices.Sorted(maps.Keys(k.unchanged)) {
-			if strings.HasPrefix(p, at+".") || strings.HasPrefix(p, at+"[") {
-				k.used[p] = true
-				k.refuse(p, "required", "a kept secret needs its element's id once in the saved list and once in the stored one; enter the value")
-			}
+		default:
+			k.ambiguous = true
+			k.value(b.Index(i), reflect.Value{}, at)
+			k.ambiguous = false
 		}
 	}
 }

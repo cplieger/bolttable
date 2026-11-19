@@ -21,7 +21,7 @@ import (
 type Store[D any] struct {
 	c       *engineConfig[D]
 	table   *bolttable.Table[string, []byte]
-	audit   func(*bolttable.Tx, Entry) error
+	audit   func(context.Context, *bolttable.Tx, Entry) error
 	logger  *slog.Logger
 	state   atomic.Pointer[opened[D]]
 	changed atomic.Pointer[chan struct{}]
@@ -29,6 +29,8 @@ type Store[D any] struct {
 	shape   *shape
 	// elsewhere lists the paths env sets, sorted.
 	elsewhere []string
+	// sources maps each path env sets to the variable that sets it.
+	sources map[string]string
 	// runner makes the derive runs; nil when the store derives nothing.
 	runner *runner[D]
 	// hold is what quiesce holds; mu guards it.
@@ -51,9 +53,9 @@ type opened[D any] struct {
 	// stored is the document as the file holds it, its secrets opened and
 	// no environment value applied.
 	stored     D
+	snap       Snapshot[D]
 	row        *row
 	unreadable []string
-	snap       Snapshot[D]
 	epoch      [16]byte
 	// seq is the state's number, set by replace.
 	seq uint64
@@ -67,8 +69,17 @@ type Snapshot[D any] struct {
 	// RestartPending maps each changed path not yet in effect to the
 	// component it waits for: "process" waits for the next start.
 	RestartPending map[string]string
-	tags           map[string]tag
-	SetElsewhere   []string
+	// Components describes each component RestartPending names.
+	Components map[string]Component
+	// SetElsewhere maps each path the environment sets to the variable
+	// that sets it.
+	SetElsewhere map[string]string
+	// Changed holds each section's last write time, in UTC: a save of any
+	// of its members moves it, an import and an upgrade keep it, and the
+	// first write of the file sets every section's. Nil while the handle
+	// is closed.
+	Changed map[string]time.Time
+	tags    map[string]tag
 	// Revision is the document's own, moved by every write; 0 while the
 	// handle is closed.
 	Revision uint64
@@ -86,7 +97,11 @@ func open[D any](c *engineConfig[D]) (*Store[D], error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store[D]{c: c, table: c.table, audit: c.audit, logger: c.logger, env: env, elsewhere: paths, shape: sh}
+	sources := make(map[string]string, len(paths))
+	for _, p := range paths {
+		sources[p] = c.env[p]
+	}
+	s := &Store[D]{c: c, table: c.table, audit: c.audit, logger: c.logger, env: env, elsewhere: paths, sources: sources, shape: sh}
 	if s.table == nil {
 		s.table = documentTable
 	}
@@ -118,7 +133,7 @@ func (s *Store[D]) Current() Snapshot[D] {
 	}
 	doc := s.c.defaults()
 	s.applyEnv(&doc)
-	return Snapshot[D]{Document: doc, SetElsewhere: slices.Clone(s.elsewhere)}
+	return Snapshot[D]{Document: doc, SetElsewhere: maps.Clone(s.sources), Components: map[string]Component{}}
 }
 
 // Changed answers a channel closed at the next replace of Current's
@@ -163,8 +178,10 @@ func (sn *Snapshot[D]) clone() Snapshot[D] {
 	return Snapshot[D]{
 		Document:       cloneDoc(&sn.Document),
 		RestartPending: maps.Clone(sn.RestartPending),
+		Components:     maps.Clone(sn.Components),
+		Changed:        maps.Clone(sn.Changed),
 		tags:           sn.tags,
-		SetElsewhere:   slices.Clone(sn.SetElsewhere),
+		SetElsewhere:   maps.Clone(sn.SetElsewhere),
 		Revision:       sn.Revision,
 	}
 }
@@ -255,7 +272,7 @@ func (s *Store[D]) readDocument(r *row) (doc D, unreadable []string, err error) 
 // writeFirst writes the first document of an empty file: the migration's,
 // or the defaults.
 func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D], error) {
-	doc, op, err := s.firstDocument(ctx)
+	doc, op, err := s.firstDocument(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -269,11 +286,16 @@ func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D]
 		return nil, fmt.Errorf("encode the document: %w", err)
 	}
 	version := s.c.version
-	r := &row{Schema: &version, Revision: 1, Sections: map[string]uint64{}, Marks: map[string]string{}, Document: enc}
+	now := time.Now().UTC()
+	r := &row{
+		Schema: &version, Revision: 1, Sections: map[string]uint64{}, Changed: map[string]time.Time{},
+		Marks: map[string]string{}, Components: map[string]Component{}, Document: enc,
+	}
 	for i := range s.c.sections {
 		r.Sections[s.c.sections[i].name] = 1
+		r.Changed[s.c.sections[i].name] = now
 	}
-	if err := s.putRow(ctx, db, r, &Entry{At: time.Now().UTC(), Op: op, Revision: 1}); err != nil {
+	if err := s.putRow(ctx, db, r, &Entry{At: now, Op: op, Revision: 1}); err != nil {
 		return nil, err
 	}
 	return s.build(db.Epoch(), r, doc, nil), nil
@@ -282,7 +304,7 @@ func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D]
 // firstDocument answers the migration's document, refused as ErrFormat
 // when a section's validator refuses it, or the defaults when there is no
 // migration or nothing to migrate.
-func (s *Store[D]) firstDocument(ctx context.Context) (doc D, op string, err error) {
+func (s *Store[D]) firstDocument(ctx context.Context, db *bolttable.DB) (doc D, op string, err error) {
 	defaults := s.c.defaults()
 	m := s.c.migrate
 	if m == nil {
@@ -295,21 +317,36 @@ func (s *Store[D]) firstDocument(ctx context.Context) (doc D, op string, err err
 	case !found:
 		return defaults, "defaults", nil
 	}
-	if fes := s.validateAll(ctx, &doc, &defaults); len(fes) > 0 {
+	fes, err := s.validateIn(ctx, db, &doc, &defaults)
+	switch {
+	case err != nil:
+		return doc, "", err
+	case len(fes) > 0:
 		return doc, "", formatError("the document migrated from %s is refused: %s", m.From, describe(fes))
 	}
 	return doc, "migration", nil
 }
 
-// validateAll answers every section validator's field errors.
-func (s *Store[D]) validateAll(ctx context.Context, next, prev *D) []fieldError {
+// validateAll answers every section validator's field errors, each
+// reading the file through tx.
+func (s *Store[D]) validateAll(ctx context.Context, tx *bolttable.ReadTx, next, prev *D) []fieldError {
 	var fes []fieldError
 	for i := range s.c.sections {
 		if v := s.c.sections[i].validate; v != nil {
-			fes = append(fes, v(ctx, next, prev)...)
+			fes = append(fes, v(ctx, tx, next, prev)...)
 		}
 	}
 	return fes
+}
+
+// validateIn is validateAll in a read transaction of db.
+func (s *Store[D]) validateIn(ctx context.Context, db *bolttable.DB, next, prev *D) ([]fieldError, error) {
+	var fes []fieldError
+	err := db.View(ctx, func(tx *bolttable.ReadTx) error {
+		fes = s.validateAll(ctx, tx, next, prev)
+		return nil
+	})
+	return fes, err
 }
 
 // describe names each field error's path and code, never its message,
@@ -324,7 +361,7 @@ func describe(fes []fieldError) string {
 
 // putRow writes r, and e when set, in one transaction of db.
 func (s *Store[D]) putRow(ctx context.Context, db *bolttable.DB, r *row, e *Entry) error {
-	return db.Update(ctx, func(tx *bolttable.Tx) error { return s.writeRow(tx, r, e) })
+	return db.Update(ctx, func(tx *bolttable.Tx) error { return s.writeRow(ctx, tx, r, e) })
 }
 
 // dropProcessMarks deletes r's "process" marks, which the process's first
@@ -353,8 +390,10 @@ func (s *Store[D]) build(epoch [16]byte, r *row, stored D, unreadable []string) 
 		snap: Snapshot[D]{
 			Document:       doc,
 			RestartPending: maps.Clone(r.Marks),
+			Components:     s.components(r),
+			Changed:        maps.Clone(r.Changed),
 			tags:           tags,
-			SetElsewhere:   s.elsewhere,
+			SetElsewhere:   s.sources,
 			Revision:       r.Revision,
 		},
 	}

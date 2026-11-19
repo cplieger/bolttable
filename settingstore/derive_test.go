@@ -116,7 +116,7 @@ func TestDocumentTagAndBehind(t *testing.T) {
 	if got := docTagOf(t, s); got != want {
 		t.Errorf("tag() = %s, want %s: the open's token and the document's revision", got, want)
 	}
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	want.rev = 2
@@ -216,7 +216,7 @@ func TestDeriveWaitsOnClosedHandle(t *testing.T) {
 	before, entered, release := gate(1)
 	defer release()
 	p.setBefore(before)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	await(t, entered, "the save's run")
@@ -388,7 +388,7 @@ func TestDeriveRunsOnceAfterSettingsReset(t *testing.T) {
 	s := openDerived(t, c, p)
 	p.awaitRun(t)
 	settle(t, s)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 7)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 7)); err != nil {
 		t.Fatal(err)
 	}
 	p.awaitRun(t)
@@ -464,7 +464,7 @@ func TestDeriveRetriesAfterError(t *testing.T) {
 			t.Error("DerivePending = false after a failed run, want true until a run commits")
 		}
 		p.noRun(t, "before the retry interval")
-		if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+		if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 			t.Fatal(err)
 		}
 		if got := p.awaitRun(t); got.err != nil || got.prev != nil {
@@ -477,7 +477,7 @@ func TestDeriveRetriesAfterError(t *testing.T) {
 func TestDerivePrevOnlyOnSavesOwnRun(t *testing.T) {
 	saveCeiling := func(t *testing.T, s *Store[testDoc], ceiling int) {
 		t.Helper()
-		if _, err := saveKeeping(t, s, "library", libraryBody(8080, ceiling)); err != nil {
+		if _, err := saveSection(t, s, "library", libraryBody(8080, ceiling)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -636,7 +636,7 @@ func TestDeriveNilPrevMatchesLive(t *testing.T) {
 	c, p := deriveConfigAt(t, settings, data)
 	s := openDerived(t, c, p)
 	p.awaitRun(t)
-	if _, err := saveKeeping(t, s, "arr", fmt.Sprintf(arrIndexers, `{"id":"a","key":null},{"id":"b","key":null}`)); err != nil {
+	if _, err := saveSection(t, s, "arr", fmt.Sprintf(arrIndexers, `{"id":"a","key":null},{"id":"b","key":null}`)); err != nil {
 		t.Fatal(err)
 	}
 	p.awaitRun(t)
@@ -644,7 +644,7 @@ func TestDeriveNilPrevMatchesLive(t *testing.T) {
 	if err := p.live.Backup(t.Context(), copied); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveKeeping(t, s, "arr", fmt.Sprintf(arrIndexers, `{"id":"b","key":null},{"id":"c","key":null}`)); err != nil {
+	if _, err := saveSection(t, s, "arr", fmt.Sprintf(arrIndexers, `{"id":"b","key":null},{"id":"c","key":null}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.awaitRun(t); got.prev == nil {
@@ -751,7 +751,7 @@ func TestQuietAllHoldsRunner(t *testing.T) {
 		p.awaitRun(t)
 		settle(t, s)
 		p.setBefore(before)
-		if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+		if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 			t.Fatal(err)
 		}
 		await(t, entered, "the save's run")
@@ -829,7 +829,7 @@ func markedStoreDerived(t *testing.T) (derivedMarked, *Store[testDoc]) {
 	t.Helper()
 	c, p, _ := deriveConfig(t)
 	s := openDerived(t, c, p)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	settle(t, s)

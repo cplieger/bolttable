@@ -59,8 +59,8 @@ func invalid(fes []fieldError) *refusal {
 var errNoPersonCheck = errors.New("settingstore: a kept secret's address changed and the save has no person check")
 
 // saveRequest is one section's save: its value replaces the section whole,
-// and each secret path Unchanged lists, sent as null, keeps its stored
-// value.
+// a secret sent as null or left out keeps its stored value, and each secret
+// path Clear lists is cleared.
 type saveRequest struct {
 	// Retarget asks for a person when a kept secret's address changes; nil
 	// refuses that save.
@@ -71,8 +71,16 @@ type saveRequest struct {
 	Section    string
 	Credential string
 	Value      jsontext.Value
-	Unchanged  []string
+	Clear      []string
 	IfMatch    tag
+}
+
+// askPerson runs the save's person check, refusing a save that has none.
+func (req *saveRequest) askPerson(ctx context.Context) error {
+	if req.Retarget == nil {
+		return errNoPersonCheck
+	}
+	return req.Retarget(ctx)
 }
 
 // save commits req in one transaction with its audit entry and answers the
@@ -94,7 +102,8 @@ func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, erro
 	if err != nil || s.runner == nil {
 		return a, err
 	}
-	a.DerivePending = s.runner.waitFor(ctx, w, waitBound(committed, s.runner.spec.wait, req.Deadline))
+	got := s.runner.waitFor(ctx, w, waitBound(committed, s.runner.spec.wait, req.Deadline))
+	a.DerivePending, a.derived = got.pending, got.result
 	return a, nil
 }
 
@@ -125,19 +134,15 @@ func (s *Store[D]) saveLocked(ctx context.Context, sec *sectionSpec[D], req *sav
 func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpec[D], req *saveRequest) (*opened[D], error) {
 	o := s.state.Load()
 	doc := cloneDoc(&o.stored)
-	nulls, fe, ok := s.decodeSection(&doc, sec.name, req.Value)
-	if !ok {
+	if fe, ok := s.decodeSection(&doc, sec.name, req.Value); !ok {
 		return nil, invalid([]fieldError{fe})
 	}
-	retarget, fes := s.merge(&doc, &o.stored, sec.name, req.Unchanged, nulls)
+	retarget, fes := s.merge(&doc, &o.stored, sec.name, req.Clear)
 	if len(fes) > 0 {
 		return nil, invalid(fes)
 	}
 	if retarget {
-		if req.Retarget == nil {
-			return nil, errNoPersonCheck
-		}
-		if err := req.Retarget(ctx); err != nil {
+		if err := req.askPerson(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -147,7 +152,7 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 	}
 	if sec.validate != nil {
 		prev := cloneDoc(&o.stored)
-		if fes := sec.validate(ctx, &doc, &prev); len(fes) > 0 {
+		if fes := sec.validate(ctx, tx.Read(), &doc, &prev); len(fes) > 0 {
 			return nil, invalid(fes)
 		}
 	}
@@ -163,14 +168,18 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 	if len(enc) > maxDocument {
 		return nil, invalid([]fieldError{{Path: "", Code: "range", Message: "the document is over 1 MiB encoded"}})
 	}
+	now := time.Now().UTC()
 	r := o.row.clone()
 	r.Revision++
 	r.Sections[sec.name]++
+	r.Changed[sec.name] = now
 	r.Document = enc
 	paths := s.changedPaths(sec.name, &o.stored, &doc)
-	sec.mark(r.Marks, paths)
-	if err := s.writeRow(tx, r, &Entry{
-		At: time.Now().UTC(), Credential: req.Credential, Op: "save", Section: sec.name,
+	if err := sec.mark(r, paths); err != nil {
+		return nil, err
+	}
+	if err := s.writeRow(ctx, tx, r, &Entry{
+		At: now, Credential: req.Credential, Op: "save", Section: sec.name,
 		Paths: paths, Revision: r.Revision,
 	}); err != nil {
 		return nil, err
@@ -178,8 +187,10 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 	return s.build(epoch, r, doc, unreadablePaths(&doc)), nil
 }
 
-// writeRow writes r, and its audit entry e when set, in tx.
-func (s *Store[D]) writeRow(tx *bolttable.Tx, r *row, e *Entry) error {
+// writeRow writes r, describing only the components its marks name, and
+// its audit entry e when set, in tx; ctx is the audit function's.
+func (s *Store[D]) writeRow(ctx context.Context, tx *bolttable.Tx, r *row, e *Entry) error {
+	pruneComponents(r)
 	raw, err := encodeRow(r)
 	if err != nil {
 		return fmt.Errorf("encode the document row: %w", err)
@@ -190,7 +201,7 @@ func (s *Store[D]) writeRow(tx *bolttable.Tx, r *row, e *Entry) error {
 	if e == nil {
 		return nil
 	}
-	return s.audit(tx, *e)
+	return s.audit(ctx, tx, *e)
 }
 
 func (s *Store[D]) section(name string) *sectionSpec[D] {
@@ -203,23 +214,20 @@ func (s *Store[D]) section(name string) *sectionSpec[D] {
 }
 
 // decodeSection replaces doc's section name with value, decoded strictly as
-// a save body, answering the secret paths sent as null, or the field error
-// at the path that did not decode.
-func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (nulls map[string]bool, fe fieldError, ok bool) {
+// a save body, or answers the field error at the path that did not decode.
+func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (fieldError, bool) {
 	if k := value.Kind(); k == 'n' || k == 0 {
-		return nil, fieldError{Path: name, Code: fieldMalformed, Message: "the section's value is not a JSON value other than null"}, false
+		return fieldError{Path: name, Code: fieldMalformed, Message: "the section's value is not a JSON value other than null"}, false
 	}
 	f := fieldAt(reflect.ValueOf(doc).Elem(), s.shape.members[name].index)
 	f.SetZero()
-	nulls = map[string]bool{}
-	opts := bodyOptions(func(ptr jsontext.Pointer) { nulls[pointerPath(name, ptr)] = true })
-	if err := json.Unmarshal(value, f.Addr().Interface(), opts); err != nil {
+	if err := json.Unmarshal(value, f.Addr().Interface(), bodyJSON); err != nil {
 		if errors.Is(err, json.ErrUnknownName) {
-			return nil, fieldError{Path: errorPath(name, err), Code: "unknown", Message: "not a member of this section"}, false
+			return fieldError{Path: errorPath(name, err), Code: "unknown", Message: "not a member of this section"}, false
 		}
-		return nil, fieldError{Path: errorPath(name, err), Code: fieldMalformed, Message: "not a value this member takes"}, false
+		return fieldError{Path: errorPath(name, err), Code: fieldMalformed, Message: "not a value this member takes"}, false
 	}
-	return nulls, fieldError{}, true
+	return fieldError{}, true
 }
 
 // errorPath answers the document path a decode error of section's value
@@ -322,9 +330,13 @@ func unreadablePaths[D any](doc *D) []string {
 
 func (r *row) clone() *row {
 	c := *r
-	c.Sections, c.Marks = maps.Clone(r.Sections), maps.Clone(r.Marks)
+	c.Sections, c.Changed = maps.Clone(r.Sections), maps.Clone(r.Changed)
+	c.Marks, c.Components = maps.Clone(r.Marks), maps.Clone(r.Components)
 	if c.Marks == nil {
 		c.Marks = map[string]string{}
+	}
+	if c.Components == nil {
+		c.Components = map[string]Component{}
 	}
 	return &c
 }

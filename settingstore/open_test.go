@@ -92,7 +92,7 @@ func TestEmptyStoreWritesDefaults(t *testing.T) {
 	if !found {
 		t.Fatal("no row written")
 	}
-	sameJSON(t, raw, storedRow(1, defaultDocument, `{}`))
+	sameRow(t, raw, storedRow(1, defaultDocument, `{}`))
 	if len(entries) != 1 || entries[0].Op != "defaults" || entries[0].Revision != 1 || entries[0].At.IsZero() {
 		t.Errorf("audit = %+v, want one defaults entry at revision 1", entries)
 	}
@@ -119,8 +119,8 @@ func TestMigrationRunsOnceOnEmptyStore(t *testing.T) {
 		if got := s.Current().Document; got.Arr.URL != "http://old.local" || got.Library.Port != 7000 {
 			t.Errorf("Document = %+v, want the migrated one", got)
 		}
-		if v, ok := s.Current().Document.Arr.APIKey.Value(); !ok || v != "old-key" {
-			t.Errorf("APIKey.Value() = %q, %v; want the migrated secret", v, ok)
+		if v, ok := s.Current().Document.Arr.APIKey.Value(); !ok || v.Reveal() != "old-key" {
+			t.Errorf("APIKey.Value() = %q, %v; want the migrated secret", v.Reveal(), ok)
 		}
 		if err := c.live.Close(); err != nil {
 			t.Fatal(err)
@@ -160,7 +160,7 @@ func TestMigrationRunsOnceOnEmptyStore(t *testing.T) {
 		c, _ := testConfigAt(t, path)
 		c.migrate = &Migration[testDoc]{From: "v2", RemoveIn: "v4", Read: func() (testDoc, bool, error) { return migrated(), true, nil }}
 		var prevPort int
-		c.sections[1].validate = func(_ context.Context, next, prev *testDoc) []fieldError {
+		c.sections[1].validate = func(_ context.Context, _ *bolttable.ReadTx, next, prev *testDoc) []fieldError {
 			prevPort = prev.Library.Port
 			if next.Library.Port < 8000 {
 				return []fieldError{{Path: "library.port", Code: "out_of_range", Message: "below 8000"}}
@@ -229,11 +229,14 @@ func TestNoSchemaMemberIsFormat(t *testing.T) {
 
 func TestUnknownMemberIsFormat(t *testing.T) {
 	for name, raw := range map[string]string{
-		"document_member": storedRow(1, `{"arr":{"url":"u","api_key":null,"indexers":[],"extra":1},"library":{"port":1,"ceiling":1}}`, `{}`),
-		"top_level":       storedRow(1, `{"arr":{"url":"u","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":1},"extra":{}}`, `{}`),
-		"row_member":      `{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"marks":{},"document":` + defaultDocument + `,"extra":1}`,
-		"unknown_section": `{"schema":1,"revision":1,"sections":{"arr":1,"library":1,"extra":1},"marks":{},"document":` + defaultDocument + `}`,
-		"missing_section": `{"schema":1,"revision":1,"sections":{"arr":1},"marks":{},"document":` + defaultDocument + `}`,
+		"document_member":         storedRow(1, `{"arr":{"url":"u","api_key":null,"indexers":[],"extra":1},"library":{"port":1,"ceiling":1}}`, `{}`),
+		"top_level":               storedRow(1, `{"arr":{"url":"u","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":1},"extra":{}}`, `{}`),
+		"row_member":              `{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `,"extra":1}`,
+		"unknown_section":         `{"schema":1,"revision":1,"sections":{"arr":1,"library":1,"extra":1},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `}`,
+		"missing_section":         `{"schema":1,"revision":1,"sections":{"arr":1},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `}`,
+		"changed_missing_section": `{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"changed":{"arr":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `}`,
+		"undescribed_component":   `{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{"library.ceiling":"host:h1"},"components":{},"document":` + defaultDocument + `}`,
+		"component_kind":          `{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"changed":{"arr":"2026-11-01T08:00:00Z","library":"2026-11-01T08:00:00Z"},"marks":{"library.ceiling":"host:h1"},"components":{"host:h1":{"label":"h1","kind":"reboot"}},"document":` + defaultDocument + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "settings.db")
@@ -311,8 +314,8 @@ func TestSecretUnreadableUnderOtherKey(t *testing.T) {
 				t.Errorf("Unreadable = %q, want %q", got, tc.unreadable)
 			}
 			if len(tc.unreadable) > 0 {
-				if keyOK || idxOK || key != "" || idx != "" {
-					t.Errorf("Value() = %q %v, %q %v; want both unreadable", key, keyOK, idx, idxOK)
+				if keyOK || idxOK || key.Reveal() != "" || idx.Reveal() != "" {
+					t.Errorf("Value() = %q %v, %q %v; want both unreadable", key.Reveal(), keyOK, idx.Reveal(), idxOK)
 				}
 				if doc.Arr.APIKey.state != secretUnreadable {
 					t.Errorf("APIKey state = %d, want unreadable", doc.Arr.APIKey.state)
@@ -321,8 +324,8 @@ func TestSecretUnreadableUnderOtherKey(t *testing.T) {
 					t.Errorf("log = %q, want one line naming both paths", logs.String())
 				}
 			} else {
-				if key != "hunter2" || idx != "k-one" || !keyOK || !idxOK {
-					t.Errorf("Value() = %q %v, %q %v; want both opened", key, keyOK, idx, idxOK)
+				if key.Reveal() != "hunter2" || idx.Reveal() != "k-one" || !keyOK || !idxOK {
+					t.Errorf("Value() = %q %v, %q %v; want both opened", key.Reveal(), keyOK, idx.Reveal(), idxOK)
 				}
 				if doc.Arr.APIKey.stale != tc.stale {
 					t.Errorf("APIKey stale = %v, want %v", doc.Arr.APIKey.stale, tc.stale)
@@ -349,7 +352,7 @@ func TestFirstOpenClearsProcessMarksSwapKeeps(t *testing.T) {
 	if got := s.Current().RestartPending; !maps.Equal(got, map[string]string{"library.ceiling": "host:h1"}) {
 		t.Errorf("RestartPending at the first open = %v, want only the host mark", got)
 	}
-	sameJSON(t, liveRow(t, c.live), storedRow(1, defaultDocument, `{"library.ceiling":"host:h1"}`))
+	sameRow(t, liveRow(t, c.live), storedRow(1, defaultDocument, `{"library.ceiling":"host:h1"}`))
 
 	staged := filepath.Join(filepath.Dir(path), "staged.db")
 	putRow(t, staged, storedRow(1, defaultDocument, both))
@@ -360,7 +363,7 @@ func TestFirstOpenClearsProcessMarksSwapKeeps(t *testing.T) {
 	if got := s.Current().RestartPending; !maps.Equal(got, map[string]string{"library.port": "process", "library.ceiling": "host:h1"}) {
 		t.Errorf("RestartPending after a swap = %v, want both marks kept", got)
 	}
-	sameJSON(t, liveRow(t, c.live), storedRow(1, defaultDocument, both))
+	sameRow(t, liveRow(t, c.live), storedRow(1, defaultDocument, both))
 	select {
 	case <-ch:
 	default:
@@ -441,8 +444,8 @@ func TestCurrentOnClosedHandleIsDefaults(t *testing.T) {
 		if !reflect.DeepEqual(cur.Document, defaults) || cur.Revision != 0 || cur.tags != nil || len(cur.RestartPending) != 0 {
 			t.Errorf("Current %s = %+v, want the defaults with the environment, revision 0, no tags or marks", when, cur)
 		}
-		if !slices.Equal(cur.SetElsewhere, []string{"library.ceiling"}) {
-			t.Errorf("SetElsewhere %s = %q, want library.ceiling", when, cur.SetElsewhere)
+		if want := map[string]string{"library.ceiling": "CEILING"}; !maps.Equal(cur.SetElsewhere, want) {
+			t.Errorf("SetElsewhere %s = %q, want %q", when, cur.SetElsewhere, want)
 		}
 	}
 	closed("before the first open")
@@ -460,7 +463,7 @@ func TestCurrentOnClosedHandleIsDefaults(t *testing.T) {
 
 func TestTagMovesWithEveryOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
-	putRow(t, path, `{"schema":1,"revision":9,"sections":{"arr":4,"library":7},"marks":{},"document":`+defaultDocument+`}`)
+	putRow(t, path, `{"schema":1,"revision":9,"sections":{"arr":4,"library":7},"changed":`+changedAt("arr", "library")+`,"marks":{},"components":{},"document":`+defaultDocument+`}`)
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
 	revs := map[string]uint64{"arr": 4, "library": 7}
@@ -514,8 +517,8 @@ func TestFirstWriteSealsNewSecret(t *testing.T) {
 		return d
 	}
 	s := openStore(t, c)
-	if v, ok := s.Current().Document.Arr.APIKey.Value(); !ok || v != "default-key" {
-		t.Errorf("APIKey.Value() = %q, %v; want the default secret", v, ok)
+	if v, ok := s.Current().Document.Arr.APIKey.Value(); !ok || v.Reveal() != "default-key" {
+		t.Errorf("APIKey.Value() = %q, %v; want the default secret", v.Reveal(), ok)
 	}
 	raw := liveRow(t, c.live)
 	if bytes.Contains(raw, []byte("default-key")) || !bytes.Contains(raw, []byte(`"api_key":"a:`)) {

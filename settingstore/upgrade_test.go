@@ -27,7 +27,8 @@ func legacyRow(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `{"schema":1,"revision":5,"sections":{"arr":3,"legacy":2},"marks":{"arr.url":"host","legacy.listen":"host"},` +
+	return `{"schema":1,"revision":5,"sections":{"arr":3,"legacy":2},"changed":` + changedAt("arr", "legacy") +
+		`,"marks":{"arr.url":"host","legacy.listen":"host"},"components":{"host":{"label":"host","kind":"host"}},` +
 		`"document":{"arr":{"url":"http://arr.local","api_key":"` + apiKey + `","indexers":[]},"legacy":{"listen":7000}}}`
 }
 
@@ -38,7 +39,8 @@ func upgradedRow(t *testing.T, schema int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `{"schema":` + strconv.Itoa(schema) + `,"revision":5,"sections":{"arr":3,"library":1},"marks":{"arr.url":"host"},` +
+	return `{"schema":` + strconv.Itoa(schema) + `,"revision":5,"sections":{"arr":3,"library":1},"changed":` + changedAt("arr", "library") +
+		`,"marks":{"arr.url":"host"},"components":{"host":{"label":"host","kind":"host"}},` +
 		`"document":{"arr":{"url":"http://arr.local","api_key":"` + apiKey + `","indexers":[]},"library":{"port":7000,"ceiling":4}}}`
 }
 
@@ -96,7 +98,7 @@ func TestUpgradeV1UnderV2(t *testing.T) {
 		var logs bytes.Buffer
 		c.logger = slog.New(slog.NewTextHandler(&logs, nil))
 		var next, prev testDoc
-		c.sections[1].validate = func(_ context.Context, n, p *testDoc) []fieldError {
+		c.sections[1].validate = func(_ context.Context, _ *bolttable.ReadTx, n, p *testDoc) []fieldError {
 			next, prev = cloneDoc(n), cloneDoc(p)
 			return nil
 		}
@@ -104,8 +106,8 @@ func TestUpgradeV1UnderV2(t *testing.T) {
 		if next.Library.Port != 7000 || prev.Library.Port != 8080 {
 			t.Errorf("validator ports next %d, prev %d; want the upgraded 7000 and the defaults' 8080", next.Library.Port, prev.Library.Port)
 		}
-		if v, ok := next.Arr.APIKey.Value(); !ok || v != "hunter2" {
-			t.Errorf("validator's APIKey.Value() = %q, %v; want the stored secret opened", v, ok)
+		if v, ok := next.Arr.APIKey.Value(); !ok || v.Reveal() != "hunter2" {
+			t.Errorf("validator's APIKey.Value() = %q, %v; want the stored secret opened", v.Reveal(), ok)
 		}
 		cur := s.Current()
 		if cur.Document.Library.Port != 7000 || cur.Document.Library.Ceiling != 4 || cur.Revision != 5 {
@@ -124,7 +126,7 @@ func TestUpgradeV1UnderV2(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _, entries := fileState(t, path)
-		sameJSON(t, raw, upgradedRow(t, 2))
+		sameRow(t, raw, upgradedRow(t, 2))
 		if len(entries) != 1 || entries[0].Op != "upgrade" || entries[0].From != 1 || entries[0].To != 2 ||
 			entries[0].Revision != 5 || entries[0].At.IsZero() {
 			t.Errorf("audit = %+v, want one upgrade entry from 1 to 2 at revision 5", entries)
@@ -175,7 +177,7 @@ func TestUpgradeV1UnderV2(t *testing.T) {
 		}
 		_ = c.live.Close()
 		raw, _, entries := fileState(t, path)
-		sameJSON(t, raw, upgradedRow(t, 3))
+		sameRow(t, raw, upgradedRow(t, 3))
 		if len(entries) != 1 || entries[0].From != 1 || entries[0].To != 3 {
 			t.Errorf("audit = %+v, want one upgrade entry from 1 to 3", entries)
 		}
@@ -212,12 +214,12 @@ func TestMissingUpgradeStepIsFormat(t *testing.T) {
 
 func TestRefusedStepWritesNoCopy(t *testing.T) {
 	errStep := errors.New("the step refuses")
-	refuse := func(context.Context, *testDoc, *testDoc) []fieldError {
+	refuse := func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError {
 		return []fieldError{{Path: "library.port", Code: "out_of_range"}}
 	}
 	for name, tc := range map[string]struct {
 		step     func(json.RawMessage) (json.RawMessage, error)
-		validate func(context.Context, *testDoc, *testDoc) []fieldError
+		validate func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError
 		want     error
 	}{
 		"step_error": {step: func(json.RawMessage) (json.RawMessage, error) { return nil, errStep }, want: errStep},

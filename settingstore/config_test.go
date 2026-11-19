@@ -94,7 +94,7 @@ type wideDoc struct {
 func plainConfig[D any](t *testing.T, sections ...string) *engineConfig[D] {
 	t.Helper()
 	base, _ := testConfig(t)
-	c := &engineConfig[D]{name: base.name, kind: base.kind, source: base.source, version: 1, live: base.live, seal: base.seal}
+	c := &engineConfig[D]{app: base.app, name: base.name, kind: base.kind, source: base.source, version: 1, live: base.live, seal: base.seal}
 	c.defaults = func() D { var d D; return d }
 	for _, s := range sections {
 		c.sections = append(c.sections, sectionSpec[D]{name: s})
@@ -122,6 +122,7 @@ func TestOpenRefusesConfig(t *testing.T) {
 			c.upgrades = map[int]func(json.RawMessage) (json.RawMessage, error){1: nil}
 		}, "upgrade from version 1 is nil"},
 		"nil_defaults": {func(c *engineConfig[testDoc]) { c.defaults = nil }, "no defaults"},
+		"no_app_name":  {func(c *engineConfig[testDoc]) { c.app = "" }, "no app name"},
 		"no_section":   {func(c *engineConfig[testDoc]) { c.sections = nil }, "no section"},
 		"nil_live":     {func(c *engineConfig[testDoc]) { c.live = nil }, "no handle"},
 		"over_64_sections": {func(c *engineConfig[testDoc]) {
@@ -151,13 +152,13 @@ func TestOpenRefusesConfig(t *testing.T) {
 		"migration_without_read":   {func(c *engineConfig[testDoc]) { c.migrate = &Migration[testDoc]{From: "v2", RemoveIn: "v4"} }, "migration has no Read"},
 		"seal_nil_beside_a_secret": {func(c *engineConfig[testDoc]) { c.seal = nil }, "no sealer"},
 		"derive_without_a_handle": {func(c *engineConfig[testDoc]) {
-			c.derive = &deriveSpec[testDoc]{run: func(context.Context, *testDoc, *testDoc, tag) error { return nil }}
+			c.derive = deriveOf(nil, noRun, 0)
 		}, "derive has no handle"},
 		"derive_on_the_settings_handle": {func(c *engineConfig[testDoc]) {
-			c.derive = &deriveSpec[testDoc]{live: c.live, run: func(context.Context, *testDoc, *testDoc, tag) error { return nil }}
+			c.derive = deriveOf(c.live, noRun, 0)
 		}, "derive's handle is the settings handle"},
 		"derive_without_a_run": {func(c *engineConfig[testDoc]) {
-			c.derive = &deriveSpec[testDoc]{live: newProduct(t, filepath.Join(t.TempDir(), "data.db")).live}
+			c.derive = deriveOf[testDoc, struct{}](newProduct(t, filepath.Join(t.TempDir(), "data.db")).live, nil, 0)
 		}, "derive has no run"},
 		"audit_nil_with_another_table": {func(c *engineConfig[testDoc]) {
 			ns := bolttable.Must(bolttable.NewSchema("other").Namespace("other"))
@@ -218,15 +219,12 @@ func TestOpenRefusesConfig(t *testing.T) {
 		other, _ := testConfig(t)
 		ns := bolttable.Must(bolttable.NewSchema("other").Namespace("other"))
 		other.table = bolttable.Must(bolttable.Define(ns, 1, "doc", stringKey{}, rawValue{}, bolttable.TableOptions{}))
-		other.audit = func(*bolttable.Tx, Entry) error { return nil }
+		other.audit = func(context.Context, *bolttable.Tx, Entry) error { return nil }
 		if _, err := open(other); err != nil {
 			t.Errorf("open over another file's table with an audit function = %v", err)
 		}
 		derived, _ := testConfig(t)
-		derived.derive = &deriveSpec[testDoc]{
-			live: newProduct(t, filepath.Join(t.TempDir(), "data.db")).live,
-			run:  func(context.Context, *testDoc, *testDoc, tag) error { return nil },
-		}
+		derived.derive = deriveOf(newProduct(t, filepath.Join(t.TempDir(), "data.db")).live, noRun, 0)
 		startStore(t, derived)
 	})
 }

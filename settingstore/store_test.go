@@ -1,6 +1,7 @@
 package settingstore
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -73,7 +74,7 @@ func TestKindClaimsEveryDocumentWrite(t *testing.T) {
 	}{
 		{name: "defaults", do: func(*testing.T) {}},
 		{name: "save", do: func(t *testing.T) {
-			if _, err := saveKeeping(t, s, "library", libraryBody(8080, 9)); err != nil {
+			if _, err := saveSection(t, s, "library", libraryBody(8080, 9)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -94,7 +95,7 @@ func TestKindClaimsEveryDocumentWrite(t *testing.T) {
 		})
 	}
 	t.Run("process_marks_dropped_at_start", func(t *testing.T) {
-		if _, err := saveKeeping(t, s, "library", libraryBody(8081, 9)); err != nil {
+		if _, err := saveSection(t, s, "library", libraryBody(8081, 9)); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.live.Close(); err != nil {
@@ -116,24 +117,58 @@ type securityDoc struct {
 }
 
 type sessionsSection struct {
-	SigningKey Secret `json:"signing_key"`
-	TTL        int    `json:"ttl"`
+	SigningKey Secret   `json:"signing_key"`
+	Methods    []string `json:"methods"`
+	TTL        int      `json:"ttl"`
 }
 
 var (
 	accountsSchema   = bolttable.NewSchema("accounts")
 	accountsNS       = bolttable.Must(accountsSchema.Namespace("accounts"))
-	_                = bolttable.Must(bolttable.Define(accountsNS, 1, "users", stringKey{}, rawValue{}, bolttable.TableOptions{}))
+	accountsUsers    = bolttable.Must(bolttable.Define(accountsNS, 1, "users", stringKey{}, bolttable.JSON[[]string](1), bolttable.TableOptions{}))
 	accountsSettings = bolttable.Must(bolttable.Define(accountsNS, 2, "settings", stringKey{}, rawValue{}, bolttable.TableOptions{}))
-	accountsLog      = bolttable.Must(bolttable.Define(accountsNS, 3, "log", bolttable.Uint64Key{}, bolttable.JSON[Entry](1), bolttable.TableOptions{Silent: true}))
+	accountsLog      = bolttable.Must(bolttable.Define(accountsNS, 3, "log", bolttable.Uint64Key{}, bolttable.JSON[securityLogEntry](1), bolttable.TableOptions{Silent: true}))
 )
 
-func securityAudit(tx *bolttable.Tx, e Entry) error {
+// securityLogEntry is access's log entry: the store's entry and the actor
+// the request's context carries.
+type securityLogEntry struct {
+	Actor string `json:"actor,omitempty"`
+	Entry
+}
+
+type actorKey struct{}
+
+func withActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, actorKey{}, actor)
+}
+
+func securityAudit(ctx context.Context, tx *bolttable.Tx, e Entry) error {
 	id, err := accountsLog.NextID(tx)
 	if err != nil {
 		return err
 	}
-	return accountsLog.Put(tx, id, &e)
+	actor, _ := ctx.Value(actorKey{}).(string)
+	return accountsLog.Put(tx, id, &securityLogEntry{Actor: actor, Entry: e})
+}
+
+// lastMethod refuses sign-in methods that leave an account of the accounts
+// file, read in the save's own transaction, with no way to sign in.
+func lastMethod(_ context.Context, tx *bolttable.ReadTx, next, _ *securityDoc) []fieldError {
+	var fes []fieldError
+	err := accountsUsers.Scan(tx, bolttable.Range{}, func(user string, methods *[]string) (bool, error) {
+		for _, m := range *methods {
+			if slices.Contains(next.Sessions.Methods, m) {
+				return true, nil
+			}
+		}
+		fes = append(fes, fieldError{Path: "sessions.methods", Code: "last_method", Message: user + " would have no way to sign in"})
+		return false, nil
+	})
+	if err != nil {
+		return []fieldError{{Path: "sessions.methods", Code: "unavailable", Message: err.Error()}}
+	}
+	return fes
 }
 
 // securityStore opens a Security store over the accounts file at path,
@@ -147,8 +182,11 @@ func securityStore(t *testing.T, path string, seal atRest) (*Store[securityDoc],
 	t.Cleanup(func() { _ = live.Close() })
 	return openStore(t, &engineConfig[securityDoc]{
 		name: "security", kind: "security", source: "accounts", version: 1,
-		defaults: func() securityDoc { return securityDoc{Sessions: sessionsSection{TTL: 3600}} },
-		sections: []sectionSpec[securityDoc]{{name: "sessions"}},
+		app: "Media",
+		defaults: func() securityDoc {
+			return securityDoc{Sessions: sessionsSection{TTL: 3600, Methods: []string{"password"}}}
+		},
+		sections: []sectionSpec[securityDoc]{{name: "sessions", validate: lastMethod}},
 		live:     live, table: accountsSettings, audit: securityAudit, seal: seal,
 		lookup: envOf(nil),
 	}), live
@@ -205,11 +243,11 @@ func TestTwoStoresSideBySide(t *testing.T) {
 	})
 	productChanged, securityChanged := product.Changed(), security.Changed()
 	productTag := sectionTag(product, "library")
-	if _, err := saveKeeping(t, product, "arr", `{"url":"http://arr.local","api_key":"p-key","indexers":[]}`); err != nil {
+	if _, err := saveSection(t, product, "arr", `{"url":"http://arr.local","api_key":"p-key","indexers":[]}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := security.save(t.Context(), &saveRequest{
-		Section: "sessions", Value: []byte(`{"signing_key":"s-key","ttl":60}`),
+	if _, err := security.save(withActor(t.Context(), "ann"), &saveRequest{
+		Section: "sessions", Value: []byte(`{"signing_key":"s-key","ttl":60,"methods":["password"]}`),
 		IfMatch: security.Current().tags["sessions"], Credential: "session:owner",
 	}); err != nil {
 		t.Fatal(err)
@@ -230,8 +268,8 @@ func TestTwoStoresSideBySide(t *testing.T) {
 			t.Error("a store's Changed did not close at its own save")
 		}
 		next := product.Changed()
-		if _, err := security.save(t.Context(), &saveRequest{
-			Section: "sessions", Value: []byte(`{"signing_key":null,"ttl":90}`), Unchanged: []string{"sessions.signing_key"},
+		if _, err := security.save(withActor(t.Context(), "ann"), &saveRequest{
+			Section: "sessions", Value: []byte(`{"signing_key":null,"ttl":90,"methods":["password"]}`),
 			IfMatch: security.Current().tags["sessions"], Credential: "session:owner",
 		}); err != nil {
 			t.Fatal(err)
@@ -258,14 +296,14 @@ func TestTwoStoresSideBySide(t *testing.T) {
 	t.Run("audit", func(t *testing.T) {
 		var ops []string
 		if err := accounts.View(t.Context(), func(r *bolttable.ReadTx) error {
-			return accountsLog.Scan(r, bolttable.Range{}, func(_ uint64, e *Entry) (bool, error) {
-				ops = append(ops, e.Op+":"+e.Section+":"+e.Credential)
+			return accountsLog.Scan(r, bolttable.Range{}, func(_ uint64, e *securityLogEntry) (bool, error) {
+				ops = append(ops, e.Op+":"+e.Section+":"+e.Credential+":"+e.Actor)
 				return true, nil
 			})
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"defaults::", "save:sessions:session:owner", "save:sessions:session:owner"}; !slices.Equal(ops, want) {
+		if want := []string{"defaults:::", "save:sessions:session:owner:ann", "save:sessions:session:owner:ann"}; !slices.Equal(ops, want) {
 			t.Errorf("security log = %q, want %q", ops, want)
 		}
 		entries := auditEntries(t, pc.live, settingsPath)
@@ -273,6 +311,28 @@ func TestTwoStoresSideBySide(t *testing.T) {
 			t.Errorf("settings audit = %+v, want the product's defaults and its arr save only", entries)
 		}
 	})
+}
+
+// A validator reads its own file's tables in the save's transaction: the
+// Security store refuses methods that leave an account with no way in.
+func TestValidatorReadsItsFileInTheSave(t *testing.T) {
+	security, accounts := securityStore(t, filepath.Join(t.TempDir(), "accounts.db"), newFakeSealer("a"))
+	if err := accounts.Update(t.Context(), func(tx *bolttable.Tx) error {
+		return accountsUsers.Put(tx, "ann", &[]string{"passkey"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	save := func(methods string) error {
+		_, err := security.save(t.Context(), &saveRequest{
+			Section: "sessions", Value: []byte(`{"ttl":60,"methods":` + methods + `}`),
+			IfMatch: security.Current().tags["sessions"], Credential: "session:owner",
+		})
+		return err
+	}
+	fieldsAre(t, wantRefusal(t, save(`["password"]`), codeInvalid), fieldError{Path: "sessions.methods", Code: "last_method"})
+	if err := save(`["password","passkey"]`); err != nil {
+		t.Errorf("save keeping ann's method = %v", err)
+	}
 }
 
 // The store half of a store built while its file cannot open: reads and
@@ -298,7 +358,7 @@ func TestStoreOnClosedHandleServesAfterSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameJSON(t, a.Document, libraryDocument(8080, 6))
-	if _, err := saveKeeping(t, s, "library", libraryBody(9000, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(9000, 6)); err != nil {
 		t.Errorf("save after the swap = %v, want it committed", err)
 	}
 }

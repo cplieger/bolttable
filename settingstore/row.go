@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/cplieger/bolttable"
 )
@@ -14,14 +15,17 @@ import (
 const documentKey = "document"
 
 // row is the stored document row: the schema version of the build that
-// wrote it, the document's revision and each section's, the restart marks
-// by path, and the document itself.
+// wrote it, the document's revision and each section's with its last write
+// time, the restart marks by path with the components they name, and the
+// document itself.
 type row struct {
-	Schema   *int              `json:"schema"`
-	Sections map[string]uint64 `json:"sections"`
-	Marks    map[string]string `json:"marks"`
-	Document jsontext.Value    `json:"document"`
-	Revision uint64            `json:"revision"`
+	Schema     *int                 `json:"schema"`
+	Sections   map[string]uint64    `json:"sections"`
+	Marks      map[string]string    `json:"marks"`
+	Components map[string]Component `json:"components"`
+	Changed    map[string]time.Time `json:"changed"`
+	Document   jsontext.Value       `json:"document"`
+	Revision   uint64               `json:"revision"`
 }
 
 // rowJSON reads a row strictly and writes it with its maps in key order, so
@@ -45,6 +49,15 @@ func decodeRow(raw []byte) (*row, error) {
 	case r.Document == nil:
 		return nil, formatError("the document row has no document")
 	}
+	if r.Marks == nil {
+		r.Marks = map[string]string{}
+	}
+	if r.Components == nil {
+		r.Components = map[string]Component{}
+	}
+	if err := checkComponents(&r); err != nil {
+		return nil, err
+	}
 	return &r, nil
 }
 
@@ -57,6 +70,9 @@ func (s *Store[D]) decodeDocument(r *row) (D, error) {
 	names := s.sectionNames()
 	if got := slices.Sorted(maps.Keys(r.Sections)); !slices.Equal(got, names) {
 		return doc, formatError("the stored sections %q are not the schema's %q", got, names)
+	}
+	if got := slices.Sorted(maps.Keys(r.Changed)); !slices.Equal(got, names) {
+		return doc, formatError("the stored changed times %q are not the schema's sections %q", got, names)
 	}
 	if err := json.Unmarshal(r.Document, &doc, storedJSON); err != nil {
 		return doc, fmt.Errorf("%w: the document does not decode: %w", bolttable.ErrFormat, err)

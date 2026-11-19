@@ -36,16 +36,19 @@ var (
 )
 
 // planScans recomputes the scan plan from doc alone in one product
-// transaction, writing nothing when the plan was derived at rev already.
-func planScans(product *bolttable.Live) func(ctx context.Context, doc, prev *mediaSettings, rev tag) error {
-	return func(ctx context.Context, doc, _ *mediaSettings, rev tag) error {
-		return product.Update(ctx, func(tx *bolttable.Tx) error {
-			plan, _, err := scanPlans.Get(tx.Read(), "plan")
-			if err != nil || plan.Tag == rev.String() {
+// transaction, writing nothing when the plan was derived at rev already,
+// and answers the plan, which the save that waited for the run carries.
+func planScans(product *bolttable.Live) func(context.Context, *mediaSettings, *mediaSettings, tag, map[string]time.Time) (scanPlan, error) {
+	return func(ctx context.Context, doc, _ *mediaSettings, rev tag, _ map[string]time.Time) (scanPlan, error) {
+		plan := scanPlan{Tag: rev.String(), Workers: doc.Library.Workers}
+		err := product.Update(ctx, func(tx *bolttable.Tx) error {
+			stored, _, err := scanPlans.Get(tx.Read(), "plan")
+			if err != nil || stored.Tag == plan.Tag {
 				return err
 			}
-			return scanPlans.Put(tx, "plan", &scanPlan{Tag: rev.String(), Workers: doc.Library.Workers})
+			return scanPlans.Put(tx, "plan", &plan)
 		})
+		return plan, err
 	}
 }
 
@@ -68,11 +71,11 @@ func Example() {
 
 	// The store registers its hooks before either handle's first Open.
 	s, err := open(&engineConfig[mediaSettings]{
-		name: "settings", kind: "settings", source: "settings", version: 1,
+		app: "Media", name: "settings", kind: "settings", source: "settings", version: 1,
 		defaults: func() mediaSettings { return mediaSettings{Library: mediaLibrary{Root: "/media", Workers: 2}} },
 		sections: []sectionSpec[mediaSettings]{{
 			name: "library",
-			validate: func(_ context.Context, next, _ *mediaSettings) []fieldError {
+			validate: func(_ context.Context, _ *bolttable.ReadTx, next, _ *mediaSettings) []fieldError {
 				if next.Library.Workers < 1 {
 					return []fieldError{{Path: "library.workers", Code: "range", Message: "at least 1"}}
 				}
@@ -80,7 +83,7 @@ func Example() {
 			},
 		}},
 		live:   settings,
-		derive: &deriveSpec[mediaSettings]{live: product, run: planScans(product)},
+		derive: deriveOf(product, planScans(product), 0),
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -111,13 +114,8 @@ func Example() {
 		log.Fatal(err)
 	}
 	fmt.Printf("revision %d, derive_pending %t: %s\n", saved.Revision, saved.DerivePending, saved.Document)
-	err = product.View(ctx, func(tx *bolttable.ReadTx) error {
-		plan, _, err := scanPlans.Get(tx, "plan")
+	if plan, ok := saved.derived.(scanPlan); ok {
 		fmt.Printf("scan plan: %d workers\n", plan.Workers)
-		return err
-	})
-	if err != nil {
-		log.Fatal(err)
 	}
 
 	// A form still holding the old tag is stale, and a refused value is

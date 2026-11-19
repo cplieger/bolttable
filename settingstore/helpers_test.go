@@ -3,9 +3,11 @@ package settingstore
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,13 +55,19 @@ func testSections() []sectionSpec[testDoc] {
 	}
 }
 
+// hostH1 is the host that takes the library ceiling.
+var hostH1 = Component{Name: "host:h1", Label: "h1", Kind: ComponentHost}
+
 // hostPending maps the library ceiling to the host that takes it.
-func hostPending(path string) (string, bool) {
-	if path == "library.ceiling" {
-		return "host:h1", true
-	}
-	return "", false
+func hostPending(path string) (Component, bool) {
+	return hostH1, path == "library.ceiling"
 }
+
+// The components a read describes for the process mark and hostH1.
+const (
+	processText = `"process":{"label":"Media","kind":"restart"}`
+	hostH1Text  = `"host:h1":{"label":"h1","kind":"host"}`
+)
 
 // testConfig is a valid config over a settings file in a fresh directory,
 // sealing with a fake under key "a".
@@ -74,6 +82,7 @@ func testConfigAt(t *testing.T, path string) (*engineConfig[testDoc], *fakeSeale
 	t.Helper()
 	seal := newFakeSealer("a")
 	return &engineConfig[testDoc]{
+		app:      "Media",
 		name:     "settings",
 		kind:     "settings",
 		source:   "settings",
@@ -194,9 +203,73 @@ func liveRow(t *testing.T, live *bolttable.Live) []byte {
 }
 
 // storedRow is a document row as a build at schema writes it, every
-// section at revision 1 and the document at 1.
+// section at revision 1 and changed at fixtureTime, the document at 1.
 func storedRow(schema int, document, marks string) string {
-	return fmt.Sprintf(`{"schema":%d,"revision":1,"sections":{"arr":1,"library":1},"marks":%s,"document":%s}`, schema, marks, document)
+	return fmt.Sprintf(`{"schema":%d,"revision":1,"sections":{"arr":1,"library":1},"changed":%s,"marks":%s,"components":%s,"document":%s}`,
+		schema, changedAt("arr", "library"), marks, componentsOf(marks), document)
+}
+
+// fixtureTime is when a fixture row's sections last changed.
+const fixtureTime = "2026-11-01T08:00:00Z"
+
+// changedAt is a row's changed member with every section at fixtureTime.
+func changedAt(sections ...string) string {
+	parts := make([]string, 0, len(sections))
+	for _, s := range sections {
+		parts = append(parts, `"`+s+`":"`+fixtureTime+`"`)
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// componentsOf is a row's components member describing every component
+// marks names but "process": hostH1 as hostPending declares it, any other
+// as a host labelled by its name.
+func componentsOf(marks string) string {
+	var m map[string]string
+	if err := json.Unmarshal([]byte(marks), &m); err != nil {
+		panic(err)
+	}
+	described := map[string]Component{}
+	for _, name := range m {
+		switch name {
+		case "process":
+		case hostH1.Name:
+			described[name] = hostH1
+		default:
+			described[name] = Component{Name: name, Label: name, Kind: ComponentHost}
+		}
+	}
+	text, err := json.Marshal(described, json.Deterministic(true))
+	if err != nil {
+		panic(err)
+	}
+	return string(text)
+}
+
+// sameRow fails unless got, a stored row, holds want with each section's
+// changed time a time: a write sets it to when it committed.
+func sameRow(t *testing.T, got []byte, want string) {
+	t.Helper()
+	var g, w map[string]any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("%s: %v", got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("%s: %v", want, err)
+	}
+	for _, m := range []map[string]any{g, w} {
+		changed, _ := m["changed"].(map[string]any)
+		for k, v := range changed {
+			text, _ := v.(string)
+			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
+				t.Errorf("changed %s = %v, want a time", k, v)
+			}
+			changed[k] = "a time"
+		}
+	}
+	if !reflect.DeepEqual(g, w) {
+		t.Errorf("row = %s, want %s", got, want)
+	}
 }
 
 // defaultDocument is testDefaults as the stored row holds it.

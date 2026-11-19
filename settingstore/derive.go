@@ -3,7 +3,9 @@ package settingstore
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
+	"reflect"
 	"sync"
 	"time"
 
@@ -20,8 +22,13 @@ type deriveSpec[D any] struct {
 	live *bolttable.Live
 	// run recomputes the product state from doc in one transaction on live,
 	// keyed by rev, and records rev there; prev is the document that state
-	// was derived from when the runner knows it, nil otherwise.
-	run func(ctx context.Context, doc, prev *D, rev tag) error
+	// was derived from when the runner knows it, nil otherwise, and changed
+	// each section's last write time. It answers the result a save that
+	// waited for it carries.
+	run func(ctx context.Context, doc, prev *D, rev tag, changed map[string]time.Time) (any, error)
+	// result is false when the result type is struct{}, which no save
+	// carries.
+	result bool
 	// wait bounds how long a save waits for its run; 0 is defaultWait.
 	wait time.Duration
 }
@@ -67,6 +74,7 @@ type job[D any] struct {
 	// product is the product handle's Opened when the run started, which
 	// tells an ErrClosed of its swap from one of anything else.
 	product <-chan struct{}
+	changed map[string]time.Time
 	doc     D
 	rev     tag
 	// seq is the number of the state doc was read from.
@@ -202,7 +210,7 @@ func (s *Store[D]) nextRun() (j *job[D], settings, product <-chan struct{}) {
 	if !isClosed(product) {
 		return nil, nil, product
 	}
-	j = &job[D]{product: product, doc: cloneDoc(&o.snap.Document), rev: o.docTag(), seq: o.seq}
+	j = &job[D]{product: product, doc: cloneDoc(&o.snap.Document), rev: o.docTag(), changed: maps.Clone(o.row.Changed), seq: o.seq}
 	if h := r.hint; h != nil && r.ok == h.from {
 		j.prev = &h.prev
 	}
@@ -227,7 +235,7 @@ func (s *Store[D]) execute(j *job[D]) (failed bool) {
 		cancel()
 	}
 	r.mu.Unlock()
-	err := r.spec.run(ctx, &j.doc, j.prev, j.rev)
+	result, err := r.spec.run(ctx, &j.doc, j.prev, j.rev, j.changed)
 	r.mu.Lock()
 	cancelled := ctx.Err() != nil
 	close(r.idle)
@@ -235,7 +243,10 @@ func (s *Store[D]) execute(j *job[D]) (failed bool) {
 	switch {
 	case err == nil:
 		r.ok, r.err = j.rev, nil
-		r.answerWaiters(j.seq, false)
+		if !r.spec.result {
+			result = nil
+		}
+		r.answerWaiters(j.seq, waited{result: result})
 		r.mu.Unlock()
 		return false
 	case cancelled, errors.Is(err, bolttable.ErrClosed) && r.spec.live.Opened() != j.product:
@@ -244,7 +255,7 @@ func (s *Store[D]) execute(j *job[D]) (failed bool) {
 		return false
 	}
 	r.err = err
-	r.answerWaiters(j.seq, true)
+	r.answerWaiters(j.seq, waited{pending: true})
 	r.mu.Unlock()
 	s.logger.Error("settingstore: the state derived from the settings did not commit, so it is retried",
 		"store", s.c.name, "err", err)
@@ -324,7 +335,7 @@ func (s *Store[D]) Close(ctx context.Context) error {
 	if r.cancel != nil {
 		r.cancel()
 	}
-	r.answerWaiters(math.MaxUint64, true)
+	r.answerWaiters(math.MaxUint64, waited{pending: true})
 	r.mu.Unlock()
 	select {
 	case <-r.done:
@@ -342,4 +353,16 @@ func isClosed(ch <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+// deriveOf is derived state whose run answers a result of type P; nil run
+// is kept nil, which the config check refuses.
+func deriveOf[D, P any](live *bolttable.Live, run func(ctx context.Context, doc, prev *D, rev tag, changed map[string]time.Time) (P, error), wait time.Duration) *deriveSpec[D] {
+	spec := &deriveSpec[D]{live: live, wait: wait, result: reflect.TypeFor[P]() != reflect.TypeFor[struct{}]()}
+	if run != nil {
+		spec.run = func(ctx context.Context, doc, prev *D, rev tag, changed map[string]time.Time) (any, error) {
+			return run(ctx, doc, prev, rev, changed)
+		}
+	}
+	return spec
 }

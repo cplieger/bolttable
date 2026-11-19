@@ -30,8 +30,8 @@ func TestSecretsSealUnderStorePurpose(t *testing.T) {
 			if got := seal.seen(); !slices.Equal(got, []string{want, want}) {
 				t.Errorf("sealed under %q, want %q for both paths", got, want)
 			}
-			if v, ok := doc.Arr.APIKey.Value(); !ok || v != "hunter2" {
-				t.Errorf("APIKey.Value() after the seal = %q, %v", v, ok)
+			if v, ok := doc.Arr.APIKey.Value(); !ok || v.Reveal() != "hunter2" {
+				t.Errorf("APIKey.Value() after the seal = %q, %v", v.Reveal(), ok)
 			}
 			stored, err := json.Marshal(&doc, storedJSON)
 			if err != nil {
@@ -47,8 +47,8 @@ func TestSecretsSealUnderStorePurpose(t *testing.T) {
 			if got := seal.seen(); len(got) != 4 || got[2] != want || got[3] != want {
 				t.Errorf("opened under %q, want %q for both paths", got, want)
 			}
-			if v, ok := back.Arr.Indexers[0].Key.Value(); !ok || v != "k-one" {
-				t.Errorf("Indexers[0].Key.Value() after the open = %q, %v", v, ok)
+			if v, ok := back.Arr.Indexers[0].Key.Value(); !ok || v.Reveal() != "k-one" {
+				t.Errorf("Indexers[0].Key.Value() after the open = %q, %v", v.Reveal(), ok)
 			}
 		})
 	}
@@ -56,10 +56,10 @@ func TestSecretsSealUnderStorePurpose(t *testing.T) {
 
 func TestSecretNeverMarshalsPlaintext(t *testing.T) {
 	var arr arrSection
-	if err := json.Unmarshal([]byte(`{"url":"http://arr.local","api_key":"hunter2","indexers":[{"id":"a","key":"k-one"}]}`), &arr, bodyOptions(nil)); err != nil {
+	if err := json.Unmarshal([]byte(`{"url":"http://arr.local","api_key":"hunter2","indexers":[{"id":"a","key":"k-one"}]}`), &arr, bodyJSON); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := arr.APIKey.Value(); arr.APIKey.state != secretEntered || !ok || v != "hunter2" {
+	if v, ok := arr.APIKey.Value(); arr.APIKey.state != secretEntered || !ok || v.Reveal() != "hunter2" {
 		t.Fatalf("a body string decoded to %+v, want entered plaintext", arr.APIKey)
 	}
 	doc := testDefaults()
@@ -117,13 +117,13 @@ func TestSecretNeverMarshalsPlaintext(t *testing.T) {
 	})
 	t.Run("body_null_is_no_value", func(t *testing.T) {
 		var a arrSection
-		if err := json.Unmarshal([]byte(`{"api_key":null}`), &a, bodyOptions(nil)); err != nil || a.APIKey.state != secretUnset {
+		if err := json.Unmarshal([]byte(`{"api_key":null}`), &a, bodyJSON); err != nil || a.APIKey.state != secretUnset {
 			t.Errorf("body null = %+v, %v; want unset", a.APIKey, err)
 		}
 	})
 	t.Run("body_and_stored_refuse_a_non_string", func(t *testing.T) {
 		var a arrSection
-		if err := json.Unmarshal([]byte(`{"api_key":7}`), &a, bodyOptions(nil)); err == nil {
+		if err := json.Unmarshal([]byte(`{"api_key":7}`), &a, bodyJSON); err == nil {
 			t.Error("body accepted a number for a secret")
 		}
 		if err := json.Unmarshal([]byte(`{"api_key":{}}`), &a, storedJSON); err == nil {
@@ -165,7 +165,7 @@ func TestSecretNeverPrintsPlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body arrSection
-	if err := json.Unmarshal([]byte(`{"api_key":"hunter2"}`), &body, bodyOptions(nil)); err != nil {
+	if err := json.Unmarshal([]byte(`{"api_key":"hunter2"}`), &body, bodyJSON); err != nil {
 		t.Fatal(err)
 	}
 	for name, s := range map[string]Secret{
@@ -174,7 +174,7 @@ func TestSecretNeverPrintsPlaintext(t *testing.T) {
 		"save_body":  body.APIKey,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if v, ok := s.Value(); !ok || v != "hunter2" {
+			if v, ok := s.Value(); !ok || v.Reveal() != "hunter2" {
 				t.Fatalf("Value() = %q, %v; want the plaintext", v, ok)
 			}
 			if s.String() != "[redacted]" || s.GoString() != "[redacted]" || s.LogValue().String() != "[redacted]" {

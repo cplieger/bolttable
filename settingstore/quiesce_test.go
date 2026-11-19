@@ -20,7 +20,7 @@ func markedStore(t *testing.T) (*engineConfig[testDoc], *Store[testDoc], string)
 	path := filepath.Join(t.TempDir(), "settings.db")
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	wantPending(t, s, c.live, map[string]string{"library.ceiling": "host:h1"})
@@ -106,7 +106,7 @@ func TestResumeTwiceAppliesOnce(t *testing.T) {
 	wantPending(t, s, c.live, map[string]string{"library.ceiling": "host:h1"})
 	resume()
 	wantPending(t, s, c.live, map[string]string{})
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 7)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 7)); err != nil {
 		t.Fatal(err)
 	}
 	marked := map[string]string{"library.ceiling": "host:h1"}
@@ -172,12 +172,14 @@ func TestHeldClearsApplyInOneCommit(t *testing.T) {
 	}
 	var commits atomic.Int64
 	c.live = newLiveWith(t, path, bolttable.Options{OnCommit: func(bolttable.Change) { commits.Add(1) }})
-	c.sections[0].pending = func(p string) (string, bool) { return "host:h2", p == "arr.url" }
+	c.sections[0].pending = func(p string) (Component, bool) {
+		return Component{Name: "host:h2", Label: "h2", Kind: ComponentHost}, p == "arr.url"
+	}
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(9090, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(9090, 6)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveKeeping(t, s, "arr", `{"url":"http://arr.lan","api_key":null,"indexers":[]}`); err != nil {
+	if _, err := saveSection(t, s, "arr", `{"url":"http://arr.lan","api_key":null,"indexers":[]}`); err != nil {
 		t.Fatal(err)
 	}
 	wantPending(t, s, c.live, map[string]string{"library.port": "process", "library.ceiling": "host:h1", "arr.url": "host:h2"})

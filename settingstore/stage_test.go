@@ -49,7 +49,7 @@ type ceilingCheck struct {
 	next, prev []testDoc
 }
 
-func (cc *ceilingCheck) validate(ctx context.Context, next, prev *testDoc) []fieldError {
+func (cc *ceilingCheck) validate(ctx context.Context, _ *bolttable.ReadTx, next, prev *testDoc) []fieldError {
 	cc.ctx = ctx
 	cc.next, cc.prev = append(cc.next, *next), append(cc.prev, *prev)
 	if next.Library.Ceiling > 10 {
@@ -64,7 +64,7 @@ func TestStageRefusesWithFieldErrors(t *testing.T) {
 	var cc ceilingCheck
 	c.sections[1].validate = cc.validate
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	cc = ceilingCheck{}
@@ -86,7 +86,7 @@ func TestStageRefusesWithFieldErrors(t *testing.T) {
 	t.Run("every_section_checked", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.db")
 		c, _ := testConfigAt(t, path)
-		c.sections[0].validate = func(_ context.Context, next, _ *testDoc) []fieldError {
+		c.sections[0].validate = func(_ context.Context, _ *bolttable.ReadTx, next, _ *testDoc) []fieldError {
 			if strings.HasPrefix(next.Arr.URL, "http:") {
 				return []fieldError{{Path: "arr.url", Code: "scheme", Message: "https only"}}
 			}
@@ -104,7 +104,7 @@ func TestStageRefusesWithFieldErrors(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.db")
 		c, _ := testConfigAt(t, path)
 		s := openStore(t, c)
-		c.sections[1].validate = func(context.Context, *testDoc, *testDoc) []fieldError {
+		c.sections[1].validate = func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError {
 			return slices.Repeat([]fieldError{{Path: "library.port", Code: "range", Message: "no"}}, 150)
 		}
 		st := stageArchive(t.Context(), t, s, path, archiveOf(t, storedRow(1, libraryDocument(9000, 4), `{}`)))
@@ -150,7 +150,7 @@ func TestStageRefusesUndecodableDocument(t *testing.T) {
 		"unknown_member":   storedRow(1, `{"arr":{"url":"u","api_key":null,"indexers":[],"extra":1},"library":{"port":1,"ceiling":1}}`, `{}`),
 		"case_variant":     storedRow(1, `{"arr":{"URL":"u","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":1}}`, `{}`),
 		"duplicate_member": storedRow(1, `{"arr":{"url":"u","url":"v","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":1}}`, `{}`),
-		"missing_section":  `{"schema":1,"revision":1,"sections":{"arr":1},"marks":{},"document":` + defaultDocument + `}`,
+		"missing_section":  `{"schema":1,"revision":1,"sections":{"arr":1},"changed":{"arr":"2026-11-01T08:00:00Z"},"marks":{},"components":{},"document":` + defaultDocument + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "settings.db")
@@ -287,7 +287,7 @@ func secretArchive(t *testing.T, key string) string {
 	c, seal := testConfigAt(t, path)
 	seal.key = key
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "arr", `{"url":"http://arr.local","api_key":"hunter2","indexers":[]}`); err != nil {
+	if _, err := saveSection(t, s, "arr", `{"url":"http://arr.local","api_key":"hunter2","indexers":[]}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.live.Close(); err != nil {
@@ -301,12 +301,13 @@ func TestStageOpensStagedSecrets(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.db")
 		c, _ := testConfigAt(t, path)
 		var seen string
-		c.sections[0].validate = func(_ context.Context, next, _ *testDoc) []fieldError {
-			seen, _ = next.Arr.APIKey.Value()
+		c.sections[0].validate = func(_ context.Context, _ *bolttable.ReadTx, next, _ *testDoc) []fieldError {
+			v, _ := next.Arr.APIKey.Value()
+			seen = v.Reveal()
 			return nil
 		}
 		s := openStore(t, c)
-		if _, err := saveKeeping(t, s, "arr", `{"url":"http://arr.local","api_key":"hunter2","indexers":[]}`); err != nil {
+		if _, err := saveSection(t, s, "arr", `{"url":"http://arr.local","api_key":"hunter2","indexers":[]}`); err != nil {
 			t.Fatal(err)
 		}
 		st := stageArchive(t.Context(), t, s, path, secretArchive(t, "a"))
@@ -374,14 +375,14 @@ func TestWarnRunsOnImportOnly(t *testing.T) {
 	c, _ := testConfigAt(t, path)
 	var warned, validated int
 	var gotNext, gotPrev int
-	c.sections[1].validate = func(_ context.Context, next, _ *testDoc) []fieldError {
+	c.sections[1].validate = func(_ context.Context, _ *bolttable.ReadTx, next, _ *testDoc) []fieldError {
 		validated++
 		if next.Library.Ceiling > 100 {
 			return []fieldError{{Path: "library.ceiling", Code: "range", Message: "no"}}
 		}
 		return nil
 	}
-	c.sections[1].warn = func(_ context.Context, next, prev *testDoc) []fieldError {
+	c.sections[1].warn = func(_ context.Context, _ *bolttable.ReadTx, next, prev *testDoc) []fieldError {
 		warned++
 		gotNext, gotPrev = next.Library.Ceiling, prev.Library.Ceiling
 		if next.Library.Ceiling > prev.Library.Ceiling {
@@ -390,7 +391,7 @@ func TestWarnRunsOnImportOnly(t *testing.T) {
 		return nil
 	}
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 8)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 8)); err != nil {
 		t.Fatal(err)
 	}
 	if warned != 0 || validated != 1 {
@@ -416,7 +417,7 @@ func TestWarnRunsOnImportOnly(t *testing.T) {
 		}
 	})
 	t.Run("capped", func(t *testing.T) {
-		c.sections[1].warn = func(context.Context, *testDoc, *testDoc) []fieldError {
+		c.sections[1].warn = func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError {
 			return slices.Repeat([]fieldError{{Path: "library.ceiling", Code: "widens", Message: "w"}}, 150)
 		}
 		st := stageArchive(t.Context(), t, s, path+"3", archiveOf(t, storedRow(1, libraryDocument(8080, 12), `{}`)))
@@ -434,10 +435,10 @@ func deploymentArchive(t *testing.T, port, ceiling int) (string, tag) {
 	path := filepath.Join(t.TempDir(), "archive.db")
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(port, ceiling)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(port, ceiling)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveKeeping(t, s, "library", libraryBody(port, ceiling)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(port, ceiling)); err != nil {
 		t.Fatal(err)
 	}
 	tg := sectionTag(s, "library")
@@ -451,7 +452,7 @@ func TestImportStaleRevisionRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8081, 4)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8081, 4)); err != nil {
 		t.Fatal(err)
 	}
 	running := sectionTag(s, "library")
@@ -487,7 +488,7 @@ func TestImportChangesEverySectionTag(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	c, _ := testConfigAt(t, path)
 	s := openStore(t, c)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8081, 4)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8081, 4)); err != nil {
 		t.Fatal(err)
 	}
 	before := s.Current().tags
@@ -518,7 +519,7 @@ func TestReimportSameDocumentAfterSaveApplies(t *testing.T) {
 	if st := importSettings(t, s, c.live, path, archive); st.err != nil {
 		t.Fatal(st.err)
 	}
-	if _, err := saveKeeping(t, s, "library", libraryBody(9100, 4)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(9100, 4)); err != nil {
 		t.Fatal(err)
 	}
 	if st := importSettings(t, s, c.live, path, archive); st.err != nil {

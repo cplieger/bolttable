@@ -33,19 +33,29 @@ func (s *Store[D]) stage(ctx context.Context, staged *bolttable.DB) ([]fieldErro
 	if o := s.open(); o != nil {
 		prev = cloneDoc(&o.stored)
 	}
-	if fes := s.validateAll(ctx, &next, &prev); len(fes) > 0 {
+	var fes, warnings []fieldError
+	if verr := staged.View(ctx, func(tx *bolttable.ReadTx) error {
+		if fes = s.validateAll(ctx, tx, &next, &prev); len(fes) > 0 {
+			return nil
+		}
+		for i := range s.c.sections {
+			if w := s.c.sections[i].warn; w != nil {
+				warnings = append(warnings, w(ctx, tx, &next, &prev)...)
+			}
+		}
+		return nil
+	}); verr != nil {
+		return nil, verr
+	}
+	if len(fes) > 0 {
 		return nil, invalid(fes)
 	}
-	var warnings []fieldError
-	for i := range s.c.sections {
-		if w := s.c.sections[i].warn; w != nil {
-			warnings = append(warnings, w(ctx, &next, &prev)...)
-		}
+	paths, err := s.importChanges(r, &prev, &next)
+	if err != nil {
+		return nil, err
 	}
-	paths, marks := s.importChanges(&prev, &next)
-	r.Marks = marks
 	if err := staged.Update(ctx, func(tx *bolttable.Tx) error {
-		return s.writeRow(tx, r, &Entry{At: time.Now().UTC(), Op: "import", Paths: paths, Revision: r.Revision})
+		return s.writeRow(ctx, tx, r, &Entry{At: time.Now().UTC(), Op: "import", Paths: paths, Revision: r.Revision})
 	}); err != nil {
 		return nil, err
 	}
@@ -91,20 +101,23 @@ func (s *Store[D]) stagedInvalid(message string) *refusal {
 	return &refusal{Code: codeSnapshotInvalid, Fields: []fieldError{{Path: s.c.name, Code: fieldMalformed, Message: message}}}
 }
 
-// importChanges answers, sorted, the paths whose stored value an import of
-// next over prev changes, and the restart marks of the paths whose served
-// value it changes: a path the environment sets serves its value either
-// way.
-func (s *Store[D]) importChanges(prev, next *D) (paths []string, marks map[string]string) {
+// importChanges replaces r's restart marks, and the components they name,
+// by those of the paths whose served value an import of next over prev
+// changes, a path the environment sets serving its value either way, and
+// answers, sorted, the paths whose stored value it changes.
+func (s *Store[D]) importChanges(r *row, prev, next *D) ([]string, error) {
 	servedPrev, servedNext := cloneDoc(prev), cloneDoc(next)
 	s.applyEnv(&servedPrev)
 	s.applyEnv(&servedNext)
-	marks = map[string]string{}
+	r.Marks, r.Components = map[string]string{}, map[string]Component{}
+	var paths []string
 	for i := range s.c.sections {
 		sec := &s.c.sections[i]
 		paths = append(paths, s.changedPaths(sec.name, prev, next)...)
-		sec.mark(marks, s.changedPaths(sec.name, &servedPrev, &servedNext))
+		if err := sec.mark(r, s.changedPaths(sec.name, &servedPrev, &servedNext)); err != nil {
+			return nil, err
+		}
 	}
 	slices.Sort(paths)
-	return paths, marks
+	return paths, nil
 }

@@ -209,7 +209,7 @@ func TestValidatorReceivesRequestContext(t *testing.T) {
 	c, _ := testConfig(t)
 	var got any
 	var next, prev int
-	c.sections[1].validate = func(ctx context.Context, n, p *testDoc) []fieldError {
+	c.sections[1].validate = func(ctx context.Context, _ *bolttable.ReadTx, n, p *testDoc) []fieldError {
 		got, next, prev = ctx.Value(ctxKey{}), n.Library.Port, p.Library.Port
 		return nil
 	}
@@ -225,11 +225,11 @@ func TestValidatorReceivesRequestContext(t *testing.T) {
 
 func TestSaveRunsOnlyItsSectionsValidator(t *testing.T) {
 	c, _ := testConfig(t)
-	c.sections[0].validate = func(context.Context, *testDoc, *testDoc) []fieldError {
+	c.sections[0].validate = func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError {
 		return []fieldError{{Path: "arr.url", Code: "range"}}
 	}
 	refuse := []fieldError{{Path: "library.port", Code: "range", Message: "below 1024"}}
-	c.sections[1].validate = func(_ context.Context, n, _ *testDoc) []fieldError {
+	c.sections[1].validate = func(_ context.Context, _ *bolttable.ReadTx, n, _ *testDoc) []fieldError {
 		if n.Library.Port < 1024 {
 			return refuse
 		}
@@ -343,7 +343,7 @@ func TestCurrentFollowsSave(t *testing.T) {
 		t.Errorf("arr = %+v, want it kept", cur.Document.Arr)
 	}
 	sameJSON(t, answer.Document, `{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":9090,"ceiling":0}}`)
-	sameJSON(t, liveRow(t, c.live), storedRowAt(2, map[string]int{"arr": 1, "library": 2},
+	sameRow(t, liveRow(t, c.live), storedRowAt(2, map[string]int{"arr": 1, "library": 2},
 		`{"library.ceiling":"host:h1","library.port":"process"}`,
 		`{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":9090,"ceiling":0}}`))
 }
@@ -351,8 +351,8 @@ func TestCurrentFollowsSave(t *testing.T) {
 // storedRowAt is a row at schema 1, the document at revision, each section
 // at its own and the restart marks marks.
 func storedRowAt(revision int, sections map[string]int, marks, document string) string {
-	return fmt.Sprintf(`{"schema":1,"revision":%d,"sections":{"arr":%d,"library":%d},"marks":%s,"document":%s}`,
-		revision, sections["arr"], sections["library"], marks, document)
+	return fmt.Sprintf(`{"schema":1,"revision":%d,"sections":{"arr":%d,"library":%d},"changed":%s,"marks":%s,"components":%s,"document":%s}`,
+		revision, sections["arr"], sections["library"], changedAt("arr", "library"), marks, componentsOf(marks), document)
 }
 
 func TestSaveSealsNewSecret(t *testing.T) {
@@ -362,8 +362,8 @@ func TestSaveSealsNewSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := s.Current().Document.Arr.APIKey.Value(); v != "hunter2" || !ok {
-		t.Errorf("APIKey.Value() = %q, %v; want the saved plaintext", v, ok)
+	if v, ok := s.Current().Document.Arr.APIKey.Value(); v.Reveal() != "hunter2" || !ok {
+		t.Errorf("APIKey.Value() = %q, %v; want the saved plaintext", v.Reveal(), ok)
 	}
 	if answer.Secrets["arr.api_key"] != "set" {
 		t.Errorf("secrets = %v, want arr.api_key set", answer.Secrets)
@@ -435,7 +435,7 @@ func TestSaveBounds(t *testing.T) {
 	})
 	t.Run("field_errors_at_most_100", func(t *testing.T) {
 		c, _ := testConfig(t)
-		c.sections[1].validate = func(context.Context, *testDoc, *testDoc) []fieldError {
+		c.sections[1].validate = func(context.Context, *bolttable.ReadTx, *testDoc, *testDoc) []fieldError {
 			fes := make([]fieldError, 150)
 			for i := range fes {
 				fes[i] = fieldError{Path: fmt.Sprintf("library.n%d", i), Code: "range"}

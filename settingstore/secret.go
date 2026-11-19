@@ -73,13 +73,14 @@ func (s Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.render(
 // LogValue answers String's text.
 func (s Secret) LogValue() slog.Value { return slog.StringValue(s.render()) }
 
-// Value answers the plaintext; ok is false when the secret is unset or did
-// not open under the store's sealer, so a service treats both as unset.
-func (s Secret) Value() (value string, ok bool) {
+// Value answers the plaintext, masked until the caller reveals it where it
+// sends it; ok is false when the secret is unset or did not open under the
+// store's sealer, so a service treats both as unset.
+func (s Secret) Value() (value masked.Secret, ok bool) {
 	if s.state != secretSet && s.state != secretEntered {
-		return "", false
+		return masked.Secret{}, false
 	}
-	return s.plain.Reveal(), true
+	return s.plain, true
 }
 
 // MarshalJSON writes null, whatever the secret holds.
@@ -89,7 +90,8 @@ var errUnsealed = errors.New("settingstore: a secret reached the stored document
 
 // The three encodings of a Secret. In the stored row a set secret is its
 // sealed text and an unset one null; on the wire every secret is null; in a
-// save body a string is new plaintext and null is no value.
+// save body a string is new plaintext and null, like an absent member, is
+// no value, which the save fills with the stored one.
 var (
 	storedJSON = json.JoinOptions(
 		json.WithMarshalers(json.MarshalToFunc(marshalStored)),
@@ -100,25 +102,13 @@ var (
 	wireJSON = json.WithMarshalers(json.MarshalToFunc(func(e *jsontext.Encoder, _ Secret) error {
 		return e.WriteToken(jsontext.Null)
 	}))
-)
-
-// bodyOptions decodes a save body, calling onNull, when set, with the
-// pointer of each secret sent as null.
-func bodyOptions(onNull func(jsontext.Pointer)) json.Options {
-	return json.JoinOptions(
-		json.WithUnmarshalers(json.UnmarshalFromFunc(func(d *jsontext.Decoder, s *Secret) error {
-			null := d.PeekKind() == 'n'
-			if err := unmarshalBody(d, s); err != nil {
-				return err
-			}
-			if null && onNull != nil {
-				onNull(d.StackPointer())
-			}
-			return nil
-		})),
+	bodyJSON = json.JoinOptions(
+		json.WithUnmarshalers(json.UnmarshalFromFunc(unmarshalBody)),
 		json.RejectUnknownMembers(true),
 	)
-}
+)
+
+var errEmptySecret = errors.New("settingstore: a secret is cleared through clear, never sent as an empty string")
 
 // marshalStored writes a sealed secret's text and an unset one as null; a
 // plaintext with no sealed text is refused, so it never reaches the file.
@@ -148,14 +138,16 @@ func unmarshalStored(d *jsontext.Decoder, s *Secret) error {
 	return nil
 }
 
-// unmarshalBody reads a save's plaintext; null and an empty string are no
-// value.
+// unmarshalBody reads a save's plaintext; null is no value, and an empty
+// string is refused.
 func unmarshalBody(d *jsontext.Decoder, s *Secret) error {
 	text, null, err := secretToken(d)
 	switch {
 	case err != nil:
 		return err
-	case null || text == "":
+	case text == "" && !null:
+		return errEmptySecret
+	case null:
 		*s = Secret{}
 	default:
 		*s = NewSecret(text)

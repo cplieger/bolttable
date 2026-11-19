@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,10 +28,11 @@ var errBoom = errors.New("boom")
 
 // call is one run the product saw and what it answered.
 type call struct {
-	err  error
-	prev *testDoc
-	doc  testDoc
-	rev  tag
+	err     error
+	prev    *testDoc
+	changed map[string]time.Time
+	doc     testDoc
+	rev     tag
 }
 
 // product derives state from the settings as an app's run does, keyed by
@@ -58,7 +60,12 @@ func newProduct(t *testing.T, path string) *product {
 	return &product{live: live, path: path, ran: make(chan call, 64)}
 }
 
-func (p *product) run(ctx context.Context, doc, prev *testDoc, rev tag) error {
+// noRun is a run that derives nothing.
+func noRun(context.Context, *testDoc, *testDoc, tag, map[string]time.Time) (struct{}, error) {
+	return struct{}{}, nil
+}
+
+func (p *product) run(ctx context.Context, doc, prev *testDoc, rev tag, changed map[string]time.Time) (struct{}, error) {
 	p.mu.Lock()
 	n, before := len(p.calls), p.before
 	p.calls = append(p.calls, call{})
@@ -70,7 +77,7 @@ func (p *product) run(ctx context.Context, doc, prev *testDoc, rev tag) error {
 	if err == nil {
 		err = p.live.Update(ctx, func(tx *bolttable.Tx) error { return recompute(tx, doc, prev, rev) })
 	}
-	c := call{err: err, doc: cloneDoc(doc), rev: rev}
+	c := call{err: err, doc: cloneDoc(doc), rev: rev, changed: maps.Clone(changed)}
 	if prev != nil {
 		pc := cloneDoc(prev)
 		c.prev = &pc
@@ -79,7 +86,7 @@ func (p *product) run(ctx context.Context, doc, prev *testDoc, rev tag) error {
 	p.calls[n] = c
 	p.mu.Unlock()
 	p.ran <- c
-	return err
+	return struct{}{}, err
 }
 
 // recompute writes nothing when rev is recorded; otherwise it derives every
@@ -213,7 +220,7 @@ func deriveConfigAt(t *testing.T, settings, data string) (*engineConfig[testDoc]
 	t.Helper()
 	p := newProduct(t, data)
 	c, _ := testConfigAt(t, settings)
-	c.derive = &deriveSpec[testDoc]{live: p.live, run: p.run}
+	c.derive = deriveOf(p.live, p.run, 0)
 	return c, p
 }
 

@@ -2,6 +2,7 @@ package settingstore
 
 import (
 	"bytes"
+	"context"
 	"time"
 
 	"github.com/cplieger/bolttable"
@@ -57,7 +58,7 @@ func (rawValue) Decode(b []byte, v *[]byte) error {
 
 // appendAudit writes e as the next entry of the settings file's audit
 // table.
-func appendAudit(tx *bolttable.Tx, e Entry) error { //nolint:gocritic // hugeParam: the shape of the audit function an app passes
+func appendAudit(_ context.Context, tx *bolttable.Tx, e Entry) error { //nolint:gocritic // hugeParam: the shape of the audit function an app passes
 	id, err := auditTable.NextID(tx)
 	if err != nil {
 		return err

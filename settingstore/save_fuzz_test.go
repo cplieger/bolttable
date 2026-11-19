@@ -16,9 +16,11 @@ import (
 // settings_invalid with the row unchanged.
 func FuzzSaveBody_sealedOrRefused(f *testing.F) {
 	f.Add(true, []byte(`{"url":"http://arr.local","api_key":"fresh-key","indexers":[{"id":"a","key":"k-new"}]}`), "")
-	f.Add(true, []byte(`{"url":"http://arr.local","api_key":null,"indexers":[{"id":"b","key":null},{"id":"a","key":null}]}`), "arr.api_key,arr.indexers[0].key,arr.indexers[1].key")
+	f.Add(true, []byte(`{"url":"http://arr.local","api_key":null,"indexers":[{"id":"b","key":null},{"id":"a","key":null}]}`), "")
+	f.Add(true, []byte(`{"url":"http://arr.local","indexers":[{"id":"b"},{"id":"z","key":null}]}`), "arr.indexers[1].key")
 	f.Add(true, []byte(`{"url":"http://other.local","api_key":null,"indexers":[]}`), "arr.api_key")
-	f.Add(true, []byte(`{"url":"u","api_key":"","indexers":[{"id":"a","key":"x"},{"id":"a","key":null}]}`), "arr.indexers[1].key")
+	f.Add(true, []byte(`{"url":"u","api_key":"x","indexers":[{"id":"a","key":"x"},{"id":"a","key":null}]}`), "arr.api_key,arr.url")
+	f.Add(true, []byte(`{"url":"u","api_key":"","indexers":[]}`), "")
 	f.Add(true, []byte(`{"url":"u","api_key":"hunter2","indexers":null,"extra":1}`), "")
 	f.Add(true, []byte(`{"url":1}`), "arr.url")
 	f.Add(false, []byte(`{"port":9000,"ceiling":5}`), "")
@@ -26,16 +28,16 @@ func FuzzSaveBody_sealedOrRefused(f *testing.F) {
 	f.Add(false, []byte(`null`), "")
 	f.Add(false, []byte(`{"port":1,"port":2}`), "")
 	f.Add(true, []byte(`[`), "")
-	f.Fuzz(func(t *testing.T, arr bool, value []byte, unchanged string) {
+	f.Fuzz(func(t *testing.T, arr bool, value []byte, clear string) {
 		c, seal, s := seededStore(t)
 		section := map[bool]string{true: "arr", false: "library"}[arr]
 		var listed []string
-		if unchanged != "" {
-			listed = strings.Split(unchanged, ",")
+		if clear != "" {
+			listed = strings.Split(clear, ",")
 		}
 		before := liveRow(t, c.live)
 		_, err := s.save(t.Context(), &saveRequest{
-			Section: section, Value: value, Unchanged: listed, IfMatch: sectionTag(s, section),
+			Section: section, Value: value, Clear: listed, IfMatch: sectionTag(s, section),
 			Credential: "key:test", Retarget: func(context.Context) error { return nil },
 		})
 		if err != nil {
@@ -58,7 +60,8 @@ func FuzzSaveBody_sealedOrRefused(f *testing.F) {
 				return
 			}
 			delete(secrets, p)
-			plain, set := want.Value()
+			value, set := want.Value()
+			plain := value.Reveal()
 			if !set {
 				if sec.state != secretUnset {
 					t.Errorf("stored secret at %s is %q, want null for an unset secret", p, sec.sealed)

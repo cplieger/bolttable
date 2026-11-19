@@ -22,7 +22,7 @@ func TestDeriveCatchesUpAfterCrash(t *testing.T) {
 	settle(t, s)
 	before, entered := cancelGate(1)
 	p.setBefore(before)
-	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
+	if _, err := saveSection(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
 	}
 	await(t, entered, "the save's run")

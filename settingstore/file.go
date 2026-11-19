@@ -54,3 +54,13 @@ func (rawValue) Decode(b []byte, v *[]byte) error {
 	*v = bytes.Clone(b)
 	return nil
 }
+
+// appendAudit writes e as the next entry of the settings file's audit
+// table.
+func appendAudit(tx *bolttable.Tx, e Entry) error { //nolint:gocritic // hugeParam: the shape of the audit function an app passes
+	id, err := auditTable.NextID(tx)
+	if err != nil {
+		return err
+	}
+	return auditTable.Put(tx, id, &e)
+}

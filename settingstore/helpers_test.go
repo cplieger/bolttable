@@ -3,6 +3,7 @@ package settingstore
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -53,11 +54,13 @@ func testSections() []sectionSpec[testDoc] {
 // sealing with a fake under key "a".
 func testConfig(t *testing.T) (*engineConfig[testDoc], *fakeSealer) {
 	t.Helper()
-	live, err := bolttable.NewLive(filepath.Join(t.TempDir(), "settings.db"), FileSchema(), bolttable.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = live.Close() })
+	return testConfigAt(t, filepath.Join(t.TempDir(), "settings.db"))
+}
+
+// testConfigAt is testConfig over the settings file at path, its handle
+// not yet opened and no variable of the environment set.
+func testConfigAt(t *testing.T, path string) (*engineConfig[testDoc], *fakeSealer) {
+	t.Helper()
 	seal := newFakeSealer("a")
 	return &engineConfig[testDoc]{
 		name:     "settings",
@@ -66,10 +69,106 @@ func testConfig(t *testing.T) (*engineConfig[testDoc], *fakeSealer) {
 		version:  1,
 		defaults: testDefaults,
 		sections: testSections(),
-		live:     live,
+		live:     newLive(t, path),
 		seal:     seal,
+		lookup:   envOf(nil),
 	}, seal
 }
+
+func newLive(t *testing.T, path string) *bolttable.Live {
+	t.Helper()
+	live, err := bolttable.NewLive(path, FileSchema(), bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+	return live
+}
+
+// envOf is an environment holding exactly vars.
+func envOf(vars map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		v, ok := vars[name]
+		return v, ok
+	}
+}
+
+// openStore starts a store over c and opens its handle.
+func openStore[D any](t *testing.T, c *engineConfig[D]) *Store[D] {
+	t.Helper()
+	s, err := open(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.live.Open(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// putRow writes raw as the document row of the settings file at path,
+// which no handle holds.
+func putRow(t *testing.T, path, raw string) {
+	t.Helper()
+	db, err := bolttable.Open(path, FileSchema(), bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := []byte(raw)
+	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return documentTable.Put(tx, documentKey, &b) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fileState reads the document row and the audit entries of the settings
+// file at path, which no handle holds.
+func fileState(t *testing.T, path string) (raw []byte, found bool, entries []Entry) {
+	t.Helper()
+	db, err := bolttable.OpenReadOnly(path, FileSchema(), bolttable.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		var err error
+		if raw, found, err = documentTable.Get(r, documentKey); err != nil {
+			return err
+		}
+		return auditTable.Scan(r, bolttable.Range{}, func(_ uint64, e *Entry) (bool, error) {
+			entries = append(entries, *e)
+			return true, nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return raw, found, entries
+}
+
+// liveRow reads the document row through an open handle.
+func liveRow(t *testing.T, live *bolttable.Live) []byte {
+	t.Helper()
+	var raw []byte
+	if err := live.View(t.Context(), func(r *bolttable.ReadTx) error {
+		var err error
+		raw, _, err = documentTable.Get(r, documentKey)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// storedRow is a document row as a build at schema writes it, every
+// section at revision 1 and the document at 1.
+func storedRow(schema int, document, marks string) string {
+	return fmt.Sprintf(`{"schema":%d,"revision":1,"sections":{"arr":1,"library":1},"marks":%s,"document":%s}`, schema, marks, document)
+}
+
+// defaultDocument is testDefaults as the stored row holds it.
+const defaultDocument = `{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":8080,"ceiling":4}}`
 
 // entered is a secret as a save body carries new plaintext.
 func entered(plain string) Secret { return Secret{plain: plain, state: secretEntered} }

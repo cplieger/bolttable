@@ -38,7 +38,7 @@ func walkType(t reflect.Type) *shape {
 		return s
 	}
 	w := walker{shape: s, stack: map[reflect.Type]bool{}, holds: map[reflect.Type]bool{}}
-	w.structMembers(t, "", nil, true, false)
+	w.structMembers(t, "", []int{}, true, false)
 	return s
 }
 
@@ -270,4 +270,82 @@ func eachField(v reflect.Value, path string, fn func(path string, s *Secret)) {
 		}
 		eachSecret(v.Field(i), child(path, name), fn)
 	}
+}
+
+// settable answers v with every nil pointer on the way allocated.
+func settable(v reflect.Value) reflect.Value {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem()
+	}
+	return v
+}
+
+// fieldAt answers the member of root at a member's index chain,
+// allocating every nil pointer on the way.
+func fieldAt(root reflect.Value, index []int) reflect.Value {
+	v := root
+	for _, i := range index {
+		v = settable(v).Field(i)
+	}
+	return v
+}
+
+// cloneDoc answers a deep copy of doc, which shares no slice, map or
+// pointer with it.
+func cloneDoc[D any](doc *D) D {
+	c, _ := reflect.TypeAssert[D](cloneValue(reflect.ValueOf(doc).Elem()))
+	return c
+}
+
+// cloneValue answers a deep copy of v. An unexported field is copied as it
+// is: the walk reads no unexported member, and a Secret holds only strings.
+func cloneValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		c := reflect.New(v.Type().Elem())
+		c.Elem().Set(cloneValue(v.Elem()))
+		return c
+	case reflect.Interface:
+		c := reflect.New(v.Type()).Elem()
+		c.Set(cloneValue(v.Elem()))
+		return c
+	case reflect.Slice:
+		return cloneElems(reflect.MakeSlice(v.Type(), v.Len(), v.Len()), v)
+	case reflect.Array:
+		return cloneElems(reflect.New(v.Type()).Elem(), v)
+	case reflect.Map:
+		c := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			c.SetMapIndex(cloneValue(it.Key()), cloneValue(it.Value()))
+		}
+		return c
+	case reflect.Struct:
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := range v.NumField() {
+			if c.Field(i).CanSet() {
+				c.Field(i).Set(cloneValue(v.Field(i)))
+			}
+		}
+		return c
+	}
+	return v
+}
+
+// cloneElems sets each element of c, a slice or array as long as v, to a
+// deep copy of v's.
+func cloneElems(c, v reflect.Value) reflect.Value {
+	for i := range v.Len() {
+		c.Index(i).Set(cloneValue(v.Index(i)))
+	}
+	return c
 }

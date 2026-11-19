@@ -1,9 +1,11 @@
 package settingstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -34,6 +36,9 @@ type Migration[D any] struct {
 
 // sectionSpec is one top-level member of the document, saved alone.
 type sectionSpec[D any] struct {
+	// validate answers the field errors of next, the document a write
+	// would commit, against prev, the one it replaces.
+	validate func(ctx context.Context, next, prev *D) []fieldError
 	name     string
 	bootOnly []string
 }
@@ -48,24 +53,14 @@ type engineConfig[D any] struct {
 	table    *bolttable.Table[string, []byte]
 	seal     atRest
 	audit    func(*bolttable.Tx, Entry) error
+	// lookup reads the environment; nil is os.LookupEnv.
+	lookup   func(string) (string, bool)
+	logger   *slog.Logger
 	name     string
 	kind     string
 	source   string
 	sections []sectionSpec[D]
 	version  int
-}
-
-// Store is one settings document over its file.
-type Store[D any] struct {
-	c *engineConfig[D]
-}
-
-// open checks c and starts the store over it.
-func open[D any](c *engineConfig[D]) (*Store[D], error) {
-	if _, err := c.check(); err != nil {
-		return nil, err
-	}
-	return &Store[D]{c: c}, nil
 }
 
 // check refuses a config the store cannot run, naming every fault at once,
@@ -144,12 +139,20 @@ func (c *engineConfig[D]) checkUpgrades() []string {
 // checkEnv refuses an environment path naming no member or no variable.
 func (c *engineConfig[D]) checkEnv(sh *shape) []string {
 	var faults []string
-	for _, path := range slices.Sorted(maps.Keys(c.env)) {
+	paths := slices.Sorted(maps.Keys(c.env))
+	for _, path := range paths {
 		switch name := c.env[path]; {
 		case name == "" || strings.ContainsAny(name, "=\x00"):
 			faults = append(faults, fmt.Sprintf("environment path %q names no variable", path))
 		case !hasMember(sh, path):
 			faults = append(faults, fmt.Sprintf("environment path %q names no member", path))
+		}
+		// Two values for one member would leave which one a read shows to
+		// the order they are applied in.
+		for _, outer := range paths {
+			if strings.HasPrefix(path, outer+".") {
+				faults = append(faults, fmt.Sprintf("environment path %q is inside %q", path, outer))
+			}
 		}
 	}
 	return faults

@@ -56,6 +56,7 @@ var (
 		json.WithMarshalers(json.MarshalToFunc(marshalStored)),
 		json.WithUnmarshalers(json.UnmarshalFromFunc(unmarshalStored)),
 		json.RejectUnknownMembers(true),
+		json.Deterministic(true),
 	)
 	wireJSON = json.WithMarshalers(json.MarshalToFunc(func(e *jsontext.Encoder, _ Secret) error {
 		return e.WriteToken(jsontext.Null)

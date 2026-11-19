@@ -134,9 +134,12 @@ func TestOpenRefusesConfig(t *testing.T) {
 		"section_naming_no_member": {func(c *engineConfig[testDoc]) {
 			c.sections = append(c.sections, sectionSpec[testDoc]{name: "missing"})
 		}, `section "missing" names no top-level member`},
-		"member_no_section_names":            {func(c *engineConfig[testDoc]) { c.sections = c.sections[:1] }, `member "library" is in no section`},
-		"env_path_naming_no_field":           {func(c *engineConfig[testDoc]) { c.env = map[string]string{"arr.nope": "ARR_NOPE"} }, `environment path "arr.nope"`},
-		"env_path_into_a_list":               {func(c *engineConfig[testDoc]) { c.env = map[string]string{"arr.indexers.key": "K"} }, `environment path "arr.indexers.key"`},
+		"member_no_section_names":  {func(c *engineConfig[testDoc]) { c.sections = c.sections[:1] }, `member "library" is in no section`},
+		"env_path_naming_no_field": {func(c *engineConfig[testDoc]) { c.env = map[string]string{"arr.nope": "ARR_NOPE"} }, `environment path "arr.nope"`},
+		"env_path_into_a_list":     {func(c *engineConfig[testDoc]) { c.env = map[string]string{"arr.indexers.key": "K"} }, `environment path "arr.indexers.key"`},
+		"env_path_inside_another": {func(c *engineConfig[testDoc]) {
+			c.env = map[string]string{"library": "LIBRARY", "library.port": "LIB_PORT"}
+		}, `environment path "library.port" is inside "library"`},
 		"env_variable_without_a_name":        {func(c *engineConfig[testDoc]) { c.env = map[string]string{"arr.url": ""} }, `environment path "arr.url" names no variable`},
 		"boot_only_path_naming_no_field":     {func(c *engineConfig[testDoc]) { c.sections[1].bootOnly = []string{"library.nope"} }, `boot-only path "library.nope"`},
 		"boot_only_path_outside_its_section": {func(c *engineConfig[testDoc]) { c.sections[0].bootOnly = []string{"library.port"} }, `boot-only path "library.port" is outside section "arr"`},

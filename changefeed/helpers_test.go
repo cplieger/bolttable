@@ -100,6 +100,7 @@ type fixtureOptions struct {
 	settingsRetention int
 	maxSubjects       int
 	maxAnswer         int
+	hubOptions        []sse.Option // nil is fixtureHubOptions
 	// lateSettings leaves the settings source unstarted until the test
 	// calls openSettings.
 	lateSettings bool
@@ -109,6 +110,9 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	t.Helper()
 	if o.views == nil {
 		o.views = fixtureViews
+	}
+	if o.hubOptions == nil {
+		o.hubOptions = fixtureHubOptions
 	}
 	fx := &fixture{logs: &logBuffer{}, settingsRetention: o.settingsRetention}
 	storeSchema := bolttable.NewSchema("store")
@@ -135,7 +139,7 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 		},
 		views:       o.views,
 		events:      fixtureEvents,
-		hubOptions:  fixtureHubOptions,
+		hubOptions:  o.hubOptions,
 		logger:      slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		maxSubjects: o.maxSubjects,
 		maxAnswer:   o.maxAnswer,

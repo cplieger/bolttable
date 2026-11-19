@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/go/sse/v2/feedwire"
 )
 
 // threadParents names the synthetic thread subject of a message row, read
@@ -166,5 +167,33 @@ func TestWithParentsDeletedChild(t *testing.T) {
 	want := []bolttable.Subject{messages.Subject([]byte("a/1")), threadSubject("a")}
 	if !subjectsEqual(all[1].Subjects, want) {
 		t.Errorf("deletion's Change.Subjects = %q, want %q", all[1].Subjects, want)
+	}
+}
+
+func TestChildPutWithParentGivesBothKinds(t *testing.T) {
+	fx := newFixture(t, fixtureOptions{storeRetention: 100})
+	read := fx.connect(t, viewRead, "")
+	epoch := fx.epoch(t, viewRead, "store")
+
+	update(t, fx.store, func(tx *bolttable.Tx) error { return put(tx, fx.messages, "t1/m1") })
+	wantChanged(t, read, feedwire.Changed{Source: "store", Epoch: epoch, Rev: 1, Kinds: []string{"messages", "threads"}})
+	a := fx.catchUp(t, viewRead, "store", 0)
+	wantPartial(t, &a, 1)
+	if got := rowNames(&a, "messages"); !slices.Equal(got, []string{"t1/m1"}) || len(a.removed) != 0 {
+		t.Errorf("put's catch-up upserts %v removed %v, want messages [t1/m1] and no removal", got, a.removed)
+	}
+	if !slices.Equal(a.signals, []string{"threads"}) {
+		t.Errorf("put's catch-up signals %v, want [threads]", a.signals)
+	}
+
+	update(t, fx.store, func(tx *bolttable.Tx) error { return del(tx, fx.messages, "t1/m1") })
+	wantChanged(t, read, feedwire.Changed{Source: "store", Epoch: epoch, Rev: 2, Kinds: []string{"messages", "threads"}})
+	a = fx.catchUp(t, viewRead, "store", 1)
+	wantPartial(t, &a, 2)
+	if len(a.upserts) != 0 || !slices.Equal(a.removed["messages"], []string{"t1/m1"}) {
+		t.Errorf("deletion's catch-up upserts %v removed %v, want no upsert and messages [t1/m1] removed", a.upserts, a.removed)
+	}
+	if !slices.Equal(a.signals, []string{"threads"}) {
+		t.Errorf("deletion's catch-up signals %v, want [threads]", a.signals)
 	}
 }

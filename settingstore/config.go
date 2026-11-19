@@ -40,6 +40,9 @@ type sectionSpec[D any] struct {
 	// validate answers the field errors of next, the document a write
 	// would commit, against prev, the one it replaces.
 	validate func(ctx context.Context, next, prev *D) []fieldError
+	// pending maps a changed path to the component that takes it; a
+	// boot-only path is never asked.
+	pending  func(path string) (component string, ok bool)
 	name     string
 	bootOnly []string
 }
@@ -223,12 +226,13 @@ func isCode(s string) bool {
 // is bound to its store, not to its field.
 func (c *engineConfig[D]) purpose() string { return "bolttable/settingstore/" + c.name }
 
-// sealEntered seals each secret of doc a save entered, answering the paths
-// whose seal failed. Its error names those paths, never a value.
-func (c *engineConfig[D]) sealEntered(doc *D) (failed []string, err error) {
+// sealSecrets seals each secret of doc a write entered, and seals again
+// each one whose open answered current false, answering the paths whose
+// seal failed. Its error names those paths, never a value.
+func (c *engineConfig[D]) sealSecrets(doc *D) (failed []string, err error) {
 	var errs []error
 	eachSecret(reflect.ValueOf(doc).Elem(), "", func(path string, s *Secret) {
-		if s.state != secretEntered {
+		if s.state != secretEntered && (s.state != secretSet || !s.stale || s.sealed == "") {
 			return
 		}
 		sealed, err := c.seal.SealAtRest(c.purpose(), []byte(s.plain.Reveal()))

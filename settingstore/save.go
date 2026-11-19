@@ -28,6 +28,9 @@ const (
 	codeStale    = "stale_version"
 	codeInvalid  = "settings_invalid"
 	codeNotFound = "not_found"
+	// codeUnavailable is the recovery catalog's code, named here and
+	// declared there.
+	codeUnavailable = "store_unavailable"
 )
 
 // refusal is a write the store refused, with the wire code it answers and
@@ -50,11 +53,19 @@ func invalid(fes []fieldError) *refusal {
 	return &refusal{Code: codeInvalid, Fields: fes[:min(len(fes), maxFieldErrors)]}
 }
 
-// saveRequest is one section's save: its value replaces the section whole.
+var errNoPersonCheck = errors.New("settingstore: a kept secret's address changed and the save has no person check")
+
+// saveRequest is one section's save: its value replaces the section whole,
+// and each secret path Unchanged lists, sent as null, keeps its stored
+// value.
 type saveRequest struct {
+	// Retarget asks for a person when a kept secret's address changes; nil
+	// refuses that save.
+	Retarget   func(ctx context.Context) error
 	Section    string
 	Credential string
 	Value      jsontext.Value
+	Unchanged  []string
 	IfMatch    tag
 }
 
@@ -86,8 +97,21 @@ func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, erro
 func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpec[D], req *saveRequest) (*opened[D], error) {
 	o := s.state.Load()
 	doc := cloneDoc(&o.stored)
-	if fe, ok := s.decodeSection(&doc, sec.name, req.Value); !ok {
+	nulls, fe, ok := s.decodeSection(&doc, sec.name, req.Value)
+	if !ok {
 		return nil, invalid([]fieldError{fe})
+	}
+	retarget, fes := s.merge(&doc, &o.stored, sec.name, req.Unchanged, nulls)
+	if len(fes) > 0 {
+		return nil, invalid(fes)
+	}
+	if retarget {
+		if req.Retarget == nil {
+			return nil, errNoPersonCheck
+		}
+		if err := req.Retarget(ctx); err != nil {
+			return nil, err
+		}
 	}
 	epoch := s.c.live.Epoch()
 	if req.IfMatch != (tag{open: openToken(epoch), rev: o.row.Sections[sec.name]}) {
@@ -99,8 +123,10 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 			return nil, invalid(fes)
 		}
 	}
-	if _, err := s.c.sealEntered(&doc); err != nil {
-		return nil, err
+	if failed, err := s.c.sealSecrets(&doc); err != nil {
+		s.logger.Error("settingstore: a secret did not seal, so the save was not written",
+			"store", s.c.name, "paths", failed, "err", err)
+		return nil, &refusal{Code: codeUnavailable}
 	}
 	enc, err := json.Marshal(&doc, storedJSON)
 	if err != nil {
@@ -113,9 +139,11 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 	r.Revision++
 	r.Sections[sec.name]++
 	r.Document = enc
+	paths := s.changedPaths(sec.name, &o.stored, &doc)
+	sec.mark(r.Marks, paths)
 	if err := s.writeRow(tx, r, &Entry{
 		At: time.Now().UTC(), Credential: req.Credential, Op: "save", Section: sec.name,
-		Paths: s.changedPaths(sec.name, &o.stored, &doc), Revision: r.Revision,
+		Paths: paths, Revision: r.Revision,
 	}); err != nil {
 		return nil, err
 	}
@@ -147,24 +175,27 @@ func (s *Store[D]) section(name string) *sectionSpec[D] {
 }
 
 // decodeSection replaces doc's section name with value, decoded strictly as
-// a save body, or answers the field error at the path that did not decode.
-func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (fieldError, bool) {
+// a save body, answering the secret paths sent as null, or the field error
+// at the path that did not decode.
+func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (nulls map[string]bool, fe fieldError, ok bool) {
 	if k := value.Kind(); k == 'n' || k == 0 {
-		return fieldError{Path: name, Code: "malformed", Message: "the section's value is not a JSON value other than null"}, false
+		return nil, fieldError{Path: name, Code: "malformed", Message: "the section's value is not a JSON value other than null"}, false
 	}
 	f := fieldAt(reflect.ValueOf(doc).Elem(), s.shape.members[name].index)
 	f.SetZero()
-	if err := json.Unmarshal(value, f.Addr().Interface(), bodyJSON); err != nil {
+	nulls = map[string]bool{}
+	opts := bodyOptions(func(ptr jsontext.Pointer) { nulls[pointerPath(name, ptr)] = true })
+	if err := json.Unmarshal(value, f.Addr().Interface(), opts); err != nil {
 		if errors.Is(err, json.ErrUnknownName) {
-			return fieldError{Path: errorPath(name, err), Code: "unknown", Message: "not a member of this section"}, false
+			return nil, fieldError{Path: errorPath(name, err), Code: "unknown", Message: "not a member of this section"}, false
 		}
-		return fieldError{Path: errorPath(name, err), Code: "malformed", Message: "not a value this member takes"}, false
+		return nil, fieldError{Path: errorPath(name, err), Code: "malformed", Message: "not a value this member takes"}, false
 	}
-	return fieldError{}, true
+	return nulls, fieldError{}, true
 }
 
 // errorPath answers the document path a decode error of section's value
-// points at: members joined by dots and list indexes in brackets.
+// points at.
 func errorPath(section string, err error) string {
 	var ptr jsontext.Pointer
 	if se, ok := errors.AsType[*json.SemanticError](err); ok {
@@ -172,6 +203,12 @@ func errorPath(section string, err error) string {
 	} else if se, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
 		ptr = se.JSONPointer
 	}
+	return pointerPath(section, ptr)
+}
+
+// pointerPath answers the document path of ptr, a pointer into section's
+// value: members joined by dots and list indexes in brackets.
+func pointerPath(section string, ptr jsontext.Pointer) string {
 	var b strings.Builder
 	b.WriteString(section)
 	for tok := range ptr.Tokens() {

@@ -23,7 +23,7 @@ func TestSecretsSealUnderStorePurpose(t *testing.T) {
 			doc := testDefaults()
 			doc.Arr.APIKey = NewSecret("hunter2")
 			doc.Arr.Indexers = []indexer{{ID: "a", Key: NewSecret("k-one")}}
-			if _, err := c.sealEntered(&doc); err != nil {
+			if _, err := c.sealSecrets(&doc); err != nil {
 				t.Fatal(err)
 			}
 			want := "bolttable/settingstore/" + name
@@ -70,7 +70,7 @@ func TestSecretNeverMarshalsPlaintext(t *testing.T) {
 		}
 	})
 	c, _ := testConfig(t)
-	if _, err := c.sealEntered(&doc); err != nil {
+	if _, err := c.sealSecrets(&doc); err != nil {
 		t.Fatal(err)
 	}
 	encodings := map[string]func() ([]byte, error){
@@ -161,7 +161,7 @@ func TestSecretNeverPrintsPlaintext(t *testing.T) {
 	c, _ := testConfig(t)
 	sealed := testDefaults()
 	sealed.Arr.APIKey = NewSecret("hunter2")
-	if _, err := c.sealEntered(&sealed); err != nil {
+	if _, err := c.sealSecrets(&sealed); err != nil {
 		t.Fatal(err)
 	}
 	var body arrSection

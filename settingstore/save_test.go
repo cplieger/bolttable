@@ -344,14 +344,15 @@ func TestCurrentFollowsSave(t *testing.T) {
 	}
 	sameJSON(t, answer.Document, `{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":9090,"ceiling":0}}`)
 	sameJSON(t, liveRow(t, c.live), storedRowAt(2, map[string]int{"arr": 1, "library": 2},
+		`{"library.ceiling":"host:h1","library.port":"process"}`,
 		`{"arr":{"url":"http://arr.local","api_key":null,"indexers":[]},"library":{"port":9090,"ceiling":0}}`))
 }
 
-// storedRowAt is a row at schema 1, the document at revision and each
-// section at its own.
-func storedRowAt(revision int, sections map[string]int, document string) string {
-	return fmt.Sprintf(`{"schema":1,"revision":%d,"sections":{"arr":%d,"library":%d},"marks":{},"document":%s}`,
-		revision, sections["arr"], sections["library"], document)
+// storedRowAt is a row at schema 1, the document at revision, each section
+// at its own and the restart marks marks.
+func storedRowAt(revision int, sections map[string]int, marks, document string) string {
+	return fmt.Sprintf(`{"schema":1,"revision":%d,"sections":{"arr":%d,"library":%d},"marks":%s,"document":%s}`,
+		revision, sections["arr"], sections["library"], marks, document)
 }
 
 func TestSaveSealsNewSecret(t *testing.T) {

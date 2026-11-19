@@ -230,7 +230,7 @@ func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D]
 	if err != nil {
 		return nil, err
 	}
-	if failed, serr := s.c.sealEntered(&doc); serr != nil {
+	if failed, serr := s.c.sealSecrets(&doc); serr != nil {
 		s.logger.Error("settingstore: a secret did not seal, so the first document was not written",
 			"store", s.c.name, "paths", failed)
 		return nil, serr

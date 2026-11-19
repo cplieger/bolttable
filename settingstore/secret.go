@@ -100,11 +100,26 @@ var (
 	wireJSON = json.WithMarshalers(json.MarshalToFunc(func(e *jsontext.Encoder, _ Secret) error {
 		return e.WriteToken(jsontext.Null)
 	}))
-	bodyJSON = json.JoinOptions(
-		json.WithUnmarshalers(json.UnmarshalFromFunc(unmarshalBody)),
+	bodyJSON = bodyOptions(nil)
+)
+
+// bodyOptions decodes a save body, calling onNull, when set, with the
+// pointer of each secret sent as null.
+func bodyOptions(onNull func(jsontext.Pointer)) json.Options {
+	return json.JoinOptions(
+		json.WithUnmarshalers(json.UnmarshalFromFunc(func(d *jsontext.Decoder, s *Secret) error {
+			null := d.PeekKind() == 'n'
+			if err := unmarshalBody(d, s); err != nil {
+				return err
+			}
+			if null && onNull != nil {
+				onNull(d.StackPointer())
+			}
+			return nil
+		})),
 		json.RejectUnknownMembers(true),
 	)
-)
+}
 
 // marshalStored writes a sealed secret's text and an unset one as null; a
 // plaintext with no sealed text is refused, so it never reaches the file.

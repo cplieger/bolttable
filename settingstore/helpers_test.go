@@ -47,8 +47,16 @@ func testDefaults() testDoc {
 func testSections() []sectionSpec[testDoc] {
 	return []sectionSpec[testDoc]{
 		{name: "arr"},
-		{name: "library", bootOnly: []string{"library.port"}},
+		{name: "library", bootOnly: []string{"library.port"}, pending: hostPending},
 	}
+}
+
+// hostPending maps the library ceiling to the host that takes it.
+func hostPending(path string) (string, bool) {
+	if path == "library.ceiling" {
+		return "host:h1", true
+	}
+	return "", false
 }
 
 // testConfig is a valid config over a settings file in a fresh directory,

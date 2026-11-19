@@ -3,6 +3,7 @@ package settingstore
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -21,6 +22,8 @@ type deriveSpec[D any] struct {
 	// keyed by rev, and records rev there; prev is the document that state
 	// was derived from when the runner knows it, nil otherwise.
 	run func(ctx context.Context, doc, prev *D, rev tag) error
+	// wait bounds how long a save waits for its run; 0 is defaultWait.
+	wait time.Duration
 }
 
 // saveHint is what a save's own run may take as prev: the document the save
@@ -42,13 +45,17 @@ type runner[D any] struct {
 	// The fields below are guarded by mu.
 	hint *saveHint[D]
 	err  error
+	// waiters are the saves waiting for a run that reads their commit.
+	waiters map[*waiter]struct{}
 	// idle is closed when the run in flight returns; nil while none runs.
 	idle   chan struct{}
 	cancel context.CancelFunc
 	// ok is the tag of the last run that committed in this process, zero
 	// before one has.
-	ok       tag
-	held     int
+	ok   tag
+	held int
+	// quiet counts the quiesces under which a save answers at once.
+	quiet    int
 	mu       sync.Mutex
 	stopOnce sync.Once
 	due      bool
@@ -62,10 +69,15 @@ type job[D any] struct {
 	product <-chan struct{}
 	doc     D
 	rev     tag
+	// seq is the number of the state doc was read from.
+	seq uint64
 }
 
 func newRunner[D any](spec *deriveSpec[D]) *runner[D] {
-	return &runner[D]{spec: spec, stop: make(chan struct{}), done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	return &runner[D]{
+		spec: spec, stop: make(chan struct{}), done: make(chan struct{}), wake: make(chan struct{}, 1),
+		waiters: map[*waiter]struct{}{},
+	}
 }
 
 func (r *runner[D]) poke() {
@@ -85,9 +97,10 @@ func (r *runner[D]) opened() {
 	r.poke()
 }
 
-// saved makes a run due after a save replaced from. Only a run that covers
+// saved makes a run due after a save replaced from by the state numbered
+// seq, answering the save's waiter (see waitFor). Only a run that covers
 // this save alone may take its prev.
-func (r *runner[D]) saved(from *opened[D]) {
+func (r *runner[D]) saved(from *opened[D], seq uint64) *waiter {
 	r.mu.Lock()
 	if r.due {
 		r.hint = nil
@@ -95,8 +108,10 @@ func (r *runner[D]) saved(from *opened[D]) {
 		r.hint = &saveHint[D]{prev: cloneDoc(&from.snap.Document), from: from.docTag()}
 	}
 	r.due = true
+	w := r.enqueue(seq)
 	r.mu.Unlock()
 	r.poke()
+	return w
 }
 
 // holdRuns keeps the runner from starting a run until releaseRuns, cancels
@@ -187,7 +202,7 @@ func (s *Store[D]) nextRun() (j *job[D], settings, product <-chan struct{}) {
 	if !isClosed(product) {
 		return nil, nil, product
 	}
-	j = &job[D]{product: product, doc: cloneDoc(&o.snap.Document), rev: o.docTag()}
+	j = &job[D]{product: product, doc: cloneDoc(&o.snap.Document), rev: o.docTag(), seq: o.seq}
 	if h := r.hint; h != nil && r.ok == h.from {
 		j.prev = &h.prev
 	}
@@ -196,9 +211,11 @@ func (s *Store[D]) nextRun() (j *job[D], settings, product <-chan struct{}) {
 }
 
 // execute makes the run j and records its outcome, answering whether it
-// failed and is retried. A run that answers ErrClosed because the product
-// handle closed under it, or whose context the runner cancelled, stays due
-// with no log: the handle's next open, or the hold's end, runs it again.
+// failed and is retried; either outcome answers the saves whose commit j
+// read. A run that answers ErrClosed because the product handle closed
+// under it, or whose context the runner cancelled, stays due with no log
+// and answers no save: the handle's next open, or the hold's end, runs it
+// again.
 func (s *Store[D]) execute(j *job[D]) (failed bool) {
 	r := s.runner
 	ctx, cancel := context.WithCancel(context.Background())
@@ -218,6 +235,7 @@ func (s *Store[D]) execute(j *job[D]) (failed bool) {
 	switch {
 	case err == nil:
 		r.ok, r.err = j.rev, nil
+		r.answerWaiters(j.seq, false)
 		r.mu.Unlock()
 		return false
 	case cancelled, errors.Is(err, bolttable.ErrClosed) && r.spec.live.Opened() != j.product:
@@ -226,6 +244,7 @@ func (s *Store[D]) execute(j *job[D]) (failed bool) {
 		return false
 	}
 	r.err = err
+	r.answerWaiters(j.seq, true)
 	r.mu.Unlock()
 	s.logger.Error("settingstore: the state derived from the settings did not commit, so it is retried",
 		"store", s.c.name, "err", err)
@@ -292,7 +311,9 @@ func (s *Store[D]) DerivePending() bool {
 
 // Close stops the derive runner, cancelling the run in flight, and waits
 // for it to return until ctx ends, answering ctx's error then. No run is
-// made after it. A store with no derived state answers nil at once.
+// made after it, so every save waiting for one, and every later save,
+// answers derive_pending at once. A store with no derived state answers nil
+// at once.
 func (s *Store[D]) Close(ctx context.Context) error {
 	r := s.runner
 	if r == nil {
@@ -303,6 +324,7 @@ func (s *Store[D]) Close(ctx context.Context) error {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	r.answerWaiters(math.MaxUint64, true)
 	r.mu.Unlock()
 	select {
 	case <-r.done:

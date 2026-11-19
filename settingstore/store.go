@@ -33,6 +33,9 @@ type Store[D any] struct {
 	runner *runner[D]
 	// hold is what quiesce holds; mu guards it.
 	hold quietHold
+	// seq numbers each state replace installs, so a save knows which run
+	// read its commit: tags have no order across opens. mu guards it.
+	seq uint64
 	// mu serializes the writes and the open hook, so a write's state is
 	// never replaced by an older one and a write reads the state its file
 	// holds.
@@ -52,6 +55,8 @@ type opened[D any] struct {
 	unreadable []string
 	snap       Snapshot[D]
 	epoch      [16]byte
+	// seq is the state's number, set by replace.
+	seq uint64
 }
 
 // Snapshot is the document as a read answers it.
@@ -144,8 +149,11 @@ func (s *Store[D]) open() *opened[D] {
 	return s.state.Load()
 }
 
-// replace makes o what Current answers, then wakes Changed's waiters.
+// replace numbers o and makes it what Current answers, then wakes
+// Changed's waiters; s.mu is held.
 func (s *Store[D]) replace(o *opened[D]) {
+	s.seq++
+	o.seq = s.seq
 	s.state.Store(o)
 	next := make(chan struct{})
 	close(*s.changed.Swap(&next))

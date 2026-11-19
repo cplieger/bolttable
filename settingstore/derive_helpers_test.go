@@ -287,6 +287,10 @@ func await(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
+// answerAtOnce makes c's saves answer without waiting for their run, for a
+// test that saves while a run is held and pins the runs, not the answer.
+func answerAtOnce(c *engineConfig[testDoc]) { c.derive.wait = time.Nanosecond }
+
 // shortRetry sets the retry interval for one test, which must not run in
 // parallel.
 func shortRetry(t *testing.T, d time.Duration) {

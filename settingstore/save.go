@@ -64,7 +64,10 @@ var errNoPersonCheck = errors.New("settingstore: a kept secret's address changed
 type saveRequest struct {
 	// Retarget asks for a person when a kept secret's address changes; nil
 	// refuses that save.
-	Retarget   func(ctx context.Context) error
+	Retarget func(ctx context.Context) error
+	// Deadline, when set, ends the save's wait for its derive run
+	// deadlineMargin before it.
+	Deadline   time.Time
 	Section    string
 	Credential string
 	Value      jsontext.Value
@@ -73,13 +76,31 @@ type saveRequest struct {
 }
 
 // save commits req in one transaction with its audit entry and answers the
-// read at the committed revision; Current answers it before save returns.
-// A refused save answers a *refusal and writes nothing.
+// read at the committed revision; Current answers it once committed. With
+// derived state it then waits, holding no lock, for the first run that read
+// its commit, its derive_pending what waitFor answers. A refused save
+// answers a *refusal and writes nothing.
 func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, error) {
 	sec := s.section(req.Section)
 	if sec == nil {
 		return readAnswer{}, &refusal{Code: codeNotFound}
 	}
+	next, w, err := s.saveLocked(ctx, sec, req)
+	if err != nil {
+		return readAnswer{}, err
+	}
+	committed := time.Now()
+	a, err := s.answer(next)
+	if err != nil || s.runner == nil {
+		return a, err
+	}
+	a.DerivePending = s.runner.waitFor(ctx, w, waitBound(committed, s.runner.spec.wait, req.Deadline))
+	return a, nil
+}
+
+// saveLocked commits req under s.mu and replaces the state, answering it
+// and the waiter of the run that reads it.
+func (s *Store[D]) saveLocked(ctx context.Context, sec *sectionSpec[D], req *saveRequest) (*opened[D], *waiter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prior := s.state.Load()
@@ -90,13 +111,13 @@ func (s *Store[D]) save(ctx context.Context, req *saveRequest) (readAnswer, erro
 		return err
 	})
 	if err != nil {
-		return readAnswer{}, err
+		return nil, nil, err
 	}
 	s.replace(next)
-	if s.runner != nil {
-		s.runner.saved(prior)
+	if s.runner == nil {
+		return next, nil, nil
 	}
-	return s.answer(next)
+	return next, s.runner.saved(prior, next.seq), nil
 }
 
 // commit writes req's section into the state the open file holds, which

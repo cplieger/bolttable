@@ -208,6 +208,7 @@ func TestDeriveAfterDataImport(t *testing.T) {
 func TestDeriveWaitsOnClosedHandle(t *testing.T) {
 	c, p, _ := deriveConfig(t)
 	logs := logTo(c)
+	answerAtOnce(c)
 	s := openDerived(t, c, p)
 	p.awaitRun(t)
 	settle(t, s)
@@ -453,6 +454,7 @@ func TestDerivePrevOnlyOnSavesOwnRun(t *testing.T) {
 		t.Helper()
 		c, p, _ := deriveConfig(t)
 		c.logger = slog.New(slog.DiscardHandler)
+		answerAtOnce(c)
 		s := openDerived(t, c, p)
 		if got := p.awaitRun(t); got.prev != nil {
 			t.Errorf("run at start has prev %+v, want nil", *got.prev)
@@ -713,6 +715,7 @@ func TestQuietAllHoldsRunner(t *testing.T) {
 		c, p, _ := deriveConfig(t)
 		before, entered := cancelGate(1)
 		c.logger = slog.New(slog.DiscardHandler)
+		answerAtOnce(c)
 		s := openDerived(t, c, p)
 		p.awaitRun(t)
 		settle(t, s)

@@ -16,6 +16,7 @@ func TestDeriveCatchesUpAfterCrash(t *testing.T) {
 	dir := t.TempDir()
 	settings, data := filepath.Join(dir, "settings.db"), filepath.Join(dir, "data.db")
 	c, p := deriveConfigAt(t, settings, data)
+	answerAtOnce(c)
 	s := openDerived(t, c, p)
 	start := p.awaitRun(t)
 	settle(t, s)

@@ -25,6 +25,7 @@ type Store[D any] struct {
 	state   atomic.Pointer[opened[D]]
 	changed atomic.Pointer[chan struct{}]
 	env     []envValue
+	shape   *shape
 	// elsewhere lists the paths env sets, sorted.
 	elsewhere []string
 	// started is set by this process's first successful open; every later
@@ -68,7 +69,7 @@ func open[D any](c *engineConfig[D]) (*Store[D], error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store[D]{c: c, table: c.table, audit: c.audit, logger: c.logger, env: env, elsewhere: paths}
+	s := &Store[D]{c: c, table: c.table, audit: c.audit, logger: c.logger, env: env, elsewhere: paths, shape: sh}
 	if s.table == nil {
 		s.table = documentTable
 	}
@@ -169,27 +170,50 @@ func (s *Store[D]) load(ctx context.Context, db *bolttable.DB) (*opened[D], erro
 	if err != nil {
 		return nil, err
 	}
-	switch stored := *r.Schema; {
-	case stored > s.c.version:
-		return nil, fmt.Errorf("%w: the document is at schema %d, this build reads %d", bolttable.ErrNewerBuild, stored, s.c.version)
-	case stored < s.c.version:
-		return nil, formatError("no upgrade from schema %d to %d", stored, s.c.version)
-	}
-	doc, err := s.decodeDocument(r)
+	stored := *r.Schema
+	doc, unreadable, err := s.readDocument(r)
 	if err != nil {
 		return nil, err
 	}
-	unreadable := s.c.openSealed(&doc)
+	var entry *Entry
+	var copyPath string
+	if stored < s.c.version {
+		if entry, copyPath, err = s.upgrade(ctx, db, r, &doc, stored); err != nil {
+			return nil, err
+		}
+	}
+	if dropped := !s.started.Load() && dropProcessMarks(r); dropped || entry != nil {
+		if err := s.putRow(ctx, db, r, entry); err != nil {
+			return nil, err
+		}
+	}
+	if entry != nil {
+		s.logger.Info("settingstore: upgraded the document", "store", s.c.name, "from", stored, "to", s.c.version, "copy", copyPath)
+	}
+	return s.build(db, r, doc, unreadable), nil
+}
+
+// readDocument reads r's document at this build's schema, upgrading r in
+// memory from a lower one, and opens its secrets, answering the paths that
+// read unreadable.
+func (s *Store[D]) readDocument(r *row) (doc D, unreadable []string, err error) {
+	switch stored := *r.Schema; {
+	case stored > s.c.version:
+		return doc, nil, fmt.Errorf("%w: the document is at schema %d, this build reads %d", bolttable.ErrNewerBuild, stored, s.c.version)
+	case stored < s.c.version:
+		if uerr := s.upgradeRow(r); uerr != nil {
+			return doc, nil, uerr
+		}
+	}
+	if doc, err = s.decodeDocument(r); err != nil {
+		return doc, nil, err
+	}
+	unreadable = s.c.openSealed(&doc)
 	if len(unreadable) > 0 {
 		s.logger.Warn("settingstore: stored secrets did not open and read unreadable until entered again",
 			"store", s.c.name, "paths", unreadable)
 	}
-	if !s.started.Load() && dropProcessMarks(r) {
-		if err := s.putRow(ctx, db, r, nil); err != nil {
-			return nil, err
-		}
-	}
-	return s.build(db, r, doc, unreadable), nil
+	return doc, unreadable, nil
 }
 
 // writeFirst writes the first document of an empty file: the migration's,

@@ -14,7 +14,8 @@ import (
 type Query struct {
 	Source SourceName `json:"source"`
 	Epoch  Epoch      `json:"epoch"`
-	// Kinds empty asks for every kind of Source the reader's view holds.
+	// Kinds left out asks for every kind of Source the reader's view holds;
+	// an empty value is refused.
 	Kinds KindList `json:"kinds,omitempty"`
 	Since uint64   `json:"since"`
 }

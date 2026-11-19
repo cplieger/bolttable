@@ -62,19 +62,20 @@ func (f *Feed) answerFields(t reflect.Type) (answerLayout, error) {
 func (l *answerLayout) place(t reflect.Type, i int) error {
 	field := t.Field(i)
 	tag := field.Tag.Get("json")
-	switch {
-	case field.Anonymous && field.Type == headType && tag == "":
+	if field.Anonymous && field.Type == headType && tag == "" {
 		l.head = i
 		return nil
-	case !field.IsExported() || (tag != "upserts" && tag != "removed"):
+	}
+	at := map[string]*int{"upserts": &l.upserts, "removed": &l.removed}[tag]
+	switch {
+	case !field.IsExported() || at == nil:
 		return fmt.Errorf("changefeed: answer type %s field %s is not the embedded Head, upserts or removed", t, field.Name)
 	case field.Type.Kind() != reflect.Struct:
 		return fmt.Errorf("changefeed: answer type %s field %s tagged %s is %s, want a struct", t, field.Name, tag, field.Type)
-	case tag == "upserts":
-		l.upserts = i
-	default:
-		l.removed = i
+	case *at >= 0:
+		return fmt.Errorf("changefeed: answer type %s field %s tags %s twice", t, field.Name, tag)
 	}
+	*at = i
 	return nil
 }
 

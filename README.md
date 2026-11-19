@@ -4,7 +4,7 @@
 
 bolttable gives your Go code typed tables, declared indexes and a change feed over one bbolt file.
 
-It replaces the hand-written bucket code, index upkeep, migration ladder and startup steps that grow around a bbolt store. It depends only on bbolt, `golang.org/x/sync`, `golang.org/x/sys` and the standard library and is licensed under Apache-2.0. It runs on Linux, macOS and the BSDs; on Windows and other platforms, `Open`, `OpenReadOnly` and `LockPath` return an error wrapping `errors.ErrUnsupported`.
+It replaces the hand-written bucket code, index upkeep, migration ladder and startup steps that grow around a bbolt store. Its root package depends only on bbolt, `golang.org/x/sync`, `golang.org/x/sys` and the standard library, and the module is licensed under Apache-2.0. It runs on Linux, macOS and the BSDs; on Windows and other platforms, `Open`, `OpenReadOnly` and `LockPath` return an error wrapping `errors.ErrUnsupported`.
 
 ## Why use it
 
@@ -92,7 +92,7 @@ A writer that runs on its own schedule should treat `ErrClosed` as a skipped wri
 
 ### Change feed
 
-The [`changefeed`](changefeed/README.md) subpackage announces each commit to web clients as a server-sent event naming the kinds it touched, and answers a catch-up read from the change log. It reads a row's key back from its logged subject with `Table.Key`, and the log's reach with `DB.Retention`; a kind's rows, from a table or from synthetic subjects, are read in the catch-up's one `ReadTx`. bolttable wrote every subject in the log, so a row subject whose key `Table.Key` cannot parse fails the catch-up with an error matching `ErrCorrupt` instead of being skipped.
+The [`changefeed`](changefeed/README.md) subpackage announces each commit to web clients as a server-sent event naming the kinds it touched, and answers a catch-up read from the change log. It depends on [`github.com/cplieger/go/sse/v2`](https://github.com/cplieger/go/tree/main/sse), whose hubs serve its streams and whose `feedwire` package encodes its frames. It reads a row's key back from its logged subject with `Table.Key`, and the log's reach with `DB.Retention`; a kind's rows, from a table or from synthetic subjects, are read in the catch-up's one `ReadTx`. bolttable wrote every subject in the log, so a row subject whose key `Table.Key` cannot parse fails the catch-up with an error matching `ErrCorrupt` instead of being skipped.
 
 ## API
 

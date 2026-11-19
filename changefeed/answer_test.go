@@ -147,6 +147,25 @@ func TestAnswerTypeMustMatchRowsKinds(t *testing.T) {
 		_, err := fx.feed.answerFields(answer)
 		check(t, err, "upserts", `"runs"`, "twice")
 	})
+	for _, tc := range []struct {
+		part  string
+		again reflect.StructField
+	}{
+		{"upserts", reflect.StructField{Name: "Again", Type: reflect.TypeFor[fixtureRows](), Tag: `json:"upserts"`}},
+		{"removed", reflect.StructField{Name: "Again", Type: reflect.TypeFor[fixtureRemovals](), Tag: `json:"removed"`}},
+	} {
+		t.Run(tc.part+" given two fields", func(t *testing.T) {
+			// Built at run time for the same reason as the kind case above.
+			answer := reflect.StructOf([]reflect.StructField{
+				{Name: "Head", Type: reflect.TypeFor[Head](), Anonymous: true},
+				{Name: "Upserts", Type: reflect.TypeFor[fixtureRows](), Tag: `json:"upserts"`},
+				{Name: "Removed", Type: reflect.TypeFor[fixtureRemovals](), Tag: `json:"removed"`},
+				tc.again,
+			})
+			_, err := fx.feed.answerFields(answer)
+			check(t, err, "Again", tc.part, "twice")
+		})
+	}
 	t.Run("no Head", func(t *testing.T) {
 		_, err := newAnswerShape[struct {
 			Upserts fixtureRows     `json:"upserts"`

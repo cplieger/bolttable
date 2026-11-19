@@ -481,6 +481,35 @@ func TestImportStaleRevisionRefused(t *testing.T) {
 	})
 }
 
+// An import of the file the store already serves keeps every revision, so
+// only the open moves each section's tag.
+func TestImportChangesEverySectionTag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	c, _ := testConfigAt(t, path)
+	s := openStore(t, c)
+	if _, err := saveKeeping(t, s, "library", libraryBody(8081, 4)); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Current().tags
+	archive := filepath.Join(t.TempDir(), "archive.db")
+	if err := c.live.Backup(t.Context(), archive); err != nil {
+		t.Fatal(err)
+	}
+	if st := importSettings(t, s, c.live, path, archive); st.err != nil {
+		t.Fatal(st.err)
+	}
+	after := s.Current().tags
+	for name, body := range map[string]string{"arr": seededArr, "library": libraryBody(9100, 4)} {
+		t.Run(name, func(t *testing.T) {
+			if after[name] == before[name] || after[name].rev != before[name].rev {
+				t.Errorf("tag = %v after the import, %v before; want the revision kept under a new open", after[name], before[name])
+			}
+			_, err := saveAt(t.Context(), s, name, body, before[name])
+			wantRefusal(t, err, codeStale)
+		})
+	}
+}
+
 func TestReimportSameDocumentAfterSaveApplies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.db")
 	c, _ := testConfigAt(t, path)

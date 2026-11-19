@@ -167,6 +167,14 @@ func TestSaveKeepingUnreadableSecretRefused(t *testing.T) {
 			t.Errorf("Unreadable = %q, want none", got)
 		}
 	})
+	t.Run("a_restart_opens_it", func(t *testing.T) {
+		if err := c.live.Close(); err != nil {
+			t.Fatal(err)
+		}
+		next, _ := testConfigAt(t, path)
+		next.seal = newFakeSealer("b")
+		secretValue(t, openStore(t, next).Current().Document.Arr.APIKey, "new-key")
+	})
 }
 
 func TestNonCurrentSecretResealedAtSave(t *testing.T) {

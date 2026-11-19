@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -377,6 +378,36 @@ func TestDeriveRunsOnceAfterSettingsRestore(t *testing.T) {
 	}
 	if n := p.callCount(); n != 2 {
 		t.Errorf("%d runs, want 2: the start's and one after the restore", n)
+	}
+}
+
+// A settings reset is a swap onto a new file, whose open writes the
+// defaults: the one run from defaults, and it runs once.
+func TestDeriveRunsOnceAfterSettingsReset(t *testing.T) {
+	c, p, path := deriveConfig(t)
+	s := openDerived(t, c, p)
+	p.awaitRun(t)
+	settle(t, s)
+	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 7)); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitRun(t)
+	settle(t, s)
+	damaged := archiveOf(t, storedRow(2, defaultDocument, `{}`))
+	if err := c.live.Swap(t.Context(), func() error { return os.Rename(damaged, path) }); err == nil {
+		t.Fatal("swap onto a newer document succeeded, want its open refused")
+	}
+	p.noRun(t, "while the settings handle is closed")
+	if err := c.live.Swap(t.Context(), func() error { return os.Remove(path) }); err != nil {
+		t.Fatal(err)
+	}
+	got := p.awaitRun(t)
+	settle(t, s)
+	if got.err != nil || !reflect.DeepEqual(got.doc, testDefaults()) || got.prev != nil {
+		t.Errorf("run after the reset = %+v, prev %v, %v; want the defaults with a nil prev", got.doc, got.prev, got.err)
+	}
+	if n := p.callCount(); n != 3 {
+		t.Errorf("%d runs, want 3: the start's, the save's and one after the reset", n)
 	}
 }
 

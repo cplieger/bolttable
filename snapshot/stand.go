@@ -80,3 +80,8 @@ func (r *refusal) Error() string {
 	}
 	return "snapshot: " + r.Code + ": " + strings.Join(parts, ", ")
 }
+
+// invalidRefusal is snapshot_invalid for the archive entry at path.
+func invalidRefusal(path, why string) *refusal {
+	return &refusal{Code: codeInvalid, Fields: []fieldError{{Path: path, Code: "invalid", Message: why}}}
+}

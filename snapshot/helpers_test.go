@@ -43,6 +43,9 @@ var errInvalidMAC = errors.New("fake keys: invalid")
 // still verifies under, answering current false.
 type fakeKeys struct {
 	keyless bool
+	// previous MACs under the previous key, as a sealer did before a
+	// rotation.
+	previous bool
 }
 
 var _ keys = fakeKeys{}
@@ -58,7 +61,11 @@ func (k fakeKeys) MAC(label string, msg []byte) (string, []byte, error) {
 	if k.keyless {
 		return "", nil, errNoKey
 	}
-	key, id := fakeKey("current")
+	seed := "current"
+	if k.previous {
+		seed = "previous"
+	}
+	key, id := fakeKey(seed)
 	return id, macUnder(key, label, msg), nil
 }
 

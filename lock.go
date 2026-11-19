@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,17 +9,17 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
-// lockPoll is how often a contended lock is retried while its wait lasts.
-const lockPoll = 50 * time.Millisecond
-
-// Lock is the exclusive process lock on a database path, the file
-// <path>.lock. The lock assumes a local filesystem (see LockPath).
+// Lock is the exclusive process lock on a database path, a filesafe lease on
+// the file <path>.lock.
 type Lock struct {
-	f *os.File
+	lease *filesafe.Lease
 	// live is the handle bound to the lock for its life, nil for none.
-	live     *Live
+	live *Live
+	// path is the lock file's absolute path.
 	path     string
 	mu       sync.Mutex
 	inUse    bool
@@ -26,15 +27,13 @@ type Lock struct {
 }
 
 // LockPath takes the exclusive lock on path, waiting up to wait: zero tries
-// once, negative is an error, and another holder fails it with ErrLocked. A
-// path naming no file (empty, or ending in a separator, "." or "..") is an
-// error before anything is created. It creates <path>.lock, mode 0600, and
-// never removes or renames it. Pass the
-// Lock as Options.Lock to Open path under it. The lock, flock(2) on Linux,
-// the BSDs and Darwin, excludes other processes and other handles in this
-// one only on a local filesystem: NFS and, since Linux 5.5, CIFS emulate
-// flock with per-process byte-range locks. Other platforms, Windows
-// included, get an error wrapping errors.ErrUnsupported.
+// once, negative is an error, another holder fails it with ErrLocked, and a
+// path naming no file (empty, or ending in a separator, "." or "..") fails
+// before anything is created. The lock is a filesafe lease on <path>.lock,
+// made at 0600 and never removed; a lock file that is a symlink, another
+// user's or open to group or other is refused with filesafe's error. Pass the
+// Lock as Options.Lock to Open path under it. Where a lease excludes, and the
+// ErrUnsupported answer off flock platforms, is filesafe's docs/leases.md.
 func LockPath(path string, wait time.Duration) (*Lock, error) {
 	if err := checkPath(path); err != nil {
 		return nil, err
@@ -42,19 +41,26 @@ func LockPath(path string, wait time.Duration) (*Lock, error) {
 	if wait < 0 {
 		return nil, fmt.Errorf("bolttable: negative lock wait %v", wait)
 	}
-	name := lockName(path)
-	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // G703: the caller names its own database file
+	name, err := lockName(path)
 	if err != nil {
-		return nil, fmt.Errorf("bolttable: lock: %w", err)
-	}
-	if err := lockFile(f, name, true, wait); err != nil {
-		_ = f.Close()
 		return nil, err
 	}
-	return &Lock{f: f, path: name}, nil
+	lease, err := takeLease(name, wait, false)
+	if err != nil {
+		return nil, err
+	}
+	return &Lock{lease: lease, path: name}, nil
 }
 
-func lockName(path string) string { return filepath.Clean(path) + ".lock" }
+// lockName is path's lock file, absolute because a lease takes no relative
+// path.
+func lockName(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("bolttable: lock: %w", err)
+	}
+	return abs + ".lock", nil
+}
 
 // checkPath refuses a path that names no file: empty, ending in a separator,
 // or ending in "." or "..". Its lock and temporary names derive from path, so
@@ -68,61 +74,56 @@ func checkPath(path string) error {
 
 // readLock takes the shared lock on path when its lock file exists and
 // returns what releases it. An absent lock file means no writer opened the
-// path, so only bbolt's own shared lock on the data file applies; the lock
-// file is opened read-only so a reader never creates it.
+// path, so only bbolt's own shared lock on the data file applies; a shared
+// lease never creates the lock file.
 func readLock(path string, wait time.Duration) (func() error, error) {
-	if err := lockSupported(); err != nil {
-		return nil, fmt.Errorf("bolttable: lock: %w", err)
+	name, err := lockName(path)
+	if err != nil {
+		return nil, err
 	}
-	name := lockName(path)
-	f, err := os.Open(name)
+	lease, err := takeLease(name, wait, true)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return func() error { return nil }, nil
 	case err != nil:
-		return nil, fmt.Errorf("bolttable: lock: %w", err)
-	}
-	if err := lockFile(f, name, false, wait); err != nil {
-		_ = f.Close()
 		return nil, err
 	}
 	return func() error {
-		if err := errors.Join(unlockFile(f), f.Close()); err != nil {
+		if err := lease.Close(); err != nil {
 			return fmt.Errorf("bolttable: release %s: %w", name, err)
 		}
 		return nil
 	}, nil
 }
 
-// lockFile takes f's lock, retrying a contended attempt until wait has
-// elapsed. Any other failure is returned at once: waiting cannot fix it.
-func lockFile(f *os.File, name string, exclusive bool, wait time.Duration) error {
-	deadline := time.Now().Add(wait)
-	var tick *time.Ticker
-	for {
-		busy, err := tryLock(f, exclusive)
-		switch {
-		case err != nil:
-			stop(tick)
-			return fmt.Errorf("bolttable: lock %s: %w", name, err)
-		case !busy:
-			stop(tick)
-			return nil
-		case !time.Now().Before(deadline):
-			stop(tick)
-			return fmt.Errorf("%w: %s", ErrLocked, name)
+// takeLease takes the lease on the lock file name, once when wait is zero,
+// else retrying until wait has elapsed; another holder is ErrLocked.
+func takeLease(name string, wait time.Duration, shared bool) (*filesafe.Lease, error) {
+	var (
+		lease *filesafe.Lease
+		err   error
+	)
+	switch {
+	case wait == 0 && shared:
+		lease, err = filesafe.TrySharedLease(name)
+	case wait == 0:
+		lease, err = filesafe.TryLease(name)
+	default:
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		if shared {
+			lease, err = filesafe.AcquireSharedLease(ctx, name)
+		} else {
+			lease, err = filesafe.AcquireLease(ctx, name)
 		}
-		if tick == nil {
-			tick = time.NewTicker(lockPoll)
-		}
-		<-tick.C
 	}
-}
-
-func stop(t *time.Ticker) {
-	if t != nil {
-		t.Stop()
+	switch {
+	case errors.Is(err, filesafe.ErrLeaseHeld):
+		return nil, fmt.Errorf("%w: %w", ErrLocked, err)
+	case err != nil:
+		return nil, fmt.Errorf("bolttable: lock %s: %w", name, err)
 	}
+	return lease, nil
 }
 
 // Release releases the lock. A second Release returns nil. While an open DB
@@ -138,7 +139,7 @@ func (l *Lock) Release() error {
 		return errors.New("bolttable: Release of a lock an open DB or a Live holds")
 	}
 	l.released = true
-	if err := errors.Join(unlockFile(l.f), l.f.Close()); err != nil {
+	if err := l.lease.Close(); err != nil {
 		return fmt.Errorf("bolttable: release %s: %w", l.path, err)
 	}
 	return nil
@@ -189,12 +190,25 @@ func (l *Lock) unbind() {
 	l.mu.Unlock()
 }
 
+// checkLocked refuses a lease whose lock file is no longer at its path: a
+// newcomer would lock the file there, so the lease excludes nobody.
 func (l *Lock) checkLocked(path string) error {
-	switch {
-	case l.released:
+	if l.released {
 		return errors.New("bolttable: Open under a released Lock")
-	case l.path != lockName(path):
+	}
+	name, err := lockName(path)
+	if err != nil {
+		return err
+	}
+	if l.path != name {
 		return fmt.Errorf("bolttable: Open of %s under the lock %s", path, l.path)
+	}
+	covers, err := l.lease.Covers()
+	switch {
+	case err != nil:
+		return fmt.Errorf("bolttable: lock %s: %w", l.path, err)
+	case !covers:
+		return fmt.Errorf("bolttable: %s is no longer the lock file the Lock holds", l.path)
 	}
 	return nil
 }

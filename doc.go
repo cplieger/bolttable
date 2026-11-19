@@ -10,11 +10,11 @@
 // file whose stored digests differ with a *FormatError unless its
 // ResetPolicy allows the reset.
 //
-// Open takes the exclusive lock on <path>.lock, a file it never removes, and
-// under it removes stranded temporary files, inspects the file without
-// writing, moves an invalid file aside or resets a changed namespace when
-// Options allow it, compacts, and opens the file for writing; OpenReport
-// tells what it did. OpenReadOnly holds the same lock shared when
+// Open takes the exclusive lock, a filesafe lease on <path>.lock, a file it
+// never removes, and under it removes stranded temporary files, inspects the
+// file without writing, moves an invalid file aside or resets a changed
+// namespace when Options allow it, compacts, and opens the file for writing;
+// OpenReport tells what it did. OpenReadOnly holds the same lock shared when
 // <path>.lock exists, leaves an absent lock file absent, and writes
 // nothing. LockPath takes the lock for a caller's own file operations, and
 // Options.Lock runs Open under it.

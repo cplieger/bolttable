@@ -2,19 +2,6 @@
 
 package bolttable
 
-import (
-	"errors"
-	"fmt"
-	"os"
-	"runtime"
-)
-
-func lockSupported() error {
-	return fmt.Errorf("no file lock on %s: %w", runtime.GOOS, errors.ErrUnsupported)
-}
-
-func tryLock(*os.File, bool) (bool, error) { return false, lockSupported() }
-
-func unlockFile(*os.File) error { return nil }
+import "os"
 
 func unlockBolt(*os.File) {}

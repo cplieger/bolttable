@@ -4,7 +4,7 @@
 
 bolttable gives your Go code typed tables, declared indexes and a change feed over one bbolt file.
 
-It replaces the hand-written bucket code, index upkeep, migration ladder and startup steps that grow around a bbolt store. Its root package depends only on bbolt, `golang.org/x/sync`, `golang.org/x/sys` and the standard library, and the module is licensed under Apache-2.0. It runs on Linux, macOS and the BSDs; on Windows and other platforms, `Open`, `OpenReadOnly` and `LockPath` return an error wrapping `errors.ErrUnsupported`.
+It replaces the hand-written bucket code, index upkeep, migration ladder and startup steps that grow around a bbolt store. Its root package depends only on bbolt, `golang.org/x/sync`, `golang.org/x/sys`, [`filesafe`](https://pkg.go.dev/github.com/cplieger/go/filesafe) and the standard library, and the module is licensed under Apache-2.0. It runs on Linux, macOS and the BSDs; on Windows and other platforms, `Open`, `OpenReadOnly` and `LockPath` return an error wrapping `errors.ErrUnsupported`.
 
 ## Why use it
 
@@ -12,7 +12,7 @@ It replaces the hand-written bucket code, index upkeep, migration ladder and sta
 - An index maps a row to its entries in the row's transaction. `Verify` rescans every table, reports each index entry or counter that disagrees, and can rewrite it.
 - Each transaction that changes a non-silent table records one change at the next revision. `Since` returns changes after a revision you hold, a page at a time, and `OnCommit` receives every commit in commit order.
 - Each schema namespace has its own format digest. A changed declaration fails `Open` naming only that namespace, unless your reset policy allows it: `Open` then keeps a copy of the file, empties that namespace, and the others keep their rows.
-- `Open` takes a lock file beside the data file and does every startup step under it. It removes stranded temporary files, runs your own check of the stored file before it changes anything, can move a corrupt or truncated file aside, resets, compacts and reports what it did. A second process gets `ErrLocked` after a wait you choose.
+- `Open` takes a lock file beside the data file and does every startup step under it. It removes stranded temporary files, runs your own check of the stored file before it changes anything, can move a corrupt or truncated file aside, resets, compacts and reports what it did. A second process gets `ErrLocked` after a wait you choose. The lock is a `filesafe` lease on `<path>.lock`, made at mode 0600, and it refuses a lock file that is a symlink, belongs to another user or is open to group or other, with filesafe's error. filesafe's [leases page](https://github.com/cplieger/go/blob/HEAD/filesafe/docs/leases.md) says where a lease excludes other processes, NFS and SMB mounts included.
 - `Live` is one handle to a live file that every store holds in place of a `*DB`. `Swap` replaces the file under all of them while it stays locked, and hooks you register reload what you keep in memory at each open. `OpenFailure` turns an open error into a fixed class (`damaged`, `format`, `newer`, `unreadable` or `unwritable`) for an outage page or health check that must not show error text.
 - `OpenReadOnly` opens a file for a report or a restore check and has no write method. `Space` reads the file's size, the bytes its data uses and the bytes bbolt can reuse, without a transaction, `Backup` copies the file while it stays open, and `WriteHealth` tracks, per class of write, whether commits are failing and since when, for a health check.
 

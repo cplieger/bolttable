@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 )
 
@@ -393,5 +395,144 @@ func TestBoltOpensTryOnce(t *testing.T) {
 		if !slices.Contains(paths, want) {
 			t.Errorf("no bbolt open of %s among %s", want, strings.Join(paths, ", "))
 		}
+	}
+}
+
+// lockTakers takes path's lock through every entry point, each answering
+// what releases it.
+func lockTakers(path string, s *Schema) map[string]func() (func() error, error) {
+	return map[string]func() (func() error, error){
+		"LockPath": func() (func() error, error) {
+			l, err := LockPath(path, 0)
+			if err != nil {
+				return nil, err
+			}
+			return l.Release, nil
+		},
+		"Open": func() (func() error, error) {
+			db, err := Open(path, s, Options{})
+			if err != nil {
+				return nil, err
+			}
+			return db.Close, nil
+		},
+		"NewLive": func() (func() error, error) {
+			l, err := NewLive(path, s, Options{})
+			if err != nil {
+				return nil, err
+			}
+			return l.Close, nil
+		},
+		"OpenReadOnly": func() (func() error, error) {
+			rdb, err := OpenReadOnly(path, s, ReadOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return rdb.Close, nil
+		},
+	}
+}
+
+func TestLockPathRefusesModeTooOpen(t *testing.T) {
+	path := storedFile(t)
+	if err := os.Chmod(path+".lock", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, take := range lockTakers(path, newFixture(t).schema) {
+		t.Run(name, func(t *testing.T) {
+			release, err := take()
+			if err == nil {
+				_ = release()
+				t.Fatal("took a lock file of mode 0644")
+			}
+			if !errors.Is(err, filesafe.ErrModeTooOpen) || errors.Is(err, ErrLocked) {
+				t.Errorf("err = %v, want filesafe.ErrModeTooOpen and not ErrLocked", err)
+			}
+		})
+	}
+	fi, err := os.Stat(path + ".lock")
+	if err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("lock file after the refusals: %v, %v, want mode 0644 untouched", fi, err)
+	}
+}
+
+func TestLockPathRefusesSymlinkedLock(t *testing.T) {
+	path := storedFile(t)
+	if err := os.Remove(path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Symlink(target, path+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	for name, take := range lockTakers(path, newFixture(t).schema) {
+		t.Run(name, func(t *testing.T) {
+			release, err := take()
+			if err == nil {
+				_ = release()
+				t.Fatal("took a symlinked lock file")
+			}
+			if !errors.Is(err, filesafe.ErrSymlinkTarget) || errors.Is(err, ErrLocked) {
+				t.Errorf("err = %v, want filesafe.ErrSymlinkTarget and not ErrLocked", err)
+			}
+		})
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the symlink's target after the refusals: %v, want none created", err)
+	}
+}
+
+// A Lock whose lock file was removed, or replaced, no longer excludes a
+// newcomer, which locks the file now at the path.
+func TestOpenRefusesLockNoLongerAtPath(t *testing.T) {
+	moves := map[string]func(lock string) error{
+		"removed": os.Remove,
+		"replaced": func(lock string) error {
+			if err := os.Remove(lock); err != nil {
+				return err
+			}
+			return os.WriteFile(lock, nil, 0o600)
+		},
+	}
+	for name, move := range moves {
+		t.Run(name+" before Open", func(t *testing.T) {
+			path := tempPath(t)
+			l := mustLock(t, path)
+			if err := move(path + ".lock"); err != nil {
+				t.Fatal(err)
+			}
+			db, err := Open(path, newFixture(t).schema, Options{Lock: l})
+			if err == nil {
+				_ = db.Close()
+				t.Fatal("Open ran under a lock no longer at its path")
+			}
+			if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused Open left a file: %v", err)
+			}
+		})
+		t.Run(name+" before NewLive", func(t *testing.T) {
+			path := tempPath(t)
+			l := mustLock(t, path)
+			if err := move(path + ".lock"); err != nil {
+				t.Fatal(err)
+			}
+			if live, err := NewLive(path, newFixture(t).schema, Options{Lock: l}); err == nil {
+				_ = live.Close()
+				t.Fatal("NewLive bound a lock no longer at its path")
+			}
+		})
+		t.Run(name+" before Swap", func(t *testing.T) {
+			path := tempPath(t)
+			live := openLive(t, path, newFixture(t).schema, Options{})
+			if err := move(path + ".lock"); err != nil {
+				t.Fatal(err)
+			}
+			if err := live.Swap(t.Context(), func() error { return nil }); err == nil {
+				t.Fatal("Swap reopened under a lock no longer at its path")
+			}
+			if live.Err() == nil {
+				t.Error("Err() = nil after the refused reopen, want the handle closed")
+			}
+		})
 	}
 }

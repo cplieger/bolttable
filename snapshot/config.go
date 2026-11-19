@@ -1,0 +1,191 @@
+package snapshot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/cplieger/bolttable/internal/wirestand"
+	"github.com/cplieger/go/filesafe"
+)
+
+// The archive's size bounds.
+const (
+	defaultMaxArchive = 1 << 30
+	ceilingMaxArchive = 1 << 40
+)
+
+// AccountsSchema is the accounts part's schema: Store is the account
+// store's contract number and Codec the encoding version of the account
+// store the app links. An import compares both exactly.
+type AccountsSchema struct {
+	Store, Codec int
+}
+
+// engineConfig is what a Snapshot runs on.
+type engineConfig struct {
+	keys   keys
+	fs     fsys
+	files  *Files
+	logger *slog.Logger
+	now    func() time.Time
+	// afterImport pushes an import's parts to whatever takes them, best
+	// effort, before writes resume.
+	afterImport func(ctx context.Context, parts []string)
+	paths       Paths
+	data        file
+	accounts    file
+	settings    file
+	app         string
+	appVersion  string
+	spoolDir    string
+	// quiet is entered in order and resumed in reverse, the settings store
+	// first.
+	quiet          []wirestand.Quiescer
+	accountsSchema AccountsSchema
+	maxArchive     int64
+}
+
+// Snapshot exports and imports an app's parts and repairs its files.
+type Snapshot struct {
+	c engineConfig
+}
+
+// newSnapshot checks c, refusing in one error every field it cannot run on,
+// and fills its defaults.
+func newSnapshot(c *engineConfig) (*Snapshot, error) {
+	paths, err := c.paths.resolve()
+	var faults []string
+	if err != nil {
+		faults = append(faults, err.Error())
+	}
+	faults = append(faults, c.checkFields()...)
+	faults = append(faults, c.checkFiles(&paths, err == nil)...)
+	if len(faults) > 0 {
+		return nil, errors.New("snapshot: config refused: " + strings.Join(faults, "; "))
+	}
+	s := &Snapshot{c: *c}
+	s.c.paths = paths
+	s.c.quiet = slices.Clone(c.quiet)
+	if s.c.maxArchive == 0 {
+		s.c.maxArchive = defaultMaxArchive
+	}
+	if s.c.logger == nil {
+		s.c.logger = slog.Default()
+	}
+	if s.c.now == nil {
+		s.c.now = time.Now
+	}
+	if s.c.fs == nil {
+		s.c.fs = osFS{}
+	}
+	return s, nil
+}
+
+// checkFields refuses a field other than the files the engine cannot run
+// on.
+func (c *engineConfig) checkFields() []string {
+	var faults []string
+	add := func(format string, a ...any) { faults = append(faults, fmt.Sprintf(format, a...)) }
+	if !isCode(c.app) {
+		add("app %q is not in the code grammar", c.app)
+	}
+	if c.appVersion == "" {
+		add("no app version")
+	}
+	switch {
+	case c.maxArchive < 0:
+		add("max archive %d is below 0", c.maxArchive)
+	case c.maxArchive > ceilingMaxArchive:
+		add("max archive %d is above 1 TiB", c.maxArchive)
+	}
+	if c.spoolDir == "" {
+		add("no spool directory")
+	} else if err := filesafe.CheckPrivateDir(c.spoolDir); err != nil {
+		add("spool directory %q: %v", c.spoolDir, err)
+	}
+	if isNil(c.keys) {
+		add("no keys")
+	}
+	for i, q := range c.quiet {
+		if isNil(q) {
+			add("quiet entry %d is nil", i)
+		}
+	}
+	return faults
+}
+
+// checkFiles refuses Files and part files that do not serve paths; with
+// resolved false, paths was refused and only the schemas are checked.
+func (c *engineConfig) checkFiles(paths *Paths, resolved bool) []string {
+	var faults []string
+	add := func(format string, a ...any) { faults = append(faults, fmt.Sprintf(format, a...)) }
+	switch {
+	case c.files == nil:
+		add("no Files")
+	case resolved && c.files.paths != *paths:
+		add("Files holds the locks of other paths than these")
+	}
+	for _, part := range partOrder {
+		f := c.part(part)
+		if f.schema == nil {
+			add("the %s file has no schema", part)
+		}
+		if f.live == nil || !resolved {
+			continue
+		}
+		if served, err := filepath.Abs(f.live.Path()); err != nil || served != paths.live(part) {
+			add("the %s file's handle serves %s, not %s", part, f.live.Path(), paths.live(part))
+		}
+	}
+	return faults
+}
+
+// isNil reports whether v is nil or an interface holding a nil pointer,
+// which a call would dereference.
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// isCode reports whether s is in the code grammar: one or more lowercase
+// ASCII letters, digits and underscores.
+func isCode(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		switch b := s[i]; {
+		case b >= 'a' && b <= 'z', b >= '0' && b <= '9', b == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// part answers part's file.
+func (c *engineConfig) part(part string) *file {
+	switch part {
+	case partData:
+		return &c.data
+	case partAccounts:
+		return &c.accounts
+	case partSettings:
+		return &c.settings
+	}
+	return nil
+}

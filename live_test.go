@@ -170,6 +170,27 @@ func holdView(t *testing.T, view func(context.Context, func(*ReadTx) error) erro
 	return sync.OnceFunc(func() { close(gate) }), out
 }
 
+func TestLivePath(t *testing.T) {
+	f := newFixture(t)
+	path := tempPath(t)
+	l := openLive(t, path, f.schema, Options{})
+	if got := l.Path(); got != path {
+		t.Errorf("Path of an open handle = %q, want %q", got, path)
+	}
+	if err := l.Swap(t.Context(), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Path(); got != path {
+		t.Errorf("Path after a swap = %q, want %q", got, path)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Path(); got != path {
+		t.Errorf("Path after Close = %q, want %q", got, path)
+	}
+}
+
 func TestLiveSwapAnswersErrClosed(t *testing.T) {
 	f := newFixture(t)
 	path := tempPath(t)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/bolttable/internal/wirestand"
 )
 
 // stagedUnchanged wants the staged file to hold the bytes it held before
@@ -636,4 +638,78 @@ func TestOlderBuildRestoresCopy(t *testing.T) {
 	if *r.Schema != 1 {
 		t.Errorf("schema = %d, want 1", *r.Schema)
 	}
+}
+
+func TestStoreStageExported(t *testing.T) {
+	t.Run("schema_mismatch", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.db")
+		c, _ := testConfigAt(t, path)
+		s := openStore(t, c)
+		st := stageArchiveWith(t.Context(), t, s.Stage, path, archiveOf(t, storedRow(2, defaultDocument, `{}`)))
+		e, ok := errors.AsType[*wirestand.Error](st.err)
+		if !ok || e.Code != codeSchemaMismatch {
+			t.Fatalf("Stage = %v, want a *wirestand.Error %q", st.err, codeSchemaMismatch)
+		}
+		want := fieldError{Path: "settings", Code: "schema", Message: "archive 2, this app 1"}
+		if len(e.Fields) != 1 || e.Fields[0] != want {
+			t.Errorf("fields = %+v, want [%+v]", e.Fields, want)
+		}
+		stagedUnchanged(t, &st)
+	})
+	t.Run("validator_refuses", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.db")
+		c, _ := testConfigAt(t, path)
+		var cc ceilingCheck
+		c.sections[1].validate = cc.validate
+		s := openStore(t, c)
+		st := stageArchiveWith(t.Context(), t, s.Stage, path, archiveOf(t, storedRow(1, libraryDocument(8080, 20), `{}`)))
+		e, ok := errors.AsType[*wirestand.Error](st.err)
+		if !ok || e.Code != codeInvalid {
+			t.Fatalf("Stage = %v, want a *wirestand.Error %q", st.err, codeInvalid)
+		}
+		if len(e.Fields) != 1 || e.Fields[0].Path != "library.ceiling" || e.Fields[0].Code != "range" {
+			t.Errorf("fields = %+v, want library.ceiling range", e.Fields)
+		}
+		stagedUnchanged(t, &st)
+	})
+	t.Run("warns_and_marks", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.db")
+		c, _ := testConfigAt(t, path)
+		c.sections[1].warn = func(_ context.Context, _ *bolttable.ReadTx, next, prev *testDoc) []fieldError {
+			if next.Library.Ceiling > prev.Library.Ceiling {
+				return []fieldError{{Path: "library.ceiling", Code: "widens", Message: "raises the hosts' ceiling"}}
+			}
+			return nil
+		}
+		s := openStore(t, c)
+		st := stageArchiveWith(t.Context(), t, s.Stage, path, archiveOf(t, storedRow(1, libraryDocument(8080, 6), `{}`)))
+		if st.err != nil {
+			t.Fatal(st.err)
+		}
+		if len(st.warnings) != 1 || st.warnings[0].Code != "widens" {
+			t.Errorf("warnings = %+v, want the widened ceiling", st.warnings)
+		}
+		r, entries := stagedRow(t, &st)
+		if want := map[string]string{"library.ceiling": "host:h1"}; !maps.Equal(r.Marks, want) {
+			t.Errorf("staged marks = %v, want %v", r.Marks, want)
+		}
+		if len(entries) != 1 || entries[0].Op != "import" {
+			t.Errorf("staged audit = %+v, want one import entry", entries)
+		}
+	})
+	t.Run("closed_file_error_passes_through", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.db")
+		c, _ := testConfigAt(t, path)
+		s := openStore(t, c)
+		db, err := bolttable.Open(archiveOf(t, storedRow(1, defaultDocument, `{}`)), FileSchema(), bolttable.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Stage(t.Context(), db); !errors.Is(err, bolttable.ErrClosed) {
+			t.Errorf("Stage of a closed file = %v, want ErrClosed", err)
+		}
+	})
 }

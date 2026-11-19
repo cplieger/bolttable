@@ -4,14 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+
+	"github.com/cplieger/bolttable/internal/wirestand"
 )
 
 // fieldError is one refusal at a JSON path of the document.
-type fieldError struct {
-	Path    string
-	Code    string
-	Message string
-}
+type fieldError = wirestand.FieldError
 
 // tag is a section's revision bound to the open of the file it lives in.
 type tag struct {
@@ -39,14 +37,14 @@ func (t tag) String() string {
 func (t tag) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
 
 // quiet is how far quiesce quiets the store.
-type quiet int
+type quiet = wirestand.Quiet
 
 const (
 	// quietWrites holds the store's own writes while the API refuses its
 	// write rows.
-	quietWrites quiet = iota + 1
+	quietWrites = wirestand.QuietWrites
 	// quietAll also holds every other request, for the swap itself.
-	quietAll
+	quietAll = wirestand.QuietAll
 )
 
 // atRest seals a secret's plaintext for storage and opens it again. Every

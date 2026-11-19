@@ -1,0 +1,82 @@
+package snapshot
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/cplieger/bolttable"
+	"github.com/cplieger/bolttable/internal/wirestand"
+)
+
+// fieldError is one refused part of a request or of a staged file.
+type fieldError = wirestand.FieldError
+
+// quiet is how far a quiescer quiets.
+type quiet = wirestand.Quiet
+
+const (
+	quietWrites = wirestand.QuietWrites
+	quietAll    = wirestand.QuietAll
+)
+
+// keys MACs the manifest and verifies an archive's MAC under the app's key
+// file. VerifyMAC answers current false for a MAC made under a previous key
+// it still holds, and an error for an unknown key id, a differing tag or no
+// key at all.
+type keys interface {
+	MAC(label string, msg []byte) (keyID string, tag []byte, err error)
+	VerifyMAC(label string, msg []byte, keyID string, tag []byte) (current bool, err error)
+}
+
+// file is one part's live file and how a staged copy of it is checked.
+type file struct {
+	// live is the file's handle; nil in a process that opens nothing, where
+	// a swap is a plain call of its rename.
+	live   *bolttable.Live
+	schema *bolttable.Schema
+	// validate checks a staged file, answering warnings the person
+	// confirms; an error refuses it. nil checks nothing.
+	validate func(ctx context.Context, db *bolttable.DB) ([]fieldError, error)
+	// reset writes a reset's new file in place of validate; nil leaves the
+	// empty file as the reset.
+	reset   func(ctx context.Context, db *bolttable.DB) error
+	version int
+}
+
+// The codes an operation refuses with.
+const (
+	codeBusy            = "snapshot_busy"
+	codeKept            = "snapshot_kept"
+	codeBlocked         = "snapshot_blocked"
+	codeInvalid         = "snapshot_invalid"
+	codeKeyMismatch     = "snapshot_key_mismatch"
+	codeSchemaMismatch  = "snapshot_schema_mismatch"
+	codePartMissing     = "snapshot_part_missing"
+	codeConfirmRequired = "snapshot_confirm_required"
+	codeUnfinished      = "snapshot_unfinished"
+	codeNotKept         = "snapshot_not_kept"
+)
+
+// refusal is an operation's answer that changed nothing it was asked to,
+// or, as snapshot_unfinished, one committed and not finished.
+type refusal struct {
+	// Detail holds the members a code names beside its fields: a kept
+	// generation's time and parts, a blocked state, a failed step.
+	Detail map[string]any
+	Code   string
+	Fields []fieldError
+	// Retry is how long a client waits before trying again; 0 is not said.
+	Retry time.Duration
+}
+
+func (r *refusal) Error() string {
+	if len(r.Fields) == 0 {
+		return "snapshot: " + r.Code
+	}
+	parts := make([]string, 0, len(r.Fields))
+	for _, fe := range r.Fields {
+		parts = append(parts, fe.Path+" "+fe.Code+" ("+fe.Message+")")
+	}
+	return "snapshot: " + r.Code + ": " + strings.Join(parts, ", ")
+}

@@ -24,6 +24,12 @@ type staging struct {
 // holds the staged file's bytes ahead of stage.
 func stageArchive(ctx context.Context, t *testing.T, s *Store[testDoc], path, archive string) staging {
 	t.Helper()
+	return stageArchiveWith(ctx, t, s.stage, path, archive)
+}
+
+// stageArchiveWith is stageArchive through the given stage function.
+func stageArchiveWith(ctx context.Context, t *testing.T, stage func(context.Context, *bolttable.DB) ([]fieldError, error), path, archive string) staging {
+	t.Helper()
 	st := staging{path: path + ".import"}
 	src, err := bolttable.OpenReadOnly(archive, FileSchema(), bolttable.ReadOptions{})
 	if err != nil {
@@ -42,7 +48,7 @@ func stageArchive(ctx context.Context, t *testing.T, s *Store[testDoc], path, ar
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.warnings, st.err = s.stage(ctx, db)
+	st.warnings, st.err = stage(ctx, db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

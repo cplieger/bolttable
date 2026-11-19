@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/bolttable/internal/wirestand"
 )
 
 // markedStore opens a store whose library ceiling was saved, so host:h1
@@ -216,4 +217,47 @@ func TestQuiesceEndedContextHoldsNothing(t *testing.T) {
 	}
 	s.ClearPending("host:h1")
 	wantPending(t, s, c.live, map[string]string{})
+}
+
+func TestStoreQuiesceExported(t *testing.T) {
+	marked := map[string]string{"library.ceiling": "host:h1"}
+	t.Run("held_clear_applies", func(t *testing.T) {
+		c, s, _ := markedStore(t)
+		resume, err := s.Quiesce(t.Context(), wirestand.QuietWrites)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ClearPending("host:h1")
+		wantPending(t, s, c.live, marked)
+		resume()
+		wantPending(t, s, c.live, map[string]string{})
+	})
+	t.Run("settings_swap_drops", func(t *testing.T) {
+		c, s, path := markedStore(t)
+		resumeWrites, err := s.Quiesce(t.Context(), wirestand.QuietWrites)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ClearPending("host:h1")
+		st := stageArchiveWith(t.Context(), t, s.Stage, path, archiveOf(t, storedRow(1, libraryDocument(8080, 8), `{}`)))
+		if st.err != nil {
+			t.Fatal(st.err)
+		}
+		resumeAll, err := s.Quiesce(t.Context(), wirestand.QuietAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.live.Swap(t.Context(), func() error { return os.Rename(st.path, path) }); err != nil {
+			t.Fatal(err)
+		}
+		resumeAll()
+		resumeWrites()
+		wantPending(t, s, c.live, marked)
+	})
+	t.Run("unknown_level", func(t *testing.T) {
+		_, s, _ := markedStore(t)
+		if resume, err := s.Quiesce(t.Context(), wirestand.QuietAll+1); err == nil || resume != nil {
+			t.Errorf("Quiesce of an unknown level = %v, %v; want an error and no resume", resume != nil, err)
+		}
+	})
 }

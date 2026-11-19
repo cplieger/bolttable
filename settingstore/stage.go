@@ -2,11 +2,13 @@ package settingstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/bolttable/internal/wirestand"
 )
 
 // The codes a refused stage answers, the snapshot catalog's, named here
@@ -16,14 +18,22 @@ const (
 	codeSnapshotInvalid = "snapshot_invalid"
 )
 
-// stage readies the settings file staged for an import's swap. Every
-// section's validator, then its warn, runs with the staged document as next
-// and the running one as prev, the defaults while the handle is closed. On
+// Stage checks the settings file staged for an import's swap: every
+// section's validator, then its warn, with the staged document as next and
+// the running one as prev (the defaults while the handle is closed). On
 // success one transaction of the staged file writes its import audit entry
-// and replaces its restart marks by those of every path whose served value
-// differs from the running document, its document and revisions kept. It
-// answers warn's field errors, which the person confirms; a refused stage
-// answers a *refusal and writes nothing.
+// and replaces its marks by those of every path whose served value differs
+// from the running document. It answers warn's field errors; a refusal
+// writes nothing and answers an error carrying its code and fields.
+func (s *Store[D]) Stage(ctx context.Context, staged *bolttable.DB) ([]wirestand.FieldError, error) {
+	warnings, err := s.stage(ctx, staged)
+	if r, ok := errors.AsType[*refusal](err); ok {
+		return nil, &wirestand.Error{Code: r.Code, Message: describe(r.Fields), Fields: r.Fields}
+	}
+	return warnings, err
+}
+
+// stage is Stage.
 func (s *Store[D]) stage(ctx context.Context, staged *bolttable.DB) ([]fieldError, error) {
 	r, next, err := s.readStaged(ctx, staged)
 	if err != nil {

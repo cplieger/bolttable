@@ -40,6 +40,9 @@ type sectionSpec[D any] struct {
 	// validate answers the field errors of next, the document a write
 	// would commit, against prev, the one it replaces.
 	validate func(ctx context.Context, next, prev *D) []fieldError
+	// warn answers what the person confirms before an import commits
+	// next; it never runs on a save.
+	warn func(ctx context.Context, next, prev *D) []fieldError
 	// pending maps a changed path to the component that takes it; a
 	// boot-only path is never asked.
 	pending  func(path string) (component string, ok bool)

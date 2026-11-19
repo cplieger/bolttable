@@ -367,6 +367,50 @@ func TestFirstOpenClearsProcessMarksSwapKeeps(t *testing.T) {
 		t.Error("Changed not closed by the swap's reopen")
 	}
 
+	// A process whose first open failed started without the file, so a
+	// swap bringing one in is not its start.
+	for name, broken := range map[string]func(t *testing.T, path string){
+		"hook_refused": func(t *testing.T, path string) { putRow(t, path, storedRow(2, defaultDocument, `{}`)) },
+		"file_damaged": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("not a bolt file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run("swap_after_"+name+"_keeps", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.db")
+			broken(t, path)
+			c, _ := testConfigAt(t, path)
+			s := openStoreClosed(t, c)
+			staged := filepath.Join(filepath.Dir(path), "staged.db")
+			putRow(t, staged, storedRow(1, defaultDocument, both))
+			if err := c.live.Swap(t.Context(), func() error { return os.Rename(staged, path) }); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Current().RestartPending; !maps.Equal(got, map[string]string{"library.port": "process", "library.ceiling": "host:h1"}) {
+				t.Errorf("RestartPending = %v, want both marks kept", got)
+			}
+		})
+	}
+
+	t.Run("second_open_keeps", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.db")
+		putRow(t, path, storedRow(2, defaultDocument, `{}`))
+		c, _ := testConfigAt(t, path)
+		s := openStoreClosed(t, c)
+		staged := filepath.Join(filepath.Dir(path), "staged.db")
+		putRow(t, staged, storedRow(1, defaultDocument, both))
+		if err := os.Rename(staged, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.live.Open(); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Current().RestartPending; !maps.Equal(got, map[string]string{"library.port": "process", "library.ceiling": "host:h1"}) {
+			t.Errorf("RestartPending = %v, want both marks kept: the first open was the start", got)
+		}
+	})
+
 	t.Run("no_process_mark_writes_nothing", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.db")
 		raw := storedRow(1, defaultDocument, `{"library.ceiling":"host:h1"}`)

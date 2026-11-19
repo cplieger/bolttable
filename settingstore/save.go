@@ -33,6 +33,9 @@ const (
 	codeUnavailable = "store_unavailable"
 )
 
+// fieldMalformed is the field code of a value its member does not take.
+const fieldMalformed = "malformed"
+
 // refusal is a write the store refused, with the wire code it answers and
 // the field errors that caused it.
 type refusal struct {
@@ -179,7 +182,7 @@ func (s *Store[D]) section(name string) *sectionSpec[D] {
 // at the path that did not decode.
 func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (nulls map[string]bool, fe fieldError, ok bool) {
 	if k := value.Kind(); k == 'n' || k == 0 {
-		return nil, fieldError{Path: name, Code: "malformed", Message: "the section's value is not a JSON value other than null"}, false
+		return nil, fieldError{Path: name, Code: fieldMalformed, Message: "the section's value is not a JSON value other than null"}, false
 	}
 	f := fieldAt(reflect.ValueOf(doc).Elem(), s.shape.members[name].index)
 	f.SetZero()
@@ -189,7 +192,7 @@ func (s *Store[D]) decodeSection(doc *D, name string, value jsontext.Value) (nul
 		if errors.Is(err, json.ErrUnknownName) {
 			return nil, fieldError{Path: errorPath(name, err), Code: "unknown", Message: "not a member of this section"}, false
 		}
-		return nil, fieldError{Path: errorPath(name, err), Code: "malformed", Message: "not a value this member takes"}, false
+		return nil, fieldError{Path: errorPath(name, err), Code: fieldMalformed, Message: "not a value this member takes"}, false
 	}
 	return nulls, fieldError{}, true
 }

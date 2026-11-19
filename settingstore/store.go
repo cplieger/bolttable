@@ -33,8 +33,9 @@ type Store[D any] struct {
 	// never replaced by an older one and a write reads the state its file
 	// holds.
 	mu sync.Mutex
-	// started is set by this process's first successful open; every later
-	// open keeps the "process" marks the file holds.
+	// started is set by the hook of the handle's first Open, whether or not
+	// that open succeeds; every later open keeps the "process" marks the
+	// file holds.
 	started atomic.Bool
 }
 
@@ -151,16 +152,19 @@ func (sn *Snapshot[D]) clone() Snapshot[D] {
 func (s *Store[D]) onOpen(db *bolttable.DB) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	o, err := s.load(context.Background(), db)
+	// Err is nil inside a Swap's reopen and set inside an Open, so a swap
+	// bringing in a file after a failed first Open is never the start.
+	start := s.c.live.Err() != nil && !s.started.Swap(true)
+	o, err := s.load(context.Background(), db, start)
 	if err != nil {
 		return fmt.Errorf("settingstore %s: %w", s.c.name, err)
 	}
-	s.started.Store(true)
 	s.replace(o)
 	return nil
 }
 
-func (s *Store[D]) load(ctx context.Context, db *bolttable.DB) (*opened[D], error) {
+// load reads the document of db; start drops its "process" marks.
+func (s *Store[D]) load(ctx context.Context, db *bolttable.DB, start bool) (*opened[D], error) {
 	var raw []byte
 	var found bool
 	if err := db.View(ctx, func(r *bolttable.ReadTx) error {
@@ -189,7 +193,7 @@ func (s *Store[D]) load(ctx context.Context, db *bolttable.DB) (*opened[D], erro
 			return nil, err
 		}
 	}
-	if dropped := !s.started.Load() && dropProcessMarks(r); dropped || entry != nil {
+	if dropped := start && dropProcessMarks(r); dropped || entry != nil {
 		if err := s.putRow(ctx, db, r, entry); err != nil {
 			return nil, err
 		}

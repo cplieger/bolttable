@@ -43,7 +43,7 @@ func (s *Store[D]) merge(next, stored *D, section string, unchanged []string, nu
 	k.value(fieldAt(nv, idx), memberAt(sv, idx), section)
 	for _, p := range slices.Sorted(maps.Keys(k.unchanged)) {
 		if !k.used[p] {
-			k.refuse(p, "malformed", "not a secret of this section sent as null")
+			k.refuse(p, fieldMalformed, "not a secret of this section sent as null")
 		}
 	}
 	s.restore(k, nv, sv)
@@ -151,7 +151,7 @@ func (k *keeper) secret(b, st reflect.Value, path string) bool {
 	}
 	k.used[path] = true
 	if !k.nulls[path] {
-		k.refuse(path, "malformed", "a kept secret is sent as null")
+		k.refuse(path, fieldMalformed, "a kept secret is sent as null")
 		return false
 	}
 	stored, ok := storedSecret(st)

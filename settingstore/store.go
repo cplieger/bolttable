@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,10 @@ type Store[D any] struct {
 	shape   *shape
 	// elsewhere lists the paths env sets, sorted.
 	elsewhere []string
+	// mu serializes the writes and the open hook, so a write's state is
+	// never replaced by an older one and a write reads the state its file
+	// holds.
+	mu sync.Mutex
 	// started is set by this process's first successful open; every later
 	// open keeps the "process" marks the file holds.
 	started atomic.Bool
@@ -144,6 +149,8 @@ func (sn *Snapshot[D]) clone() Snapshot[D] {
 // onOpen reads the document of the file db just opened. Its error closes
 // the handle, classed by bolttable.OpenFailure from what it wraps.
 func (s *Store[D]) onOpen(db *bolttable.DB) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	o, err := s.load(context.Background(), db)
 	if err != nil {
 		return fmt.Errorf("settingstore %s: %w", s.c.name, err)
@@ -190,7 +197,7 @@ func (s *Store[D]) load(ctx context.Context, db *bolttable.DB) (*opened[D], erro
 	if entry != nil {
 		s.logger.Info("settingstore: upgraded the document", "store", s.c.name, "from", stored, "to", s.c.version, "copy", copyPath)
 	}
-	return s.build(db, r, doc, unreadable), nil
+	return s.build(db.Epoch(), r, doc, unreadable), nil
 }
 
 // readDocument reads r's document at this build's schema, upgrading r in
@@ -240,7 +247,7 @@ func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D]
 	if err := s.putRow(ctx, db, r, &Entry{At: time.Now().UTC(), Op: op, Revision: 1}); err != nil {
 		return nil, err
 	}
-	return s.build(db, r, doc, nil), nil
+	return s.build(db.Epoch(), r, doc, nil), nil
 }
 
 // firstDocument answers the migration's document, refused as ErrFormat
@@ -286,21 +293,9 @@ func describe(fes []fieldError) string {
 	return strings.Join(parts, ", ")
 }
 
-// putRow writes r, and e when set, in one transaction.
+// putRow writes r, and e when set, in one transaction of db.
 func (s *Store[D]) putRow(ctx context.Context, db *bolttable.DB, r *row, e *Entry) error {
-	raw, err := encodeRow(r)
-	if err != nil {
-		return fmt.Errorf("encode the document row: %w", err)
-	}
-	return db.Update(ctx, func(tx *bolttable.Tx) error {
-		if err := s.table.Put(tx, documentKey, &raw); err != nil {
-			return err
-		}
-		if e == nil {
-			return nil
-		}
-		return s.audit(tx, *e)
-	})
+	return db.Update(ctx, func(tx *bolttable.Tx) error { return s.writeRow(tx, r, e) })
 }
 
 // dropProcessMarks deletes r's "process" marks, which the process's first
@@ -311,9 +306,10 @@ func dropProcessMarks(r *row) bool {
 	return len(r.Marks) != n
 }
 
-// build is the state an open of db reads from r, stored being r's document.
-func (s *Store[D]) build(db *bolttable.DB, r *row, stored D, unreadable []string) *opened[D] {
-	token := openToken(db.Epoch())
+// build is the state r holds under the open of epoch, stored being r's
+// document.
+func (s *Store[D]) build(epoch [16]byte, r *row, stored D, unreadable []string) *opened[D] {
+	token := openToken(epoch)
 	tags := make(map[string]tag, len(r.Sections))
 	for name, rev := range r.Sections {
 		tags[name] = tag{open: token, rev: rev}

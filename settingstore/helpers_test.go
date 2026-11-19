@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -77,7 +78,12 @@ func testConfigAt(t *testing.T, path string) (*engineConfig[testDoc], *fakeSeale
 
 func newLive(t *testing.T, path string) *bolttable.Live {
 	t.Helper()
-	live, err := bolttable.NewLive(path, FileSchema(), bolttable.Options{})
+	return newLiveWith(t, path, bolttable.Options{})
+}
+
+func newLiveWith(t *testing.T, path string, o bolttable.Options) *bolttable.Live {
+	t.Helper()
+	live, err := bolttable.NewLive(path, FileSchema(), o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +187,10 @@ type fakeSealer struct {
 	previous string
 	purposes []string
 	mu       sync.Mutex
+	// salted makes every seal of one plaintext a different text, as an
+	// AEAD's fresh nonce does.
+	salted bool
+	seals  int
 }
 
 func newFakeSealer(key string) *fakeSealer { return &fakeSealer{key: key} }
@@ -202,13 +212,21 @@ func (f *fakeSealer) SealAtRest(purpose string, payload []byte) (string, error) 
 	if f.fail != nil {
 		return "", f.fail
 	}
-	return f.key + ":" + hex.EncodeToString([]byte(purpose)) + ":" + hex.EncodeToString(payload), nil
+	sealed := f.key + ":" + hex.EncodeToString([]byte(purpose)) + ":" + hex.EncodeToString(payload)
+	if f.salted {
+		f.mu.Lock()
+		f.seals++
+		sealed += ":" + strconv.Itoa(f.seals)
+		f.mu.Unlock()
+	}
+	return sealed, nil
 }
 
 func (f *fakeSealer) OpenAtRest(purpose, value string) ([]byte, bool, error) {
 	f.record(purpose)
 	key, rest, ok := strings.Cut(value, ":")
 	p, sealed, ok2 := strings.Cut(rest, ":")
+	sealed, _, _ = strings.Cut(sealed, ":")
 	if !ok || !ok2 || p != hex.EncodeToString([]byte(purpose)) {
 		return nil, false, errForeign
 	}

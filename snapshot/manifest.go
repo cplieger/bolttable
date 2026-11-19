@@ -116,18 +116,26 @@ func verify(k keys, raw []byte) (*manifest, error) {
 	if err != nil {
 		return nil, invalidRefusal(entryManifest, err.Error())
 	}
+	if err := verifyMAC(k, m, raw); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// verifyMAC checks the MAC of m, parsed from raw, under k.
+func verifyMAC(k keys, m *manifest, raw []byte) error {
 	msg, err := canonicalBytes(raw)
 	if err != nil {
-		return nil, invalidRefusal(entryManifest, err.Error())
+		return invalidRefusal(entryManifest, err.Error())
 	}
 	tag, err := hex.DecodeString(m.MAC)
 	if err != nil {
-		return nil, invalidRefusal(entryManifest, "mac: "+err.Error())
+		return invalidRefusal(entryManifest, "mac: "+err.Error())
 	}
 	if _, err := k.VerifyMAC(manifestLabel, msg, m.KeyID, tag); err != nil {
-		return nil, &refusal{Code: codeKeyMismatch}
+		return &refusal{Code: codeKeyMismatch}
 	}
-	return m, nil
+	return nil
 }
 
 // The manifest as decoded: a nil member was absent or null.
@@ -166,7 +174,7 @@ func parseManifest(raw []byte) (*manifest, error) {
 		return nil, errors.New(describeJSON(err, ""))
 	}
 	for name, present := range map[string]bool{
-		"format": w.Format != nil, "app": w.App != nil, "app_version": w.AppVersion != nil,
+		"format": w.Format != nil, memberApp: w.App != nil, "app_version": w.AppVersion != nil,
 		"created": w.Created != nil, "parts": w.Parts != nil, "key_id": w.KeyID != nil, "mac": w.MAC != nil,
 	} {
 		if !present {
@@ -176,6 +184,8 @@ func parseManifest(raw []byte) (*manifest, error) {
 	switch {
 	case *w.Format != manifestFormat:
 		return nil, fmt.Errorf("format %d, this library reads %d", *w.Format, manifestFormat)
+	case !isCode(*w.App):
+		return nil, fmt.Errorf("app %q is not a code", *w.App)
 	case len(w.Parts) == 0:
 		return nil, errors.New("no parts")
 	case *w.KeyID == "":

@@ -271,6 +271,7 @@ func TestManifestMalformedInvalid(t *testing.T) {
 	edits := map[string]func(m map[string]any){
 		"format_2":               func(m map[string]any) { m["format"] = 2 },
 		"app_null":               func(m map[string]any) { m["app"] = nil },
+		"app_not_a_code":         func(m map[string]any) { m["app"] = "Media App" },
 		"no_parts":               func(m map[string]any) { m["parts"] = map[string]any{} },
 		"created_not_a_time":     func(m map[string]any) { m["created"] = "yesterday" },
 		"data_schema_string":     func(m map[string]any) { part(m, partData)["schema"] = "12" },

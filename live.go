@@ -37,7 +37,9 @@ type Live struct {
 	path  string
 	hooks []func(*DB) error
 	// drained is closed when the last call in flight returns during a swap.
-	drained  chan struct{}
+	drained chan struct{}
+	// admitted is what Opened answers; setState owns it.
+	admitted chan struct{}
 	opts     Options
 	mu       sync.Mutex
 	inflight int
@@ -58,7 +60,7 @@ func NewLive(path string, s *Schema, o Options) (*Live, error) { //nolint:gocrit
 	if _, err := checkOpen(path, s, &o); err != nil {
 		return nil, err
 	}
-	l := &Live{path: path, schema: s, opts: o, err: errNotOpened, ops: make(chan struct{}, 1)}
+	l := &Live{path: path, schema: s, opts: o, err: errNotOpened, ops: make(chan struct{}, 1), admitted: make(chan struct{})}
 	if o.Lock != nil {
 		if err := o.Lock.bind(path, l); err != nil {
 			return nil, err
@@ -135,7 +137,8 @@ func (l *Live) open() error {
 		return err
 	}
 	l.mu.Lock()
-	l.db, l.state, l.err = db, liveOpen, nil
+	l.db, l.err = db, nil
+	l.setState(liveOpen)
 	l.mu.Unlock()
 	return nil
 }
@@ -152,7 +155,8 @@ func (l *Live) runHooks(db *DB) error {
 // fail closes the handle with err.
 func (l *Live) fail(err error) {
 	l.mu.Lock()
-	l.db, l.state, l.err = nil, liveClosed, err
+	l.db, l.err = nil, err
+	l.setState(liveClosed)
 	l.mu.Unlock()
 }
 
@@ -248,6 +252,31 @@ func (l *Live) Epoch() [16]byte {
 	return l.db.Epoch()
 }
 
+// Opened answers the channel of the handle's next admission: closed while
+// the handle is open, otherwise closed when calls are next admitted, by an
+// Open or a Swap that opens the file, or by a Swap whose wait for calls in
+// flight ends with its context. A Swap's start, a Close or a failed open
+// leaves the channels taken before it as they were and answers a new one, so
+// a caller that met ErrClosed waits on Opened read again. After Close it is
+// never closed.
+func (l *Live) Opened() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.admitted
+}
+
+// setState moves the handle to state, keeping admitted closed exactly
+// while the handle is open. The caller holds mu.
+func (l *Live) setState(state liveState) {
+	switch {
+	case l.state == liveOpen && state != liveOpen:
+		l.admitted = make(chan struct{})
+	case l.state != liveOpen && state == liveOpen:
+		close(l.admitted)
+	}
+	l.state = state
+}
+
 // Pin returns the open DB, for work spanning transactions that must not
 // cross a swap: after a Swap that DB is closed, so its next call answers
 // ErrClosed. Drop it when the work ends. A closed or swapping handle answers
@@ -283,7 +312,8 @@ func (l *Live) Swap(ctx context.Context, rename func() error) error {
 	defer func() {
 		l.mu.Lock()
 		if l.state == liveSwapping {
-			l.db, l.state, l.err = nil, liveClosed, errPanicked
+			l.db, l.err = nil, errPanicked
+			l.setState(liveClosed)
 		}
 		l.mu.Unlock()
 	}()
@@ -295,7 +325,7 @@ func (l *Live) Swap(ctx context.Context, rename func() error) error {
 	case liveOpen:
 		db := l.db
 		var drained chan struct{}
-		l.state = liveSwapping
+		l.setState(liveSwapping)
 		if l.inflight > 0 {
 			drained = make(chan struct{})
 			l.drained = drained
@@ -313,7 +343,7 @@ func (l *Live) Swap(ctx context.Context, rename func() error) error {
 		l.mu.Unlock()
 	default:
 		l.opened = true
-		l.state = liveSwapping
+		l.setState(liveSwapping)
 		l.mu.Unlock()
 	}
 	if err := rename(); err != nil {
@@ -334,7 +364,8 @@ func (l *Live) drain(ctx context.Context, drained chan struct{}) error {
 		return nil
 	case <-ctx.Done():
 		l.mu.Lock()
-		l.state, l.drained = liveOpen, nil
+		l.drained = nil
+		l.setState(liveOpen)
 		l.mu.Unlock()
 		return ctx.Err()
 	}
@@ -354,7 +385,8 @@ func (l *Live) Close() error {
 		return nil
 	}
 	db := l.db
-	l.state, l.err = liveFinal, ErrClosed
+	l.err = ErrClosed
+	l.setState(liveFinal)
 	l.mu.Unlock()
 	var err error
 	if db != nil {

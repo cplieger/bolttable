@@ -1175,3 +1175,146 @@ func TestRefuseOnOpenHandleDoesNothing(t *testing.T) {
 		t.Error("Refuse on an open handle reopened it")
 	}
 }
+
+// isClosed reports whether ch is closed, without waiting.
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestLiveOpenedClosesAtAdmission(t *testing.T) {
+	f := newFixture(t)
+	t.Run("not_closed_inside_a_hook", func(t *testing.T) {
+		l := newLive(t, tempPath(t), f.schema, Options{})
+		var inside bool
+		l.OnOpen(func(*DB) error { inside = isClosed(l.Opened()); return nil })
+		if isClosed(l.Opened()) {
+			t.Error("Opened is closed before the first Open")
+		}
+		if err := l.Open(); err != nil {
+			t.Fatal(err)
+		}
+		if inside {
+			t.Error("Opened is closed inside the hook, before calls are admitted")
+		}
+	})
+	t.Run("closed_after_open", func(t *testing.T) {
+		l := newLive(t, tempPath(t), f.schema, Options{})
+		before := l.Opened()
+		if err := l.Open(); err != nil {
+			t.Fatal(err)
+		}
+		if !isClosed(before) {
+			t.Error("the channel taken before Open is not closed after it")
+		}
+		if !isClosed(l.Opened()) {
+			t.Error("Opened of an open handle is not closed")
+		}
+	})
+	t.Run("failed_open_waits_for_a_swap", func(t *testing.T) {
+		path := tempPath(t)
+		l := newLive(t, path, f.schema, Options{})
+		var opens atomic.Int32
+		l.OnOpen(func(*DB) error {
+			if opens.Add(1) == 1 {
+				return errBoom
+			}
+			return nil
+		})
+		ch := l.Opened()
+		if err := l.Open(); !errors.Is(err, errBoom) {
+			t.Fatalf("Open = %v, want the hook's error", err)
+		}
+		if isClosed(ch) || isClosed(l.Opened()) {
+			t.Fatal("Opened is closed after a failed open")
+		}
+		if err := l.Swap(t.Context(), func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if !isClosed(ch) {
+			t.Error("the channel taken after the failed open is not closed by the swap that opened the file")
+		}
+	})
+	t.Run("swap_keeps_the_taken_channel_closed", func(t *testing.T) {
+		l := newLive(t, tempPath(t), f.schema, Options{})
+		var during <-chan struct{}
+		var swapping atomic.Bool
+		l.OnOpen(func(*DB) error {
+			if swapping.Load() {
+				during = l.Opened()
+			}
+			return nil
+		})
+		if err := l.Open(); err != nil {
+			t.Fatal(err)
+		}
+		before := l.Opened()
+		swapping.Store(true)
+		if err := l.Swap(t.Context(), func() error {
+			if isClosed(l.Opened()) {
+				t.Error("Opened is closed during the swap's rename")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !isClosed(before) {
+			t.Error("the channel taken before the swap is no longer closed")
+		}
+		if during == nil || during == before {
+			t.Fatal("the swap's hook saw the channel of the open before it, want a new one")
+		}
+		if !isClosed(during) {
+			t.Error("the channel taken during the swap is not closed by its end")
+		}
+	})
+	t.Run("drain_abort_closes_the_new_channel", func(t *testing.T) {
+		l := openLive(t, tempPath(t), f.schema, Options{})
+		release, held := holdView(t, l.View)
+		defer release()
+		ctx, cancel := context.WithCancel(t.Context())
+		swapped := make(chan error, 1)
+		go func() { swapped <- l.Swap(ctx, func() error { return nil }) }()
+		waitRefusing(t, l)
+		during := l.Opened()
+		if isClosed(during) {
+			t.Fatal("Opened is closed while the swap waits for its calls")
+		}
+		cancel()
+		if err := await(t, swapped, "Swap"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Swap = %v, want context.Canceled", err)
+		}
+		if !isClosed(during) {
+			t.Error("a swap that gave up and admits calls again left Opened unclosed")
+		}
+		release()
+		await(t, held, "the held View")
+	})
+	t.Run("close_leaves_it_unclosed", func(t *testing.T) {
+		l := openLive(t, tempPath(t), f.schema, Options{})
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if isClosed(l.Opened()) {
+			t.Error("Opened is closed after Close")
+		}
+	})
+	t.Run("refuse_leaves_it_unclosed", func(t *testing.T) {
+		l := newLive(t, tempPath(t), f.schema, Options{})
+		ch := l.Opened()
+		l.Refuse(errBoom)
+		if isClosed(ch) || isClosed(l.Opened()) {
+			t.Error("Opened is closed after Refuse")
+		}
+		if err := l.Open(); err != nil {
+			t.Fatal(err)
+		}
+		if !isClosed(ch) {
+			t.Error("the channel taken before Refuse is not closed by the Open after it")
+		}
+	})
+}

@@ -90,6 +90,10 @@ A writer that runs on its own schedule should treat `ErrClosed` as a skipped wri
 
 `Options.Inspect` checks a stored file in a read-only transaction before `Open` resets, compacts or creates anything, and its error refuses the open with the file left as it was. A damaged page the check reads is `ErrInvalidFile`, which `Options.InvalidFile` handles like any unreadable file, while a panic in your own check reaches you. A check that finds a version stamp above the running build's own wraps `ErrNewerBuild`, which `OpenFailure` reports as `newer`.
 
+### Change feed
+
+The [`changefeed`](changefeed/README.md) subpackage announces each commit to web clients as a server-sent event naming the kinds it touched, and answers a catch-up read from the change log. It reads a row's key back from its logged subject with `Table.Key`, and the log's reach with `DB.Retention`. bolttable wrote every subject in the log, so a row subject whose key `Table.Key` cannot parse fails the catch-up with an error matching `ErrCorrupt` instead of being skipped.
+
 ## API
 
 - `NewSchema`, `Schema.Namespace`, `Define`, `DefineIndex`, `DefineCounter`, `CascadePrefix` and `CascadeIndex` declare the layout. `Must` wraps them for package-level variables, and `Schema.Prefixes` lists the prefixes of the tables that record changes.

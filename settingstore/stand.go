@@ -38,6 +38,17 @@ func (t tag) String() string {
 // MarshalText answers String's text.
 func (t tag) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
 
+// quiet is how far quiesce quiets the store.
+type quiet int
+
+const (
+	// quietWrites holds the store's own writes while the API refuses its
+	// write rows.
+	quietWrites quiet = iota + 1
+	// quietAll also holds every other request, for the swap itself.
+	quietAll
+)
+
 // atRest seals a secret's plaintext for storage and opens it again. Every
 // open that fails answers current false beside its error; current false with
 // no error is a value sealed under an earlier key, sealed again at the next

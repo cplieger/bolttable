@@ -1,0 +1,55 @@
+package settingstore
+
+import (
+	"context"
+	"fmt"
+	"sync"
+)
+
+// quietHold is what quiesce holds until its last resume; Store.mu guards
+// it.
+type quietHold struct {
+	// clears holds the components ClearPending was called for.
+	clears  map[string]struct{}
+	holders int
+	// epoch is the handle's open when the first holder took the hold.
+	epoch [16]byte
+}
+
+// quiesce holds every ClearPending call until the last resume of every
+// quiesce, which applies them in one commit only when the handle has not
+// opened again since the first: a reopen read a file whose marks describe
+// its own values, not what a component took before. It returns ctx's
+// error, holding nothing, when ctx has ended. resume is idempotent.
+func (s *Store[D]) quiesce(ctx context.Context, q quiet) (resume func(), err error) {
+	if q != quietWrites && q != quietAll {
+		return nil, fmt.Errorf("settingstore: quiesce of level %d, not writes or all", q)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold.holders == 0 {
+		s.hold = quietHold{clears: map[string]struct{}{}, epoch: s.c.live.Epoch()}
+	}
+	s.hold.holders++
+	return sync.OnceFunc(s.release), nil
+}
+
+// release ends one quiesce; the last applies the held clears.
+func (s *Store[D]) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold.holders--
+	if s.hold.holders > 0 {
+		return
+	}
+	h := s.hold
+	s.hold = quietHold{}
+	// A closed handle answers the zero epoch, so a swap whose reopen
+	// failed drops the clears too.
+	if len(h.clears) > 0 && s.c.live.Epoch() == h.epoch {
+		s.clearMarks(h.clears)
+	}
+}

@@ -29,6 +29,8 @@ type Store[D any] struct {
 	shape   *shape
 	// elsewhere lists the paths env sets, sorted.
 	elsewhere []string
+	// hold is what quiesce holds; mu guards it.
+	hold quietHold
 	// mu serializes the writes and the open hook, so a write's state is
 	// never replaced by an older one and a write reads the state its file
 	// holds.

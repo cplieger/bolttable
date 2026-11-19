@@ -1,14 +1,34 @@
 package changefeed
 
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"github.com/cplieger/bolttable"
+)
+
 // Feed announces the commits of its sources on one stream hub per view.
 type Feed struct {
-	sources []sourceSpec
+	logger  *slog.Logger
+	sources []*source
+	byName  map[string]*source
+	views   []*view
+	// key keys every wire epoch, so an epoch is new at each process start
+	// and names nothing shared between views.
+	key [32]byte
 }
 
 // engineConfig is what the feed is built from: its sources in the table's
-// order.
+// order and its views.
 type engineConfig struct {
+	logger  *slog.Logger
 	sources []sourceSpec
+	views   []viewSpec
 }
 
 // sourceSpec is one source of the feed: a logged source's Source, or an
@@ -25,9 +45,247 @@ func unlogged(name string, parts ...string) sourceSpec {
 	return sourceSpec{Name: name, parts: parts}
 }
 
+// viewSpec is one view: the kinds its readers hear.
+type viewSpec struct {
+	kinds []string
+}
+
+// source is one source's kinds, as bits of the feed's kind mask, and the
+// views holding any of them.
+type source struct {
+	// claims maps a logged source's commit to its kinds.
+	claims claimBits
+	names  []string // the source's kinds; kind i is bit first+i of a mask
+	views  []int
+	spec   sourceSpec
+	index  int
+	first  int
+	mu     sync.Mutex
+	bootID [16]byte // an unlogged source's epoch input
+	wired  bool     // OnCommit was asked for the source
+	// started and warned: Start registered the hook; the WARN for
+	// Retention 0 was written.
+	started bool
+	warned  bool
+}
+
+// claimBits is each claim of a logged source as its kind's mask bit.
+type claimBits struct {
+	tables    map[byte]uint64
+	marks     map[string]uint64
+	synthetic []syntheticBit
+}
+
+type syntheticBit struct {
+	prefix []byte
+	bit    uint64
+}
+
 func newFeed(c engineConfig) (*Feed, error) {
 	if err := checkSources(c.sources); err != nil {
 		return nil, err
 	}
-	return &Feed{sources: c.sources}, nil
+	f := &Feed{logger: c.logger, byName: map[string]*source{}}
+	if f.logger == nil {
+		f.logger = slog.Default()
+	}
+	rand.Read(f.key[:])
+	bits := map[string]uint64{}
+	for i := range c.sources {
+		s := f.addSource(&c.sources[i], len(bits))
+		for j, name := range s.names {
+			bits[name] = 1 << (s.first + j)
+		}
+	}
+	var errs []error
+	for i, vs := range c.views {
+		v, err := f.addView(vs, bits)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("changefeed: view %d: %w", i, err))
+			continue
+		}
+		f.views = append(f.views, v)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	for _, s := range f.sources {
+		if !s.spec.logged {
+			f.startUnlogged(s)
+		}
+	}
+	return f, nil
+}
+
+func (f *Feed) addSource(spec *sourceSpec, first int) *source {
+	s := &source{spec: *spec, names: spec.kindNames(), index: len(f.sources), first: first}
+	if spec.logged {
+		s.claims = claimBits{tables: map[byte]uint64{}, marks: map[string]uint64{}}
+		for i, k := range spec.Kinds {
+			bit := uint64(1) << (first + i)
+			c := k.claims()
+			for _, p := range c.tables {
+				s.claims.tables[p] = bit
+			}
+			for _, m := range c.marks {
+				s.claims.marks[m] = bit
+			}
+			for _, p := range c.synthetic {
+				s.claims.synthetic = append(s.claims.synthetic, syntheticBit{prefix: p, bit: bit})
+			}
+		}
+	} else {
+		rand.Read(s.bootID[:])
+	}
+	f.sources = append(f.sources, s)
+	f.byName[s.spec.Name] = s
+	return s
+}
+
+// addView builds a view over the kinds named in vs and gives it a state for
+// each source it holds a kind of.
+func (f *Feed) addView(vs viewSpec, bits map[string]uint64) (*view, error) {
+	v := &view{at: make([]*viewSource, len(f.sources)), index: len(f.views)}
+	rand.Read(v.id[:])
+	for _, name := range vs.kinds {
+		bit, ok := bits[name]
+		if !ok {
+			return nil, fmt.Errorf("kind %q is declared by no source", name)
+		}
+		v.kinds |= bit
+	}
+	for _, s := range f.sources {
+		if v.kinds&s.mask() == 0 {
+			continue
+		}
+		v.at[s.index] = &viewSource{floors: make([]uint64, len(s.names))}
+		s.views = append(s.views, len(f.views))
+	}
+	return v, nil
+}
+
+// mask is every kind bit of s.
+func (s *source) mask() uint64 {
+	return (uint64(1)<<len(s.names) - 1) << s.first
+}
+
+// of answers the kinds c touches: each subject's table or synthetic claim,
+// and each mark's.
+func (c *claimBits) of(ch *bolttable.Change) uint64 {
+	var touched uint64
+	for _, sub := range ch.Subjects {
+		if len(sub) == 0 {
+			continue
+		}
+		if sub[0] != bolttable.SyntheticPrefix {
+			touched |= c.tables[sub[0]]
+			continue
+		}
+		for _, sb := range c.synthetic {
+			if bytes.HasPrefix(sub[1:], sb.prefix) {
+				touched |= sb.bit
+			}
+		}
+	}
+	for _, m := range ch.Marks {
+		touched |= c.marks[m]
+	}
+	return touched
+}
+
+// OnCommit returns the callback to set as the source's Options.OnCommit,
+// chained with the app's own under the same rules. Each change moves, by
+// one, the revision of every view holding a kind it touches. A source that
+// is not a logged source of the feed is logged at ERROR and its callback
+// does nothing.
+func (f *Feed) OnCommit(name string) func(bolttable.Change) {
+	s := f.byName[name]
+	if s == nil || !s.spec.logged {
+		f.logger.Error("changefeed: OnCommit for a source that is not a logged source of the feed", "source", name)
+		return func(bolttable.Change) {}
+	}
+	s.mu.Lock()
+	s.wired = true
+	s.mu.Unlock()
+	return func(ch bolttable.Change) { f.commit(s, &ch) }
+}
+
+func (f *Feed) commit(s *source, ch *bolttable.Change) {
+	touched := s.claims.of(ch)
+	if touched == 0 {
+		return
+	}
+	for _, i := range s.views {
+		v := f.views[i]
+		if held := v.kinds & touched; held != 0 {
+			v.step(f, s, held, ch.Rev)
+		}
+	}
+}
+
+// Start registers the source's open hook on live, before live's first Open
+// (bolttable's OnOpen panics after it). At every open, the first and each
+// swap's, the hook gives that source alone a new epoch in every view, with
+// view revision 0 at the head it reads; commits before the first open are
+// not announced. live's Options.OnCommit must be the source's OnCommit.
+func (f *Feed) Start(name string, live *bolttable.Live) error {
+	s := f.byName[name]
+	switch {
+	case s == nil:
+		return fmt.Errorf("changefeed: Start of source %q, which the feed does not declare", name)
+	case !s.spec.logged:
+		return fmt.Errorf("changefeed: Start of unlogged source %q, which has no store", name)
+	case live == nil:
+		return fmt.Errorf("changefeed: Start of source %q with a nil Live", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.started:
+		return fmt.Errorf("changefeed: source %q started twice", name)
+	case !s.wired:
+		return fmt.Errorf("changefeed: Start of source %q before its OnCommit was asked for", name)
+	}
+	live.OnOpen(func(db *bolttable.DB) error { return f.open(s, db) })
+	s.started = true
+	return nil
+}
+
+// open is a logged source's open hook.
+func (f *Feed) open(s *source, db *bolttable.DB) error {
+	var head uint64
+	err := db.View(context.Background(), func(r *bolttable.ReadTx) error {
+		var err error
+		head, err = r.Rev()
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("changefeed: source %q: read the head: %w", s.spec.Name, err)
+	}
+	retention := db.Retention()
+	if retention == 0 && s.warnOnce() {
+		f.logger.Warn("changefeed: Retention is 0, so every catch-up answers full", "source", s.spec.Name)
+	}
+	epoch := db.Epoch()
+	for _, i := range s.views {
+		v := f.views[i]
+		v.reset(s.index, f.wireEpoch(epoch, v.id), head, retention)
+	}
+	return nil
+}
+
+func (s *source) warnOnce() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	first := !s.warned
+	s.warned = true
+	return first
+}
+
+// startUnlogged gives an unlogged source its one epoch, from its boot id.
+func (f *Feed) startUnlogged(s *source) {
+	for _, i := range s.views {
+		v := f.views[i]
+		v.reset(s.index, f.wireEpoch(s.bootID, v.id), 0, -1)
+	}
 }

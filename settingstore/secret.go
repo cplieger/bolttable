@@ -100,7 +100,6 @@ var (
 	wireJSON = json.WithMarshalers(json.MarshalToFunc(func(e *jsontext.Encoder, _ Secret) error {
 		return e.WriteToken(jsontext.Null)
 	}))
-	bodyJSON = bodyOptions(nil)
 )
 
 // bodyOptions decodes a save body, calling onNull, when set, with the

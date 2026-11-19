@@ -94,6 +94,10 @@ A writer that runs on its own schedule should treat `ErrClosed` as a skipped wri
 
 The [`changefeed`](changefeed/README.md) subpackage announces each commit to web clients as a server-sent event naming the kinds it touched, and answers a catch-up read from the change log. It depends on [`github.com/cplieger/go/sse/v2`](https://github.com/cplieger/go/tree/main/sse), whose hubs serve its streams and whose `feedwire` package encodes its frames. It reads a row's key back from its logged subject with `Table.Key`, and the log's reach with `DB.Retention`; a kind's rows, from a table or from synthetic subjects, are read in the catch-up's one `ReadTx`. bolttable wrote every subject in the log, so a row subject whose key `Table.Key` cannot parse fails the catch-up with an error matching `ErrCorrupt` instead of being skipped.
 
+### Settings store
+
+The [`settingstore`](settingstore/README.md) subpackage keeps an app's settings document in a settings file of its own (`settingstore.FileSchema`): sections saved alone under tags bound to the file's open, secrets sealed at rest, values set in the environment, restart marks per component, imports as a `Live.Swap` of the whole file, and product state derived in the product file from the committed document. It reads the document at every open through `Live.OnOpen`, takes its upgrade copy beside the file it reads from `DB.Path` with `DB.Backup`, and announces its writes through a `changefeed` kind. It depends on [`github.com/cplieger/go/masked`](https://pkg.go.dev/github.com/cplieger/go/masked), which holds a secret's plaintext in memory, and on `sse/v2`'s `feedwire` for the kind and source grammar.
+
 ## API
 
 - `NewSchema`, `Schema.Namespace`, `Define`, `DefineIndex`, `DefineCounter`, `CascadePrefix` and `CascadeIndex` declare the layout. `Must` wraps them for package-level variables, and `Schema.Prefixes` lists the prefixes of the tables that record changes.

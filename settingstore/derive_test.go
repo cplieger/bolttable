@@ -790,7 +790,7 @@ func TestQuietAllHoldsRunner(t *testing.T) {
 		settle(t, s)
 	})
 	t.Run("context_ends_first", func(t *testing.T) {
-		c, s, _ := markedStoreDerived(t)
+		c, s := markedStoreDerived(t)
 		before, entered, release := gate(c.product.callCount())
 		defer release()
 		c.product.setBefore(before)
@@ -825,9 +825,9 @@ type derivedMarked struct {
 
 // markedStoreDerived opens a derived store whose library ceiling was saved,
 // so host:h1 holds a mark, with every run so far committed.
-func markedStoreDerived(t *testing.T) (derivedMarked, *Store[testDoc], string) {
+func markedStoreDerived(t *testing.T) (derivedMarked, *Store[testDoc]) {
 	t.Helper()
-	c, p, path := deriveConfig(t)
+	c, p, _ := deriveConfig(t)
 	s := openDerived(t, c, p)
 	if _, err := saveKeeping(t, s, "library", libraryBody(8080, 6)); err != nil {
 		t.Fatal(err)
@@ -837,5 +837,5 @@ func markedStoreDerived(t *testing.T) (derivedMarked, *Store[testDoc], string) {
 		<-p.ran
 	}
 	wantPending(t, s, c.live, map[string]string{"library.ceiling": "host:h1"})
-	return derivedMarked{c, p}, s, path
+	return derivedMarked{c, p}, s
 }

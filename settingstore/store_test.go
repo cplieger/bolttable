@@ -123,7 +123,7 @@ type sessionsSection struct {
 var (
 	accountsSchema   = bolttable.NewSchema("accounts")
 	accountsNS       = bolttable.Must(accountsSchema.Namespace("accounts"))
-	accountsUsers    = bolttable.Must(bolttable.Define(accountsNS, 1, "users", stringKey{}, rawValue{}, bolttable.TableOptions{}))
+	_                = bolttable.Must(bolttable.Define(accountsNS, 1, "users", stringKey{}, rawValue{}, bolttable.TableOptions{}))
 	accountsSettings = bolttable.Must(bolttable.Define(accountsNS, 2, "settings", stringKey{}, rawValue{}, bolttable.TableOptions{}))
 	accountsLog      = bolttable.Must(bolttable.Define(accountsNS, 3, "log", bolttable.Uint64Key{}, bolttable.JSON[Entry](1), bolttable.TableOptions{Silent: true}))
 )

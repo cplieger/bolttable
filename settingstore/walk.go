@@ -23,9 +23,8 @@ type shape struct {
 // member is one struct member of the document type. index is its field
 // index chain from the document struct, inline fields included.
 type member struct {
-	typ     reflect.Type
-	address string
-	index   []int
+	typ   reflect.Type
+	index []int
 }
 
 // walkType walks t, the document type, following json/v2's member rules: a
@@ -68,7 +67,6 @@ func (w *walker) structMembers(t reflect.Type, path string, index []int, top, li
 		m := member{typ: f.Type, index: idx}
 		if a, ok := w.settingsTag(&f, p); ok {
 			addressed = append(addressed, [2]string{p, a})
-			m.address = child(path, a)
 		}
 		if deref(f.Type) == secretType {
 			w.hasSecret = true

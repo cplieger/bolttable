@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/cplieger/go/sse/v2"
 	"github.com/cplieger/go/sse/v2/feedwire"
 )
 
@@ -18,6 +19,9 @@ var errNotStarted = errors.New("changefeed: source not open yet")
 // source, its own epoch, revisions, map and floors. mu orders every change
 // of that state with the frames it publishes.
 type view struct {
+	// hub serves the view's streams; it is replaced under both mu and the
+	// feed's hubs.mu, so either lock reads it.
+	hub   *sse.Hub
 	at    []*viewSource // by source index; nil for a source the view holds no kind of
 	mu    sync.Mutex
 	kinds uint64
@@ -66,7 +70,7 @@ func (v *view) reset(si int, epoch string, head uint64, retention int) {
 }
 
 // step counts one commit at store revision storeRev touching the view's
-// kinds held of source s.
+// kinds held of source s, and publishes its changed frame.
 func (v *view) step(f *Feed, s *source, held, storeRev uint64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -89,6 +93,7 @@ func (v *view) step(f *Feed, s *source, held, storeRev uint64) {
 			vs.floors[i] = vs.rev
 		}
 	}
+	v.publishChanged(f, s, vs, held)
 }
 
 // head answers the view's position on source si.

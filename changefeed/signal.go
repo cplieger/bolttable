@@ -36,15 +36,14 @@ func (k *kindSpec) signalMark() string {
 	return k.marks[0]
 }
 
-// Signal announces a commit-less event of a logged source's Signal kind:
-// it sets the kind's pending flag and returns at once, so a burst is one
-// flag and no call blocks. The feed's goroutine commits each flag as one
-// transaction carrying only the kind's first mark, which then reaches
-// OnCommit and the log like any commit; a failed commit keeps the flag, and
-// it is committed once the source is open again. A source that is not a
-// logged source of the feed, a kind it does not declare, a Rows kind and a
-// kind that claims no mark are refused and logged at ERROR. After Shutdown
-// no flag is committed.
+// Signal announces a commit-less event of a logged source's Signal kind: it
+// sets the kind's pending flag and returns at once, so a burst is one flag.
+// The feed's goroutine commits each flag as one transaction carrying only
+// the kind's first mark, which reaches OnCommit and the log like any commit;
+// a failed commit keeps the flag until the source is open again. A source
+// that is not a logged source of the feed, an undeclared kind, a Rows kind
+// and a kind claiming no mark are refused and logged at ERROR. After
+// Shutdown no flag is committed.
 func (f *Feed) Signal(source, kind string) {
 	s := f.byName[source]
 	if s == nil || !s.spec.logged {
@@ -154,10 +153,9 @@ func (f *Feed) commitSignal(ctx context.Context, s *source, i int) bool {
 	return false
 }
 
-// Shutdown stops the goroutine committing Signal flags and waits for it to
-// return until ctx ends, answering ctx's error then. A pending flag is not
-// committed. A second Shutdown waits as the first.
-func (f *Feed) Shutdown(ctx context.Context) error {
+// stopSignals stops the signal goroutine from committing again and answers
+// the channel closed when it has returned, nil when it never started.
+func (f *Feed) stopSignals() <-chan struct{} {
 	r := &f.signals
 	r.mu.Lock()
 	r.shut = true
@@ -167,10 +165,5 @@ func (f *Feed) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	cancel()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return done
 }

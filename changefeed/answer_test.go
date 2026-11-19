@@ -266,7 +266,7 @@ type noteChanges struct {
 func TestAnswerFillsNilInterfaceRow(t *testing.T) {
 	schema := bolttable.NewSchema("notes")
 	notes := declare(t, namespace(t, schema), 0x01, "notes", false)
-	feed, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: schema, Kinds: []Kind{
+	feed, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: schema, Kinds: []Kind{
 		Rows("notes", notes, keyString, func([]byte, *row) fmt.Stringer { return nil }),
 	}})}})
 	if err != nil {

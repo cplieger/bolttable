@@ -7,22 +7,33 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/go/sse/v2"
 )
 
 // Feed announces the commits of its sources on one stream hub per view.
 type Feed struct {
 	logger *slog.Logger
 	byName map[string]*source
+	// audience maps each declared app event to the views whose readers
+	// may hear it.
+	audience map[string][]int
+	viewOf   func(*http.Request) (int, error)
+	refuse   func(w http.ResponseWriter, r *http.Request, code string)
 	// wake asks the signal goroutine to commit the pending flags; a send
 	// that finds it full is already answered.
-	wake    chan struct{}
-	sources []*source
-	views   []*view
-	signals signalRun
+	wake       chan struct{}
+	sources    []*source
+	views      []*view
+	hubOptions []sse.Option
+	signals    signalRun
+	hubs       hubState
 	// maxSubjects and maxAnswer bound a catch-up's distinct row subjects
 	// and its encoded rows, in bytes; past either it answers full.
 	maxSubjects int
@@ -33,13 +44,21 @@ type Feed struct {
 }
 
 // engineConfig is what the feed is built from: its sources in the table's
-// order and its views.
+// order, its views, its app events and how a stream request finds its view.
 type engineConfig struct {
-	logger      *slog.Logger
+	logger *slog.Logger
+	// viewOf answers the index in views of a stream request's view, or an
+	// error naming the request's shape when no view holds it.
+	viewOf func(*http.Request) (int, error)
+	// refuse writes code's error answer before any stream byte: codeInternal
+	// or codeMaintenance.
+	refuse      func(w http.ResponseWriter, r *http.Request, code string)
 	sources     []sourceSpec
 	views       []viewSpec
-	maxSubjects int // 0 is defaultMaxSubjects
-	maxAnswer   int // 0 is defaultMaxAnswer
+	events      []string     // the app events views may name
+	hubOptions  []sse.Option // applied to every view's hub
+	maxSubjects int          // 0 is defaultMaxSubjects
+	maxAnswer   int          // 0 is defaultMaxAnswer
 }
 
 // sourceSpec is one source of the feed: a logged source's Source, or an
@@ -56,9 +75,10 @@ func unlogged(name string, parts ...string) sourceSpec {
 	return sourceSpec{Name: name, parts: parts}
 }
 
-// viewSpec is one view: the kinds its readers hear.
+// viewSpec is one view: the kinds and the app events its readers hear.
 type viewSpec struct {
-	kinds []string
+	kinds  []string
+	events []string
 }
 
 // source is one source's kinds, as bits of the feed's kind mask, and the
@@ -68,6 +88,7 @@ type source struct {
 	claims claimBits
 	live   *bolttable.Live // a logged source's handle, set by Start
 	names  []string        // the source's kinds; kind i is bit first+i of a mask
+	sorted []int           // the indices of names in name order
 	kinds  []*kindSpec     // a logged source's kinds, in names' order
 	// signalMarks holds, per kind, the mark Feed.Signal commits; "" for a
 	// kind that claims no mark.
@@ -100,11 +121,15 @@ type syntheticBit struct {
 	bit    uint64
 }
 
-func newFeed(c engineConfig) (*Feed, error) {
-	if err := checkSources(c.sources); err != nil {
+func newFeed(c *engineConfig) (*Feed, error) {
+	if err := errors.Join(checkSources(c.sources), checkStream(c)); err != nil {
 		return nil, err
 	}
-	f := &Feed{logger: c.logger, byName: map[string]*source{}, maxSubjects: c.maxSubjects, maxAnswer: c.maxAnswer, wake: make(chan struct{}, 1)}
+	f := &Feed{
+		logger: c.logger, byName: map[string]*source{}, audience: map[string][]int{},
+		viewOf: c.viewOf, refuse: c.refuse, hubOptions: slices.Clone(c.hubOptions),
+		maxSubjects: c.maxSubjects, maxAnswer: c.maxAnswer, wake: make(chan struct{}, 1),
+	}
 	if f.logger == nil {
 		f.logger = slog.Default()
 	}
@@ -122,16 +147,10 @@ func newFeed(c engineConfig) (*Feed, error) {
 			bits[name] = 1 << (s.first + j)
 		}
 	}
-	var errs []error
-	for i, vs := range c.views {
-		v, err := f.addView(vs, bits)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("changefeed: view %d: %w", i, err))
-			continue
-		}
-		f.views = append(f.views, v)
+	for _, name := range c.events {
+		f.audience[name] = nil
 	}
-	if err := errors.Join(errs...); err != nil {
+	if err := f.addViews(c.views, bits); err != nil {
 		return nil, err
 	}
 	for _, s := range f.sources {
@@ -142,8 +161,26 @@ func newFeed(c engineConfig) (*Feed, error) {
 	return f, nil
 }
 
+// checkStream refuses an engine with no way to place or refuse a stream
+// request.
+func checkStream(c *engineConfig) error {
+	var errs []error
+	if c.viewOf == nil {
+		errs = append(errs, errors.New("changefeed: no view lookup for stream requests"))
+	}
+	if c.refuse == nil {
+		errs = append(errs, errors.New("changefeed: no refusal writer for stream requests"))
+	}
+	return errors.Join(errs...)
+}
+
 func (f *Feed) addSource(spec *sourceSpec, first int) *source {
 	s := &source{spec: *spec, names: spec.kindNames(), index: len(f.sources), first: first}
+	s.sorted = make([]int, len(s.names))
+	for i := range s.sorted {
+		s.sorted[i] = i
+	}
+	slices.SortFunc(s.sorted, func(a, b int) int { return strings.Compare(s.names[a], s.names[b]) })
 	if spec.logged {
 		s.claims = claimBits{tables: map[byte]uint64{}, marks: map[string]uint64{}}
 		for i, k := range spec.Kinds {
@@ -169,8 +206,32 @@ func (f *Feed) addSource(spec *sourceSpec, first int) *source {
 	return s
 }
 
-// addView builds a view over the kinds named in vs and gives it a state for
-// each source it holds a kind of.
+// addViews builds every view, each with its own hub.
+func (f *Feed) addViews(specs []viewSpec, bits map[string]uint64) error {
+	var errs []error
+	for i, vs := range specs {
+		v, err := f.addView(vs, bits)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("changefeed: view %d: %w", i, err))
+			continue
+		}
+		f.views = append(f.views, v)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for _, v := range f.views {
+		h, err := f.newHub()
+		if err != nil {
+			return fmt.Errorf("changefeed: hub options: %w", err)
+		}
+		v.hub = h
+	}
+	return nil
+}
+
+// addView builds a view over the kinds and app events named in vs and gives
+// it a state for each source it holds a kind of.
 func (f *Feed) addView(vs viewSpec, bits map[string]uint64) (*view, error) {
 	v := &view{at: make([]*viewSource, len(f.sources)), index: len(f.views)}
 	rand.Read(v.id[:])
@@ -180,6 +241,15 @@ func (f *Feed) addView(vs viewSpec, bits map[string]uint64) (*view, error) {
 			return nil, fmt.Errorf("kind %q is declared by no source", name)
 		}
 		v.kinds |= bit
+	}
+	for _, name := range vs.events {
+		views, ok := f.audience[name]
+		if !ok {
+			return nil, fmt.Errorf("app event %q is not declared", name)
+		}
+		if !slices.Contains(views, v.index) {
+			f.audience[name] = append(views, v.index)
+		}
 	}
 	for _, s := range f.sources {
 		if v.kinds&s.mask() == 0 {

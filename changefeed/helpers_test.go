@@ -3,14 +3,22 @@ package changefeed
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cplieger/bolttable"
+	"github.com/cplieger/go/sse/v2"
+	"github.com/cplieger/go/sse/v2/ssetest"
 )
 
 // Views of the fixture feed: read holds the rows of the store, admin every
@@ -21,8 +29,48 @@ const (
 )
 
 var fixtureViews = []viewSpec{
-	{kinds: []string{"runs", "messages", "threads"}},
-	{kinds: []string{"runs", "budgets", "messages", "threads", "alerts", "settings", "queue", "pool"}},
+	{kinds: []string{"runs", "messages", "threads"}, events: []string{"frame"}},
+	{kinds: []string{"runs", "budgets", "messages", "threads", "alerts", "settings", "queue", "pool"}, events: []string{"frame", "frame_admin"}},
+}
+
+// fixtureEvents are the fixture's app events: frame for every view,
+// frame_admin for the admin view.
+var fixtureEvents = []string{"frame", "frame_admin"}
+
+// fixtureHubOptions keep a replay, so a fresh hello reports a floor.
+var fixtureHubOptions = []sse.Option{sse.WithReplay(64), sse.WithReplayTTL(2 * time.Minute)}
+
+// viewHeader names a stream request's view index for the test views.
+const viewHeader = "Test-View"
+
+// testViewOf places a request in the view its viewHeader names; a request
+// without one has the shape "test-unplaced", which no view holds.
+func testViewOf(r *http.Request) (int, error) {
+	v := r.Header.Get(viewHeader)
+	if v == "" {
+		return 0, errors.New(`shape "test-unplaced" matches no view`)
+	}
+	return strconv.Atoi(v)
+}
+
+// testRefuse answers code as the body, 503 for maintenance, 500 otherwise.
+func testRefuse(w http.ResponseWriter, _ *http.Request, code string) {
+	status := http.StatusInternalServerError
+	if code == codeMaintenance {
+		status = http.StatusServiceUnavailable
+	}
+	http.Error(w, code, status)
+}
+
+// newTestFeed is newFeed with the test stream hooks where c has none.
+func newTestFeed(c engineConfig) (*Feed, error) {
+	if c.viewOf == nil {
+		c.viewOf = testViewOf
+	}
+	if c.refuse == nil {
+		c.refuse = testRefuse
+	}
+	return newFeed(&c)
 }
 
 // fixture is a feed over two logged sources, store and settings, each on its
@@ -33,6 +81,7 @@ var fixtureViews = []viewSpec{
 type fixture struct {
 	feed     *Feed
 	logs     *logBuffer
+	srv      *httptest.Server
 	store    *bolttable.Live
 	settings *bolttable.Live
 
@@ -63,7 +112,7 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	settingsSchema := bolttable.NewSchema("settings")
 	fx.prefs = declare(t, namespace(t, settingsSchema), 0x01, "settings", false)
 
-	feed, err := newFeed(engineConfig{
+	feed, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{
 			logged(Source{Name: "store", Schema: storeSchema, Kinds: []Kind{
 				Rows("runs", fx.runs, keyString, viewRow).WithMarks("rerun"),
@@ -76,6 +125,8 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 			unlogged("live", "queue", "pool"),
 		},
 		views:       o.views,
+		events:      fixtureEvents,
+		hubOptions:  fixtureHubOptions,
 		logger:      slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		maxSubjects: o.maxSubjects,
 		maxAnswer:   o.maxAnswer,
@@ -223,4 +274,139 @@ func (l *logBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// server serves the fixture feed's Stream, started at the first call and
+// closed at the test's end, before the feed shuts down.
+func (fx *fixture) server(t testing.TB) string {
+	t.Helper()
+	if fx.srv == nil {
+		fx.srv = httptest.NewServer(fx.feed.Stream())
+		t.Cleanup(func() {
+			fx.srv.CloseClientConnections()
+			fx.srv.Close()
+		})
+	}
+	return fx.srv.URL
+}
+
+// get sends a stream request with header; the caller closes the body.
+func (fx *fixture) get(t testing.TB, header http.Header) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fx.server(t), http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = header
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// answer is a stream request answered before any stream started.
+type answer struct {
+	contentType, body string
+	status            int
+}
+
+// refused sends a stream request with header and reads its whole answer.
+func (fx *fixture) refused(t testing.TB, header http.Header) answer {
+	t.Helper()
+	resp := fx.get(t, header)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: string(body)}
+}
+
+// stream is one open stream of a view: its hello and the frames after it.
+type stream struct {
+	frames chan ssetest.Frame
+	hello  sse.Hello
+}
+
+// connect opens a stream of view, resuming from lastID when it is not "",
+// and reads up to its hello.
+func (fx *fixture) connect(t testing.TB, view int, lastID string) *stream {
+	t.Helper()
+	h := http.Header{viewHeader: {strconv.Itoa(view)}}
+	if lastID != "" {
+		h.Set("Last-Event-ID", lastID)
+	}
+	resp := fx.get(t, h) //nolint:bodyclose // the reading goroutine closes it
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("stream of view %d: %d %s", view, resp.StatusCode, body)
+	}
+	s := &stream{frames: make(chan ssetest.Frame, 1024)}
+	// The request ends with the test's context, which ends the read.
+	go func() {
+		defer close(s.frames)
+		defer resp.Body.Close()
+		fr := ssetest.NewFrameReader(resp.Body)
+		for {
+			got, err := fr.Read(1)
+			if err != nil {
+				return
+			}
+			s.frames <- got[0]
+		}
+	}()
+	if f := s.next(t); f.Event != ssetest.RetryEvent {
+		t.Fatalf("first frame %+v, want the retry field", f)
+	}
+	f := s.next(t)
+	if f.Event != "sse:hello" {
+		t.Fatalf("second frame %+v, want the hello", f)
+	}
+	if err := json.Unmarshal([]byte(f.Data), &s.hello); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// next answers the stream's next frame, failing the test past five seconds
+// or at the stream's end.
+func (s *stream) next(t testing.TB) ssetest.Frame {
+	t.Helper()
+	select {
+	case f, ok := <-s.frames:
+		if !ok {
+			t.Fatal("stream ended")
+		}
+		return f
+	case <-time.After(5 * time.Second):
+		t.Fatal("no frame after 5s")
+	}
+	return ssetest.Frame{}
+}
+
+// ended reports whether the stream ends within five seconds with no frame.
+func (s *stream) ended(t testing.TB) bool {
+	t.Helper()
+	select {
+	case f, ok := <-s.frames:
+		if ok {
+			t.Errorf("frame %+v, want the stream's end", f)
+		}
+		return !ok
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+// heads is every view hub's head offset.
+func (f *Feed) heads() []uint64 {
+	f.hubs.mu.Lock()
+	defer f.hubs.mu.Unlock()
+	heads := make([]uint64, len(f.views))
+	for i, v := range f.views {
+		heads[i] = v.hub.Position().Head
+	}
+	return heads
 }

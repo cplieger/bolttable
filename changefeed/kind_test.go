@@ -53,11 +53,11 @@ func TestNewRefusesNonKeySourceName(t *testing.T) {
 	long := "s" + strings.Repeat("a", 32)
 	for _, name := range []string{"_accounts", "2fa", "", "Store", "store-1", long} {
 		t.Run(fmt.Sprintf("logged %q", name), func(t *testing.T) {
-			_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: name, Schema: bolttable.NewSchema("s")})}})
+			_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: name, Schema: bolttable.NewSchema("s")})}})
 			wantRefusal(t, err, fmt.Sprintf("source name %q", name))
 		})
 		t.Run(fmt.Sprintf("unlogged %q", name), func(t *testing.T) {
-			_, err := newFeed(engineConfig{sources: []sourceSpec{unlogged(name, "queue")}})
+			_, err := newTestFeed(engineConfig{sources: []sourceSpec{unlogged(name, "queue")}})
 			wantRefusal(t, err, fmt.Sprintf("source name %q", name))
 		})
 	}
@@ -67,17 +67,17 @@ func TestNewRefusesNonKeySourceName(t *testing.T) {
 		for i, n := range names {
 			sources = append(sources, unlogged(n, fmt.Sprintf("part%d", i)))
 		}
-		f, err := newFeed(engineConfig{sources: sources})
+		f, err := newTestFeed(engineConfig{sources: sources})
 		if err != nil || f == nil {
 			t.Errorf("newFeed() = %v, %v, want a feed and nil", f, err)
 		}
 	})
 	t.Run("duplicate source", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{unlogged("live", "a"), unlogged("live", "b")}})
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{unlogged("live", "a"), unlogged("live", "b")}})
 		wantRefusal(t, err, `source "live" declared twice`)
 	})
 	t.Run("logged source without schema", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store"})}})
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store"})}})
 		wantRefusal(t, err, `source "store" has no schema`)
 	})
 }
@@ -86,21 +86,21 @@ func TestNewRefusesKindConflicts(t *testing.T) {
 	t.Run("two kinds on one prefix", func(t *testing.T) {
 		s := bolttable.NewSchema("s")
 		runs := declare(t, namespace(t, s), 0x01, "runs", false)
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: []Kind{
 			Rows("runs", runs, keyString, viewRow),
 			Signal("budgets", runs),
 		}})}})
 		wantRefusal(t, err, `kinds "runs" and "budgets"`, "prefix 0x01")
 	})
 	t.Run("one mark", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 			Signal("history").WithMarks("history"),
 			Signal("config").WithMarks("config", "history"),
 		}})}})
 		wantRefusal(t, err, `kinds "history" and "config"`, `mark "history"`)
 	})
 	t.Run("one mark in two sources", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{
 			logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{Signal("store_reset").WithMarks("reset")}}),
 			logged(Source{Name: "settings", Schema: bolttable.NewSchema("t"), Kinds: []Kind{Signal("settings").WithMarks("reset")}}),
 		}})
@@ -109,14 +109,14 @@ func TestNewRefusesKindConflicts(t *testing.T) {
 		}
 	})
 	t.Run("overlapping synthetic prefixes", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 			Signal("roots").WithSynthetic([]byte("root/")),
 			Signal("movies").WithSynthetic([]byte("root/movie")),
 		}})}})
 		wantRefusal(t, err, `kinds "roots" and "movies"`, "synthetic prefixes")
 	})
 	t.Run("disjoint synthetic prefixes", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 			Signal("movies").WithSynthetic([]byte("movie/")),
 			Signal("shows").WithSynthetic([]byte("show/")),
 		}})}})
@@ -134,16 +134,16 @@ func TestNewRefusesKindConflicts(t *testing.T) {
 			parts = append(parts, fmt.Sprintf("p%d", i))
 		}
 		sources := []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: kinds}), unlogged("live", parts...)}
-		_, err := newFeed(engineConfig{sources: sources})
+		_, err := newTestFeed(engineConfig{sources: sources})
 		wantRefusal(t, err, "65 kinds")
 		sources[1] = unlogged("live", parts[:24]...)
-		if _, err := newFeed(engineConfig{sources: sources}); err != nil {
+		if _, err := newTestFeed(engineConfig{sources: sources}); err != nil {
 			t.Errorf("newFeed() with 64 kinds = %v, want nil", err)
 		}
 	})
 	t.Run("bad kind names", func(t *testing.T) {
 		long := strings.Repeat("k", 33)
-		_, err := newFeed(engineConfig{sources: []sourceSpec{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{
 			logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 				Signal("Runs").WithMarks("a"), Signal("").WithMarks("b"), Signal(long).WithMarks("c"),
 			}}),
@@ -152,7 +152,7 @@ func TestNewRefusesKindConflicts(t *testing.T) {
 		wantRefusal(t, err, `kind name "Runs"`, `kind name ""`, fmt.Sprintf("kind name %q", long), `kind name "queue-depth"`)
 	})
 	t.Run("one kind in two sources", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{
 			logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{Signal("status").WithMarks("a")}}),
 			unlogged("live", "status"),
 		}})
@@ -163,20 +163,20 @@ func TestNewRefusesKindConflicts(t *testing.T) {
 		ns := namespace(t, s)
 		activity := declare(t, ns, 0x02, "activity", true)
 		other := declare(t, namespace(t, bolttable.NewSchema("t")), 0x07, "other", false)
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: []Kind{
 			Signal("activity", activity), Signal("other", other),
 		}})}})
 		wantRefusal(t, err, `kind "activity" claims prefix 0x02`, `kind "other" claims prefix 0x07`)
 	})
 	t.Run("constructor faults", func(t *testing.T) {
 		var nilTable *bolttable.Table[[]byte, row]
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 			Rows("runs", nilTable, keyString, viewRow), Signal("budgets", nilTable),
 		}})}})
 		wantRefusal(t, err, `kind "runs": Rows needs a table`, `kind "budgets": table 0 of Signal is nil`)
 	})
 	t.Run("every refusal joined", func(t *testing.T) {
-		_, err := newFeed(engineConfig{sources: []sourceSpec{
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{
 			unlogged("_live", "Queue"),
 			logged(Source{Name: "store", Schema: bolttable.NewSchema("s"), Kinds: []Kind{
 				Signal("a").WithMarks("m"), Signal("b").WithMarks("m"),
@@ -216,7 +216,7 @@ func TestNewRefusesUnclaimedTable(t *testing.T) {
 		if claimBudgets {
 			kinds = append(kinds, Signal("budgets", budgets))
 		}
-		_, err := newFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: kinds})}})
+		_, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: kinds})}})
 		return err
 	}
 	t.Run("unclaimed table refused", func(t *testing.T) {

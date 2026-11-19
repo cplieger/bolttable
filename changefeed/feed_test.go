@@ -92,6 +92,7 @@ func TestOpenMapsRevisionZeroToHead(t *testing.T) {
 
 func TestUnchangedPutMakesNoRevision(t *testing.T) {
 	fx := newFixture(t, fixtureOptions{storeRetention: 100})
+	admin := fx.connect(t, viewAdmin, "")
 	update(t, fx.store, func(tx *bolttable.Tx) error { return put(tx, fx.runs, "r1") })
 	before := fx.feed.stateOf(t, viewAdmin, "store")
 	head := storeHead(t, fx.store)
@@ -108,10 +109,14 @@ func TestUnchangedPutMakesNoRevision(t *testing.T) {
 	if got := fx.feed.stateOf(t, viewAdmin, "store"); got.rev != before.rev+1 {
 		t.Errorf("view after a changed put: rev %d, want %d", got.rev, before.rev+1)
 	}
+	for _, rev := range []uint64{1, 2} {
+		wantChanged(t, admin, feedwire.Changed{Source: "store", Epoch: before.epoch, Rev: rev, Kinds: []string{"runs"}})
+	}
 }
 
 func TestSilentActivityWriteMakesNoFrame(t *testing.T) {
 	fx := newFixture(t, fixtureOptions{storeRetention: 100})
+	admin := fx.connect(t, viewAdmin, "")
 	update(t, fx.store, func(tx *bolttable.Tx) error { return put(tx, fx.activity, "session1") })
 	update(t, fx.store, func(tx *bolttable.Tx) error { return put(tx, fx.activity, "session1", "key1") })
 	for _, v := range []int{viewRead, viewAdmin} {
@@ -128,6 +133,7 @@ func TestSilentActivityWriteMakesNoFrame(t *testing.T) {
 	if got := fx.feed.stateOf(t, viewAdmin, "store"); got.rev != 1 || !maps.Equal(got.floors, map[string]uint64{"runs": 1}) {
 		t.Errorf("after an activity write beside a run: rev %d floors %v, want 1 and runs:1", got.rev, got.floors)
 	}
+	wantChanged(t, admin, feedwire.Changed{Source: "store", Epoch: fx.feed.stateOf(t, viewAdmin, "store").epoch, Rev: 1, Kinds: []string{"runs"}})
 }
 
 func TestSwapGivesOnlyThatSourceANewEpoch(t *testing.T) {
@@ -322,7 +328,7 @@ func newFixtureFeed(t *testing.T) (*Feed, *bolttable.Schema, *bolttable.Table[[]
 	t.Helper()
 	s := bolttable.NewSchema("store")
 	runs := declare(t, namespace(t, s), 0x01, "runs", false)
-	f, err := newFeed(engineConfig{
+	f, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{logged(Source{Name: "store", Schema: s, Kinds: []Kind{Rows("runs", runs, keyString, viewRow)}})},
 		views:   []viewSpec{{kinds: []string{"runs"}}},
 		logger:  slog.New(slog.DiscardHandler),
@@ -396,7 +402,7 @@ func TestOnCommitOutsideLoggedSourceLogged(t *testing.T) {
 }
 
 func TestNewRefusesViewOfUndeclaredKind(t *testing.T) {
-	_, err := newFeed(engineConfig{
+	_, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{unlogged("live", "queue")},
 		views:   []viewSpec{{kinds: []string{"queue", "pool"}}},
 	})

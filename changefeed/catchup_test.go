@@ -418,7 +418,7 @@ func TestCatchUpUnparsableKeyIsCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logBuffer{}
-	feed, err := newFeed(engineConfig{
+	feed, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{logged(Source{Name: "store", Schema: schema, Kinds: []Kind{
 			Rows("jobs", tb, func(k string) string { return k }, func(_ string, r *row) row { return *r }),
 		}})},

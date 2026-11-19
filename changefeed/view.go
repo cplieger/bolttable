@@ -57,7 +57,20 @@ type viewHead struct {
 func (v *view) reset(si int, epoch string, head uint64, retention int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	vs := v.at[si]
+	v.at[si].reset(epoch, head, retention)
+}
+
+// open starts a new epoch of logged source s as reset does and publishes
+// the epoch's listening frame.
+func (v *view) open(f *Feed, s *source, epoch string, head uint64, retention int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	vs := v.at[s.index]
+	vs.reset(epoch, head, retention)
+	v.publishListening(f, s, vs)
+}
+
+func (vs *viewSource) reset(epoch string, head uint64, retention int) {
 	vs.epoch, vs.rev, vs.exhausted = epoch, 0, false
 	clear(vs.floors)
 	vs.revs = revRing{}

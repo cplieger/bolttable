@@ -14,7 +14,10 @@ import (
 )
 
 // The feed's own event names; an app event takes neither.
-const eventChanged = "changed"
+const (
+	eventChanged   = "changed"
+	eventListening = "listening"
+)
 
 // The codes a stream request is refused with before it starts.
 const (
@@ -103,9 +106,13 @@ func largestFrame(name string, data []byte) int {
 }
 
 // Stream answers each request with its view's hub, every event in scope, so
-// a stream's ids, hello and replay count only its view's frames. A request
-// no view holds answers internal_error, logged at ERROR, and a quiesced feed
-// answers maintenance, each before the stream starts.
+// a stream's ids, hello and replay count only its view's frames. Each
+// connection's first frame after the hello and any replay is the view's
+// listening frame, with no id, its wire member the response's Wire-Version
+// as set before Stream runs (none when it is unset). A request no view
+// holds, or whose Wire-Version a listening frame cannot carry, answers
+// internal_error, logged at ERROR, and a quiesced feed answers maintenance,
+// each before the stream starts.
 func (f *Feed) Stream() http.Handler {
 	return http.HandlerFunc(f.serveStream)
 }
@@ -120,6 +127,12 @@ func (f *Feed) serveStream(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, codeInternal)
 		return
 	}
+	wire := w.Header().Get(headerWireVersion)
+	if err := checkWire(wire); err != nil {
+		f.logger.Error("changefeed: stream response's Wire-Version is not one a listening frame carries", "wire", wire, "err", err)
+		f.refuse(w, r, codeInternal)
+		return
+	}
 	f.hubs.mu.Lock()
 	quiet, hub := f.hubs.holders > 0, f.views[i].hub
 	f.hubs.mu.Unlock()
@@ -127,7 +140,7 @@ func (f *Feed) serveStream(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, codeMaintenance)
 		return
 	}
-	hub.Serve(w, r, sse.WithScope(sse.All()))
+	hub.Serve(w, r, sse.WithScope(sse.All()), sse.WithOnConnect(f.onConnect(f.views[i], wire)))
 }
 
 // Shutdown stops committing Signal flags and shuts every view's hub, so each

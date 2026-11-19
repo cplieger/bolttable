@@ -32,16 +32,23 @@ func TestRawIdsAndHelloCountOnlyTheView(t *testing.T) {
 	fx.feed.Bump("live", "queue")
 	update(t, fx.store, func(tx *bolttable.Tx) error { return put(tx, fx.runs, "r1") })
 
+	// Each hub's first frames are the opens' listening frames, one per
+	// source of its view: the store for read; the store and the settings
+	// for admin.
+	const readOpens, adminOpens = 1, 2
+	if read.hello.Head != readOpens || admin.hello.Head != adminOpens {
+		t.Errorf("hello heads read %d admin %d, want %d and %d", read.hello.Head, admin.hello.Head, readOpens, adminOpens)
+	}
 	f := read.next(t)
-	if c := cursor(t, f.ID); c.Epoch != read.hello.Epoch || c.Offset != 1 {
-		t.Errorf("read stream's first id %s, want offset 1 of its hub %s", f.ID, read.hello.Epoch)
+	if c := cursor(t, f.ID); c.Epoch != read.hello.Epoch || c.Offset != readOpens+1 {
+		t.Errorf("read stream's first id %s, want offset %d of its hub %s", f.ID, readOpens+1, read.hello.Epoch)
 	}
 	if got := changed(t, f); got.Rev != 1 {
 		t.Errorf("read stream's first frame at rev %d, want 1", got.Rev)
 	}
 	for i := range uint64(6) {
-		if c := cursor(t, admin.next(t).ID); c.Offset != i+1 {
-			t.Errorf("admin frame %d at offset %d, want %d", i, c.Offset, i+1)
+		if c := cursor(t, admin.next(t).ID); c.Offset != adminOpens+i+1 {
+			t.Errorf("admin frame %d at offset %d, want %d", i, c.Offset, adminOpens+i+1)
 		}
 	}
 	for _, c := range []struct {
@@ -49,8 +56,8 @@ func TestRawIdsAndHelloCountOnlyTheView(t *testing.T) {
 		view        int
 		floor, head uint64
 	}{
-		{"read", viewRead, 1, 1},
-		{"admin", viewAdmin, 1, 6},
+		{"read", viewRead, 1, readOpens + 1},
+		{"admin", viewAdmin, 1, adminOpens + 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := fx.connect(t, c.view, "").hello

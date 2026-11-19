@@ -73,6 +73,12 @@ func TestFramesAreFeedwireEncoded(t *testing.T) {
 	} {
 		wantChanged(t, read, want)
 	}
+	// connect decoded each stream's own listening frame; an open's follows.
+	if err := fx.store.Swap(t.Context(), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	wantOpenListening(t, admin, "store", a("store"))
+	wantOpenListening(t, read, "store", fx.feed.stateOf(t, viewRead, "store").epoch)
 }
 
 func TestAppEventReachesOnlyItsViews(t *testing.T) {
@@ -93,8 +99,10 @@ func TestAppEventReachesOnlyItsViews(t *testing.T) {
 			t.Errorf("admin stream frame %+v, want %s", got, want)
 		}
 	}
-	if got := fx.feed.heads(); !slices.Equal(got, []uint64{1, 2}) {
-		t.Errorf("hub heads %v, want [1 2]", got)
+	// Each hub holds first the opens' listening frames, one per source of
+	// its view: the store for read; the store and the settings for admin.
+	if got := fx.feed.heads(); !slices.Equal(got, []uint64{1 + 1, 2 + 2}) {
+		t.Errorf("hub heads %v, want [2 4]", got)
 	}
 }
 
@@ -151,8 +159,9 @@ func TestPublishKeepsItsOwnCopy(t *testing.T) {
 	}
 	copy(data, `{"n":2}`)
 	for i, v := range fx.feed.views {
-		if got := v.hub.Snapshot(); len(got) != 1 || string(got[0].Event.Data) != `{"n":1}` {
-			t.Errorf("view %d replay %+v, want the data as published", i, got)
+		got := v.hub.Snapshot()
+		if n := len(got); n == 0 || got[n-1].Event.Name != "frame" || string(got[n-1].Event.Data) != `{"n":1}` {
+			t.Errorf("view %d replay %+v, want the frame last, its data as published", i, got)
 		}
 	}
 }

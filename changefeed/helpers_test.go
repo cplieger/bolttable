@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/cplieger/bolttable"
 	"github.com/cplieger/go/sse/v2"
+	"github.com/cplieger/go/sse/v2/feedwire"
 	"github.com/cplieger/go/sse/v2/ssetest"
 )
 
@@ -87,6 +89,9 @@ type fixture struct {
 
 	runs, budgets, activity, messages *bolttable.Table[[]byte, row]
 	prefs                             *bolttable.Table[[]byte, row]
+
+	settingsSchema    *bolttable.Schema
+	settingsRetention int
 }
 
 type fixtureOptions struct {
@@ -95,6 +100,9 @@ type fixtureOptions struct {
 	settingsRetention int
 	maxSubjects       int
 	maxAnswer         int
+	// lateSettings leaves the settings source unstarted until the test
+	// calls openSettings.
+	lateSettings bool
 }
 
 func newFixture(t testing.TB, o fixtureOptions) *fixture {
@@ -102,7 +110,7 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	if o.views == nil {
 		o.views = fixtureViews
 	}
-	fx := &fixture{logs: &logBuffer{}}
+	fx := &fixture{logs: &logBuffer{}, settingsRetention: o.settingsRetention}
 	storeSchema := bolttable.NewSchema("store")
 	ns := namespace(t, storeSchema)
 	fx.runs = declare(t, ns, 0x01, "runs", false)
@@ -111,6 +119,7 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	fx.messages = declare(t, ns, 0x04, "messages", false)
 	settingsSchema := bolttable.NewSchema("settings")
 	fx.prefs = declare(t, namespace(t, settingsSchema), 0x01, "settings", false)
+	fx.settingsSchema = settingsSchema
 
 	feed, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{
@@ -139,9 +148,18 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 		Retention:    o.storeRetention,
 		BeforeCommit: WithParents(threadParents(fx.messages)),
 	})
-	fx.settings = fx.open(t, "settings", settingsSchema, bolttable.Options{Retention: o.settingsRetention})
+	if !o.lateSettings {
+		fx.openSettings(t)
+	}
 	t.Cleanup(func() { shutdown(t, fx.feed) })
+	fx.serve(t)
 	return fx
+}
+
+// openSettings starts the settings source and opens its Live.
+func (fx *fixture) openSettings(t testing.TB) {
+	t.Helper()
+	fx.settings = fx.open(t, "settings", fx.settingsSchema, bolttable.Options{Retention: fx.settingsRetention})
 }
 
 // shutdown shuts f down, failing the test past five seconds. It runs in
@@ -276,33 +294,46 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-// server serves the fixture feed's Stream, started at the first call and
-// closed at the test's end, before the feed shuts down.
-func (fx *fixture) server(t testing.TB) string {
+// testWire is the Wire-Version the fixture's server sets on a stream
+// response, as the binder does before the handler runs.
+const testWire = "3f9a0c1d2e4b5a67"
+
+// wireHeader replaces testWire on one request: its value is the response's
+// Wire-Version, and noWire sets none.
+const (
+	wireHeader = "Test-Wire"
+	noWire     = "none"
+)
+
+// serve starts the fixture's server over the feed's Stream, closed at the
+// test's end before the feed shuts down.
+func (fx *fixture) serve(t testing.TB) {
 	t.Helper()
-	if fx.srv == nil {
-		fx.srv = httptest.NewServer(fx.feed.Stream())
-		t.Cleanup(func() {
-			fx.srv.CloseClientConnections()
-			fx.srv.Close()
-		})
-	}
-	return fx.srv.URL
+	stream := fx.feed.Stream()
+	fx.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch wire := r.Header.Get(wireHeader); wire {
+		case "":
+			w.Header().Set("Wire-Version", testWire)
+		case noWire:
+		default:
+			w.Header().Set("Wire-Version", wire)
+		}
+		stream.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		fx.srv.CloseClientConnections()
+		fx.srv.Close()
+	})
 }
 
-// get sends a stream request with header; the caller closes the body.
-func (fx *fixture) get(t testing.TB, header http.Header) *http.Response {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fx.server(t), http.NoBody)
+// send sends a stream request with header until ctx ends.
+func send(ctx context.Context, url string, header http.Header) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	req.Header = header
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp
+	return http.DefaultClient.Do(req)
 }
 
 // answer is a stream request answered before any stream started.
@@ -311,40 +342,71 @@ type answer struct {
 	status            int
 }
 
-// refused sends a stream request with header and reads its whole answer.
+// refused sends a stream request with header and reads its whole answer,
+// failing the test when it is still streaming after five seconds.
 func (fx *fixture) refused(t testing.TB, header http.Header) answer {
 	t.Helper()
-	resp := fx.get(t, header)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resp, err := send(ctx, fx.srv.URL, header)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%d answer %q: %v", resp.StatusCode, body, err)
 	}
 	return answer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: string(body)}
 }
 
-// stream is one open stream of a view: its hello and the frames after it.
+// stream is one open stream of a view: its response header, its hello, the
+// frames replayed before its listening frame, that frame, and the frames
+// after it.
 type stream struct {
-	frames chan ssetest.Frame
-	hello  sse.Hello
+	header    http.Header
+	frames    chan ssetest.Frame
+	replay    []ssetest.Frame
+	listening feedwire.Listening
+	hello     sse.Hello
 }
 
 // connect opens a stream of view, resuming from lastID when it is not "",
-// and reads up to its hello.
+// and reads up to its listening frame.
 func (fx *fixture) connect(t testing.TB, view int, lastID string) *stream {
 	t.Helper()
 	h := http.Header{viewHeader: {strconv.Itoa(view)}}
 	if lastID != "" {
 		h.Set("Last-Event-ID", lastID)
 	}
-	resp := fx.get(t, h) //nolint:bodyclose // the reading goroutine closes it
+	return fx.connectWith(t, h)
+}
+
+// connectWith is connect with the request's whole header.
+func (fx *fixture) connectWith(t testing.TB, h http.Header) *stream {
+	t.Helper()
+	s, err := dial(t.Context(), fx.srv.URL, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// dial opens a stream with header h until ctx ends and reads up to its
+// listening frame, the first frame with no id, checking it is feedwire's
+// encoding.
+func dial(ctx context.Context, url string, h http.Header) (*stream, error) {
+	resp, err := send(ctx, url, h) //nolint:bodyclose // the reading goroutine closes it
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		t.Fatalf("stream of view %d: %d %s", view, resp.StatusCode, body)
+		return nil, fmt.Errorf("stream %v: %d %s", h, resp.StatusCode, body)
 	}
-	s := &stream{frames: make(chan ssetest.Frame, 1024)}
-	// The request ends with the test's context, which ends the read.
+	s := &stream{header: resp.Header, frames: make(chan ssetest.Frame, 1024)}
+	// The request ends with ctx, which ends the read.
 	go func() {
 		defer close(s.frames)
 		defer resp.Body.Close()
@@ -354,36 +416,77 @@ func (fx *fixture) connect(t testing.TB, view int, lastID string) *stream {
 			if err != nil {
 				return
 			}
+			if got[0].Event == "sse:keepalive" {
+				continue
+			}
 			s.frames <- got[0]
 		}
 	}()
-	if f := s.next(t); f.Event != ssetest.RetryEvent {
-		t.Fatalf("first frame %+v, want the retry field", f)
+	if f, err := s.read(); err != nil || f.Event != ssetest.RetryEvent {
+		return nil, fmt.Errorf("first frame %+v %v, want the retry field", f, err)
 	}
-	f := s.next(t)
-	if f.Event != "sse:hello" {
-		t.Fatalf("second frame %+v, want the hello", f)
+	f, err := s.read()
+	if err != nil || f.Event != "sse:hello" {
+		return nil, fmt.Errorf("second frame %+v %v, want the hello", f, err)
 	}
 	if err := json.Unmarshal([]byte(f.Data), &s.hello); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return s
+	for {
+		f, err := s.read()
+		if err != nil {
+			return nil, fmt.Errorf("before the listening frame: %w", err)
+		}
+		if f.ID != "" {
+			s.replay = append(s.replay, f)
+			continue
+		}
+		if s.listening, err = decodeListening(f); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+}
+
+// decodeListening decodes f as a listening frame, refusing one feedwire
+// would not write exactly as its bytes.
+func decodeListening(f ssetest.Frame) (feedwire.Listening, error) {
+	if f.Event != "listening" {
+		return feedwire.Listening{}, fmt.Errorf("frame %+v, want a listening frame", f)
+	}
+	l, err := feedwire.DecodeListening([]byte(f.Data))
+	if err != nil {
+		return feedwire.Listening{}, fmt.Errorf("DecodeListening(%s): %w", f.Data, err)
+	}
+	if again, err := feedwire.EncodeListening(l); err != nil || !bytes.Equal(again, []byte(f.Data)) {
+		return feedwire.Listening{}, fmt.Errorf("EncodeListening of the decoded frame = %s, %v; want the frame's bytes %s", again, err, f.Data)
+	}
+	return l, nil
 }
 
 // next answers the stream's next frame, failing the test past five seconds
 // or at the stream's end.
 func (s *stream) next(t testing.TB) ssetest.Frame {
 	t.Helper()
+	f, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// read answers the stream's next frame, or an error past five seconds or at
+// the stream's end.
+func (s *stream) read() (ssetest.Frame, error) {
 	select {
 	case f, ok := <-s.frames:
 		if !ok {
-			t.Fatal("stream ended")
+			return f, errors.New("stream ended")
 		}
-		return f
+		return f, nil
 	case <-time.After(5 * time.Second):
-		t.Fatal("no frame after 5s")
+		return ssetest.Frame{}, errors.New("no frame after 5s")
 	}
-	return ssetest.Frame{}
 }
 
 // ended reports whether the stream ends within five seconds with no frame.

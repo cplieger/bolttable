@@ -328,10 +328,11 @@ func (f *Feed) announce(s *source, touched, storeRev uint64) {
 // Start registers the source's open hook on live, before live's first Open
 // (bolttable's OnOpen panics after it). At every open, the first and each
 // swap's, the hook gives that source alone a new epoch in every view, with
-// view revision 0 at the head it reads; commits before the first open are
-// not announced. live's Options.OnCommit must be the source's OnCommit. The
-// first Start also starts the goroutine committing Signal flags, which
-// Shutdown ends.
+// view revision 0 at the head it reads, and publishes a listening frame
+// naming only that source on each of those views' hubs before any frame of
+// the epoch; commits before the first open are not announced. live's
+// Options.OnCommit must be the source's OnCommit. The first Start also
+// starts the goroutine committing Signal flags, which Shutdown ends.
 func (f *Feed) Start(name string, live *bolttable.Live) error {
 	s := f.byName[name]
 	switch {
@@ -382,7 +383,7 @@ func (f *Feed) open(s *source, db *bolttable.DB) error {
 	epoch := db.Epoch()
 	for _, i := range s.views {
 		v := f.views[i]
-		v.reset(s.index, f.wireEpoch(epoch, v.id), head, retention)
+		v.open(f, s, f.wireEpoch(epoch, v.id), head, retention)
 	}
 	return nil
 }

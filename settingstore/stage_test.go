@@ -180,6 +180,16 @@ func TestStageRefusesUndecodableDocument(t *testing.T) {
 	})
 }
 
+func TestStageRefusesDocumentOverBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	c, _ := testConfigAt(t, path)
+	s := openStore(t, c)
+	big := `{"arr":{"url":"` + strings.Repeat("a", maxDocument) + `","api_key":null,"indexers":[]},"library":{"port":1,"ceiling":1}}`
+	st := stageArchive(t.Context(), t, s, path, archiveOf(t, storedRow(1, big, `{}`)))
+	wantRefusal(t, st.err, codeSnapshotInvalid)
+	stagedUnchanged(t, &st)
+}
+
 func TestStagedSchemaMismatch(t *testing.T) {
 	t.Run("newer", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "settings.db")

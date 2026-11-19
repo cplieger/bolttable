@@ -23,7 +23,7 @@ The document table holds one row under the key `document`, a JSON object read st
 - `schema` is the schema version of the build that wrote the row, written by every write.
 - `revision` is the document's own revision. Every save moves it, and it is what the change kind and an archive carry.
 - `sections` holds each section's revision. A save moves only its own section's.
-- `changed` holds each section's last write time in UTC. A save of any member of a section moves that section's time, an import and an upgrade keep the times they find (a section an upgrade adds starts at the upgrade's time), and the first write of the file sets every section's. `Snapshot.Changed` answers it, and a derive run receives it, so derived state can tell when a value last changed from the store alone.
+- `changed` holds each section's last write time in UTC. Every save of a section moves that section's time, one that changes no value included, an import and an upgrade keep the times they find (a section an upgrade adds starts at the upgrade's time), and the first write of the file sets every section's. `Snapshot.Changed` answers it, and a derive run receives it, so derived state can tell when a value last changed from the store alone.
 - `marks` maps each changed path that is not yet in effect to the component it waits for ("Restart pending", below), and `components` describes each component the marks name but `"process"`. A row whose marks name a component it does not describe is `format`.
 - `document` is the document, every secret in it sealed.
 
@@ -37,7 +37,7 @@ A section's tag is its revision bound to the open of the file it lives in: `<16 
 
 The store registers an `OnOpen` hook on the settings file's `Live`, so it must be built before the handle's first `Open`. At every open, the first and each `Swap`'s reopen, the hook reads the document row afresh before any call is admitted:
 
-- **No row:** the store writes the migration's document, when there is one and it finds files to read, or the defaults, at the build's schema version, revision 1 and every section at 1, with one audit entry, in one transaction. A migrated document goes through every section's validator first, in a read transaction of the opening file, with the defaults as the previous document.
+- **No row:** the store writes the migration's document, when there is one and it finds files to read, or the defaults, at the build's schema version, revision 1 and every section at 1, with one audit entry, in one transaction. A migrated document goes through every section's validator first, in a read transaction of the opening file, with the defaults as the previous document. A refused migrated document, or a first document over 1 MiB encoded, fails the open as `format`, and nothing is written.
 - **The build's schema:** the document is decoded strictly with `encoding/json/v2` and `RejectUnknownMembers`. An unknown member, a duplicate member, a case variant of a known member and a stored section list other than the schema's each fail the open as `format`, and nothing is written.
 - **A lower schema:** the upgrade chain runs ("A release that changes the settings", below).
 - **A higher schema:** the open fails wrapping `bolttable.ErrNewerBuild`, which `bolttable.OpenFailure` answers as `newer`. A row with no `schema` or no `document` member is `format`.
@@ -48,16 +48,16 @@ Every stored secret is then opened with the store's sealer ("Secrets", below). T
 
 ## The save and its refusals
 
-A save replaces one section whole. Its body is the section's value and a list of the secret paths it clears (`clear`), with the tag of that section its read answered. A form sent back exactly as the read answered it stores nothing new and clears nothing. In one transaction of the settings file, the save:
+A save replaces one section whole. Its body is the section's value and a list of the secret paths it clears (`clear`), with the tag of that section its read answered. A form sent back exactly as the read answered it leaves every value and secret as it was; it still writes the section's and the document's next revisions, the section's changed time and an audit entry naming no paths, so a second send of that form answers `stale_version`. In one transaction of the settings file, the save:
 
 1. decodes the value strictly into a copy of the stored document;
-2. fills each kept secret and each echoed environment value from the stored document, and asks for a person when a kept secret's address changed ("Secrets", below);
-3. compares the tag with the section's tag read inside the transaction;
+2. fills each kept secret and each echoed environment value from the stored document;
+3. compares the tag with the section's tag read inside the transaction, then asks for a person when a kept secret's address changed ("Secrets", below);
 4. runs the section's validator with the request's context, the save's own transaction (read-only), the new document as `next` and the stored one as `prev`;
 5. seals every new secret, and seals again every one whose open answered "sealed under an earlier key";
 6. writes the row with the section's next revision and the document's next revision, marks every changed path that waits for a restart or a component, and appends its audit entry.
 
-`Current()` answers the committed document before the save returns, and `Changed()` closes. The save answers the read's shape at the committed revision, the stored document as a read shows it rather than the body sent back. A validator runs inside the write transaction. It may read its own file's tables through the transaction it is given (the accounts file's accounts, for a Security store), the app's in-memory live state, or another store's state through that store's own read-only calls (a `View` on another file). It never reads or writes the settings store's own row, never writes, and never waits on the network. The caller and its sign-in state reach it through the context. The tag is compared before any validator runs, so a stale save is answered stale whoever sends it.
+`Current()` answers the committed document before the save returns, and `Changed()` closes. The save answers the read's shape at the committed revision, the stored document as a read shows it rather than the body sent back. A validator runs inside the write transaction. It may read its own file's tables through the transaction it is given (the accounts file's accounts, for a Security store), the app's in-memory live state, or another store's state through that store's own read-only calls (a `View` on another file). It never reads or writes the settings store's own row, never writes, and never waits on the network. The caller and its sign-in state reach it through the context. The tag is compared before the person check and before any validator runs, so a stale save is answered stale whoever sends it.
 
 A refused save writes nothing and answers one of these codes:
 
@@ -103,7 +103,7 @@ A section names the paths that take effect only at the next start and, optionall
 
 An imported settings part replaces the settings file whole through its `Live`: the archive's file is staged beside the live one, checked by the store, and renamed over it by `Live.Swap`. The store's check of the staged file:
 
-- refuses a staged row at another schema version as `snapshot_schema_mismatch` (an import never runs the upgrade chain), and a staged file with no row, or with a row or document that does not decode at the build's schema, as `snapshot_invalid`;
+- refuses a staged row at another schema version as `snapshot_schema_mismatch` (an import never runs the upgrade chain), and a staged file with no row, with a row or document that does not decode at the build's schema, or with a document over 1 MiB encoded, as `snapshot_invalid`;
 - runs every section's validator, then every section's warning check, in a read transaction of the staged file, with the staged document as `next` and the running one as `prev` (the defaults while the settings handle is closed). A validator's refusal answers `settings_invalid` and leaves the staged file as it was; the warnings are what the person confirms before the swap;
 - on success, writes into the staged file in one transaction the marks of every path whose served value differs from the running document, with the components they name, replacing the marks the archive carried, which described another deployment's components, and one `import` audit entry.
 
@@ -116,7 +116,7 @@ While an import runs, the store's quiesce holds `ClearPending` calls as a set of
 When the stored `schema` is below the build's version, the open hook:
 
 1. runs the upgrade steps over the stored JSON in memory, step `v` taking version `v` to `v+1`, keeping each section's revision (a section the schema adds starts at 1) and dropping marks on paths the schema no longer has;
-2. decodes the result strictly and runs every section's validator, in a read transaction of the opening file, with the upgraded document as `next` and the defaults as `prev`. A missing step, a step's error, a failed decode and a refusal each fail the open as `format`, writing nothing;
+2. decodes the result strictly and runs every section's validator, in a read transaction of the opening file, with the upgraded document as `next` and the defaults as `prev`. A missing step, a step's error, a failed decode, a refusal and an upgraded document over 1 MiB encoded each fail the open as `format`, writing nothing;
 3. writes the **upgrade copy**: `DB.Backup` of the file as it stands to `<file>.v<stored>.next`, after removing any leftover of that name, renamed over `<file>.v<stored>`, every other `<file>.v<n>` copy removed, and the directory synced. An earlier copy at the same version is replaced only by a complete one. A copy that fails refuses the open as `unreadable`, and nothing is written;
 4. writes the document at the build's version with one `upgrade` audit entry in one transaction, and logs one INFO line naming both versions and the copy's path.
 
@@ -140,7 +140,7 @@ An app's `/healthz` reports `settings_derive_failed` (degraded) while `Derived()
 
 ## Bounds
 
-One document per store, at most 1 MiB encoded, at most 64 sections and 1,024 fields, and at most 100 field errors per answer. The store refuses to build, in one joined error, a configuration it cannot run: no app name (it labels the restart a boot-only change waits for), a name outside the code grammar (lowercase letters, digits and underscores), a change kind or feed source outside `feedwire`'s grammar, a schema version below 1, an upgrade step outside 1 to the version less one, no defaults, no handle, a migration with no `RemoveIn` or no `Read`, a document holding a secret with no sealer, another file's table with no audit function, a derive with no handle, with the settings handle or with no run, no section or more than 64, a section name outside the code grammar, repeated, or not a top-level member, a top-level member no section names, a boot-only or environment path naming no member, an environment path inside another, more than 1,024 fields, a `settings` tag that is not `address=<member>` or names no sibling, a secret reachable through a map, and a list holding secrets whose element has no `id` member.
+One document per store, at most 1 MiB encoded on every write (a save, the first write, an upgrade and a staged import), at most 64 sections and 1,024 fields, and at most 100 field errors per answer. The store refuses to build, in one joined error, a configuration it cannot run: no app name (it labels the restart a boot-only change waits for), a name outside the code grammar (lowercase letters, digits and underscores), a change kind or feed source outside `feedwire`'s grammar, a schema version below 1, an upgrade step outside 1 to the version less one, no defaults, no handle, a migration with no `RemoveIn` or no `Read`, a document holding a secret with no sealer, another file's table with no audit function, a derive with no handle, with the settings handle or with no run, no section or more than 64, a section name outside the code grammar, repeated, or not a top-level member, a top-level member no section names, a boot-only or environment path naming no member, an environment path inside another, more than 1,024 fields, a `settings` tag that is not `address=<member>` or names no sibling, a secret reachable through a map, and a list holding secrets whose element has no `id` member.
 
 ## What arrives with the HTTP layer
 

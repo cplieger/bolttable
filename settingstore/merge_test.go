@@ -119,6 +119,7 @@ func TestEchoedReadSavesNothing(t *testing.T) {
 	if err := json.Unmarshal(read.Document, &sections); err != nil {
 		t.Fatal(err)
 	}
+	revision := read.Revision
 	for _, name := range []string{"arr", "library"} {
 		answer, err := s.save(t.Context(), &saveRequest{Section: name, Value: sections[name], IfMatch: read.Revisions[name], Credential: "key:test"})
 		if err != nil {
@@ -127,6 +128,15 @@ func TestEchoedReadSavesNothing(t *testing.T) {
 		if len(answer.Secrets) != 4 {
 			t.Errorf("secrets after saving %s as read = %v, want all four still set", name, answer.Secrets)
 		}
+		revision++
+		if answer.Revision != revision {
+			t.Errorf("revision after saving %s as read = %d, want %d", name, answer.Revision, revision)
+		}
+		if got, was := answer.Revisions[name], read.Revisions[name]; got.rev != was.rev+1 || got.open != was.open {
+			t.Errorf("%s tag after saving it as read = %v, want the next revision after %v", name, got, was)
+		}
+		_, err = s.save(t.Context(), &saveRequest{Section: name, Value: sections[name], IfMatch: read.Revisions[name], Credential: "key:test"})
+		wantRefusal(t, err, codeStale)
 	}
 	if after := storedDocumentText(t, c.live); after != before {
 		t.Errorf("stored document = %s after saving the read back, want it left as %s", after, before)
@@ -412,6 +422,30 @@ func TestRetargetKeptSecretAsksPerson(t *testing.T) {
 			}
 			secretValue(t, s.Current().Document.Arr.APIKey, tc.apiKey)
 		})
+	}
+}
+
+func TestStaleSaveMovingAddressAnswersStale(t *testing.T) {
+	c, _, s := seededStore(t)
+	loaded := sectionTag(s, "arr")
+	if _, err := s.save(t.Context(), &saveRequest{
+		Section: "arr", Value: []byte(`{"url":"http://arr2.local","indexers":[]}`), IfMatch: loaded,
+		Retarget: func(context.Context) error { return nil }, Credential: "session:b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := liveRow(t, c.live)
+	calls := 0
+	_, err := s.save(t.Context(), &saveRequest{
+		Section: "arr", Value: []byte(`{"url":"http://arr.local","indexers":[]}`), IfMatch: loaded,
+		Retarget: func(context.Context) error { calls++; return errPerson }, Credential: "key:a",
+	})
+	wantRefusal(t, err, codeStale)
+	if calls != 0 {
+		t.Errorf("Retarget called %d times for a stale save, want none", calls)
+	}
+	if after := liveRow(t, c.live); !bytes.Equal(after, before) {
+		t.Errorf("row = %s, want it left as %s", after, before)
 	}
 }
 

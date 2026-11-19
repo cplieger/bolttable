@@ -255,6 +255,28 @@ func TestRefusedStepWritesNoCopy(t *testing.T) {
 	}
 }
 
+func TestUpgradedDocumentOverBoundIsFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	raw := legacyRow(t)
+	putRow(t, path, raw)
+	c := upgradeConfig(t, path)
+	c.upgrades[1] = func(doc json.RawMessage) (json.RawMessage, error) {
+		doc, err := legacyStep(doc)
+		if err != nil {
+			return nil, err
+		}
+		return rewrite(doc, func(m map[string]any) {
+			m["arr"].(map[string]any)["url"] = strings.Repeat("a", maxDocument)
+		})
+	}
+	openFails(t, c, "format")
+	_ = c.live.Close()
+	unchanged(t, path, raw)
+	if got := copies(t, path); len(got) != 0 {
+		t.Errorf("copies = %q, want none", got)
+	}
+}
+
 // v1File writes a schema 1 settings file at path through a v1 build, with
 // its defaults' audit entry, and answers its row and entries.
 func v1File(t *testing.T, path string) (raw []byte, entries []Entry) {

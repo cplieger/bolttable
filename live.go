@@ -255,10 +255,11 @@ func (l *Live) Epoch() [16]byte {
 // Opened answers the channel of the handle's next admission: closed while
 // the handle is open, otherwise closed when calls are next admitted, by an
 // Open or a Swap that opens the file, or by a Swap whose wait for calls in
-// flight ends with its context. A Swap's start, a Close or a failed open
-// leaves the channels taken before it as they were and answers a new one, so
-// a caller that met ErrClosed waits on Opened read again. After Close it is
-// never closed.
+// flight ends with its context. A Swap's start or a Close of an open handle
+// answers a new channel and leaves the ones taken before it as they were,
+// so a caller that met ErrClosed waits on Opened read again; while the
+// handle is not open, Opened answers the same channel until calls are next
+// admitted. After Close it is never closed.
 func (l *Live) Opened() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()

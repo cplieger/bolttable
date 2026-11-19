@@ -73,6 +73,9 @@ func (s *Store[D]) upgrade(ctx context.Context, db *bolttable.DB, r *row, doc *D
 	if err != nil {
 		return nil, "", fmt.Errorf("encode the upgraded document: %w", err)
 	}
+	if len(enc) > maxDocument {
+		return nil, "", formatError("the document upgraded from schema %d is over 1 MiB encoded", from)
+	}
 	r.Document = enc
 	copyPath, err := keepCopy(ctx, db, from)
 	if err != nil {

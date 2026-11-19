@@ -17,7 +17,8 @@ import (
 	"github.com/cplieger/bolttable"
 )
 
-// The bounds of one save.
+// The bounds of the stored document, held on every write of it, and of one
+// answer.
 const (
 	maxDocument    = 1 << 20
 	maxFieldErrors = 100
@@ -141,14 +142,16 @@ func (s *Store[D]) commit(ctx context.Context, tx *bolttable.Tx, sec *sectionSpe
 	if len(fes) > 0 {
 		return nil, invalid(fes)
 	}
+	epoch := s.c.live.Epoch()
+	if req.IfMatch != (tag{open: openToken(epoch), rev: o.row.Sections[sec.name]}) {
+		return nil, &refusal{Code: codeStale}
+	}
+	// retarget is decided against the stored document, so only a save at
+	// its tag may ask for a person.
 	if retarget {
 		if err := req.askPerson(ctx); err != nil {
 			return nil, err
 		}
-	}
-	epoch := s.c.live.Epoch()
-	if req.IfMatch != (tag{open: openToken(epoch), rev: o.row.Sections[sec.name]}) {
-		return nil, &refusal{Code: codeStale}
 	}
 	if sec.validate != nil {
 		prev := cloneDoc(&o.stored)

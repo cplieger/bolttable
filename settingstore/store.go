@@ -285,6 +285,9 @@ func (s *Store[D]) writeFirst(ctx context.Context, db *bolttable.DB) (*opened[D]
 	if err != nil {
 		return nil, fmt.Errorf("encode the document: %w", err)
 	}
+	if len(enc) > maxDocument {
+		return nil, formatError("the first document, from %s, is over 1 MiB encoded", op)
+	}
 	version := s.c.version
 	now := time.Now().UTC()
 	r := &row{

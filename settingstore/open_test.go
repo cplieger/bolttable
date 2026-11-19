@@ -98,6 +98,31 @@ func TestEmptyStoreWritesDefaults(t *testing.T) {
 	}
 }
 
+func TestFirstDocumentOverBoundIsFormat(t *testing.T) {
+	big := func() testDoc {
+		d := testDefaults()
+		d.Arr.URL = strings.Repeat("a", maxDocument)
+		return d
+	}
+	for name, set := range map[string]func(*engineConfig[testDoc]){
+		"defaults": func(c *engineConfig[testDoc]) { c.defaults = big },
+		"migration": func(c *engineConfig[testDoc]) {
+			c.migrate = &Migration[testDoc]{From: "v2", RemoveIn: "v4", Read: func() (testDoc, bool, error) { return big(), true, nil }}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.db")
+			c, _ := testConfigAt(t, path)
+			set(c)
+			openFails(t, c, "format")
+			_ = c.live.Close()
+			if raw, found, entries := fileState(t, path); found || len(entries) != 0 {
+				t.Errorf("row %d bytes (found %v), audit %+v; want nothing written", len(raw), found, entries)
+			}
+		})
+	}
+}
+
 func TestMigrationRunsOnceOnEmptyStore(t *testing.T) {
 	migrated := func() testDoc {
 		d := testDefaults()

@@ -88,6 +88,9 @@ func (s *Store[D]) readStaged(ctx context.Context, staged *bolttable.DB) (*row, 
 			Path: s.c.name, Code: "schema", Message: fmt.Sprintf("archive %d, this app %d", *r.Schema, s.c.version),
 		}}}
 	}
+	if len(r.Document) > maxDocument {
+		return nil, doc, s.stagedInvalid("the staged document is over 1 MiB encoded")
+	}
 	if doc, err = s.decodeDocument(r); err != nil {
 		return nil, doc, s.stagedInvalid("the staged document does not decode at this app's schema")
 	}

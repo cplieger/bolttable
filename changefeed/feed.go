@@ -18,6 +18,10 @@ type Feed struct {
 	sources []*source
 	byName  map[string]*source
 	views   []*view
+	// maxSubjects and maxAnswer bound a catch-up's distinct row subjects
+	// and its encoded rows, in bytes; past either it answers full.
+	maxSubjects int
+	maxAnswer   int
 	// key keys every wire epoch, so an epoch is new at each process start
 	// and names nothing shared between views.
 	key [32]byte
@@ -26,9 +30,11 @@ type Feed struct {
 // engineConfig is what the feed is built from: its sources in the table's
 // order and its views.
 type engineConfig struct {
-	logger  *slog.Logger
-	sources []sourceSpec
-	views   []viewSpec
+	logger      *slog.Logger
+	sources     []sourceSpec
+	views       []viewSpec
+	maxSubjects int // 0 is defaultMaxSubjects
+	maxAnswer   int // 0 is defaultMaxAnswer
 }
 
 // sourceSpec is one source of the feed: a logged source's Source, or an
@@ -55,7 +61,9 @@ type viewSpec struct {
 type source struct {
 	// claims maps a logged source's commit to its kinds.
 	claims claimBits
-	names  []string // the source's kinds; kind i is bit first+i of a mask
+	live   *bolttable.Live // a logged source's handle, set by Start
+	names  []string        // the source's kinds; kind i is bit first+i of a mask
+	kinds  []*kindSpec     // a logged source's kinds, in names' order
 	views  []int
 	spec   sourceSpec
 	index  int
@@ -85,9 +93,15 @@ func newFeed(c engineConfig) (*Feed, error) {
 	if err := checkSources(c.sources); err != nil {
 		return nil, err
 	}
-	f := &Feed{logger: c.logger, byName: map[string]*source{}}
+	f := &Feed{logger: c.logger, byName: map[string]*source{}, maxSubjects: c.maxSubjects, maxAnswer: c.maxAnswer}
 	if f.logger == nil {
 		f.logger = slog.Default()
+	}
+	if f.maxSubjects == 0 {
+		f.maxSubjects = defaultMaxSubjects
+	}
+	if f.maxAnswer == 0 {
+		f.maxAnswer = defaultMaxAnswer
 	}
 	rand.Read(f.key[:])
 	bits := map[string]uint64{}
@@ -124,6 +138,7 @@ func (f *Feed) addSource(spec *sourceSpec, first int) *source {
 		for i, k := range spec.Kinds {
 			bit := uint64(1) << (first + i)
 			c := k.claims()
+			s.kinds = append(s.kinds, c)
 			for _, p := range c.tables {
 				s.claims.tables[p] = bit
 			}
@@ -247,7 +262,7 @@ func (f *Feed) Start(name string, live *bolttable.Live) error {
 		return fmt.Errorf("changefeed: Start of source %q before its OnCommit was asked for", name)
 	}
 	live.OnOpen(func(db *bolttable.DB) error { return f.open(s, db) })
-	s.started = true
+	s.live, s.started = live, true
 	return nil
 }
 

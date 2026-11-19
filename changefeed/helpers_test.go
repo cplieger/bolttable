@@ -42,9 +42,11 @@ type fixtureOptions struct {
 	views             []viewSpec
 	storeRetention    int
 	settingsRetention int
+	maxSubjects       int
+	maxAnswer         int
 }
 
-func newFixture(t *testing.T, o fixtureOptions) *fixture {
+func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	t.Helper()
 	if o.views == nil {
 		o.views = fixtureViews
@@ -71,8 +73,10 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 			logged(Source{Name: "settings", Schema: settingsSchema, Kinds: []Kind{Signal("settings", fx.prefs)}}),
 			unlogged("live", "queue", "pool"),
 		},
-		views:  o.views,
-		logger: slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		views:       o.views,
+		logger:      slog.New(slog.NewTextHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		maxSubjects: o.maxSubjects,
+		maxAnswer:   o.maxAnswer,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +91,7 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 }
 
 // open starts source on a new Live under the test's directory and opens it.
-func (fx *fixture) open(t *testing.T, source string, s *bolttable.Schema, o bolttable.Options) *bolttable.Live {
+func (fx *fixture) open(t testing.TB, source string, s *bolttable.Schema, o bolttable.Options) *bolttable.Live {
 	t.Helper()
 	o.OnCommit = fx.feed.OnCommit(source)
 	live, err := bolttable.NewLive(filepath.Join(t.TempDir(), source+".bolt"), s, o)
@@ -104,7 +108,7 @@ func (fx *fixture) open(t *testing.T, source string, s *bolttable.Schema, o bolt
 	return live
 }
 
-func update(t *testing.T, live *bolttable.Live, fn func(*bolttable.Tx) error) {
+func update(t testing.TB, live *bolttable.Live, fn func(*bolttable.Tx) error) {
 	t.Helper()
 	if err := live.Update(t.Context(), fn); err != nil {
 		t.Fatal(err)
@@ -121,7 +125,7 @@ type viewState struct {
 	exhausted bool
 }
 
-func (f *Feed) stateOf(t *testing.T, view int, source string) viewState {
+func (f *Feed) stateOf(t testing.TB, view int, source string) viewState {
 	t.Helper()
 	s := f.byName[source]
 	if s == nil {

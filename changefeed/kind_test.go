@@ -14,7 +14,7 @@ type row struct {
 }
 
 // declare adds a table under prefix to ns, failing the test on an error.
-func declare(t *testing.T, ns *bolttable.Namespace, prefix byte, name string, silent bool) *bolttable.Table[[]byte, row] {
+func declare(t testing.TB, ns *bolttable.Namespace, prefix byte, name string, silent bool) *bolttable.Table[[]byte, row] {
 	t.Helper()
 	tb, err := bolttable.Define(ns, prefix, name, bolttable.BytesKey{}, bolttable.JSON[row](1), bolttable.TableOptions{Silent: silent})
 	if err != nil {
@@ -23,7 +23,7 @@ func declare(t *testing.T, ns *bolttable.Namespace, prefix byte, name string, si
 	return tb
 }
 
-func namespace(t *testing.T, s *bolttable.Schema) *bolttable.Namespace {
+func namespace(t testing.TB, s *bolttable.Schema) *bolttable.Namespace {
 	t.Helper()
 	ns, err := s.Namespace("app")
 	if err != nil {

@@ -154,3 +154,48 @@ func (r *revRing) trimBelow(storeRev, retention uint64) {
 		r.pop()
 	}
 }
+
+// catchUpPosition is where a catch-up starts and what it answers: rev is the
+// highest mapped view revision at or below the read's head, and after the
+// store revision of the asked view revision, when known.
+type catchUpPosition struct {
+	epoch string
+	rev   uint64
+	after uint64
+	known bool
+}
+
+// position maps view revision since of epoch on source si to its store
+// revision, for a read whose head is store revision head. since is unknown
+// on another epoch, outside the map, or above head.
+func (v *view) position(si int, epoch string, since, head uint64) (catchUpPosition, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	vs := v.at[si]
+	switch {
+	case vs.epoch == "":
+		return catchUpPosition{}, errNotStarted
+	case vs.exhausted:
+		return catchUpPosition{}, errRevBound
+	}
+	p := catchUpPosition{epoch: vs.epoch}
+	r := &vs.revs
+	i := r.n - 1
+	for i >= 0 && r.at(i) > head {
+		i--
+	}
+	if i < 0 {
+		return p, nil
+	}
+	p.rev = r.first + uint64(i)
+	if epoch != vs.epoch || since < r.first || since > p.rev {
+		return p, nil
+	}
+	p.after, p.known = r.at(int(since-r.first)), true //nolint:gosec // since-r.first is at most i, an int
+	return p, nil
+}
+
+// at is the store revision of the i-th held entry, the oldest first.
+func (r *revRing) at(i int) uint64 {
+	return r.buf[(r.head+i)%len(r.buf)]
+}

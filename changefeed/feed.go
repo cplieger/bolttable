@@ -8,16 +8,21 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cplieger/bolttable"
 )
 
 // Feed announces the commits of its sources on one stream hub per view.
 type Feed struct {
-	logger  *slog.Logger
+	logger *slog.Logger
+	byName map[string]*source
+	// wake asks the signal goroutine to commit the pending flags; a send
+	// that finds it full is already answered.
+	wake    chan struct{}
 	sources []*source
-	byName  map[string]*source
 	views   []*view
+	signals signalRun
 	// maxSubjects and maxAnswer bound a catch-up's distinct row subjects
 	// and its encoded rows, in bytes; past either it answers full.
 	maxSubjects int
@@ -64,13 +69,19 @@ type source struct {
 	live   *bolttable.Live // a logged source's handle, set by Start
 	names  []string        // the source's kinds; kind i is bit first+i of a mask
 	kinds  []*kindSpec     // a logged source's kinds, in names' order
-	views  []int
-	spec   sourceSpec
-	index  int
-	first  int
-	mu     sync.Mutex
-	bootID [16]byte // an unlogged source's epoch input
-	wired  bool     // OnCommit was asked for the source
+	// signalMarks holds, per kind, the mark Feed.Signal commits; "" for a
+	// kind that claims no mark.
+	signalMarks []string
+	views       []int
+	spec        sourceSpec
+	// pending holds the mask bit of each kind Feed.Signal flagged and no
+	// commit has carried yet.
+	pending atomic.Uint64
+	index   int
+	first   int
+	mu      sync.Mutex
+	bootID  [16]byte // an unlogged source's epoch input
+	wired   bool     // OnCommit was asked for the source
 	// started and warned: Start registered the hook; the WARN for
 	// Retention 0 was written.
 	started bool
@@ -93,7 +104,7 @@ func newFeed(c engineConfig) (*Feed, error) {
 	if err := checkSources(c.sources); err != nil {
 		return nil, err
 	}
-	f := &Feed{logger: c.logger, byName: map[string]*source{}, maxSubjects: c.maxSubjects, maxAnswer: c.maxAnswer}
+	f := &Feed{logger: c.logger, byName: map[string]*source{}, maxSubjects: c.maxSubjects, maxAnswer: c.maxAnswer, wake: make(chan struct{}, 1)}
 	if f.logger == nil {
 		f.logger = slog.Default()
 	}
@@ -139,6 +150,7 @@ func (f *Feed) addSource(spec *sourceSpec, first int) *source {
 			bit := uint64(1) << (first + i)
 			c := k.claims()
 			s.kinds = append(s.kinds, c)
+			s.signalMarks = append(s.signalMarks, c.signalMark())
 			for _, p := range c.tables {
 				s.claims.tables[p] = bit
 			}
@@ -226,14 +238,19 @@ func (f *Feed) OnCommit(name string) func(bolttable.Change) {
 }
 
 func (f *Feed) commit(s *source, ch *bolttable.Change) {
-	touched := s.claims.of(ch)
+	f.announce(s, s.claims.of(ch), ch.Rev)
+}
+
+// announce counts one commit or Bump of source s touching the kinds in
+// touched, at store revision storeRev, in every view holding one of them.
+func (f *Feed) announce(s *source, touched, storeRev uint64) {
 	if touched == 0 {
 		return
 	}
 	for _, i := range s.views {
 		v := f.views[i]
 		if held := v.kinds & touched; held != 0 {
-			v.step(f, s, held, ch.Rev)
+			v.step(f, s, held, storeRev)
 		}
 	}
 }
@@ -242,7 +259,9 @@ func (f *Feed) commit(s *source, ch *bolttable.Change) {
 // (bolttable's OnOpen panics after it). At every open, the first and each
 // swap's, the hook gives that source alone a new epoch in every view, with
 // view revision 0 at the head it reads; commits before the first open are
-// not announced. live's Options.OnCommit must be the source's OnCommit.
+// not announced. live's Options.OnCommit must be the source's OnCommit. The
+// first Start also starts the goroutine committing Signal flags, which
+// Shutdown ends.
 func (f *Feed) Start(name string, live *bolttable.Live) error {
 	s := f.byName[name]
 	switch {
@@ -263,7 +282,16 @@ func (f *Feed) Start(name string, live *bolttable.Live) error {
 	}
 	live.OnOpen(func(db *bolttable.DB) error { return f.open(s, db) })
 	s.live, s.started = live, true
+	f.startSignals()
+	f.nudge()
 	return nil
+}
+
+// handle is the source's Live, nil before Start.
+func (s *source) handle() *bolttable.Live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
 }
 
 // open is a logged source's open hook.

@@ -74,9 +74,7 @@ func (f *Feed) catchUp(ctx context.Context, vi int, q *catchUpRequest) (catchUpA
 	if err != nil {
 		return catchUpAnswer{}, err
 	}
-	s.mu.Lock()
-	live := s.live
-	s.mu.Unlock()
+	live := s.handle()
 	if live == nil {
 		return catchUpAnswer{}, errNotStarted
 	}

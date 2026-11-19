@@ -2,11 +2,13 @@ package changefeed
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable"
 )
@@ -24,10 +26,10 @@ var fixtureViews = []viewSpec{
 }
 
 // fixture is a feed over two logged sources, store and settings, each on its
-// own Live, and one unlogged source, live. The store has a Rows kind (runs),
-// a Signal kind (budgets), a silent activity table, a child table (messages)
-// whose BeforeCommit names a synthetic parent claimed by threads, and a
-// mark-only kind (alerts).
+// own Live, and one unlogged source, live. The store has a Rows kind (runs,
+// which also claims the mark rerun), a Signal kind (budgets), a silent
+// activity table, a child table (messages) whose BeforeCommit names a
+// synthetic parent claimed by threads, and a mark-only kind (alerts).
 type fixture struct {
 	feed     *Feed
 	logs     *logBuffer
@@ -64,7 +66,7 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 	feed, err := newFeed(engineConfig{
 		sources: []sourceSpec{
 			logged(Source{Name: "store", Schema: storeSchema, Kinds: []Kind{
-				Rows("runs", fx.runs, keyString, viewRow),
+				Rows("runs", fx.runs, keyString, viewRow).WithMarks("rerun"),
 				Signal("budgets", fx.budgets),
 				Rows("messages", fx.messages, keyString, viewRow),
 				Signal("threads").WithSynthetic([]byte("thread:")),
@@ -87,7 +89,32 @@ func newFixture(t testing.TB, o fixtureOptions) *fixture {
 		BeforeCommit: WithParents(threadParents(fx.messages)),
 	})
 	fx.settings = fx.open(t, "settings", settingsSchema, bolttable.Options{Retention: o.settingsRetention})
+	t.Cleanup(func() { shutdown(t, fx.feed) })
 	return fx
+}
+
+// shutdown shuts f down, failing the test past five seconds. It runs in
+// cleanups, after t.Context is cancelled.
+func shutdown(t testing.TB, f *Feed) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := f.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+}
+
+// eventually polls cond until it holds, failing the test with what after
+// five seconds.
+func eventually(t testing.TB, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 5s: %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // open starts source on a new Live under the test's directory and opens it.
@@ -150,7 +177,7 @@ func (f *Feed) stateOf(t testing.TB, view int, source string) viewState {
 	return st
 }
 
-func storeHead(t *testing.T, live *bolttable.Live) uint64 {
+func storeHead(t testing.TB, live *bolttable.Live) uint64 {
 	t.Helper()
 	var head uint64
 	if err := live.View(t.Context(), func(r *bolttable.ReadTx) error {

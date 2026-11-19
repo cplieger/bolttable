@@ -330,6 +330,7 @@ func newFixtureFeed(t *testing.T) (*Feed, *bolttable.Schema, *bolttable.Table[[]
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { shutdown(t, f) })
 	return f, s, runs
 }
 

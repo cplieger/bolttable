@@ -34,7 +34,7 @@ func namespace(t testing.TB, s *bolttable.Schema) *bolttable.Namespace {
 
 func keyString(k []byte) string { return string(k) }
 
-func viewRow(_ []byte, r *row) row { return *r }
+func viewRow(_ *bolttable.ReadTx, _ []byte, r *row) (row, error) { return *r, nil }
 
 // wantRefusal checks err is not nil and holds every one of parts.
 func wantRefusal(t *testing.T, err error, parts ...string) {

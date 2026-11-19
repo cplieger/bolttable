@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/cplieger/bolttable"
 )
@@ -198,7 +198,9 @@ func (c *collector) add(ch *bolttable.Change) bool {
 			continue
 		}
 		if sub[0] == bolttable.SyntheticPrefix {
-			c.addSynthetic(sub)
+			if c.addSynthetic(sub) {
+				return true
+			}
 			continue
 		}
 		if c.addTable(sub) {
@@ -211,14 +213,25 @@ func (c *collector) add(ch *bolttable.Change) bool {
 	return false
 }
 
-// addSynthetic lists every asked kind claiming sub in the signals: a
-// synthetic subject names no row to read.
-func (c *collector) addSynthetic(sub bolttable.Subject) {
+// addSynthetic keeps sub once as a row subject of an asked Roots kind whose
+// prefix it starts with, and lists every other asked kind claiming it in the
+// signals; true once the distinct row subjects pass the cap.
+func (c *collector) addSynthetic(sub bolttable.Subject) bool {
 	for _, sb := range c.s.claims.synthetic {
-		if bytes.HasPrefix(sub[1:], sb.prefix) {
-			c.signals |= sb.bit & c.asked
+		bit := sb.bit & c.asked
+		if bit == 0 || !bytes.HasPrefix(sub[1:], sb.prefix) {
+			continue
+		}
+		k := c.s.kinds[bits.TrailingZeros64(bit)-c.s.first]
+		if k.rows == nil || !k.rows.synthetic || !bytes.HasPrefix(sub[1:], k.rows.prefix) {
+			c.signals |= bit
+			continue
+		}
+		if c.addRow(k, sub) {
+			return true
 		}
 	}
+	return false
 }
 
 // addTable keeps a row subject of an asked Rows kind once, or lists an asked
@@ -233,6 +246,12 @@ func (c *collector) addTable(sub bolttable.Subject) bool {
 		c.signals |= bit
 		return false
 	}
+	return c.addRow(k, sub)
+}
+
+// addRow keeps sub once as a row subject of k; true once the distinct row
+// subjects pass the cap.
+func (c *collector) addRow(k *kindSpec, sub bolttable.Subject) bool {
 	if _, dup := c.seen[string(sub)]; dup {
 		return false
 	}
@@ -274,15 +293,17 @@ type readRowResult struct {
 	found bool
 }
 
-// readRow reads ref's row. A row that cannot be read fails the catch-up:
-// bolttable wrote every subject, so one whose key or row does not decode is a
-// corrupt store, logged here.
+// readRow reads ref's row. A row that cannot be read or projected, or whose
+// key text the wire cannot carry, fails the catch-up, logged here: bolttable
+// wrote every subject, so one whose key or row does not decode is a corrupt
+// store, and the app's own error leaves no answer to give.
 func (f *Feed) readRow(r *bolttable.ReadTx, source string, ref rowRef) (readRowResult, error) {
 	key, row, found, err := ref.kind.rows.read(r, ref.subject)
+	if err == nil && (key == "" || !utf8.ValidString(key)) {
+		err = fmt.Errorf("key function answered %q, which is empty or not UTF-8", key)
+	}
 	if err != nil {
-		if errors.Is(err, bolttable.ErrCorrupt) {
-			f.logger.Error("changefeed: a catch-up row cannot be read", "source", source, "kind", ref.kind.name, "subject", hex.EncodeToString(ref.subject), "err", err)
-		}
+		f.logger.Error("changefeed: a catch-up row cannot be read", "source", source, "kind", ref.kind.name, "subject", hex.EncodeToString(ref.subject), "err", err)
 		return readRowResult{}, fmt.Errorf("changefeed: catch-up of kind %q of source %q: %w", ref.kind.name, source, err)
 	}
 	var enc []byte

@@ -97,7 +97,7 @@ func TestAnswerTypeMustMatchRowsKinds(t *testing.T) {
 			Upserts rowsWithExtra   `json:"upserts"`
 			Removed fixtureRemovals `json:"removed"`
 		}](fx.feed)
-		check(t, err, "upserts", `"bogus"`, "no Rows kind")
+		check(t, err, "upserts", `"bogus"`, "no Rows or Roots kind")
 	})
 	t.Run("wrong element type", func(t *testing.T) {
 		_, err := newAnswerShape[struct {
@@ -267,7 +267,7 @@ func TestAnswerFillsNilInterfaceRow(t *testing.T) {
 	schema := bolttable.NewSchema("notes")
 	notes := declare(t, namespace(t, schema), 0x01, "notes", false)
 	feed, err := newTestFeed(engineConfig{sources: []sourceSpec{logged(Source{Name: "store", Schema: schema, Kinds: []Kind{
-		Rows("notes", notes, keyString, func([]byte, *row) fmt.Stringer { return nil }),
+		Rows("notes", notes, keyString, func(*bolttable.ReadTx, []byte, *row) (fmt.Stringer, error) { return nil, nil }),
 	}})}})
 	if err != nil {
 		t.Fatal(err)

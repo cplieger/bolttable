@@ -5,8 +5,8 @@
 //
 // A source is one bolttable DB, with its own epoch and revisions, or one
 // in-memory set of parts. A logged source's kinds claim its tables, marks and
-// synthetic subjects: a Rows kind answers its changed rows in a catch-up, and
-// a Signal kind only names itself, so the reader re-reads its own row. The
-// callbacks the feed hands to bolttable keep the rules of
-// bolttable.Options.OnCommit.
+// synthetic subjects: a Rows kind answers its changed rows in a catch-up, a
+// Roots kind its changed synthetic subjects as rows, and a Signal kind only
+// names itself, so the reader re-reads its own row. The callbacks the feed
+// hands to bolttable keep the rules of bolttable.Options.OnCommit.
 package changefeed

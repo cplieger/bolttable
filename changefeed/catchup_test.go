@@ -420,7 +420,7 @@ func TestCatchUpUnparsableKeyIsCorrupt(t *testing.T) {
 	logs := &logBuffer{}
 	feed, err := newTestFeed(engineConfig{
 		sources: []sourceSpec{logged(Source{Name: "store", Schema: schema, Kinds: []Kind{
-			Rows("jobs", tb, func(k string) string { return k }, func(_ string, r *row) row { return *r }),
+			Rows("jobs", tb, func(k string) string { return k }, func(_ *bolttable.ReadTx, _ string, r *row) (row, error) { return *r, nil }),
 		}})},
 		views:  []viewSpec{{kinds: []string{"jobs"}}},
 		logger: slog.New(slog.NewTextHandler(logs, nil)),

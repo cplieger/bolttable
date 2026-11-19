@@ -26,12 +26,12 @@ type kindFields struct {
 
 var headType = reflect.TypeFor[Head]()
 
-// answerFields checks that t is an answer type for f's Rows kinds, in one
-// joined error naming each miss: a struct embedding Head untagged, with a
-// struct field tagged upserts and one tagged removed and nothing else. The
-// upserts struct has one field per Rows kind of every source, tagged
-// "<kind>,omitempty", of type []W for the kind's view type W; removed has the
-// same fields of type []string.
+// answerFields checks that t is an answer type for f's row kinds, Rows and
+// Roots, in one joined error naming each miss: a struct embedding Head
+// untagged, with a struct field tagged upserts and one tagged removed and
+// nothing else. The upserts struct has one field per row kind of every
+// source, tagged "<kind>,omitempty", of type []W for the kind's view type W;
+// removed has the same fields of type []string.
 func (f *Feed) answerFields(t reflect.Type) (answerLayout, error) {
 	l := answerLayout{kinds: map[string]kindFields{}, head: -1, upserts: -1, removed: -1}
 	if t.Kind() != reflect.Struct {
@@ -79,7 +79,7 @@ func (l *answerLayout) place(t reflect.Type, i int) error {
 }
 
 // kindsOf checks the upserts or removed struct st has exactly one field per
-// Rows kind in views, recording each field's index.
+// row kind in views, recording each field's index.
 func (l *answerLayout) kindsOf(t, st reflect.Type, part string, views answerKinds, upserts bool) []error {
 	var errs []error
 	seen := map[string]bool{}
@@ -105,13 +105,13 @@ func (l *answerLayout) kindsOf(t, st reflect.Type, part string, views answerKind
 	}
 	for _, name := range slices.Sorted(maps.Keys(views.rows)) {
 		if !seen[name] {
-			errs = append(errs, fmt.Errorf("changefeed: answer type %s %s has no field for Rows kind %q", t, part, name))
+			errs = append(errs, fmt.Errorf("changefeed: answer type %s %s has no field for row kind %q", t, part, name))
 		}
 	}
 	return errs
 }
 
-// kindField is the Rows kind field names, or why it is no Rows kind field:
+// kindField is the row kind field names, or why it is no row kind field:
 // an upserts field is []W of the kind's view type W, a removed one []string.
 func kindField(field *reflect.StructField, views answerKinds, upserts bool) (string, error) {
 	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -122,7 +122,7 @@ func kindField(field *reflect.StructField, views answerKinds, upserts bool) (str
 	case views.signals[name]:
 		return "", fmt.Errorf("kind %q is a Signal kind, which has no rows", name)
 	case !rows:
-		return "", fmt.Errorf("json name %q names no Rows kind", name)
+		return "", fmt.Errorf("json name %q names no Rows or Roots kind", name)
 	case field.Tag.Get("json") != name+",omitempty":
 		return "", fmt.Errorf("json tag %q, want %q", field.Tag.Get("json"), name+",omitempty")
 	}
@@ -136,7 +136,7 @@ func kindField(field *reflect.StructField, views answerKinds, upserts bool) (str
 	return name, nil
 }
 
-// answerKinds is each Rows kind of every logged source by name, with its
+// answerKinds is each row kind of every logged source by name, with its
 // view type, and each Signal kind.
 type answerKinds struct {
 	rows    map[string]reflect.Type
@@ -157,12 +157,12 @@ func (f *Feed) answerKinds() answerKinds {
 	return ks
 }
 
-// answerShape fills answer type A, checked against a feed's Rows kinds.
+// answerShape fills answer type A, checked against a feed's row kinds.
 type answerShape[A any] struct {
 	layout answerLayout
 }
 
-// newAnswerShape checks A against f's Rows kinds; see answerFields.
+// newAnswerShape checks A against f's row kinds; see answerFields.
 func newAnswerShape[A any](f *Feed) (*answerShape[A], error) {
 	l, err := f.answerFields(reflect.TypeFor[A]())
 	if err != nil {

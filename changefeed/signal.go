@@ -41,9 +41,9 @@ func (k *kindSpec) signalMark() string {
 // The feed's goroutine commits each flag as one transaction carrying only
 // the kind's first mark, which reaches OnCommit and the log like any commit;
 // a failed commit keeps the flag until the source is open again. A source
-// that is not a logged source of the feed, an undeclared kind, a Rows kind
-// and a kind claiming no mark are refused and logged at ERROR. After
-// Shutdown no flag is committed.
+// that is not a logged source of the feed, an undeclared kind, a Rows or
+// Roots kind and a kind claiming no mark are refused and logged at ERROR.
+// After Shutdown no flag is committed.
 func (f *Feed) Signal(source, kind string) {
 	s := f.byName[source]
 	if s == nil || !s.spec.logged {
@@ -55,7 +55,7 @@ func (f *Feed) Signal(source, kind string) {
 	case i < 0:
 		f.logger.Error("changefeed: Signal of a kind its source does not declare", "source", source, "kind", kind)
 	case s.kinds[i].rows != nil:
-		f.logger.Error("changefeed: Signal of a Rows kind, whose rows only a commit changes", "source", source, "kind", kind)
+		f.logger.Error("changefeed: Signal of a Rows or Roots kind, whose rows only a commit changes", "source", source, "kind", kind)
 	case s.signalMarks[i] == "":
 		f.logger.Error("changefeed: Signal of a kind that claims no mark", "source", source, "kind", kind)
 	default:

@@ -390,7 +390,7 @@ func assessFinish(fd *found, p *Paths) (*plan, *Blocked) {
 // to put back with neither its .pre-import nor a live file.
 func assessDecision(fd *found, p *Paths) (*plan, *Blocked) {
 	m := fd.marker.m
-	if fd.kept != nil && (fd.kept.m.ID != m.Kept || !slices.Equal(setAside(fd.kept.m), m.Files)) {
+	if fd.kept != nil && (fd.kept.m.ID != m.Kept || !slices.EqualFunc(setAside(fd.kept.m), m.Files, func(f, g markerFile) bool { return sameMarkerFile(&f, &g) })) {
 		return nil, &Blocked{State: stateMarkerMismatch, Paths: []string{p.Marker, p.Kept}}
 	}
 	pl := &plan{kind: planDecide, needs: map[string]need{}}
@@ -535,7 +535,7 @@ func discard(fsy fsys, p *Paths, fd *found) *result {
 // failure stops at its step, a finish_failed naming the step's path.
 func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 	m := fd.marker.m
-	r := &result{outcome: Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}}
+	r := &result{outcome: m.outcome()}
 	step, path, err := rollForward(fsy, p, fd, pl, move)
 	if err == nil {
 		step, path, err = stepFinish, p.Marker, removeMarker(fsy, p.Marker, stagedLocks(p))
@@ -564,7 +564,7 @@ func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 // A failure stops at its step, a finish_failed naming the step's path.
 func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 	m := fd.marker.m
-	r := &result{outcome: Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}}
+	r := &result{outcome: m.outcome()}
 	step, path, err := decideRemaining(fsy, p, m, pl, move)
 	if err == nil {
 		step, path, err = stepFinish, p.Marker, removeMarker(fsy, p.Marker, stagedLocks(p))
@@ -643,13 +643,13 @@ func rollForward(fsy fsys, p *Paths, fd *found, pl *plan, move mover) (step, pat
 	return "", "", nil
 }
 
-// keptOf is the kept generation m's record names, Missing each .pre-import
-// fd did not find.
+// keptOf is the kept generation m's record names, Missing each part whose
+// .pre-import fd did not find.
 func keptOf(m *marker, fd *found) *Kept {
 	k := m.kept()
 	for _, mf := range m.Files {
 		if !mf.LiveAbsent && !fd.files[mf.Part].pre {
-			k.Missing = append(k.Missing, mf.PreImport)
+			k.Missing = append(k.Missing, mf.Part)
 		}
 	}
 	return k

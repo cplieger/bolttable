@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/bolttable"
 	"github.com/cplieger/bolttable/internal/wirestand"
 	"github.com/cplieger/go/filesafe"
 )
@@ -36,22 +37,22 @@ type engineConfig struct {
 	files  *Files
 	logger *slog.Logger
 	now    func() time.Time
-	// afterImport pushes an import's parts to whatever takes them, best
+	// afterImport pushes an operation's parts to whatever takes them, best
 	// effort, before writes resume.
-	afterImport func(ctx context.Context, parts []string)
+	afterImport func(ctx context.Context, o Outcome)
 	// newestBackup answers the newest backup the app keeps; nil keeps
 	// none.
 	newestBackup func(ctx context.Context) (Backup, bool, error)
 	paths        Paths
-	data         file
-	accounts     file
-	settings     file
 	app          string
 	appVersion   string
 	spoolDir     string
 	// quiet is entered in order and resumed in reverse, the settings store
 	// first.
 	quiet          []wirestand.Quiescer
+	data           file
+	accounts       file
+	settings       file
 	accountsSchema AccountsSchema
 	maxArchive     int64
 }
@@ -69,7 +70,9 @@ type Snapshot struct {
 
 // newSnapshot checks c, refusing in one error every field it cannot run on,
 // fills its defaults and takes c's Files, which serve one Snapshot. The
-// handles of a blocked start answer the blocked state until Resolve.
+// handles of a blocked start answer the blocked state until Resolve. An
+// operation Recover finished at this start is handed to afterImport, so the
+// handles open first.
 func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	paths, err := c.paths.resolve()
 	var faults []string
@@ -99,11 +102,22 @@ func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	if err := s.c.files.bind(s); err != nil {
 		return nil, fmt.Errorf("snapshot: config refused: %w", err)
 	}
-	if b := s.c.files.Outcome().Blocked; b != nil && !b.Live {
+	start := s.c.files.Outcome()
+	if b := start.Blocked; b != nil && !b.Live {
 		s.refuseHandles(b)
 	}
 	s.sweepSpool()
+	if pushes(&start) && s.c.afterImport != nil {
+		// The operation Recover finished never reached its own push.
+		s.c.afterImport(context.Background(), start)
+	}
 	return s, nil
+}
+
+// pushes reports whether o changed a live file whose parts afterImport
+// pushes: a finished operation other than a keep.
+func pushes(o *Outcome) bool {
+	return o.Blocked == nil && o.Committed && o.Op != opKeep && len(o.Parts) > 0
 }
 
 // checkFields refuses a field other than the files the engine cannot run
@@ -155,6 +169,9 @@ func (c *engineConfig) checkFiles(paths *Paths, resolved bool) []string {
 		if f.schema == nil {
 			add("the %s file has no schema", part)
 		}
+		if f.live != nil && !isZeroPolicy(f.resetPolicy) {
+			add("the %s file sets a reset policy beside its handle, whose own it uses", part)
+		}
 		if f.live == nil || !resolved {
 			continue
 		}
@@ -163,6 +180,11 @@ func (c *engineConfig) checkFiles(paths *Paths, resolved bool) []string {
 		}
 	}
 	return faults
+}
+
+// isZeroPolicy reports whether p sets nothing.
+func isZeroPolicy(p bolttable.ResetPolicy) bool {
+	return p.Allow == nil && len(p.Force) == 0 && p.Keep == 0
 }
 
 // isNil reports whether v is nil or an interface holding a nil pointer,

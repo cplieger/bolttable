@@ -191,6 +191,28 @@ func TestLivePath(t *testing.T) {
 	}
 }
 
+func TestLiveResetPolicy(t *testing.T) {
+	f := newFixture(t)
+	force := []string{"b"}
+	allow := func(n NamespaceDigest) bool { return n.Name == "a" }
+	l, err := NewLive(tempPath(t), f.schema, Options{Reset: ResetPolicy{Allow: allow, Force: force, Keep: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	p := l.ResetPolicy()
+	if p.Allow == nil || !p.Allow(NamespaceDigest{Name: "a"}) || p.Allow(NamespaceDigest{Name: "b"}) {
+		t.Error("Allow is not the handle's")
+	}
+	if !slices.Equal(p.Force, []string{"b"}) || p.Keep != 2 {
+		t.Fatalf("ResetPolicy = Force %q Keep %d, want [b] 2", p.Force, p.Keep)
+	}
+	p.Force[0] = "changed"
+	if got := l.ResetPolicy().Force; !slices.Equal(got, []string{"b"}) {
+		t.Errorf("Force after the caller's edit = %q, want a copy", got)
+	}
+}
+
 func TestLiveSwapAnswersErrClosed(t *testing.T) {
 	f := newFixture(t)
 	path := tempPath(t)

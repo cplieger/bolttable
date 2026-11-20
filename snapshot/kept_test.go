@@ -164,7 +164,7 @@ func TestRevertMaintenance(t *testing.T) {
 	var ev events
 	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		quietWith(c, &ev, "settings", "api")
-		c.afterImport = func(_ context.Context, parts []string) { ev.add("after " + strings.Join(parts, ",")) }
+		c.afterImport = func(_ context.Context, o Outcome) { ev.add("after " + o.Op + " " + strings.Join(o.Parts, ",")) }
 		c.data.live.OnOpen(func(*bolttable.DB) error {
 			ev.add("open data")
 			return nil
@@ -177,7 +177,7 @@ func TestRevertMaintenance(t *testing.T) {
 	}
 	want := []string{
 		"settings writes", "api writes", "settings all", "api all", "open data",
-		"api resume all", "settings resume all", "after data", "api resume writes", "settings resume writes",
+		"api resume all", "settings resume all", "after revert data", "api resume writes", "settings resume writes",
 	}
 	if got := ev.list()[n:]; !slices.Equal(got, want) {
 		t.Errorf("events = %q, want %q", got, want)
@@ -227,11 +227,11 @@ func TestRevertRefusesMissing(t *testing.T) {
 	before := scanTree(t, lf.dir)
 	_, err := lf.s.revert(t.Context())
 	r := wantRefusal(t, err, codeKeptMissing, partData)
-	if len(r.Fields) == 1 && (r.Fields[0].Code != "missing" || !strings.Contains(r.Fields[0].Message, gone)) {
-		t.Errorf("field = %+v, want the missing kept file named", r.Fields[0])
+	if len(r.Fields) == 1 && (r.Fields[0].Code != "missing" || r.Fields[0].Message != "the kept data file is gone") {
+		t.Errorf("field = %+v, want the missing kept part named without its path", r.Fields[0])
 	}
-	if got, _ := r.Detail["missing"].([]string); !slices.Equal(got, []string{gone}) {
-		t.Errorf("detail missing = %v, want %q", r.Detail["missing"], gone)
+	if got, _ := r.Detail["missing"].([]string); !slices.Equal(got, []string{partData}) {
+		t.Errorf("detail missing = %v, want [data]", r.Detail["missing"])
 	}
 	if after := scanTree(t, lf.dir); !maps.Equal(before, after) {
 		t.Error("a refused revert changed the tree")
@@ -304,7 +304,7 @@ func TestKeepAndRevertAdmission(t *testing.T) {
 		for _, op := range decideOps {
 			_, err := lf.decide(t.Context(), op)
 			r := wantRefusal(t, err, codeBlocked)
-			if r.Detail["state"] != stateMarkerMismatch || r.Detail["resolve"] != "media_app import resolve" {
+			if r.Detail["state"] != stateMarkerMismatch || len(r.Detail) != 1 {
 				t.Errorf("%s: detail = %v", op, r.Detail)
 			}
 		}

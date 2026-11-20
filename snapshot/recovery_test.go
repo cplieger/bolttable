@@ -666,6 +666,12 @@ func TestStatusNewestBackup(t *testing.T) {
 			},
 			want: &Backup{Name: "media-20261118.tar", At: at},
 		},
+		"path": {
+			newest: func(context.Context) (Backup, bool, error) {
+				return Backup{Name: "/srv/media/backups/media-20261118.tar", At: at}, true, nil
+			},
+			want: &Backup{Name: "media-20261118.tar", At: at},
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

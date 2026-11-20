@@ -67,8 +67,8 @@ func (s *Snapshot) resolveLive(ctx context.Context) (Outcome, error) {
 	if op.resumeExports != nil {
 		op.resumeExports()
 	}
-	if o := r.outcome; o.Committed && o.Op != opKeep && len(o.Parts) > 0 && s.c.afterImport != nil {
-		s.c.afterImport(ctx, slices.Clone(o.Parts))
+	if pushes(&r.outcome) && s.c.afterImport != nil {
+		s.c.afterImport(ctx, r.outcome.clone())
 	}
 	op.m.leave(quietWrites)
 	s.held = nil

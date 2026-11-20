@@ -45,8 +45,16 @@ func sourceArchive(t *testing.T, parts ...string) []byte {
 type liveOptions struct {
 	// edit changes the config before the handles open.
 	edit func(c *engineConfig)
+	// data replaces the data part's schema and reset policy.
+	data *dataFile
 	// unopened are parts whose handle stays closed, their file absent.
 	unopened []string
+}
+
+// dataFile is a data part's schema and its handle's reset policy.
+type dataFile struct {
+	schema *bolttable.Schema
+	reset  bolttable.ResetPolicy
 }
 
 // liveFixture is a running process over a fresh fixture: Recover's locks,
@@ -62,7 +70,13 @@ type liveFixture struct {
 func importFixture(t *testing.T, o liveOptions) *liveFixture {
 	t.Helper()
 	f := newFixture(t)
-	files := recoverFixture(t, f.paths)
+	return processOver(t, f, recoverFixture(t, f.paths), o)
+}
+
+// processOver is a process over f's files after files' Recover: its
+// handles, its own rows and its Snapshot.
+func processOver(t *testing.T, f *fixture, files *Files, o liveOptions) *liveFixture {
+	t.Helper()
 	c := &engineConfig{
 		paths:          f.paths,
 		files:          files,
@@ -73,12 +87,16 @@ func importFixture(t *testing.T, o liveOptions) *liveFixture {
 		accountsSchema: AccountsSchema{Store: 4, Codec: 1},
 	}
 	for _, part := range partOrder {
-		l, err := bolttable.NewLive(f.paths.live(part), schemaOf(part), bolttable.Options{Lock: files.Lock(part)})
+		schema, opts := schemaOf(part), bolttable.Options{Lock: files.Lock(part)}
+		if part == partData && o.data != nil {
+			schema, opts.Reset = o.data.schema, o.data.reset
+		}
+		l, err := bolttable.NewLive(f.paths.live(part), schema, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = l.Close() })
-		*c.part(part) = file{live: l, schema: schemaOf(part), version: 1}
+		*c.part(part) = file{live: l, schema: schema, version: 1}
 	}
 	if o.edit != nil {
 		o.edit(c)
@@ -90,7 +108,7 @@ func importFixture(t *testing.T, o liveOptions) *liveFixture {
 			}
 		}
 	}
-	if l := c.data.live; l != nil && l.Err() == nil {
+	if l := c.data.live; l != nil && l.Err() == nil && c.data.schema == productSchema {
 		mustUpdate(t, l, func(tx *bolttable.Tx) error {
 			return productItems.Put(tx, targetItem, &item{Name: targetMarker})
 		})
@@ -453,7 +471,7 @@ func TestImportRefusedWhileBlocked(t *testing.T) {
 	before := scanTree(t, lf.dir)
 	_, err := lf.run(t.Context(), archive, []string{partData}, false, false)
 	r := wantRefusal(t, err, codeBlocked)
-	if r.Detail["state"] != stateFinishFailed || r.Detail["resolve"] != "media_app import resolve" {
+	if r.Detail["state"] != stateFinishFailed || len(r.Detail) != 1 {
 		t.Errorf("detail = %v", r.Detail)
 	}
 	if after := scanTree(t, lf.dir); !maps.Equal(before, after) {
@@ -609,7 +627,7 @@ func TestImportDisconnectAfterCommitFinishes(t *testing.T) {
 	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		r := quietWith(c, &ev, "api")[0]
 		r.hooks[quietAll] = func(context.Context) error { cancel(); return nil }
-		c.afterImport = func(ctx context.Context, _ []string) {
+		c.afterImport = func(ctx context.Context, _ Outcome) {
 			if err := ctx.Err(); err != nil {
 				afterErr.Store(err)
 			}
@@ -704,7 +722,7 @@ func TestQuiescedInOrderResumedInReverse(t *testing.T) {
 	var ev events
 	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		quietWith(c, &ev, "settings", "api", "jobs")
-		c.afterImport = func(context.Context, []string) { ev.add("after import") }
+		c.afterImport = func(context.Context, Outcome) { ev.add("after import") }
 	}})
 	lf.mustImport(t, sourceArchive(t, partData), partData)
 	want := []string{
@@ -746,9 +764,9 @@ func TestAfterImportBeforeWritesResume(t *testing.T) {
 	var servedImport bool
 	lf = importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		quietWith(c, &ev, "api")
-		c.afterImport = func(ctx context.Context, parts []string) {
+		c.afterImport = func(_ context.Context, o Outcome) {
 			ev.add("after import")
-			gotParts = parts
+			gotParts = o.Parts
 			servedImport = lf.itemFound(t, 1) && !lf.itemFound(t, targetItem)
 		}
 	}})

@@ -64,6 +64,9 @@ func TestNewRefusesConfig(t *testing.T) {
 		"files_other_paths": {func(_ *testing.T, f *fixture, c *engineConfig) {
 			c.files = &Files{paths: Paths{Data: filepath.Join(f.dir, "x.db"), Accounts: c.paths.Accounts, Settings: c.paths.Settings}}
 		}, "Files holds the locks of other paths"},
+		"reset_policy_beside_handle": {func(_ *testing.T, _ *fixture, c *engineConfig) {
+			c.data.resetPolicy = bolttable.ResetPolicy{Keep: 1}
+		}, "the data file sets a reset policy beside its handle"},
 		"files_serving_another": {func(t *testing.T, _ *fixture, c *engineConfig) {
 			first := *c
 			if _, err := newSnapshot(&first); err != nil {

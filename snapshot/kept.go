@@ -104,8 +104,8 @@ func (s *Snapshot) admitDecision(op string) (*marker, error) {
 	for _, f := range setAside(kept) {
 		switch _, err := s.c.fs.lstat(f.PreImport); {
 		case errors.Is(err, fs.ErrNotExist):
-			fields = append(fields, fieldError{Path: f.Part, Code: fieldMissing, Message: f.PreImport + " is gone"})
-			missing = append(missing, f.PreImport)
+			fields = append(fields, fieldError{Path: f.Part, Code: fieldMissing, Message: "the kept " + f.Part + " file is gone"})
+			missing = append(missing, f.Part)
 		case err != nil:
 			return nil, fmt.Errorf("snapshot: read %s: %w", f.PreImport, err)
 		}

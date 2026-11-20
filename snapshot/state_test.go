@@ -565,7 +565,7 @@ func TestRecoverKeptMissing(t *testing.T) {
 	if want := []string{partSettings, partData}; !slices.Equal(k.Parts, want) {
 		t.Errorf("Kept().Parts = %v, want %v", k.Parts, want)
 	}
-	if want := []string{preImportName(f.resolved.Data)}; !slices.Equal(k.Missing, want) {
+	if want := []string{partData}; !slices.Equal(k.Missing, want) {
 		t.Errorf("Kept().Missing = %v, want %v", k.Missing, want)
 	}
 	if after := scanTree(t, f.dir); !maps.Equal(before, after) {

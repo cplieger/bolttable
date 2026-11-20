@@ -2,7 +2,7 @@ package snapshot
 
 import (
 	"context"
-	"slices"
+	"errors"
 	"strings"
 	"time"
 
@@ -37,12 +37,17 @@ type file struct {
 	live   *bolttable.Live
 	schema *bolttable.Schema
 	// validate checks a staged file, answering warnings the person
-	// confirms; an error refuses it. nil checks nothing.
+	// confirms; an error refuses it. nil checks nothing. It and reset run
+	// with the request's context, before the commit point, and may write
+	// the staged file in their own transaction, which a refusal discards.
 	validate func(ctx context.Context, db *bolttable.DB) ([]fieldError, error)
 	// reset writes a reset's new file in place of validate; nil leaves the
 	// empty file as the reset.
-	reset   func(ctx context.Context, db *bolttable.DB) error
-	version int
+	reset func(ctx context.Context, db *bolttable.DB) error
+	// resetPolicy is the part's reset policy in a process with no handle;
+	// with a handle, the handle's own is used and this stays zero.
+	resetPolicy bolttable.ResetPolicy
+	version     int
 }
 
 // The codes an operation refuses with.
@@ -83,6 +88,12 @@ func (r *refusal) Error() string {
 	return "snapshot: " + r.Code + ": " + strings.Join(parts, ", ")
 }
 
+// ErrKeyMismatch is a part check's answer for a staged file made under
+// another key file, such as an accounts file recording another key id. A
+// validate or reset error wrapping it refuses as snapshot_key_mismatch,
+// the code a manifest's MAC refuses with.
+var ErrKeyMismatch = errors.New("snapshot: the file was made under another key file")
+
 // fieldMissing is a field error's code for a part or file that is not
 // there.
 const fieldMissing = "missing"
@@ -95,10 +106,8 @@ func invalidRefusal(path, why string) *refusal {
 // busyRetry is how long a client waits before retrying snapshot_busy.
 const busyRetry = 5 * time.Second
 
-// blockedRefusal is snapshot_blocked naming b's state, its paths and the
-// command that repairs it.
+// blockedRefusal is snapshot_blocked naming b's state alone: a refusal
+// carries no server path, and a screen words the repair by the state.
 func (s *Snapshot) blockedRefusal(b *Blocked) *refusal {
-	return &refusal{Code: codeBlocked, Detail: map[string]any{
-		"state": b.State, "paths": slices.Clone(b.Paths), "resolve": s.c.app + " import resolve",
-	}}
+	return &refusal{Code: codeBlocked, Detail: map[string]any{"state": b.State}}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -254,6 +255,14 @@ func (l *Live) Epoch() [16]byte {
 
 // Path returns the path NewLive was given, for the handle's life.
 func (l *Live) Path() string { return l.path }
+
+// ResetPolicy returns the Options.Reset NewLive was given, its Force a
+// copy.
+func (l *Live) ResetPolicy() ResetPolicy {
+	p := l.opts.Reset
+	p.Force = slices.Clone(p.Force)
+	return p
+}
 
 // Opened answers the channel of the handle's next admission: closed while
 // the handle is open, otherwise closed when calls are next admitted, by an

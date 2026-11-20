@@ -45,6 +45,8 @@ type importRequest struct {
 
 // importAnswer is what an import replaced, or a dry run would.
 type importAnswer struct {
+	// reset is Outcome.Reset: the namespaces each staged file's open reset.
+	reset    map[string][]string
 	parts    []string
 	warnings []fieldError
 }
@@ -132,7 +134,7 @@ func (s *Snapshot) replace(ctx context.Context, kind string, dryRun, confirm boo
 	if err != nil {
 		return nil, err
 	}
-	ans := &importAnswer{parts: rep.parts, warnings: warnings}
+	ans := &importAnswer{parts: rep.parts, warnings: warnings, reset: resetsOf(files)}
 	switch {
 	case dryRun:
 		op.discard(files)
@@ -240,8 +242,9 @@ func copyStaged(ctx context.Context, w io.Writer, archive io.ReadSeeker, part st
 	return nil
 }
 
-// validate opens each staged file under its own lock and runs its part's
-// check, answering every part's warnings; with reset it runs the part's
+// validate opens each staged file under its own lock, recording in its
+// marker file the namespaces the open reset, and runs its part's check,
+// answering every part's warnings; with reset it runs the part's
 // reset instead, a nil one leaving the file as Open made it. bbolt syncs
 // what a check commits.
 func (op *operation) validate(ctx context.Context, files []markerFile, reset bool) ([]fieldError, error) {
@@ -249,9 +252,12 @@ func (op *operation) validate(ctx context.Context, files []markerFile, reset boo
 	for i := range files {
 		f := &files[i]
 		pf := op.s.c.part(f.Part)
-		db, err := bolttable.Open(f.Staged, pf.schema, bolttable.Options{})
+		db, err := bolttable.Open(f.Staged, pf.schema, pf.stagedOptions())
 		if err != nil {
 			return nil, openRefusal(f.Part, err)
+		}
+		for _, n := range db.OpenReport().Reset {
+			f.Reset = append(f.Reset, n.Name)
 		}
 		var w []fieldError
 		switch {
@@ -269,6 +275,21 @@ func (op *operation) validate(ctx context.Context, files []markerFile, reset boo
 		warnings = append(warnings, w...)
 	}
 	return warnings, nil
+}
+
+// stagedOptions opens a staged file as the part's live file would open: a
+// format change the part's reset policy allows is reset inside the staged
+// file, before the commit point, with no copy kept and nothing forced.
+func (pf *file) stagedOptions() bolttable.Options {
+	return bolttable.Options{Reset: bolttable.ResetPolicy{Allow: pf.policy().Allow}}
+}
+
+// policy is the part's reset policy: its handle's, else its own.
+func (pf *file) policy() bolttable.ResetPolicy {
+	if pf.live != nil {
+		return pf.live.ResetPolicy()
+	}
+	return pf.resetPolicy
 }
 
 // openRefusal is a staged file that does not open: snapshot_invalid when
@@ -290,11 +311,15 @@ func unopenable(err error) (string, bool) {
 	return "", false
 }
 
-// checkRefusal is a part check's error as the import's answer: a check's
+// checkRefusal is a part check's error as the import's answer: one
+// wrapping ErrKeyMismatch is snapshot_key_mismatch at the part, a check's
 // refusal keeps its code and fields, a part-level one (snapshot_invalid,
 // snapshot_schema_mismatch) naming the part, since a store names its own
 // path there; any other error is the check's failure.
 func checkRefusal(part string, err error) error {
+	if errors.Is(err, ErrKeyMismatch) {
+		return &refusal{Code: codeKeyMismatch, Fields: []fieldError{{Path: part, Code: "mismatch", Message: entryName(part) + " was made under another key file"}}}
+	}
 	e, ok := errors.AsType[*wirestand.Error](err)
 	if !ok {
 		return fmt.Errorf("snapshot: check the staged %s file: %w", part, err)
@@ -429,7 +454,7 @@ func (op *operation) resume(ctx context.Context) {
 	op.m.leave(quietAll)
 	op.resumeExports()
 	if op.s.c.afterImport != nil {
-		op.s.c.afterImport(ctx, slices.Clone(op.marker.Parts))
+		op.s.c.afterImport(ctx, op.marker.outcome())
 	}
 }
 

@@ -117,7 +117,7 @@ func (s *Snapshot) copyPart(ctx context.Context, part, path string) error {
 	if _, err := os.Lstat(livePath); err != nil {
 		return err
 	}
-	l, err := bolttable.NewLive(livePath, f.schema, bolttable.Options{Lock: s.c.files.Lock(part)})
+	l, err := bolttable.NewLive(livePath, f.schema, bolttable.Options{Lock: s.c.files.Lock(part), Reset: f.resetPolicy})
 	if err != nil {
 		return err
 	}

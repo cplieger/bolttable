@@ -3,6 +3,7 @@ package snapshot
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
 	"time"
 )
 
@@ -46,9 +47,40 @@ type markerFile struct {
 	Live      string `json:"live"`
 	Staged    string `json:"staged"`
 	PreImport string `json:"pre_import"`
+	// Reset is the namespaces the staged file's open reset.
+	Reset []string `json:"reset,omitempty"`
 	// LiveAbsent is true when no live file existed at staging, so the swap
 	// sets nothing aside.
 	LiveAbsent bool `json:"live_absent"`
+}
+
+// outcome is the Outcome of m's operation once it finished.
+func (m *marker) outcome() Outcome {
+	o := Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}
+	if m.Op == opImport {
+		o.Reset = resetsOf(m.Files)
+	}
+	return o
+}
+
+// resetsOf is each file's reset namespaces by part; nil when none.
+func resetsOf(files []markerFile) map[string][]string {
+	var r map[string][]string
+	for _, f := range files {
+		if len(f.Reset) > 0 {
+			if r == nil {
+				r = map[string][]string{}
+			}
+			r[f.Part] = slices.Clone(f.Reset)
+		}
+	}
+	return r
+}
+
+// sameMarkerFile reports whether f and g name the same file in the same state.
+func sameMarkerFile(f, g *markerFile) bool {
+	return f.Part == g.Part && f.Live == g.Live && f.Staged == g.Staged && f.PreImport == g.PreImport &&
+		f.LiveAbsent == g.LiveAbsent && slices.Equal(f.Reset, g.Reset)
 }
 
 // newOpID is an operation's id: 16 random bytes in lowercase hex.

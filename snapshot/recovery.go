@@ -147,7 +147,8 @@ func notFound(part, why string) *refusal {
 type Backup struct {
 	// At is when the backup was made.
 	At time.Time
-	// Name is the backup's name as the app lists it.
+	// Name is the backup's name as the app lists it; recovery.status answers
+	// its base name, never a path.
 	Name string
 }
 
@@ -194,6 +195,7 @@ func (s *Snapshot) status(ctx context.Context) *recoveryStatus {
 		case err != nil:
 			s.c.logger.Warn("snapshot: read the newest backup", "err", err)
 		case ok:
+			b.Name = filepath.Base(b.Name)
 			st.backup = &b
 		}
 	}

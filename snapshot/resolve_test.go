@@ -641,8 +641,8 @@ func TestBlockedRefusesOtherOperations(t *testing.T) {
 			}
 			for name, op := range ops {
 				r := wantRefusal(t, op(), codeBlocked)
-				if r.Detail["state"] != state || r.Detail["resolve"] != "media_app import resolve" {
-					t.Errorf("%s: Detail = %v, want the state %s and the resolve command", name, r.Detail, state)
+				if r.Detail["state"] != state || len(r.Detail) != 1 {
+					t.Errorf("%s: Detail = %v, want the state %s alone", name, r.Detail, state)
 				}
 			}
 		})
@@ -737,9 +737,9 @@ func TestResolveLiveFinishFailedInPlace(t *testing.T) {
 	var afterParts []string
 	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		quietWith(c, &ev, "api")
-		c.afterImport = func(_ context.Context, parts []string) {
+		c.afterImport = func(_ context.Context, o Outcome) {
 			ev.add("after import")
-			afterParts = parts
+			afterParts = o.Parts
 		}
 		c.data.live.OnOpen(func(*bolttable.DB) error {
 			if failing.Load() {
@@ -1079,7 +1079,7 @@ func TestResolveLiveUntrustedMarker(t *testing.T) {
 	var afterParts []string
 	lf = importFixture(t, liveOptions{edit: func(c *engineConfig) {
 		quietWith(c, &ev, "api")
-		c.afterImport = func(_ context.Context, parts []string) { afterParts = parts }
+		c.afterImport = func(_ context.Context, o Outcome) { afterParts = o.Parts }
 		c.fs = &hookFS{fail: failOnce(errInjected, func(_ []fsCall, call fsCall) bool {
 			return call.op == "rename" && call.paths[0] == stagedName(lf.paths.Data)
 		})}

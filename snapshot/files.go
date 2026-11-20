@@ -49,7 +49,7 @@ func (f *Files) Lock(part string) *bolttable.Lock {
 func (f *Files) Outcome() Outcome {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.outcome
+	return f.outcome.clone()
 }
 
 // Kept answers the kept generation, if there is one.
@@ -146,6 +146,9 @@ type Outcome struct {
 	// it found, or an operation of this process could not finish: no handle
 	// may open (at start), or maintenance holds (live), until Resolve.
 	Blocked *Blocked
+	// Reset names, per part, the namespaces an import reset inside its
+	// staged file, which its handle's reset policy allowed; nil when none.
+	Reset map[string][]string
 	// Op is "import", "revert", "keep" or "resolve", a restore or reset
 	// being an "import"; "" when Recover found nothing to do.
 	Op    string
@@ -154,6 +157,24 @@ type Outcome struct {
 	// operation finished, false when an import's staged files had no marker
 	// and were deleted.
 	Committed bool
+}
+
+// clone is a copy of o sharing nothing with it.
+func (o *Outcome) clone() Outcome {
+	c := *o
+	c.Parts = slices.Clone(o.Parts)
+	if o.Reset != nil {
+		c.Reset = make(map[string][]string, len(o.Reset))
+		for part, names := range o.Reset {
+			c.Reset[part] = slices.Clone(names)
+		}
+	}
+	if o.Blocked != nil {
+		b := *o.Blocked
+		b.Paths = slices.Clone(b.Paths)
+		c.Blocked = &b
+	}
+	return c
 }
 
 // Blocked is a state Recover can neither finish nor discard, or an
@@ -195,6 +216,6 @@ type Kept struct {
 	// Parts are what a revert puts back: each part whose file has a
 	// .pre-import.
 	Parts []string
-	// Missing is each .pre-import path the record names that is gone.
+	// Missing is each part whose .pre-import the record names and is gone.
 	Missing []string
 }

@@ -1,0 +1,403 @@
+package snapshot
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"slices"
+
+	"github.com/cplieger/bolttable"
+	"github.com/cplieger/bolttable/internal/wirestand"
+)
+
+// The steps a committed operation can fail at, which snapshot_unfinished
+// names.
+const (
+	stepCommit = "commit"
+	stepQuiet  = "quiet"
+	stepSwap   = "swap"
+	stepSync   = "sync"
+	stepKeep   = "keep"
+	stepFinish = "finish"
+)
+
+// importRequest is an import of a spooled archive's parts.
+type importRequest struct {
+	archive io.ReadSeeker
+	parts   []string
+	size    int64
+	// dryRun stages and checks the parts and answers, changing nothing.
+	dryRun bool
+	// confirm runs an import whose checks answered warnings.
+	confirm bool
+}
+
+// importAnswer is what an import replaced, or a dry run would.
+type importAnswer struct {
+	parts    []string
+	warnings []fieldError
+}
+
+// operation is one replace in flight: what it quieted and what it
+// committed.
+type operation struct {
+	s *Snapshot
+	// resumeExports ends the hold on exports the swap took.
+	resumeExports func()
+	m             maintenance
+	record        []byte
+	marker        marker
+	// held is true once the operation committed and could not finish, so
+	// its maintenance stays held for resolve.
+	held bool
+}
+
+// importArchive is the live import, DESIGN's steps 1 to 9. A refusal
+// before the commit point is a *refusal and changes no live file; a
+// failure after it is snapshot_unfinished, leaving a live finish_failed
+// with maintenance held. Past the commit point the request's cancellation
+// is ignored.
+func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*importAnswer, error) {
+	if !s.op.TryLock() {
+		return nil, &refusal{Code: codeBusy, Retry: busyRetry}
+	}
+	defer s.op.Unlock()
+	if err := s.admit(); err != nil {
+		return nil, err
+	}
+	v, err := s.readArchive(ctx, req.archive, req.size, req.parts)
+	if err != nil {
+		return nil, err
+	}
+	op := &operation{s: s}
+	defer func() {
+		if !op.held {
+			op.m.leave(quietWrites)
+		}
+	}()
+	if !req.dryRun {
+		if qerr := op.m.enter(ctx, s.c.quiet, quietWrites); qerr != nil {
+			return nil, qerr
+		}
+	}
+	files, warnings, err := op.stage(ctx, req.archive, v)
+	if err != nil {
+		return nil, err
+	}
+	ans := &importAnswer{parts: v.parts, warnings: warnings}
+	switch {
+	case req.dryRun:
+		op.discard(files)
+		return ans, nil
+	case len(warnings) > 0 && !req.confirm:
+		op.discard(files)
+		return nil, &refusal{Code: codeConfirmRequired, Fields: warnings}
+	}
+	op.marker = marker{
+		Format: markerFormat, Op: opImport, Kind: kindImport, ID: newOpID(),
+		Started: s.c.now().UTC(), Parts: v.parts, Files: files,
+	}
+	if err := op.commit(ctx); err != nil {
+		return nil, err
+	}
+	if err := op.finish(context.WithoutCancel(ctx)); err != nil {
+		return nil, err
+	}
+	return ans, nil
+}
+
+// admit refuses an operation while a blocked state or a kept generation
+// stands.
+func (s *Snapshot) admit() error {
+	if b := s.c.files.Outcome().Blocked; b != nil {
+		return s.blockedRefusal(b)
+	}
+	if k, ok := s.c.files.Kept(); ok {
+		return &refusal{Code: codeKept, Detail: map[string]any{"started": k.Started, "parts": k.Parts}}
+	}
+	return nil
+}
+
+// stage copies each chosen part to its staged file, hashing the bytes it
+// writes, makes the staged entries durable (S1), then checks each staged
+// file. A failure deletes what it staged.
+func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verified) ([]markerFile, []fieldError, error) {
+	files := make([]markerFile, 0, len(v.parts))
+	err := func() error {
+		for _, part := range v.parts {
+			live := op.s.c.paths.live(part)
+			f := markerFile{Part: part, Live: live, Staged: stagedName(live), PreImport: preImportName(live)}
+			switch _, err := op.s.c.fs.lstat(live); {
+			case errors.Is(err, fs.ErrNotExist):
+				f.LiveAbsent = true
+			case err != nil:
+				return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+			}
+			w, err := op.s.c.fs.create(f.Staged)
+			if err != nil {
+				return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+			}
+			files = append(files, f)
+			if err := copyStaged(ctx, w, archive, part, v); err != nil {
+				return err
+			}
+		}
+		_, err := op.syncDirs(stagedPaths(files))
+		return err
+	}()
+	var warnings []fieldError
+	if err == nil {
+		warnings, err = op.validate(ctx, files)
+	}
+	if err != nil {
+		op.discard(files)
+		return nil, nil, err
+	}
+	return files, warnings, nil
+}
+
+// copyStaged writes part's span of archive to w, refusing bytes whose
+// SHA-256 is not the manifest's before w is synced, and closes w.
+func copyStaged(ctx context.Context, w syncWriter, archive io.ReadSeeker, part string, v *verified) error {
+	err := func() error {
+		sp := v.spans[part]
+		if _, err := archive.Seek(sp.offset, io.SeekStart); err != nil {
+			return fmt.Errorf("snapshot: read the archive: %w", err)
+		}
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(ctxReader{ctx: ctx, r: archive}, sp.size))
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+		case n != sp.size:
+			return invalidRefusal(part, fmt.Sprintf("%s ends after %d of its %d bytes", entryName(part), n, sp.size))
+		case hex.EncodeToString(h.Sum(nil)) != v.manifest.Parts[part].SHA256:
+			return invalidRefusal(part, "its staged bytes do not match the manifest's sha256")
+		}
+		return w.Sync()
+	}()
+	if cerr := w.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("snapshot: stage the %s file: %w", part, cerr)
+	}
+	return err
+}
+
+// validate opens each staged file under its own lock and runs its part's
+// check, answering every part's warnings. bbolt syncs what a check
+// commits.
+func (op *operation) validate(ctx context.Context, files []markerFile) ([]fieldError, error) {
+	var warnings []fieldError
+	for i := range files {
+		f := &files[i]
+		pf := op.s.c.part(f.Part)
+		db, err := bolttable.Open(f.Staged, pf.schema, bolttable.Options{})
+		if err != nil {
+			return nil, openRefusal(f.Part, err)
+		}
+		var w []fieldError
+		if pf.validate != nil {
+			w, err = pf.validate(ctx, db)
+		}
+		if cerr := db.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+		if err != nil {
+			return nil, checkRefusal(f.Part, err)
+		}
+		warnings = append(warnings, w...)
+	}
+	return warnings, nil
+}
+
+// openRefusal is a staged file that does not open: snapshot_invalid when
+// its bytes are not a file this build opens, else the error itself.
+func openRefusal(part string, err error) error {
+	switch class, _ := bolttable.OpenFailure(err); class {
+	case "damaged", "format", "newer":
+		return invalidRefusal(part, fmt.Sprintf("%s does not open: %s", entryName(part), class))
+	}
+	return fmt.Errorf("snapshot: open the staged %s file: %w", part, err)
+}
+
+// checkRefusal is a part check's error as the import's answer: a check's
+// refusal keeps its code and fields, a part-level one (snapshot_invalid,
+// snapshot_schema_mismatch) naming the part, since a store names its own
+// path there; any other error is the check's failure.
+func checkRefusal(part string, err error) error {
+	e, ok := errors.AsType[*wirestand.Error](err)
+	if !ok {
+		return fmt.Errorf("snapshot: check the staged %s file: %w", part, err)
+	}
+	fields := slices.Clone(e.Fields)
+	if e.Code == codeInvalid || e.Code == codeSchemaMismatch {
+		for i := range fields {
+			fields[i].Path = part
+		}
+	}
+	return &refusal{Code: e.Code, Fields: fields}
+}
+
+// discard deletes every staged file and its lock and makes the deletions
+// durable. A failure is logged: the next start deletes staging no marker
+// names.
+func (op *operation) discard(files []markerFile) {
+	errs := make([]error, 0, 2*len(files)+1)
+	for _, f := range files {
+		errs = append(errs, op.removeIfPresent(f.Staged), op.removeIfPresent(lockName(f.Staged)))
+	}
+	_, err := op.syncDirs(stagedPaths(files))
+	errs = append(errs, err)
+	if err := errors.Join(errs...); err != nil {
+		op.s.c.logger.Warn("snapshot: delete the staged files", "err", err)
+	}
+}
+
+// removeIfPresent removes path, answering nil when it is gone already.
+func (op *operation) removeIfPresent(path string) error {
+	if err := op.s.c.fs.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// stagedPaths are files' staged paths.
+func stagedPaths(files []markerFile) []string {
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.Staged)
+	}
+	return paths
+}
+
+// syncDirs syncs the directory of each of paths once, in order,
+// answering the directory that failed.
+func (op *operation) syncDirs(paths []string) (string, error) {
+	var done []string
+	for _, p := range paths {
+		dir := filepath.Dir(p)
+		if slices.Contains(done, dir) {
+			continue
+		}
+		done = append(done, dir)
+		if err := op.s.c.fs.syncDir(dir); err != nil {
+			return dir, fmt.Errorf("snapshot: sync %s: %w", dir, err)
+		}
+	}
+	return "", nil
+}
+
+// commit writes the marker and makes it durable (S2). When either fails
+// the marker is removed and made durably absent and the staging deleted,
+// so nothing committed; when that fails too the commit is in doubt and
+// the operation is unfinished.
+func (op *operation) commit(ctx context.Context) error {
+	path := op.s.c.paths.Marker
+	record, err := json.Marshal(&op.marker)
+	if err != nil {
+		op.discard(op.marker.Files)
+		return fmt.Errorf("snapshot: encode the marker: %w", err)
+	}
+	op.record = record
+	err = op.s.c.fs.writeAtomic(ctx, path, record)
+	if err == nil {
+		err = op.s.c.fs.syncDir(filepath.Dir(path))
+	}
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("snapshot: write the marker: %w", err)
+	if berr := errors.Join(op.removeIfPresent(path), op.s.c.fs.syncDir(filepath.Dir(path))); berr != nil {
+		return op.fail(stepCommit, []string{path}, errors.Join(err, berr))
+	}
+	op.discard(op.marker.Files)
+	return err
+}
+
+// finish rolls the committed operation forward: QuietAll and the exports'
+// hold (bounded by quietAllWait), each file's swap, the renamed entries'
+// directories (S3), the kept record (S4), the marker and staged locks
+// removed (S5), then resume.
+func (op *operation) finish(ctx context.Context) error {
+	s := op.s
+	qctx, cancel := context.WithTimeout(ctx, quietAllWait)
+	err := op.m.enter(qctx, s.c.quiet, quietAll)
+	if err == nil {
+		op.resumeExports, err = s.exports.hold(qctx)
+	}
+	cancel()
+	if err != nil {
+		return op.fail(stepQuiet, []string{s.c.paths.Marker}, err)
+	}
+	for i := range op.marker.Files {
+		f := &op.marker.Files[i]
+		if err := s.swapFile(ctx, f); err != nil {
+			return op.fail(stepSwap, []string{f.Live}, err)
+		}
+	}
+	if step, path, err := op.keep(ctx); err != nil {
+		return op.fail(step, []string{path}, err)
+	}
+	op.m.leave(quietAll)
+	op.resumeExports()
+	if s.c.afterImport != nil {
+		s.c.afterImport(ctx, slices.Clone(op.marker.Parts))
+	}
+	return nil
+}
+
+// keep makes the renames durable (S3), writes the kept record (S4) and
+// removes the staged locks and the marker (S5), answering the failed
+// step and the path it names.
+func (op *operation) keep(ctx context.Context) (step, path string, err error) {
+	s := op.s
+	lives := make([]string, 0, len(op.marker.Files))
+	for _, f := range op.marker.Files {
+		lives = append(lives, f.Live)
+	}
+	if dir, err := op.syncDirs(lives); err != nil {
+		return stepSync, dir, err
+	}
+	kept := s.c.paths.Kept
+	if err := s.c.fs.writeAtomic(ctx, kept, op.record); err != nil {
+		return stepKeep, kept, fmt.Errorf("snapshot: write the kept record: %w", err)
+	}
+	if err := s.c.fs.syncDir(filepath.Dir(kept)); err != nil {
+		return stepKeep, kept, fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(kept), err)
+	}
+	s.c.files.setKept(op.marker.kept())
+	marker := s.c.paths.Marker
+	for _, f := range op.marker.Files {
+		if err := op.removeIfPresent(lockName(f.Staged)); err != nil {
+			return stepFinish, marker, fmt.Errorf("snapshot: remove a staged lock: %w", err)
+		}
+	}
+	if err := s.c.fs.remove(marker); err != nil {
+		return stepFinish, marker, fmt.Errorf("snapshot: remove the marker: %w", err)
+	}
+	if err := s.c.fs.syncDir(filepath.Dir(marker)); err != nil {
+		return stepFinish, marker, fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(marker), err)
+	}
+	return "", "", nil
+}
+
+// fail leaves the committed operation unfinished at step: a live
+// finish_failed naming paths, maintenance held for resolve, and
+// snapshot_unfinished as the answer.
+func (op *operation) fail(step string, paths []string, err error) error {
+	op.held = true
+	op.s.held = op
+	b := &Blocked{State: stateFinishFailed, Paths: paths, Err: fmt.Errorf("snapshot: %s step: %w", step, err), Live: true}
+	op.s.c.files.setOutcome(&Outcome{
+		Op: op.marker.Op, Committed: true, Started: op.marker.Started, Parts: slices.Clone(op.marker.Parts), Blocked: b,
+	})
+	op.s.c.logger.Error("snapshot: an operation committed and did not finish", "op", op.marker.Op, "id", op.marker.ID, "step", step, "err", err)
+	return &refusal{Code: codeUnfinished, Detail: map[string]any{"step": step, "paths": slices.Clone(paths)}}
+}

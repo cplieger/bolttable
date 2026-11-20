@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cplieger/bolttable/internal/wirestand"
@@ -54,8 +55,13 @@ type engineConfig struct {
 
 // Snapshot exports and imports an app's parts and repairs its files.
 type Snapshot struct {
+	// held is the operation a live finish_failed left, its maintenance
+	// held until resolve.
+	held    *operation
 	exports exportRuns
 	c       engineConfig
+	// op runs one replace at a time.
+	op sync.Mutex
 }
 
 // newSnapshot checks c, refusing in one error every field it cannot run on,

@@ -3,6 +3,7 @@ package snapshot
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,23 @@ func (f *Files) Kept() (Kept, bool) {
 	if f.kept == nil {
 		return Kept{}, false
 	}
-	return *f.kept, true
+	k := *f.kept
+	k.Parts, k.Missing = slices.Clone(k.Parts), slices.Clone(k.Missing)
+	return k, true
+}
+
+// setKept records the kept generation an operation left.
+func (f *Files) setKept(k *Kept) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kept = k
+}
+
+// setOutcome records the live state an operation of this process left.
+func (f *Files) setOutcome(o *Outcome) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outcome = *o
 }
 
 // Resolve is a blocked state's one repair, at start or live.

@@ -54,7 +54,8 @@ type engineConfig struct {
 
 // Snapshot exports and imports an app's parts and repairs its files.
 type Snapshot struct {
-	c engineConfig
+	exports exportRuns
+	c       engineConfig
 }
 
 // newSnapshot checks c, refusing in one error every field it cannot run on,
@@ -85,6 +86,7 @@ func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	if s.c.fs == nil {
 		s.c.fs = osFS{}
 	}
+	s.sweepExports()
 	return s, nil
 }
 

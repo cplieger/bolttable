@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,4 +85,15 @@ func (r *refusal) Error() string {
 // invalidRefusal is snapshot_invalid for the archive entry at path.
 func invalidRefusal(path, why string) *refusal {
 	return &refusal{Code: codeInvalid, Fields: []fieldError{{Path: path, Code: "invalid", Message: why}}}
+}
+
+// busyRetry is how long a client waits before retrying snapshot_busy.
+const busyRetry = 5 * time.Second
+
+// blockedRefusal is snapshot_blocked naming b's state, its paths and the
+// command that repairs it.
+func (s *Snapshot) blockedRefusal(b *Blocked) *refusal {
+	return &refusal{Code: codeBlocked, Detail: map[string]any{
+		"state": b.State, "paths": slices.Clone(b.Paths), "resolve": s.c.app + " import resolve",
+	}}
 }

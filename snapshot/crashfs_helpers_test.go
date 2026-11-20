@@ -299,13 +299,6 @@ func (w *crashWriter) sync() error {
 
 func (w *crashWriter) Close() error { return w.f.Close() }
 
-func (c *crashFS) open(path string) (*os.File, error) {
-	if err := c.call("open", path); err != nil {
-		return nil, err
-	}
-	return os.Open(path)
-}
-
 func (c *crashFS) rename(from, to string) error {
 	if err := c.call("rename", from, to); err != nil {
 		return err

@@ -394,7 +394,7 @@ type logRecords struct {
 	mu      sync.Mutex
 }
 
-func (l *logRecords) Enabled(context.Context, slog.Level) bool { return true }
+func (*logRecords) Enabled(context.Context, slog.Level) bool { return true }
 
 func (l *logRecords) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()

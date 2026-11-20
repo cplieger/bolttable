@@ -42,7 +42,7 @@ func exportFixture(t *testing.T) (*fixture, *Snapshot) {
 			t.Fatal(err)
 		}
 	}
-	f.writeRows(t, c.data.live, c.accounts.live)
+	writeRows(t, c.data.live, c.accounts.live)
 	s, err := newSnapshot(c)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func (f *fixture) writeSettingsSecret(t *testing.T) {
 }
 
 // writeRows puts a product row and an account row through their handles.
-func (f *fixture) writeRows(t *testing.T, data, accounts *bolttable.Live) {
+func writeRows(t *testing.T, data, accounts *bolttable.Live) {
 	t.Helper()
 	ctx := t.Context()
 	if err := data.Update(ctx, func(tx *bolttable.Tx) error {
@@ -635,7 +635,7 @@ func cliFixture(t *testing.T) (*fixture, *Snapshot, *Files) {
 		}
 		lives = append(lives, l)
 	}
-	f.writeRows(t, lives[2], lives[0])
+	writeRows(t, lives[2], lives[0])
 	for _, l := range lives {
 		if err := l.Close(); err != nil {
 			t.Fatal(err)

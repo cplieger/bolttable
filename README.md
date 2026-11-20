@@ -98,6 +98,10 @@ The [`changefeed`](changefeed/README.md) subpackage announces each commit to web
 
 The [`settingstore`](settingstore/README.md) subpackage keeps an app's settings document in a settings file of its own (`settingstore.FileSchema`): sections saved alone under tags bound to the file's open, secrets sealed at rest, values set in the environment, restart marks per component, imports as a `Live.Swap` of the whole file, and product state derived in the product file from the committed document. It reads the document at every open through `Live.OnOpen`, takes its upgrade copy beside the file it reads from `DB.Path` with `DB.Backup`, and announces its writes through a `changefeed` kind. It depends on [`github.com/cplieger/go/masked`](https://pkg.go.dev/github.com/cplieger/go/masked), which holds a secret's plaintext in memory, and on `sse/v2`'s `feedwire` for the kind and source grammar.
 
+### Snapshot
+
+The [`snapshot`](snapshot/README.md) subpackage exports an app's product, settings and accounts files as one tar archive whose manifest is MACed under the app's key, and imports them by replacing each chosen file whole: staged beside the live file, checked, committed by one marker, renamed through the file's `Live.Swap`, and kept as `<file>.pre-import` for one revert. Its `Recover` takes each live path's `LockPath` lock before any handle opens, which each part's `Live` adopts as its `Options.Lock`; it copies a part through `Live.Backup`, checks that each handle serves its configured file through `Live.Path`, and has the handles of a blocked start answer that state through `Live.Refuse`. Whatever a crash leaves, `Recover` finishes or discards at the next start, or starts the app blocked until `Files.Resolve`.
+
 ## API
 
 - `NewSchema`, `Schema.Namespace`, `Define`, `DefineIndex`, `DefineCounter`, `CascadePrefix` and `CascadeIndex` declare the layout. `Must` wraps them for package-level variables, and `Schema.Prefixes` lists the prefixes of the tables that record changes.

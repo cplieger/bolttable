@@ -14,7 +14,6 @@ import (
 type fsys interface {
 	// create makes a new file at 0600, refusing an existing one.
 	create(path string) (syncWriter, error)
-	open(path string) (*os.File, error)
 	rename(from, to string) error
 	remove(path string) error
 	// syncDir makes the entries of dir durable.
@@ -44,8 +43,6 @@ var _ fsys = osFS{}
 func (osFS) create(path string) (syncWriter, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
-
-func (osFS) open(path string) (*os.File, error) { return os.Open(path) }
 
 func (osFS) rename(from, to string) error { return os.Rename(from, to) }
 

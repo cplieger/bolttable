@@ -107,21 +107,6 @@ func (m *manifest) seal(k keys) error {
 // marshal is m as an archive's manifest.json.
 func (m *manifest) marshal() ([]byte, error) { return json.Marshal(m) }
 
-// verify decodes an archive's manifest.json and checks its MAC under k,
-// answering snapshot_invalid for a manifest that is not exactly the
-// format's, and snapshot_key_mismatch when no key k holds verifies it. A
-// MAC made under the previous key verifies.
-func verify(k keys, raw []byte) (*manifest, error) {
-	m, err := parseManifest(raw)
-	if err != nil {
-		return nil, invalidRefusal(entryManifest, err.Error())
-	}
-	if err := verifyMAC(k, m, raw); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
 // verifyMAC checks the MAC of m, parsed from raw, under k.
 func verifyMAC(k keys, m *manifest, raw []byte) error {
 	msg, err := canonicalBytes(raw)

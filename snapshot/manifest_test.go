@@ -22,6 +22,19 @@ const (
 	fixturePrevMAC   = "c17c7331741de22eba3858a25f08ca828290f6a2a58ad6630b1b99c4cdf245ba" // gitleaks:allow
 )
 
+// verify reads a manifest.json as readArchive does: parseManifest, whose
+// refusal is snapshot_invalid, then verifyMAC.
+func verify(k keys, raw []byte) (*manifest, error) {
+	m, err := parseManifest(raw)
+	if err != nil {
+		return nil, invalidRefusal(entryManifest, err.Error())
+	}
+	if err := verifyMAC(k, m, raw); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 func readTestdata(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))

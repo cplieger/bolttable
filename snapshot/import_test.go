@@ -45,16 +45,17 @@ func sourceArchive(t *testing.T, parts ...string) []byte {
 type liveOptions struct {
 	// edit changes the config before the handles open.
 	edit func(c *engineConfig)
-	// data replaces the data part's schema and reset policy.
+	// data replaces the data part's schema and open checks.
 	data *dataFile
 	// unopened are parts whose handle stays closed, their file absent.
 	unopened []string
 }
 
-// dataFile is a data part's schema and its handle's reset policy.
+// dataFile is a data part's schema and its handle's open checks.
 type dataFile struct {
-	schema *bolttable.Schema
-	reset  bolttable.ResetPolicy
+	schema  *bolttable.Schema
+	inspect func(*bolttable.ReadTx) error
+	reset   bolttable.ResetPolicy
 }
 
 // liveFixture is a running process over a fresh fixture: Recover's locks,
@@ -89,7 +90,7 @@ func processOver(t *testing.T, f *fixture, files *Files, o liveOptions) *liveFix
 	for _, part := range partOrder {
 		schema, opts := schemaOf(part), bolttable.Options{Lock: files.Lock(part)}
 		if part == partData && o.data != nil {
-			schema, opts.Reset = o.data.schema, o.data.reset
+			schema, opts.Reset, opts.Inspect = o.data.schema, o.data.reset, o.data.inspect
 		}
 		l, err := bolttable.NewLive(f.paths.live(part), schema, opts)
 		if err != nil {
@@ -841,6 +842,9 @@ func (lf *liveFixture) wantUnfinishedOp(t *testing.T, err error, op, step string
 	if r.Detail["step"] != step {
 		t.Errorf("step = %v, want %s", r.Detail["step"], step)
 	}
+	if members := slices.Sorted(maps.Keys(r.Detail)); !slices.Equal(members, []string{"step"}) {
+		t.Errorf("detail members = %q, want the step alone", members)
+	}
 	o := lf.files.Outcome()
 	b := o.Blocked
 	if b == nil {
@@ -1259,4 +1263,17 @@ func TestImportWithoutHandle(t *testing.T) {
 	}
 	assertLocked(t, f.paths.Data)
 	assertAbsent(t, stagedName(f.paths.Data), lockName(stagedName(f.paths.Data)), s.c.paths.Marker)
+}
+
+func TestImportReplacesStaleStagedFile(t *testing.T) {
+	lf := importFixture(t, liveOptions{})
+	staged := stagedName(lf.paths.Data)
+	put(t, staged, "staging no commit names")
+	put(t, lockName(staged), "")
+	archive := sourceArchive(t, partData)
+	lf.mustImport(t, archive, partData)
+	if !maps.Equal(lf.content(t, partData), archivePart(t, archive, partData)) {
+		t.Error("the data file is not the archive's part")
+	}
+	lf.assertNoStaging(t)
 }

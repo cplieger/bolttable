@@ -78,7 +78,8 @@ type replacement struct {
 	reset bool
 }
 
-// importArchive is the live import, DESIGN's steps 1 to 9. A refusal
+// importArchive is the live import, the README's steps of "Replacing a
+// file". A refusal
 // before the commit point is a *refusal and changes no live file; a
 // failure after it is snapshot_unfinished, leaving a live finish_failed
 // with maintenance held. Past the commit point the request's cancellation
@@ -175,20 +176,7 @@ func (op *operation) stage(ctx context.Context, rep *replacement) ([]markerFile,
 	files := make([]markerFile, 0, len(rep.parts))
 	err := func() error {
 		for _, part := range rep.parts {
-			live := op.s.c.paths.live(part)
-			f := markerFile{Part: part, Live: live, Staged: stagedName(live), PreImport: preImportName(live)}
-			switch _, err := op.s.c.fs.lstat(live); {
-			case errors.Is(err, fs.ErrNotExist):
-				f.LiveAbsent = true
-			case err != nil:
-				return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
-			}
-			w, err := op.s.c.fs.create(f.Staged)
-			if err != nil {
-				return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
-			}
-			files = append(files, f)
-			if err := writeStaged(ctx, w, part, rep.write); err != nil {
+			if err := op.stagePart(ctx, rep, part, &files); err != nil {
 				return err
 			}
 		}
@@ -204,6 +192,55 @@ func (op *operation) stage(ctx context.Context, rep *replacement) ([]markerFile,
 		return nil, nil, err
 	}
 	return files, warnings, nil
+}
+
+// stagePart writes part's staged file, appending it to files once it is
+// created, so a failure's discard deletes it.
+func (op *operation) stagePart(ctx context.Context, rep *replacement, part string, files *[]markerFile) error {
+	live := op.s.c.paths.live(part)
+	f := markerFile{Part: part, Live: live, Staged: stagedName(live), PreImport: preImportName(live)}
+	switch _, err := op.s.c.fs.lstat(live); {
+	case errors.Is(err, fs.ErrNotExist):
+		f.LiveAbsent = true
+	case err != nil:
+		return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+	}
+	if err := op.removeStale(f.Staged); err != nil {
+		return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+	}
+	w, err := op.s.c.fs.create(f.Staged)
+	if err != nil {
+		return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+	}
+	*files = append(*files, f)
+	return writeStaged(ctx, w, part, rep.write)
+}
+
+// removeStale deletes a staged file and its lock that no marker names,
+// which a discard that failed or a resolve left, making the deletion
+// durable: the admitted operation holds the operation lock with no marker
+// and no blocked state, so nothing committed names them.
+func (op *operation) removeStale(staged string) error {
+	fsy := op.s.c.fs
+	var removed bool
+	for _, path := range []string{staged, lockName(staged)} {
+		present, err := exists(fsy, path)
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if err := fsy.remove(path); err != nil {
+			return err
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	op.s.c.logger.Warn("snapshot: deleted a staged file no commit names", "path", staged)
+	return fsy.syncDir(filepath.Dir(staged))
 }
 
 // writeStaged writes part's staged bytes to w through write, syncs w and
@@ -277,19 +314,21 @@ func (op *operation) validate(ctx context.Context, files []markerFile, reset boo
 	return warnings, nil
 }
 
-// stagedOptions opens a staged file as the part's live file would open: a
-// format change the part's reset policy allows is reset inside the staged
-// file, before the commit point, with no copy kept and nothing forced.
+// stagedOptions opens a staged file as the part's live file would open: its
+// Inspect refuses what the swapped handle would refuse, and a format change
+// the part's reset policy allows is reset inside the staged file, before
+// the commit point, with no copy kept and nothing forced.
 func (pf *file) stagedOptions() bolttable.Options {
-	return bolttable.Options{Reset: bolttable.ResetPolicy{Allow: pf.policy().Allow}}
+	checks := pf.openChecks()
+	return bolttable.Options{Inspect: checks.Inspect, Reset: bolttable.ResetPolicy{Allow: checks.Reset.Allow}}
 }
 
-// policy is the part's reset policy: its handle's, else its own.
-func (pf *file) policy() bolttable.ResetPolicy {
+// openChecks are the part's open checks: its handle's, else its own.
+func (pf *file) openChecks() bolttable.Options {
 	if pf.live != nil {
-		return pf.live.ResetPolicy()
+		return pf.live.OpenChecks()
 	}
-	return pf.resetPolicy
+	return bolttable.Options{Reset: pf.resetPolicy, Inspect: pf.inspect}
 }
 
 // openRefusal is a staged file that does not open: snapshot_invalid when
@@ -528,6 +567,6 @@ func (op *operation) fail(step string, paths []string, err error) error {
 	op.s.c.files.setOutcome(&Outcome{
 		Op: op.marker.Op, Committed: true, Started: op.marker.Started, Parts: slices.Clone(op.marker.Parts), Blocked: b,
 	})
-	op.s.c.logger.Error("snapshot: an operation committed and did not finish", "op", op.marker.Op, "id", op.marker.ID, "step", step, "err", err)
-	return &refusal{Code: codeUnfinished, Detail: map[string]any{"step": step, "paths": slices.Clone(paths)}}
+	op.s.c.logger.Error("snapshot: an operation committed and did not finish", "op", op.marker.Op, "id", op.marker.ID, "step", step, "paths", paths, "err", err)
+	return &refusal{Code: codeUnfinished, Detail: map[string]any{"step": step}}
 }

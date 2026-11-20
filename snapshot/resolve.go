@@ -29,7 +29,7 @@ func (s *Snapshot) resolve(ctx context.Context) (Outcome, error) {
 	case o.Blocked.Live && s.held != nil:
 		return s.resolveLive(ctx)
 	}
-	o, err := s.c.files.resolveAt(s.c.fs, s.c.now)
+	o, err := s.c.files.resolveAt(s.c.fs, s.c.now, s.c.logger)
 	if err != nil {
 		return o, err
 	}
@@ -52,14 +52,14 @@ func (s *Snapshot) resolveLive(ctx context.Context) (Outcome, error) {
 			return s.c.files.Outcome(), op.fail(stepQuiet, []string{s.c.paths.Marker}, err)
 		}
 	}
-	r := repairState(s.c.fs, &s.c.paths, s.moveLive(ctx), s.c.now)
+	r := repairState(s.c.fs, &s.c.paths, s.moveLive(ctx), s.c.now, s.c.logger)
 	if b := r.outcome.Blocked; b != nil {
 		s.c.files.apply(r)
 		if b.State == stateFinishFailed {
 			return s.c.files.Outcome(), op.fail(r.step, b.Paths, b.Err)
 		}
 		b.Live = true
-		logBlocked(b)
+		logBlocked(s.c.logger, b)
 		return s.c.files.Outcome(), s.blockedRefusal(b)
 	}
 	s.c.files.apply(r)
@@ -115,7 +115,7 @@ func (s *Snapshot) openHandles() {
 }
 
 // resolveAt repairs f's blocked state through fsy, no handle open.
-func (f *Files) resolveAt(fsy fsys, now func() time.Time) (Outcome, error) {
+func (f *Files) resolveAt(fsy fsys, now func() time.Time, log *slog.Logger) (Outcome, error) {
 	f.resolving.Lock()
 	defer f.resolving.Unlock()
 	if f.Outcome().Blocked == nil {
@@ -126,11 +126,11 @@ func (f *Files) resolveAt(fsy fsys, now func() time.Time) (Outcome, error) {
 		return f.Outcome(), err
 	}
 	if r == nil {
-		r = repairState(fsy, &f.paths, moveDirect, now)
+		r = repairState(fsy, &f.paths, moveDirect, now, log)
 	}
 	f.apply(r)
 	if b := r.outcome.Blocked; b != nil {
-		logBlocked(b)
+		logBlocked(log, b)
 	}
 	return f.Outcome(), nil
 }
@@ -172,10 +172,10 @@ func (f *Files) retake(fsy fsys) (*result, error) {
 
 // repairState finishes a finish_failed state from the files' states, and
 // resolves a state Recover does not act on.
-func repairState(fsy fsys, p *Paths, move mover, now func() time.Time) *result {
-	r := recoverState(fsy, p, move)
+func repairState(fsy fsys, p *Paths, move mover, now func() time.Time, log *slog.Logger) *result {
+	r := recoverState(fsy, p, move, log)
 	if b := r.outcome.Blocked; b != nil && b.State != stateFinishFailed {
-		return resolveUntrusted(fsy, p, b.State, move, now)
+		return resolveUntrusted(fsy, p, b.State, move, now, log)
 	}
 	return r
 }
@@ -185,7 +185,7 @@ func repairState(fsy fsys, p *Paths, move mover, now func() time.Time) *result {
 // finish would rename over an existing file, which keeps state naming it;
 // then S3, one kept record naming every .pre-import present (S4), and the
 // orphan locks and the marker removed (S5).
-func resolveUntrusted(fsy fsys, p *Paths, state string, move mover, now func() time.Time) *result {
+func resolveUntrusted(fsy fsys, p *Paths, state string, move mover, now func() time.Time, log *slog.Logger) *result {
 	files, b := scan(fsy, p)
 	if b != nil {
 		return blockedAt(stepRead, b)
@@ -218,10 +218,10 @@ func resolveUntrusted(fsy fsys, p *Paths, state string, move mover, now func() t
 	if rec != nil {
 		r.kept, r.keptBy, kept = rec.kept(), rec, rec.Parts
 	}
-	slog.Warn("snapshot: resolved a blocked state", "state", state, "finished", finished, "kept", kept)
+	log.Warn("snapshot: resolved a blocked state", "state", state, "finished", finished, "kept", kept)
 	for _, part := range partOrder {
 		if files[part].staged && !slices.Contains(finished, part) {
-			slog.Warn("snapshot: a staged file no commit names is left for the next start to delete", "path", stagedName(p.live(part)))
+			log.Warn("snapshot: a staged file no commit names is left for the next start to delete", "path", stagedName(p.live(part)))
 		}
 	}
 	return r
@@ -230,13 +230,13 @@ func resolveUntrusted(fsy fsys, p *Paths, state string, move mover, now func() t
 // finishResolvable finishes each file resolve can, answering the parts it
 // finished and each path a finish would rename over, or a failure.
 func finishResolvable(fsy fsys, p *Paths, files map[string]onDisk, move mover) (finished, conflicts []string, failed *result) {
-	m, unread, b := resolvableMarker(fsy, p)
+	rm, b := resolvableMarker(fsy, p)
 	if b != nil {
 		return nil, nil, blockedAt(stepRead, b)
 	}
 	finished = []string{}
 	for _, part := range partOrder {
-		mf, n, conflict := resolveFile(p, part, files[part], m, unread)
+		mf, n, conflict := resolveFile(p, part, files[part], &rm)
 		if conflict != "" {
 			conflicts = append(conflicts, conflict)
 			continue
@@ -253,52 +253,70 @@ func finishResolvable(fsy fsys, p *Paths, files map[string]onDisk, move mover) (
 	return finished, conflicts, nil
 }
 
-// resolvableMarker reads the marker for resolve: m is an import's naming
-// p's files, whose files in a state of the table resolve finishes; unread
-// is a marker that does not parse, whose every staged file it finishes.
-// Neither is no marker, one naming other paths, or a revert's or a
-// keep's, whose finish would overwrite or delete a file.
-func resolvableMarker(fsy fsys, p *Paths) (m *marker, unread bool, b *Blocked) {
+// resolveMarker is the marker as resolve reads it.
+type resolveMarker struct {
+	// m is an import's naming p's files, whose files in a state of the
+	// table resolve finishes.
+	m *marker
+	// unread is a marker that does not parse, whose every staged file
+	// resolve finishes.
+	unread bool
+	// foreign is an import's naming other paths, which may have committed
+	// a staged file under another spelling of these paths.
+	foreign bool
+}
+
+// resolvableMarker reads the marker for resolve. No marker, and a revert's
+// or a keep's, whose finish would overwrite or delete a file, is the zero
+// resolveMarker.
+func resolvableMarker(fsy fsys, p *Paths) (resolveMarker, *Blocked) {
 	raw, unreadable, b := readRecordBytes(fsy, p.Marker)
 	switch {
 	case b != nil, unreadable:
-		return nil, unreadable, b
+		return resolveMarker{unread: unreadable}, b
 	case raw == nil:
-		return nil, false, nil
+		return resolveMarker{}, nil
 	}
 	m, err := parseMarker(raw)
 	switch {
 	case err != nil:
-		return nil, true, nil
-	case m.Op != opImport || !p.names(m):
-		return nil, false, nil
+		return resolveMarker{unread: true}, nil
+	case m.Op != opImport:
+		return resolveMarker{}, nil
+	case !p.names(m):
+		return resolveMarker{foreign: true}, nil
 	}
-	return m, false, nil
+	return resolveMarker{m: m}, nil
 }
 
 // resolveFile is part's file resolve finishes and the renames it needs, or
-// the path a finish would rename over. With m it is a file of m's in a
-// state of the table; with unread any staged file, a present live file
-// set aside and an absent one taken as absent at staging.
-func resolveFile(p *Paths, part string, d onDisk, m *marker, unread bool) (mf *markerFile, n need, conflict string) {
+// the path that keeps the state blocked: one a finish would rename over,
+// or a staged file a commit may name that resolve cannot finish, which the
+// next start would delete once the marker is gone. With rm.m it is a file
+// of the marker's in a state of the table; with rm.unread any staged file,
+// a present live file set aside and an absent one taken as absent at
+// staging.
+func resolveFile(p *Paths, part string, d onDisk, rm *resolveMarker) (mf *markerFile, n need, conflict string) {
 	live := p.live(part)
 	switch {
-	case m != nil:
-		i := slices.IndexFunc(m.Files, func(f markerFile) bool { return f.Part == part })
+	case rm.m != nil:
+		i := slices.IndexFunc(rm.m.Files, func(f markerFile) bool { return f.Part == part })
 		if i < 0 {
 			return nil, needNone, ""
 		}
-		mf = &m.Files[i]
+		mf = &rm.m.Files[i]
 		n, unmatched := fileNeed(mf, d)
 		switch {
 		case unmatched == "":
 			return mf, n, ""
-		case d.staged && d.live && mf.LiveAbsent:
-			return nil, needNone, mf.Live
-		case d.staged && d.live && d.pre:
-			return nil, needNone, mf.PreImport
+		case d.staged && unmatched == mf.Live && !d.live:
+			return nil, needNone, mf.Staged
+		case d.staged:
+			return nil, needNone, unmatched
 		}
-	case unread && d.staged:
+	case rm.foreign && d.staged:
+		return nil, needNone, stagedName(live)
+	case rm.unread && d.staged:
 		mf = &markerFile{Part: part, Live: live, Staged: stagedName(live), PreImport: preImportName(live), LiveAbsent: !d.live}
 		switch {
 		case d.live && d.pre:

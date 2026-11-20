@@ -44,8 +44,10 @@ type file struct {
 	// reset writes a reset's new file in place of validate; nil leaves the
 	// empty file as the reset.
 	reset func(ctx context.Context, db *bolttable.DB) error
-	// resetPolicy is the part's reset policy in a process with no handle;
-	// with a handle, the handle's own is used and this stays zero.
+	// inspect and resetPolicy are the part's open checks in a process with
+	// no handle; with a handle, the handle's own are used and these stay
+	// zero.
+	inspect     func(*bolttable.ReadTx) error
 	resetPolicy bolttable.ResetPolicy
 	version     int
 }

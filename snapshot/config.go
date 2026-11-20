@@ -165,19 +165,33 @@ func (c *engineConfig) checkFiles(paths *Paths, resolved bool) []string {
 		add("Files holds the locks of other paths than these")
 	}
 	for _, part := range partOrder {
-		f := c.part(part)
-		if f.schema == nil {
-			add("the %s file has no schema", part)
-		}
-		if f.live != nil && !isZeroPolicy(f.resetPolicy) {
-			add("the %s file sets a reset policy beside its handle, whose own it uses", part)
-		}
-		if f.live == nil || !resolved {
-			continue
-		}
-		if served, err := filepath.Abs(f.live.Path()); err != nil || served != paths.live(part) {
-			add("the %s file's handle serves %s, not %s", part, f.live.Path(), paths.live(part))
-		}
+		faults = append(faults, c.part(part).check(part, paths, resolved)...)
+	}
+	return faults
+}
+
+// check refuses a part file that cannot serve part at paths; with resolved
+// false only its schema and checks are.
+func (f *file) check(part string, paths *Paths, resolved bool) []string {
+	var faults []string
+	add := func(format string, a ...any) { faults = append(faults, fmt.Sprintf(format, a...)) }
+	if f.schema == nil {
+		add("the %s file has no schema", part)
+	}
+	if f.live == nil {
+		return faults
+	}
+	if !isZeroPolicy(f.resetPolicy) {
+		add("the %s file sets a reset policy beside its handle, whose own it uses", part)
+	}
+	if f.inspect != nil {
+		add("the %s file sets an inspect beside its handle, whose own it uses", part)
+	}
+	if !resolved {
+		return faults
+	}
+	if served, err := filepath.Abs(f.live.Path()); err != nil || served != paths.live(part) {
+		add("the %s file's handle serves %s, not %s", part, f.live.Path(), paths.live(part))
 	}
 	return faults
 }

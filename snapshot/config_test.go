@@ -67,6 +67,9 @@ func TestNewRefusesConfig(t *testing.T) {
 		"reset_policy_beside_handle": {func(_ *testing.T, _ *fixture, c *engineConfig) {
 			c.data.resetPolicy = bolttable.ResetPolicy{Keep: 1}
 		}, "the data file sets a reset policy beside its handle"},
+		"inspect_beside_handle": {func(_ *testing.T, _ *fixture, c *engineConfig) {
+			c.data.inspect = func(*bolttable.ReadTx) error { return nil }
+		}, "the data file sets an inspect beside its handle"},
 		"files_serving_another": {func(t *testing.T, _ *fixture, c *engineConfig) {
 			first := *c
 			if _, err := newSnapshot(&first); err != nil {

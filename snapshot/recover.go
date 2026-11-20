@@ -3,6 +3,7 @@ package snapshot
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 
 	"github.com/cplieger/bolttable"
@@ -51,11 +52,11 @@ func recoverFiles(p *Paths, fsy fsys) (*Files, error) {
 	}
 	r := failed.result()
 	if r == nil {
-		r = recoverState(fsy, &f.paths, moveDirect)
+		r = recoverState(fsy, &f.paths, moveDirect, slog.Default())
 	}
 	f.apply(r)
 	if b := r.outcome.Blocked; b != nil {
-		logBlocked(b)
+		logBlocked(slog.Default(), b)
 	}
 	return f, nil
 }

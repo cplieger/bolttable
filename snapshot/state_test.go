@@ -245,6 +245,12 @@ var blockedCases = map[string]blockedCase{
 		}
 		return []string{f.resolved.Marker, f.resolved.Data}
 	}},
+	"kept file beside a staged file of no live": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		put(t, stagedName(f.resolved.Data), "new data")
+		writeRecord(t, f.resolved.Marker, f.markerOf([]string{partData}, partData))
+		put(t, preImportName(f.resolved.Data), "someone's file")
+		return []string{f.resolved.Marker, preImportName(f.resolved.Data)}
+	}},
 	"finish onto an existing kept file": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
 		f.afterMarker(t, []string{partData})
 		put(t, preImportName(f.resolved.Data), "someone's file")

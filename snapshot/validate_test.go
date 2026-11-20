@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -331,26 +332,14 @@ func TestImportResetReachesAfterImport(t *testing.T) {
 }
 
 func TestStagedOpenWithoutHandle(t *testing.T) {
-	f := newFixture(t)
-	files := recoverFixture(t, f.paths)
 	running := newLayered(1, 2)
+	f, s := handlelessFixture(t, file{schema: running.schema, version: 1, resetPolicy: derivedOnly})
+	files := s.c.files
 	db, err := bolttable.Open(f.paths.Data, running.schema, bolttable.Options{Lock: files.Lock(partData)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	c := &engineConfig{
-		paths: f.paths, files: files, keys: fakeKeys{}, app: "media_app", appVersion: "3.2.0",
-		spoolDir: f.spool, accountsSchema: AccountsSchema{Store: 4, Codec: 1},
-	}
-	for _, part := range partOrder {
-		*c.part(part) = file{schema: schemaOf(part), version: 1}
-	}
-	c.data = file{schema: running.schema, version: 1, resetPolicy: derivedOnly}
-	s, err := newSnapshot(c)
-	if err != nil {
 		t.Fatal(err)
 	}
 	archive := rawTar(sealedEntries(t, s, map[string][]byte{partData: layeredFile(t, newLayered(1, 1))}, nil)...)
@@ -380,22 +369,9 @@ func TestStagedOpenWithoutHandle(t *testing.T) {
 }
 
 func TestExportWithoutHandleOpensAsTheApp(t *testing.T) {
-	f := newFixture(t)
-	files := recoverFixture(t, f.paths)
-	if err := os.WriteFile(f.paths.Data, layeredFile(t, newLayered(1, 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	running := newLayered(1, 2)
-	c := &engineConfig{
-		paths: f.paths, files: files, keys: fakeKeys{}, app: "media_app", appVersion: "3.2.0",
-		spoolDir: f.spool, accountsSchema: AccountsSchema{Store: 4, Codec: 1},
-	}
-	for _, part := range partOrder {
-		*c.part(part) = file{schema: schemaOf(part), version: 1}
-	}
-	c.data = file{schema: running.schema, version: 1, resetPolicy: derivedOnly}
-	s, err := newSnapshot(c)
-	if err != nil {
+	f, s := handlelessFixture(t, file{schema: running.schema, version: 1, resetPolicy: derivedOnly})
+	if err := os.WriteFile(f.paths.Data, layeredFile(t, newLayered(1, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
@@ -408,4 +384,75 @@ func TestExportWithoutHandleOpensAsTheApp(t *testing.T) {
 	if got := oldCopies(t, f.dir); len(got) != 1 {
 		t.Errorf("copies kept = %q, want the one the app's policy keeps", got)
 	}
+}
+
+// newerStamp refuses a data file holding the archived item, as a store's
+// Inspect refuses a file a newer build stamped.
+func newerStamp(l layered) func(*bolttable.ReadTx) error {
+	return func(tx *bolttable.ReadTx) error {
+		if _, found, err := l.items.Get(tx, 3); err != nil || found {
+			return errors.Join(err, fmt.Errorf("stamped by store 9: %w", bolttable.ErrNewerBuild))
+		}
+		return nil
+	}
+}
+
+// handlelessFixture is a Snapshot of a process that opens no handle, its
+// data part's file data.
+func handlelessFixture(t *testing.T, data file) (*fixture, *Snapshot) {
+	t.Helper()
+	f := newFixture(t)
+	files := recoverFixture(t, f.paths)
+	c := &engineConfig{
+		paths: f.paths, files: files, keys: fakeKeys{}, app: "media_app", appVersion: "3.2.0",
+		spoolDir: f.spool, accountsSchema: AccountsSchema{Store: 4, Codec: 1},
+	}
+	for _, part := range partOrder {
+		*c.part(part) = file{schema: schemaOf(part), version: 1}
+	}
+	c.data = data
+	s, err := newSnapshot(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, s
+}
+
+func TestStagedOpenRunsPartInspect(t *testing.T) {
+	running := newLayered(1, 1)
+	t.Run("handle", func(t *testing.T) {
+		lf := importFixture(t, liveOptions{data: &dataFile{schema: running.schema, inspect: newerStamp(running)}})
+		archive := rawTar(sealedEntries(t, lf.s, map[string][]byte{partData: layeredFile(t, running)}, nil)...)
+		before := scanTree(t, lf.dir)
+		_, err := lf.run(t.Context(), archive, []string{partData}, false, false)
+		wantInvalid(t, err, partData, "does not open", "newer")
+		lf.assertUntouched(t, before)
+		if err := lf.c.data.live.Err(); err != nil {
+			t.Errorf("the data handle's Err = %v, want it open", err)
+		}
+	})
+	t.Run("without_handle", func(t *testing.T) {
+		f, s := handlelessFixture(t, file{schema: running.schema, version: 1, inspect: newerStamp(running)})
+		archive := rawTar(sealedEntries(t, s, map[string][]byte{partData: layeredFile(t, running)}, nil)...)
+		before := scanTree(t, f.dir)
+		_, err := s.restore(t.Context(), &restoreRequest{archive: bytes.NewReader(archive), size: int64(len(archive)), part: partData})
+		wantInvalid(t, err, partData, "does not open", "newer")
+		if after := scanTree(t, f.dir); !maps.Equal(before, after) {
+			t.Errorf("the tree changed:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+	t.Run("export_without_handle", func(t *testing.T) {
+		f, s := handlelessFixture(t, file{schema: running.schema, version: 1, inspect: newerStamp(running)})
+		if err := os.WriteFile(f.paths.Data, layeredFile(t, running), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var archive bytes.Buffer
+		err := s.Export(t.Context(), []string{partData}, &archive)
+		if !errors.Is(err, bolttable.ErrNewerBuild) {
+			t.Errorf("export of a file the app's Inspect refuses = %v, want ErrNewerBuild", err)
+		}
+		if archive.Len() > 0 {
+			t.Errorf("the refused export wrote %d bytes", archive.Len())
+		}
+	})
 }

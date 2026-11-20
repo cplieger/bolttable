@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -105,7 +106,7 @@ func (f *Files) Resolve() (Outcome, error) {
 	if fsy == nil {
 		fsy = osFS{}
 	}
-	return f.resolveAt(fsy, time.Now)
+	return f.resolveAt(fsy, time.Now, slog.Default())
 }
 
 // bound is the Snapshot running on f, nil for none.

@@ -79,11 +79,12 @@ func renameIn(fsy fsys, f *markerFile, setAside bool) error {
 		if err := fsy.rename(f.Live, f.PreImport); err != nil {
 			return err
 		}
-		// Without this sync a crash could persist the second rename and lose
-		// the first, and the old file with it.
-		if err := fsy.syncDir(filepath.Dir(f.Live)); err != nil {
-			return err
-		}
+	}
+	// Without this sync a crash could persist the staged rename and lose a
+	// set-aside rename made here or by a process that died after it, and the
+	// old file with it.
+	if err := fsy.syncDir(filepath.Dir(f.Live)); err != nil {
+		return err
 	}
 	return fsy.rename(f.Staged, f.Live)
 }

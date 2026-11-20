@@ -122,6 +122,14 @@ func (c *crashFS) arm(t *testing.T, at int) {
 	}
 }
 
+// stopAt forgets the calls so far and stops the process at call at, -1
+// for never, leaving uncovered every entry operation no syncDir covered.
+func (c *crashFS) stopAt(at int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.dead, c.calls = at, false, nil
+}
+
 // stop stops the process at once, between two calls.
 func (c *crashFS) stop() {
 	c.mu.Lock()

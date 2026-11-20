@@ -102,10 +102,10 @@ func moveDirect(_ string, rename func() error) error {
 }
 
 // recoverState reads the marker, the kept record and each part's files,
-// then finishes or discards by DESIGN's state table, or answers the
-// blocked state touching nothing.
-func recoverState(fsy fsys, p *Paths, move mover) *result {
-	fd, b := read(fsy, p)
+// then finishes or discards by the README's "What a crash leaves" table,
+// or answers the blocked state touching nothing.
+func recoverState(fsy fsys, p *Paths, move mover, log *slog.Logger) *result {
+	fd, b := read(fsy, p, log)
 	var pl *plan
 	if b == nil {
 		pl, b = assess(fd, p)
@@ -118,11 +118,11 @@ func recoverState(fsy fsys, p *Paths, move mover) *result {
 	}
 	switch pl.kind {
 	case planDiscard:
-		return discard(fsy, p, fd)
+		return discard(fsy, p, fd, log)
 	case planFinish, planRemoveMarker:
-		return finish(fsy, p, fd, pl, move)
+		return finish(fsy, p, fd, pl, move, log)
 	case planDecide:
-		return finishDecision(fsy, p, fd, pl, move)
+		return finishDecision(fsy, p, fd, pl, move, log)
 	}
 	r := &result{}
 	if fd.kept != nil {
@@ -139,8 +139,8 @@ func (f *Files) apply(r *result) {
 }
 
 // logBlocked logs b, which only resolve repairs.
-func logBlocked(b *Blocked) {
-	slog.Error("snapshot: blocked, run import resolve", "state", b.State, "paths", b.Paths, "err", b.Err, "live", b.Live)
+func logBlocked(log *slog.Logger, b *Blocked) {
+	log.Error("snapshot: blocked, run import resolve", "state", b.State, "paths", b.Paths, "err", b.Err, "live", b.Live)
 }
 
 // failedAt is a finish_failed state at path.
@@ -150,17 +150,17 @@ func failedAt(path string, err error) *Blocked {
 
 // read is the marker, the kept record and each part's files. A record that
 // does not parse, or names other paths than p, is its blocked state.
-func read(fsy fsys, p *Paths) (*found, *Blocked) {
+func read(fsy fsys, p *Paths, log *slog.Logger) (*found, *Blocked) {
 	fd := &found{}
 	var b *Blocked
-	if fd.marker, b = readRecord(fsy, p.Marker, p); b != nil {
+	if fd.marker, b = readRecord(fsy, p.Marker, p, log); b != nil {
 		return nil, b
 	}
-	if fd.kept, b = readRecord(fsy, p.Kept, p); b != nil {
+	if fd.kept, b = readRecord(fsy, p.Kept, p, log); b != nil {
 		return nil, b
 	}
 	if fd.kept != nil && fd.kept.m.Op != opImport {
-		slog.Error("snapshot: the kept record is not an import's", "path", p.Kept, "op", fd.kept.m.Op)
+		log.Error("snapshot: the kept record is not an import's", "path", p.Kept, "op", fd.kept.m.Op)
 		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{p.Kept}}
 	}
 	files, b := scan(fsy, p)
@@ -211,7 +211,7 @@ func readRecordBytes(fsy fsys, path string) (raw []byte, unreadable bool, b *Blo
 }
 
 // readRecord reads and parses the record at path; nil when absent.
-func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
+func readRecord(fsy fsys, path string, p *Paths, log *slog.Logger) (*record, *Blocked) {
 	raw, unreadable, b := readRecordBytes(fsy, path)
 	switch {
 	case b != nil:
@@ -223,7 +223,7 @@ func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
 	}
 	m, err := parseMarker(raw)
 	if err != nil {
-		slog.Error("snapshot: a record does not parse", "path", path, "err", err)
+		log.Error("snapshot: a record does not parse", "path", path, "err", err)
 		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{path}}
 	}
 	if !p.names(m) {
@@ -501,7 +501,7 @@ func uniqueDirs(paths ...string) []string {
 
 // discard deletes every staged file and staged lock no marker names and
 // makes the deletions durable: the import never committed.
-func discard(fsy fsys, p *Paths, fd *found) *result {
+func discard(fsy fsys, p *Paths, fd *found, log *slog.Logger) *result {
 	r := &result{outcome: Outcome{Op: opImport, Parts: []string{}}}
 	var removed []string
 	for _, part := range partOrder {
@@ -522,7 +522,7 @@ func discard(fsy fsys, p *Paths, fd *found) *result {
 		r.outcome.Blocked, r.step = failedAt(dir, err), stepSync
 		return r
 	}
-	slog.Error("snapshot: an import stopped before its commit point and was discarded", "parts", r.outcome.Parts)
+	log.Error("snapshot: an import stopped before its commit point and was discarded", "parts", r.outcome.Parts)
 	if fd.kept != nil {
 		r.kept, r.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
 	}
@@ -533,7 +533,7 @@ func discard(fsy fsys, p *Paths, fd *found) *result {
 // each file's remaining renames, the renamed entries' directories (S3),
 // the kept record (S4), then the staged locks and the marker (S5). A
 // failure stops at its step, a finish_failed naming the step's path.
-func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
+func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover, log *slog.Logger) *result {
 	m := fd.marker.m
 	r := &result{outcome: m.outcome()}
 	step, path, err := rollForward(fsy, p, fd, pl, move)
@@ -554,7 +554,7 @@ func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 		r.outcome.Blocked, r.step = failedAt(path, err), step
 		return r
 	}
-	slog.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	log.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
 	return r
 }
 
@@ -562,7 +562,7 @@ func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 // files' states: each kept file it still needs put back or deleted, then
 // S3 and S4 (settleDecision), then the staged locks and the marker (S5).
 // A failure stops at its step, a finish_failed naming the step's path.
-func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
+func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover, log *slog.Logger) *result {
 	m := fd.marker.m
 	r := &result{outcome: m.outcome()}
 	step, path, err := decideRemaining(fsy, p, m, pl, move)
@@ -577,7 +577,7 @@ func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result
 		r.outcome.Blocked, r.step = failedAt(path, err), step
 		return r
 	}
-	slog.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	log.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
 	return r
 }
 

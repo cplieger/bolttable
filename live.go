@@ -256,12 +256,14 @@ func (l *Live) Epoch() [16]byte {
 // Path returns the path NewLive was given, for the handle's life.
 func (l *Live) Path() string { return l.path }
 
-// ResetPolicy returns the Options.Reset NewLive was given, its Force a
-// copy.
-func (l *Live) ResetPolicy() ResetPolicy {
-	p := l.opts.Reset
-	p.Force = slices.Clone(p.Force)
-	return p
+// OpenChecks returns the checks NewLive's Options have an open apply to a
+// stored file, Reset (its Force a copy) and Inspect, every other field
+// zero, so a file that is to replace the handle's can be opened to accept
+// exactly what the handle's own open would.
+func (l *Live) OpenChecks() Options {
+	r := l.opts.Reset
+	r.Force = slices.Clone(r.Force)
+	return Options{Reset: r, Inspect: l.opts.Inspect}
 }
 
 // Opened answers the channel of the handle's next admission: closed while

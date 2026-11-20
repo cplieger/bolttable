@@ -30,8 +30,9 @@ var backupLive = (*bolttable.Live).Backup
 // Export writes an archive of parts ("data", "accounts" or "settings",
 // each once) to w: manifest.json, MACed under the app's key, then each
 // part's file as one consistent copy. Every part is copied and hashed and
-// the manifest MACed before w gets its first byte, so a failure writes
-// nothing. A part with no Live is opened under Files.Lock, copied and
+// the manifest MACed before w gets its first byte, so a failure there
+// writes nothing; an import's swap cancelling the export, or a failing w,
+// after it leaves a truncated archive on w and answers the error. A part with no Live is opened under Files.Lock, copied and
 // closed; its absent file wraps fs.ErrNotExist. A blocked start answers
 // snapshot_blocked. An import's swap cancels a running export and refuses
 // a new one as snapshot_busy until it ends.
@@ -117,7 +118,7 @@ func (s *Snapshot) copyPart(ctx context.Context, part, path string) error {
 	if _, err := os.Lstat(livePath); err != nil {
 		return err
 	}
-	l, err := bolttable.NewLive(livePath, f.schema, bolttable.Options{Lock: s.c.files.Lock(part), Reset: f.resetPolicy})
+	l, err := bolttable.NewLive(livePath, f.schema, bolttable.Options{Lock: s.c.files.Lock(part), Reset: f.resetPolicy, Inspect: f.inspect})
 	if err != nil {
 		return err
 	}

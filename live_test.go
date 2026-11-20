@@ -191,24 +191,45 @@ func TestLivePath(t *testing.T) {
 	}
 }
 
-func TestLiveResetPolicy(t *testing.T) {
+func TestLiveOpenChecks(t *testing.T) {
 	f := newFixture(t)
+	path := tempPath(t)
+	lock, err := LockPath(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
 	force := []string{"b"}
 	allow := func(n NamespaceDigest) bool { return n.Name == "a" }
-	l, err := NewLive(tempPath(t), f.schema, Options{Reset: ResetPolicy{Allow: allow, Force: force, Keep: 2}})
+	errInspected := errors.New("inspected")
+	l, err := NewLive(path, f.schema, Options{
+		Reset:     ResetPolicy{Allow: allow, Force: force, Keep: 2},
+		Inspect:   func(*ReadTx) error { return errInspected },
+		Lock:      lock,
+		OnCommit:  func(Change) {},
+		Retention: 5,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	p := l.ResetPolicy()
-	if p.Allow == nil || !p.Allow(NamespaceDigest{Name: "a"}) || p.Allow(NamespaceDigest{Name: "b"}) {
-		t.Error("Allow is not the handle's")
+	o := l.OpenChecks()
+	if o.Reset.Allow == nil || !o.Reset.Allow(NamespaceDigest{Name: "a"}) || o.Reset.Allow(NamespaceDigest{Name: "b"}) {
+		t.Error("Reset.Allow is not the handle's")
 	}
-	if !slices.Equal(p.Force, []string{"b"}) || p.Keep != 2 {
-		t.Fatalf("ResetPolicy = Force %q Keep %d, want [b] 2", p.Force, p.Keep)
+	if !slices.Equal(o.Reset.Force, []string{"b"}) || o.Reset.Keep != 2 {
+		t.Errorf("Reset = Force %q Keep %d, want [b] 2", o.Reset.Force, o.Reset.Keep)
 	}
-	p.Force[0] = "changed"
-	if got := l.ResetPolicy().Force; !slices.Equal(got, []string{"b"}) {
+	if o.Inspect == nil || !errors.Is(o.Inspect(nil), errInspected) {
+		t.Error("Inspect is not the handle's")
+	}
+	if o.Lock != nil || o.OnCommit != nil || o.Retention != 0 {
+		t.Errorf("OpenChecks carries more than the checks: Lock %v, OnCommit set %v, Retention %d", o.Lock, o.OnCommit != nil, o.Retention)
+	}
+	if len(o.Reset.Force) > 0 {
+		o.Reset.Force[0] = "changed"
+	}
+	if got := l.OpenChecks().Reset.Force; !slices.Equal(got, []string{"b"}) {
 		t.Errorf("Force after the caller's edit = %q, want a copy", got)
 	}
 }

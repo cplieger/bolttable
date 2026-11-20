@@ -29,8 +29,8 @@ var crashMixes = [][]string{
 	{partData, partSettings, partAccounts},
 }
 
-// A crash point's row of DESIGN's state table: what the last completed
-// fsync was when the process stopped.
+// A crash point's row of the README's "What a crash leaves" table: what
+// the last completed fsync was when the process stopped.
 type crashRow int
 
 const (
@@ -496,10 +496,13 @@ func crashPoints(t *testing.T, log []fsCall, p *Paths, root string) []crashRow {
 	stage := callIndex(log, 0, "create", isStaged)
 	marker := callIndex(log, 0, "atomicCreate", rel(p.Marker))
 	s2 := callIndex(log, marker, "atomicSyncDir", rel(p.Marker)) + 1
+	// A file with nothing to set aside syncs its directory before its one
+	// rename.
+	firstSwap := s2 + 1
 	firstRename := callIndex(log, s2, "rename", anyPath)
 	kept := callIndex(log, 0, "atomicCreate", rel(p.Kept))
 	s4 := callIndex(log, kept, "atomicSyncDir", rel(p.Kept)) + 1
-	if stage < 0 || marker < stage || s2 <= marker || log[s2].op != "syncDir" || firstRename != s2+1 || kept < firstRename || log[s4].op != "syncDir" {
+	if stage < 0 || marker < stage || s2 <= marker || log[s2].op != "syncDir" || firstRename < firstSwap || firstRename > firstSwap+1 || kept < firstRename || log[s4].op != "syncDir" {
 		t.Fatalf("the import's calls are not the steps the table names: %v", log)
 	}
 	rows := make([]crashRow, len(log)+1)
@@ -511,7 +514,7 @@ func crashPoints(t *testing.T, log []fsCall, p *Paths, root string) []crashRow {
 			rows[i] = rowMidStaging
 		case i <= s2:
 			rows[i] = rowWhileMarker
-		case i == firstRename:
+		case i == firstSwap:
 			rows[i] = rowAfterMarker
 		case i < kept && log[i].op == "syncDir" && log[i-1].op == "rename" && isPreImport(log[i-1].paths[1]):
 			rows[i] = rowRenameToS2a
@@ -659,10 +662,14 @@ func TestCrashAfterMarkerRemoved(t *testing.T) { testCrashRow(t, rowAfterMarkerR
 // renamed and before S3, on a file system that persists the last file's
 // second rename and drops every other uncovered operation: S2a made its
 // first rename durable, so the replaced file survives as its .pre-import.
+// secondRenameOnly persists each staged file's rename to its live path
+// and drops every other uncovered operation, the set-aside rename before it
+// included.
+var secondRenameOnly = crashMode{name: "reordered", keep: func(op crashOp) bool {
+	return op.kind == entryRename && isStaged(op.from) && !isPreImport(op.to)
+}}
+
 func TestCrashBetweenRenamesReordered(t *testing.T) {
-	secondRenameOnly := crashMode{name: "reordered", keep: func(op crashOp) bool {
-		return op.kind == entryRename && isStaged(op.from) && !isPreImport(op.to)
-	}}
 	for _, mix := range crashMixes {
 		t.Run(strings.Join(mix, "_"), func(t *testing.T) {
 			src := newCrashSource(t, mix)

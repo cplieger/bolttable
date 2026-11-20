@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -56,12 +57,13 @@ var resolveWants = map[string]resolveWant{
 		after: map[string]string{partSettings: "new settings/-/old settings"},
 		kept:  []string{partSettings}, parts: []string{partSettings},
 	},
-	"live file gone with its staged file": {},
-	"finish onto an existing kept file":   {blocked: []string{"data.pre-import"}},
-	"finish onto an existing live file":   {blocked: []string{"data"}},
-	"path outside Paths":                  {},
-	"kept record outside Paths":           {},
-	"kept record of another operation":    {after: newData, kept: []string{partData}, parts: []string{partData}},
+	"live file gone with its staged file":       {blocked: []string{"data.import"}},
+	"kept file beside a staged file of no live": {blocked: []string{"data.pre-import"}},
+	"finish onto an existing kept file":         {blocked: []string{"data.pre-import"}},
+	"finish onto an existing live file":         {blocked: []string{"data"}},
+	"path outside Paths":                        {blocked: []string{"data.import"}},
+	"kept record outside Paths":                 {},
+	"kept record of another operation":          {after: newData, kept: []string{partData}, parts: []string{partData}},
 	"unchosen part's pre-import beside a marker": {
 		after: map[string]string{partSettings: "new settings/-/old settings"},
 		kept:  []string{partSettings, partData}, parts: []string{partSettings},
@@ -85,6 +87,8 @@ func (f *stateFixture) blockedPath(name string) string {
 		return f.resolved.Data
 	case "data.pre-import":
 		return preImportName(f.resolved.Data)
+	case "data.import":
+		return stagedName(f.resolved.Data)
 	}
 	panic("unknown blocked path " + name)
 }
@@ -169,6 +173,16 @@ func TestResolveFromEachBlockedState(t *testing.T) {
 				}
 				if after := scanTree(t, f.dir); !maps.Equal(tree, after) {
 					t.Errorf("Resolve touched the tree of a finish it cannot make:\nbefore %v\nafter  %v", tree, after)
+				}
+				if err := files.Close(); err != nil {
+					t.Fatal(err)
+				}
+				again := recoverFixture(t, f.paths)
+				if b := again.Outcome().Blocked; b == nil || b.State != c.state {
+					t.Errorf("the next start's Blocked = %v, want %s", b, c.state)
+				}
+				if after := scanTree(t, f.dir); !maps.Equal(tree, after) {
+					t.Errorf("the next start touched the tree:\nbefore %v\nafter  %v", tree, after)
 				}
 				return
 			}
@@ -375,6 +389,14 @@ func (f *stateFixture) dbContents(t *testing.T) []string {
 	return out
 }
 
+// uncommittedStaging are the blocked cases' staged files no commit names,
+// which the start after Resolve deletes as the state table says.
+var uncommittedStaging = map[string]string{
+	"stray pre-import beside staging":             "staged data",
+	"unchosen part's staged file beside a marker": "staged data",
+	"staged file beside a revert marker":          "staged data",
+}
+
 func TestResolveNeverDeletesDatabaseFile(t *testing.T) {
 	for name, c := range blockedCases {
 		t.Run(name, func(t *testing.T) {
@@ -387,6 +409,14 @@ func TestResolveNeverDeletesDatabaseFile(t *testing.T) {
 			}
 			if after := f.dbContents(t); !slices.Equal(before, after) {
 				t.Errorf("the database files hold\n%q\nafter Resolve, want\n%q", after, before)
+			}
+			if err := files.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recoverFixture(t, f.paths)
+			want := slices.DeleteFunc(slices.Clone(before), func(content string) bool { return content == uncommittedStaging[name] })
+			if after := f.dbContents(t); !slices.Equal(want, after) {
+				t.Errorf("the database files hold\n%q\nafter the next start, want\n%q", after, want)
 			}
 		})
 	}
@@ -1133,4 +1163,58 @@ func TestResolveLiveUntrustedMarker(t *testing.T) {
 		t.Errorf("events after the failure = %q, want %q", got, want)
 	}
 	lf.assertNoStaging(t)
+}
+
+// messages is each record's message.
+func (l *logRecords) messages() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, 0, len(l.records))
+	for _, r := range l.records {
+		out = append(out, r.Message)
+	}
+	return out
+}
+
+// TestResolveLogsThroughInjectedLogger swaps the default logger, so it runs
+// serially.
+func TestResolveLogsThroughInjectedLogger(t *testing.T) {
+	t.Run("live_finish_failed", func(t *testing.T) {
+		injected := &logRecords{}
+		var lf *liveFixture
+		lf = importFixture(t, liveOptions{edit: func(c *engineConfig) {
+			c.logger = slog.New(injected)
+			c.fs = &hookFS{fail: failOnce(errInjected, func(_ []fsCall, call fsCall) bool {
+				return call.op == "rename" && call.paths[0] == stagedName(lf.paths.Data)
+			})}
+		}})
+		archive := sourceArchive(t, partData)
+		_, err := lf.run(t.Context(), archive, []string{partData}, false, false)
+		lf.wantUnfinished(t, err, stepSwap, errInjected, lf.paths.Data)
+		def := captureLogs(t)
+		if _, err := lf.s.resolve(t.Context()); err != nil {
+			t.Fatalf("resolve = %v", err)
+		}
+		if got := injected.messages(); !slices.Contains(got, "snapshot: finished a committed operation") {
+			t.Errorf("the injected logger got %q, want the finish", got)
+		}
+		if got := def.messages(); len(got) > 0 {
+			t.Errorf("the default logger got %q, want nothing", got)
+		}
+	})
+	t.Run("blocked_start", func(t *testing.T) {
+		p, _ := blockedProcess(t, stateStrayPreImport)
+		injected := &logRecords{}
+		p.s.c.logger = slog.New(injected)
+		def := captureLogs(t)
+		if _, err := p.s.resolve(t.Context()); err != nil {
+			t.Fatalf("resolve = %v", err)
+		}
+		if got := injected.messages(); !slices.Contains(got, "snapshot: resolved a blocked state") {
+			t.Errorf("the injected logger got %q, want the resolve", got)
+		}
+		if got := def.messages(); len(got) > 0 {
+			t.Errorf("the default logger got %q, want nothing", got)
+		}
+	})
 }

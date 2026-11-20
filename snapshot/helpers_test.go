@@ -103,7 +103,7 @@ type fixture struct {
 	dir   string
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t testing.TB) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := &fixture{
@@ -135,7 +135,7 @@ func schemaOf(part string) *bolttable.Schema {
 }
 
 // newLive is a handle on part's live file, closed at cleanup.
-func (f *fixture) newLive(t *testing.T, part string) *bolttable.Live {
+func (f *fixture) newLive(t testing.TB, part string) *bolttable.Live {
 	t.Helper()
 	l, err := bolttable.NewLive(f.paths.live(part), schemaOf(part), bolttable.Options{})
 	if err != nil {
@@ -146,7 +146,7 @@ func (f *fixture) newLive(t *testing.T, part string) *bolttable.Live {
 }
 
 // config is a valid engineConfig over the fixture, a handle on each part.
-func (f *fixture) config(t *testing.T) *engineConfig {
+func (f *fixture) config(t testing.TB) *engineConfig {
 	t.Helper()
 	resolved, err := f.paths.resolve()
 	if err != nil {

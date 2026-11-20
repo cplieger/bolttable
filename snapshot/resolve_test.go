@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -921,6 +922,59 @@ func TestResolveQuietAllPastBoundInPlace(t *testing.T) {
 	if !maps.Equal(lf.content(t, partData), archivePart(t, archive, partData)) {
 		t.Error("the data file is not the archive's part")
 	}
+}
+
+func TestResolveDrainPastDeadlineInPlace(t *testing.T) {
+	orig := swapDrain
+	swapDrain = 100 * time.Millisecond
+	t.Cleanup(func() { swapDrain = orig })
+	var ev events
+	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) { quietWith(c, &ev, "api") }})
+	archive := sourceArchive(t, partData)
+	entered, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		held <- lf.c.data.live.View(context.WithoutCancel(t.Context()), func(*bolttable.ReadTx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	waitClosed(t, entered, "the internal writer's call")
+	// A swap that ignored its deadline would wait for the call and succeed.
+	time.AfterFunc(5*time.Second, free)
+	_, err := lf.run(t.Context(), archive, []string{partData}, false, false)
+	lf.wantUnfinished(t, err, "swap", context.DeadlineExceeded, lf.paths.Data)
+	free()
+	if err := <-held; err != nil {
+		t.Fatalf("the held call = %v", err)
+	}
+	n := len(ev.list())
+
+	o, err := lf.s.resolve(t.Context())
+	if err != nil {
+		t.Fatalf("resolve = %v", err)
+	}
+	if o.Blocked != nil || o.Op != opImport || !o.Committed || !slices.Equal(o.Parts, []string{partData}) {
+		t.Errorf("Outcome = %+v, want the import finished", o)
+	}
+	if got, want := ev.list()[n:], []string{"api resume all", "api resume writes"}; !slices.Equal(got, want) {
+		t.Errorf("events after the failure = %q, want %q", got, want)
+	}
+	if err := lf.c.data.live.Err(); err != nil {
+		t.Fatalf("the data handle's Err = %v, want it open", err)
+	}
+	if !maps.Equal(lf.content(t, partData), archivePart(t, archive, partData)) {
+		t.Error("the data handle does not serve the archive's part")
+	}
+	assertPresent(t, preImportName(lf.paths.Data))
+	if k, ok := lf.files.Kept(); !ok || !slices.Equal(k.Parts, []string{partData}) {
+		t.Errorf("Kept() = %+v, %v; want the import's generation", k, ok)
+	}
+	lf.assertNoStaging(t)
 }
 
 func TestRestartFinishesLiveFinishFailed(t *testing.T) {

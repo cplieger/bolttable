@@ -554,7 +554,7 @@ func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 		r.outcome.Blocked, r.step = failedAt(path, err), step
 		return r
 	}
-	slog.Warn("snapshot: finished an operation committed before the last stop", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	slog.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
 	return r
 }
 
@@ -577,7 +577,7 @@ func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result
 		r.outcome.Blocked, r.step = failedAt(path, err), step
 		return r
 	}
-	slog.Warn("snapshot: finished an operation committed before the last stop", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	slog.Warn("snapshot: finished a committed operation", "op", m.Op, "id", m.ID, "parts", m.Parts)
 	return r
 }
 

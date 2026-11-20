@@ -94,7 +94,7 @@ func testParts(parts ...string) map[string][]byte {
 // sealedEntries is a sealed archive of parts under s's keys as entries:
 // manifest.json, then each part's entry in partOrder. edit, when not nil,
 // changes the manifest before it is sealed.
-func sealedEntries(t *testing.T, s *Snapshot, parts map[string][]byte, edit func(m *manifest)) []rawEntry {
+func sealedEntries(t testing.TB, s *Snapshot, parts map[string][]byte, edit func(m *manifest)) []rawEntry {
 	t.Helper()
 	m := &manifest{
 		Format: manifestFormat, App: s.c.app, AppVersion: s.c.appVersion,
@@ -125,7 +125,7 @@ func sealedEntries(t *testing.T, s *Snapshot, parts map[string][]byte, edit func
 
 // readerFixture is a Snapshot over a fresh fixture whose archive bound is
 // maxArchive.
-func readerFixture(t *testing.T, maxArchive int64) (*fixture, *Snapshot) {
+func readerFixture(t testing.TB, maxArchive int64) (*fixture, *Snapshot) {
 	t.Helper()
 	f := newFixture(t)
 	c := f.config(t)
@@ -151,7 +151,7 @@ func readUnchanged(t *testing.T, f *fixture, s *Snapshot, archive []byte, parts 
 
 // scanTree is each file under dir with its mode and the SHA-256 of its
 // bytes.
-func scanTree(t *testing.T, dir string) map[string]string {
+func scanTree(t testing.TB, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

@@ -809,8 +809,15 @@ func TestScheduledExportCancelledAtSwap(t *testing.T) {
 }
 
 // wantUnfinished fails t unless err is snapshot_unfinished at step and the
-// process holds a live finish_failed naming paths and wrapping cause.
+// process holds a live finish_failed of an import naming paths and
+// wrapping cause.
 func (lf *liveFixture) wantUnfinished(t *testing.T, err error, step string, cause error, paths ...string) {
+	t.Helper()
+	lf.wantUnfinishedOp(t, err, opImport, step, cause, paths...)
+}
+
+// wantUnfinishedOp is wantUnfinished of the operation op.
+func (lf *liveFixture) wantUnfinishedOp(t *testing.T, err error, op, step string, cause error, paths ...string) {
 	t.Helper()
 	r := wantRefusal(t, err, codeUnfinished)
 	if r.Detail["step"] != step {
@@ -827,8 +834,8 @@ func (lf *liveFixture) wantUnfinished(t *testing.T, err error, step string, caus
 	if !errors.Is(b.Err, cause) {
 		t.Errorf("Blocked.Err = %v, want %v", b.Err, cause)
 	}
-	if o.Op != opImport || !o.Committed || o.Started.IsZero() {
-		t.Errorf("Outcome = %+v, want a committed import", o)
+	if o.Op != op || !o.Committed || o.Started.IsZero() {
+		t.Errorf("Outcome = %+v, want a committed %s", o, op)
 	}
 	archive := sourceArchive(t, partData)
 	_, err = lf.run(t.Context(), archive, []string{partData}, true, false)

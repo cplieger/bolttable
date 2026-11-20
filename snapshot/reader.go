@@ -255,7 +255,7 @@ func (s *Snapshot) matches(m *manifest, chosen []string) error {
 	for _, part := range chosen {
 		e, ok := m.Parts[part]
 		if !ok {
-			missing = append(missing, fieldError{Path: part, Code: "missing", Message: "the archive holds no " + part + " part"})
+			missing = append(missing, fieldError{Path: part, Code: fieldMissing, Message: "the archive holds no " + part + " part"})
 			continue
 		}
 		if msg, ok := s.schemaDiffers(part, &e); ok {

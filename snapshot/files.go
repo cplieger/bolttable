@@ -14,7 +14,10 @@ import (
 // Files holds the three live paths' locks for the process's life and what
 // Recover found at this start.
 type Files struct {
-	kept    *Kept
+	kept *Kept
+	// keptBy is the record the kept generation was read from: the import's
+	// marker.
+	keptBy  *marker
 	locks   map[string]*bolttable.Lock
 	paths   Paths
 	outcome Outcome
@@ -54,11 +57,18 @@ func (f *Files) Kept() (Kept, bool) {
 	return k, true
 }
 
-// setKept records the kept generation an operation left.
-func (f *Files) setKept(k *Kept) {
+// setKept records the kept generation m leaves, k; nil for none.
+func (f *Files) setKept(m *marker, k *Kept) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.kept = k
+	f.kept, f.keptBy = k, m
+}
+
+// keptRecord answers the record of the kept generation, if there is one.
+func (f *Files) keptRecord() (*marker, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keptBy, f.keptBy != nil
 }
 
 // setOutcome records the live state an operation of this process left.

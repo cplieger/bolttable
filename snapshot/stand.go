@@ -57,6 +57,7 @@ const (
 	codeConfirmRequired = "snapshot_confirm_required"
 	codeUnfinished      = "snapshot_unfinished"
 	codeNotKept         = "snapshot_not_kept"
+	codeKeptMissing     = "snapshot_kept_missing"
 )
 
 // refusal is an operation's answer that changed nothing it was asked to,
@@ -81,6 +82,10 @@ func (r *refusal) Error() string {
 	}
 	return "snapshot: " + r.Code + ": " + strings.Join(parts, ", ")
 }
+
+// fieldMissing is a field error's code for a part or file that is not
+// there.
+const fieldMissing = "missing"
 
 // invalidRefusal is snapshot_invalid for the archive entry at path.
 func invalidRefusal(path, why string) *refusal {

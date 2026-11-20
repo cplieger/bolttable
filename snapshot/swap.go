@@ -55,12 +55,15 @@ func (m *maintenance) leave(level quiet) {
 	*list = nil
 }
 
-// swapFile replaces f's live file by its staged one, through the part's
-// handle when it has one, whose Swap closes it around the renames and
-// reopens it.
+// swapFile replaces f's live file by its staged one.
 func (s *Snapshot) swapFile(ctx context.Context, f *markerFile) error {
-	rename := func() error { return renameIn(s.c.fs, f, !f.LiveAbsent) }
-	live := s.c.part(f.Part).live
+	return s.swapPart(ctx, f.Part, func() error { return renameIn(s.c.fs, f, !f.LiveAbsent) })
+}
+
+// swapPart runs rename through part's handle when it has one, whose Swap
+// closes it around the rename and reopens it.
+func (s *Snapshot) swapPart(ctx context.Context, part string, rename func() error) error {
+	live := s.c.part(part).live
 	if live == nil {
 		return rename()
 	}

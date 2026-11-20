@@ -12,18 +12,24 @@ const markerFormat = 1
 // The operation a marker commits, and the kind of import it finishes.
 const (
 	opImport   = "import"
+	opRevert   = "revert"
+	opKeep     = "keep"
 	kindImport = "import"
 )
 
 // marker is the commit point's record: once it is durable the operation
-// only rolls forward. The kept record is its content.
+// only rolls forward. The kept record is an import's marker.
 type marker struct {
 	Started time.Time `json:"started"`
 	// Op is the operation the marker commits.
 	Op string `json:"op"`
-	// Kind is the import's kind, the kept generation's Op.
-	Kind  string       `json:"kind"`
-	ID    string       `json:"id"`
+	// Kind is the import's kind, the kept generation's Op; a revert or a
+	// keep names the kind of the generation it decides.
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	// Kept is the id of the kept generation a revert or a keep decides,
+	// empty for an import.
+	Kept  string       `json:"kept,omitempty"`
 	Parts []string     `json:"parts"`
 	Files []markerFile `json:"files"`
 	// Format is markerFormat.

@@ -103,7 +103,7 @@ func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*impo
 		Format: markerFormat, Op: opImport, Kind: kindImport, ID: newOpID(),
 		Started: s.c.now().UTC(), Parts: v.parts, Files: files,
 	}
-	if err := op.commit(ctx); err != nil {
+	if err := op.commit(ctx, func() { op.discard(files) }); err != nil {
 		return nil, err
 	}
 	if err := op.finish(context.WithoutCancel(ctx)); err != nil {
@@ -295,14 +295,14 @@ func syncDirs(fsy fsys, paths []string) (string, error) {
 }
 
 // commit writes the marker and makes it durable (S2). When either fails
-// the marker is removed and made durably absent and the staging deleted,
-// so nothing committed; when that fails too the commit is in doubt and
-// the operation is unfinished.
-func (op *operation) commit(ctx context.Context) error {
+// the marker is removed and made durably absent and backout runs, so
+// nothing committed; when that fails too the commit is in doubt and the
+// operation is unfinished.
+func (op *operation) commit(ctx context.Context, backout func()) error {
 	path := op.s.c.paths.Marker
 	record, err := json.Marshal(&op.marker)
 	if err != nil {
-		op.discard(op.marker.Files)
+		backout()
 		return fmt.Errorf("snapshot: encode the marker: %w", err)
 	}
 	op.record = record
@@ -317,7 +317,7 @@ func (op *operation) commit(ctx context.Context) error {
 	if berr := errors.Join(removeIfPresent(op.s.c.fs, path), op.s.c.fs.syncDir(filepath.Dir(path))); berr != nil {
 		return op.fail(stepCommit, []string{path}, errors.Join(err, berr))
 	}
-	op.discard(op.marker.Files)
+	backout()
 	return err
 }
 
@@ -327,13 +327,7 @@ func (op *operation) commit(ctx context.Context) error {
 // removed (S5), then resume.
 func (op *operation) finish(ctx context.Context) error {
 	s := op.s
-	qctx, cancel := context.WithTimeout(ctx, quietAllWait)
-	err := op.m.enter(qctx, s.c.quiet, quietAll)
-	if err == nil {
-		op.resumeExports, err = s.exports.hold(qctx)
-	}
-	cancel()
-	if err != nil {
+	if err := op.quietAll(ctx); err != nil {
 		return op.fail(stepQuiet, []string{s.c.paths.Marker}, err)
 	}
 	for i := range op.marker.Files {
@@ -342,21 +336,40 @@ func (op *operation) finish(ctx context.Context) error {
 			return op.fail(stepSwap, []string{f.Live}, err)
 		}
 	}
-	if step, path, err := op.keep(ctx); err != nil {
+	if step, path, err := op.settle(ctx); err != nil {
 		return op.fail(step, []string{path}, err)
 	}
-	op.m.leave(quietAll)
-	op.resumeExports()
-	if s.c.afterImport != nil {
-		s.c.afterImport(ctx, slices.Clone(op.marker.Parts))
-	}
+	op.resume(ctx)
 	return nil
 }
 
-// keep makes the renames durable (S3), writes the kept record (S4) and
+// quietAll holds every request and every export for the swap, the two
+// waits bounded together by quietAllWait.
+func (op *operation) quietAll(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, quietAllWait)
+	defer cancel()
+	if err := op.m.enter(ctx, op.s.c.quiet, quietAll); err != nil {
+		return err
+	}
+	var err error
+	op.resumeExports, err = op.s.exports.hold(ctx)
+	return err
+}
+
+// resume ends quietAll and the exports' hold, then runs afterImport
+// before the deferred end of quietWrites admits a write.
+func (op *operation) resume(ctx context.Context) {
+	op.m.leave(quietAll)
+	op.resumeExports()
+	if op.s.c.afterImport != nil {
+		op.s.c.afterImport(ctx, slices.Clone(op.marker.Parts))
+	}
+}
+
+// settle makes the renames durable (S3), writes the kept record (S4) and
 // removes the staged locks and the marker (S5), answering the failed
 // step and the path it names.
-func (op *operation) keep(ctx context.Context) (step, path string, err error) {
+func (op *operation) settle(ctx context.Context) (step, path string, err error) {
 	s := op.s
 	lives := make([]string, 0, len(op.marker.Files))
 	for _, f := range op.marker.Files {
@@ -368,7 +381,7 @@ func (op *operation) keep(ctx context.Context) (step, path string, err error) {
 	if err := writeKept(ctx, s.c.fs, s.c.paths.Kept, op.record); err != nil {
 		return stepKeep, s.c.paths.Kept, err
 	}
-	s.c.files.setKept(op.marker.kept())
+	s.c.files.setKept(&op.marker, op.marker.kept())
 	locks := make([]string, 0, len(op.marker.Files))
 	for _, f := range op.marker.Files {
 		locks = append(locks, lockName(f.Staged))

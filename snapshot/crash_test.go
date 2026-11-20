@@ -117,7 +117,9 @@ type crashRun struct {
 	cfs    *crashFS
 	src    *crashSource
 	before map[string][]byte
-	err    error
+	// keptRecord is the import's kept record, before a decision runs.
+	keptRecord []byte
+	err        error
 }
 
 // crashOptions shape a crash run.

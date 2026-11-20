@@ -3,6 +3,7 @@ package snapshot
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -101,6 +102,37 @@ func (f *stateFixture) state(t *testing.T, part string) string {
 		return string(b)
 	}
 	return read(live) + "/" + read(stagedName(live)) + "/" + read(preImportName(live))
+}
+
+// keptState puts parts, in swap order, in the state a finished import
+// leaves: each new live file, its old file kept, and the kept record,
+// answering the record.
+func (f *stateFixture) keptState(t *testing.T, parts []string) *marker {
+	t.Helper()
+	for _, part := range parts {
+		live := f.resolved.live(part)
+		put(t, live, "new "+part)
+		put(t, preImportName(live), "old "+part)
+	}
+	m := f.markerOf(parts)
+	writeRecord(t, f.resolved.Kept, m)
+	return m
+}
+
+// decideMarkerOf is the marker a revert or a keep (op) of the generation
+// kept writes.
+func decideMarkerOf(op string, kept *marker) *marker {
+	m := &marker{
+		Format: markerFormat, Op: op, Kind: kept.Kind, ID: strings.Repeat("ef", 16), Kept: kept.ID,
+		Started: kept.Started.Add(time.Hour), Parts: []string{},
+	}
+	for _, f := range kept.Files {
+		if !f.LiveAbsent {
+			m.Files = append(m.Files, f)
+			m.Parts = append(m.Parts, f.Part)
+		}
+	}
+	return m
 }
 
 // blockedCase is a tree Recover can neither finish nor discard: setup
@@ -250,6 +282,63 @@ var blockedCases = map[string]blockedCase{
 		put(t, f.resolved.Data, "live data")
 		put(t, stagedName(f.resolved.Data), "staged data")
 		return []string{f.resolved.Marker, stagedName(f.resolved.Data)}
+	}},
+	"import marker naming a kept generation": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
+		f.afterMarker(t, []string{partData})
+		m := f.markerOf([]string{partData})
+		m.Kept = strings.Repeat("cd", 16)
+		writeRecord(t, f.resolved.Marker, m)
+		return []string{f.resolved.Marker}
+	}},
+	"revert marker naming no kept generation": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
+		dm := decideMarkerOf(opRevert, f.keptState(t, []string{partData}))
+		dm.Kept = ""
+		writeRecord(t, f.resolved.Marker, dm)
+		return []string{f.resolved.Marker}
+	}},
+	"keep marker with a file nothing set aside": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
+		dm := decideMarkerOf(opKeep, f.keptState(t, []string{partData}))
+		dm.Files[0].LiveAbsent = true
+		writeRecord(t, f.resolved.Marker, dm)
+		return []string{f.resolved.Marker}
+	}},
+	"kept record of a revert": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
+		put(t, f.resolved.Data, "new data")
+		put(t, preImportName(f.resolved.Data), "old data")
+		writeRecord(t, f.resolved.Kept, decideMarkerOf(opRevert, f.markerOf([]string{partData})))
+		return []string{f.resolved.Kept}
+	}},
+	"revert marker of another kept generation": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		dm := decideMarkerOf(opRevert, f.keptState(t, []string{partData}))
+		dm.Kept = strings.Repeat("cd", 16)
+		writeRecord(t, f.resolved.Marker, dm)
+		return []string{f.resolved.Marker, f.resolved.Kept}
+	}},
+	"keep marker naming other files than its generation": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		dm := decideMarkerOf(opKeep, f.keptState(t, []string{partSettings, partData}))
+		dm.Files, dm.Parts = dm.Files[:1], dm.Parts[:1]
+		writeRecord(t, f.resolved.Marker, dm)
+		return []string{f.resolved.Marker, f.resolved.Kept}
+	}},
+	"staged file beside a revert marker": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		writeRecord(t, f.resolved.Marker, decideMarkerOf(opRevert, f.keptState(t, []string{partData})))
+		put(t, stagedName(f.resolved.Data), "staged data")
+		return []string{f.resolved.Marker, stagedName(f.resolved.Data)}
+	}},
+	"unnamed pre-import beside a keep marker": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		writeRecord(t, f.resolved.Marker, decideMarkerOf(opKeep, f.keptState(t, []string{partData})))
+		put(t, f.resolved.Settings, "live settings")
+		put(t, preImportName(f.resolved.Settings), "old settings")
+		return []string{f.resolved.Marker, preImportName(f.resolved.Settings)}
+	}},
+	"reverted file with neither its kept nor its live file": {state: "marker_mismatch", setup: func(t *testing.T, f *stateFixture) []string {
+		writeRecord(t, f.resolved.Marker, decideMarkerOf(opRevert, f.keptState(t, []string{partData})))
+		for _, p := range []string{f.resolved.Data, preImportName(f.resolved.Data)} {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return []string{f.resolved.Marker, f.resolved.Data}
 	}},
 }
 
@@ -555,6 +644,155 @@ func TestRecoverReadFailureBlocks(t *testing.T) {
 			}
 			if o := recoverFixture(t, f.paths).Outcome(); o.Blocked != nil || !o.Committed {
 				t.Errorf("the next start's Outcome = %+v, want the import finished", o)
+			}
+		})
+	}
+}
+
+func TestRecoverFinishesDecision(t *testing.T) {
+	parts := []string{partSettings, partData}
+	cases := map[string]struct {
+		// setup puts the decision part way; want is each part's files after.
+		setup func(t *testing.T, f *stateFixture)
+		op    string
+		want  string
+	}{
+		"a revert with one file put back": {
+			op: opRevert, want: "old %[1]s/-/-",
+			setup: func(t *testing.T, f *stateFixture) {
+				put(t, f.resolved.Settings, "old settings")
+				if err := os.Remove(preImportName(f.resolved.Settings)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"a revert whose kept record is removed": {
+			op: opRevert, want: "old %[1]s/-/-",
+			setup: func(t *testing.T, f *stateFixture) {
+				for _, part := range parts {
+					live := f.resolved.live(part)
+					put(t, live, "old "+part)
+					if err := os.Remove(preImportName(live)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Remove(f.resolved.Kept); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"a keep with one kept file deleted": {
+			op: opKeep, want: "new %[1]s/-/-",
+			setup: func(t *testing.T, f *stateFixture) {
+				if err := os.Remove(preImportName(f.resolved.Data)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"a keep whose kept record is removed": {
+			op: opKeep, want: "new %[1]s/-/-",
+			setup: func(t *testing.T, f *stateFixture) {
+				for _, part := range parts {
+					if err := os.Remove(preImportName(f.resolved.live(part))); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Remove(f.resolved.Kept); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newStateFixture(t)
+			kept := f.keptState(t, parts)
+			dm := decideMarkerOf(c.op, kept)
+			writeRecord(t, f.resolved.Marker, dm)
+			for _, part := range parts {
+				put(t, lockName(preImportName(f.resolved.live(part))), "")
+			}
+			c.setup(t, f)
+
+			files := recoverFixture(t, f.paths)
+
+			o := files.Outcome()
+			if o.Blocked != nil || o.Op != c.op || !o.Committed || !o.Started.Equal(dm.Started) || !slices.Equal(o.Parts, parts) {
+				t.Fatalf("Outcome = %+v, want the %s finished", o, c.op)
+			}
+			for _, part := range parts {
+				if got, want := f.state(t, part), fmt.Sprintf(c.want, part); got != want {
+					t.Errorf("the %s files are %s, want %s", part, got, want)
+				}
+				if _, err := os.Lstat(lockName(preImportName(f.resolved.live(part)))); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the kept %s file's lock: %v, want it removed", part, err)
+				}
+			}
+			for _, p := range []string{f.resolved.Kept, f.resolved.Marker} {
+				if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s: %v, want it removed", p, err)
+				}
+			}
+			if k, ok := files.Kept(); ok {
+				t.Errorf("Kept() = %+v, want none after the %s", k, c.op)
+			}
+		})
+	}
+}
+
+func TestRecoverDecisionFailureBlocks(t *testing.T) {
+	parts := []string{partSettings, partData}
+	for _, op := range decideOps {
+		t.Run(op, func(t *testing.T) {
+			f := newStateFixture(t)
+			writeRecord(t, f.resolved.Marker, decideMarkerOf(op, f.keptState(t, parts)))
+			stuck, call, named := preImportName(f.resolved.Data), "remove", preImportName(f.resolved.Data)
+			if op == opRevert {
+				call, named = "rename", f.resolved.Data
+			}
+
+			files, err := recoverFiles(&f.paths, &hookFS{fail: failEvery(errStuck, func(c fsCall) bool {
+				return c.op == call && c.paths[0] == stuck
+			})})
+			if err != nil {
+				t.Fatalf("Recover = %v, want Files", err)
+			}
+			o := files.Outcome()
+			b := o.Blocked
+			if b == nil || b.State != "finish_failed" || b.Live || !errors.Is(b.Err, errStuck) || !slices.Equal(b.Paths, []string{named}) {
+				t.Fatalf("Outcome = %+v, want a start's finish_failed naming %s", o, named)
+			}
+			if o.Op != op || !o.Committed {
+				t.Errorf("Outcome = %+v, want the committed %s beside the state", o, op)
+			}
+			want := map[string]string{partSettings: "new settings/-/-", partData: "new data/-/old data"}
+			if op == opRevert {
+				want[partSettings] = "old settings/-/-"
+			}
+			for part, w := range want {
+				if got := f.state(t, part); got != w {
+					t.Errorf("the %s files at the stop are %s, want %s", part, got, w)
+				}
+			}
+			for _, p := range []string{f.resolved.Marker, f.resolved.Kept} {
+				if _, err := os.Lstat(p); err != nil {
+					t.Errorf("%s at the stop: %v, want it kept", p, err)
+				}
+			}
+			if err := files.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			again := recoverFixture(t, f.paths)
+			if o := again.Outcome(); o.Blocked != nil || o.Op != op || !o.Committed {
+				t.Fatalf("the next start's Outcome = %+v, want the %s finished", o, op)
+			}
+			end := "new data/-/-"
+			if op == opRevert {
+				end = "old data/-/-"
+			}
+			if got := f.state(t, partData); got != end {
+				t.Errorf("the data files after the next start are %s, want %s", got, end)
 			}
 		})
 	}

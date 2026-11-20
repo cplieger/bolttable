@@ -235,7 +235,7 @@ func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
 // The operations and kinds a marker this build writes names.
 var (
 	markerOps   = []string{opImport, opRevert, opKeep}
-	markerKinds = []string{kindImport, kindResolve}
+	markerKinds = []string{kindImport, kindRestore, kindReset, kindResolve}
 )
 
 // parseMarker decodes a marker or kept record strictly: every member this

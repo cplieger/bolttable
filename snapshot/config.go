@@ -39,13 +39,16 @@ type engineConfig struct {
 	// afterImport pushes an import's parts to whatever takes them, best
 	// effort, before writes resume.
 	afterImport func(ctx context.Context, parts []string)
-	paths       Paths
-	data        file
-	accounts    file
-	settings    file
-	app         string
-	appVersion  string
-	spoolDir    string
+	// newestBackup answers the newest backup the app keeps; nil keeps
+	// none.
+	newestBackup func(ctx context.Context) (Backup, bool, error)
+	paths        Paths
+	data         file
+	accounts     file
+	settings     file
+	app          string
+	appVersion   string
+	spoolDir     string
 	// quiet is entered in order and resumed in reverse, the settings store
 	// first.
 	quiet          []wirestand.Quiescer
@@ -99,7 +102,7 @@ func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	if b := s.c.files.Outcome().Blocked; b != nil && !b.Live {
 		s.refuseHandles(b)
 	}
-	s.sweepExports()
+	s.sweepSpool()
 	return s, nil
 }
 

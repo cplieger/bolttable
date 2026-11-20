@@ -626,6 +626,17 @@ func TestBlockedRefusesOtherOperations(t *testing.T) {
 				"keep":   func() error { _, err := p.s.keep(t.Context()); return err },
 				"revert": func() error { _, err := p.s.revert(t.Context()); return err },
 				"export": func() error { return p.s.Export(t.Context(), []string{partData}, io.Discard) },
+				"restore": func() error {
+					_, err := p.s.restore(t.Context(), &restoreRequest{
+						archive: bytes.NewReader(archive), size: int64(len(archive)), part: partData,
+					})
+					return err
+				},
+				"restore_from_copy": func() error {
+					_, err := p.s.restore(t.Context(), &restoreRequest{part: partSettings, fromCopy: true})
+					return err
+				},
+				"reset": func() error { _, err := p.s.reset(t.Context(), partData); return err },
 			}
 			for name, op := range ops {
 				r := wantRefusal(t, op(), codeBlocked)

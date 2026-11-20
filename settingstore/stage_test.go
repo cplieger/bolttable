@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -712,4 +713,123 @@ func TestStoreStageExported(t *testing.T) {
 			t.Errorf("Stage of a closed file = %v, want ErrClosed", err)
 		}
 	})
+}
+
+// stageReset makes a new empty settings file at <path>.import, as a reset
+// stages one, runs stage over it and closes it. before holds the staged
+// file's bytes ahead of stage.
+func stageReset(ctx context.Context, t *testing.T, stage func(context.Context, *bolttable.DB) error, path string) staging {
+	t.Helper()
+	st := staging{path: path + ".import"}
+	db, err := bolttable.Open(st.path, FileSchema(), bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.before, err = os.ReadFile(st.path); err != nil {
+		t.Fatal(err)
+	}
+	st.err = stage(ctx, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestSettingsResetWritesDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	c, _ := testConfigAt(t, path)
+	s := openStore(t, c)
+	if _, err := saveSection(t, s, "library", libraryBody(9000, 6)); err != nil {
+		t.Fatal(err)
+	}
+	wantPending(t, s, c.live, map[string]string{"library.port": "process", "library.ceiling": "host:h1"})
+	st := stageReset(t.Context(), t, s.StageDefaults, path)
+	if st.err != nil {
+		t.Fatalf("StageDefaults = %v", st.err)
+	}
+	const resetMarks = `{"library.ceiling":"host:h1","library.port":"process"}`
+	staged, entries := stagedRow(t, &st)
+	marks := map[string]string{"library.port": "process", "library.ceiling": "host:h1"}
+	sameRow(t, mustEncode(t, staged), fmt.Sprintf(`{"schema":1,"revision":1,"sections":{"arr":1,"library":1},"changed":%s,"marks":%s,"components":%s,"document":%s}`,
+		changedAt("arr", "library"), resetMarks, componentsOf(resetMarks), defaultDocument))
+	if len(entries) != 1 || entries[0].Op != "reset" || entries[0].Revision != 1 ||
+		!slices.Equal(entries[0].Paths, []string{"library.ceiling", "library.port"}) {
+		t.Errorf("staged audit = %+v, want one reset entry naming library.ceiling and library.port at revision 1", entries)
+	}
+	stagedRaw, _, _ := fileState(t, st.path)
+	if err := c.live.Swap(t.Context(), func() error { return os.Rename(st.path, path) }); err != nil {
+		t.Fatal(err)
+	}
+	if doc := s.Current().Document; !reflect.DeepEqual(doc, testDefaults()) {
+		t.Errorf("Current = %+v, want the defaults", doc)
+	}
+	wantPending(t, s, c.live, marks)
+	if got := liveRow(t, c.live); !bytes.Equal(got, stagedRaw) {
+		t.Errorf("the reopen rewrote the row:\n got %s\nwant %s", got, stagedRaw)
+	}
+	if err := c.live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, after := fileState(t, path); len(after) != 1 {
+		t.Errorf("audit after the reopen = %+v, want the reset entry alone", after)
+	}
+}
+
+func TestSettingsResetOverClosedHandle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	putRow(t, path, storedRow(2, libraryDocument(9000, 6), `{}`))
+	c, _ := testConfigAt(t, path)
+	s := startStore(t, c)
+	if class, _ := bolttable.OpenFailure(c.live.Open()); class != "newer" {
+		t.Fatalf("open class = %q, want newer", class)
+	}
+	st := stageReset(t.Context(), t, s.StageDefaults, path)
+	if st.err != nil {
+		t.Fatalf("StageDefaults = %v", st.err)
+	}
+	staged, entries := stagedRow(t, &st)
+	if len(staged.Marks) != 0 || *staged.Schema != 1 {
+		t.Errorf("staged row schema %d marks %v, want schema 1 and no mark: the closed handle serves the defaults", *staged.Schema, staged.Marks)
+	}
+	if len(entries) != 1 || entries[0].Op != "reset" || len(entries[0].Paths) != 0 {
+		t.Errorf("staged audit = %+v, want one reset entry naming no path", entries)
+	}
+	if err := c.live.Swap(t.Context(), func() error { return os.Rename(st.path, path) }); err != nil {
+		t.Fatal(err)
+	}
+	if doc := s.Current().Document; !reflect.DeepEqual(doc, testDefaults()) {
+		t.Errorf("Current = %+v, want the defaults", doc)
+	}
+}
+
+func TestStageDefaultsRefusesRow(t *testing.T) {
+	for _, opened := range []bool{true, false} {
+		t.Run(fmt.Sprintf("handle_open_%v", opened), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.db")
+			c, _ := testConfigAt(t, path)
+			s := startStore(t, c)
+			if opened {
+				if err := c.live.Open(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := stageArchiveWith(t.Context(), t, func(ctx context.Context, db *bolttable.DB) ([]fieldError, error) {
+				return nil, s.StageDefaults(ctx, db)
+			}, path, archiveOf(t, storedRow(1, libraryDocument(9000, 6), `{}`)))
+			if !errors.Is(st.err, errStagedDocument) {
+				t.Fatalf("StageDefaults over a row = %v, want %v", st.err, errStagedDocument)
+			}
+			stagedUnchanged(t, &st)
+		})
+	}
+}
+
+// mustEncode is r as the store writes it.
+func mustEncode(t *testing.T, r *row) []byte {
+	t.Helper()
+	raw, err := encodeRow(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

@@ -63,12 +63,46 @@ type operation struct {
 	held bool
 }
 
+// replacement is how one replace stages and checks its chosen parts.
+type replacement struct {
+	// write writes part's staged bytes to w, which stage syncs and closes.
+	write func(ctx context.Context, w io.Writer, part string) error
+	// done releases what preparing the replacement took; nil for nothing.
+	done func()
+	// parts are the chosen parts in swap order.
+	parts []string
+	// reset checks each staged file by its part's reset in place of its
+	// validate.
+	reset bool
+}
+
 // importArchive is the live import, DESIGN's steps 1 to 9. A refusal
 // before the commit point is a *refusal and changes no live file; a
 // failure after it is snapshot_unfinished, leaving a live finish_failed
 // with maintenance held. Past the commit point the request's cancellation
 // is ignored.
 func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*importAnswer, error) {
+	return s.replace(ctx, kindImport, req.dryRun, req.confirm, func(ctx context.Context) (*replacement, error) {
+		return s.archiveReplacement(ctx, req.archive, req.size, req.parts)
+	})
+}
+
+// archiveReplacement verifies the archive (step 2) and stages each chosen
+// part from its entry.
+func (s *Snapshot) archiveReplacement(ctx context.Context, archive io.ReadSeeker, size int64, parts []string) (*replacement, error) {
+	v, err := s.readArchive(ctx, archive, size, parts)
+	if err != nil {
+		return nil, err
+	}
+	return &replacement{parts: v.parts, write: func(ctx context.Context, w io.Writer, part string) error {
+		return copyStaged(ctx, w, archive, part, v)
+	}}, nil
+}
+
+// replace runs one replace of kind, the import's steps for every source:
+// admit, prepare (an archive's verify), QuietWrites unless dryRun, stage
+// and check, then the commit point and the swaps.
+func (s *Snapshot) replace(ctx context.Context, kind string, dryRun, confirm bool, prepare func(context.Context) (*replacement, error)) (*importAnswer, error) {
 	if !s.op.TryLock() {
 		return nil, &refusal{Code: codeBusy, Retry: busyRetry}
 	}
@@ -76,9 +110,12 @@ func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*impo
 	if err := s.admit(); err != nil {
 		return nil, err
 	}
-	v, err := s.readArchive(ctx, req.archive, req.size, req.parts)
+	rep, err := prepare(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if rep.done != nil {
+		defer rep.done()
 	}
 	op := &operation{s: s}
 	defer func() {
@@ -86,27 +123,27 @@ func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*impo
 			op.m.leave(quietWrites)
 		}
 	}()
-	if !req.dryRun {
+	if !dryRun {
 		if qerr := op.m.enter(ctx, s.c.quiet, quietWrites); qerr != nil {
 			return nil, qerr
 		}
 	}
-	files, warnings, err := op.stage(ctx, req.archive, v)
+	files, warnings, err := op.stage(ctx, rep)
 	if err != nil {
 		return nil, err
 	}
-	ans := &importAnswer{parts: v.parts, warnings: warnings}
+	ans := &importAnswer{parts: rep.parts, warnings: warnings}
 	switch {
-	case req.dryRun:
+	case dryRun:
 		op.discard(files)
 		return ans, nil
-	case len(warnings) > 0 && !req.confirm:
+	case len(warnings) > 0 && !confirm:
 		op.discard(files)
 		return nil, &refusal{Code: codeConfirmRequired, Fields: warnings}
 	}
 	op.marker = marker{
-		Format: markerFormat, Op: opImport, Kind: kindImport, ID: newOpID(),
-		Started: s.c.now().UTC(), Parts: v.parts, Files: files,
+		Format: markerFormat, Op: opImport, Kind: kind, ID: newOpID(),
+		Started: s.c.now().UTC(), Parts: rep.parts, Files: files,
 	}
 	if err := op.commit(ctx, func() { op.discard(files) }); err != nil {
 		return nil, err
@@ -129,13 +166,13 @@ func (s *Snapshot) admit() error {
 	return nil
 }
 
-// stage copies each chosen part to its staged file, hashing the bytes it
-// writes, makes the staged entries durable (S1), then checks each staged
-// file. A failure deletes what it staged.
-func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verified) ([]markerFile, []fieldError, error) {
-	files := make([]markerFile, 0, len(v.parts))
+// stage writes each chosen part's staged file, makes the staged entries
+// durable (S1), then checks each staged file. A failure deletes what it
+// staged.
+func (op *operation) stage(ctx context.Context, rep *replacement) ([]markerFile, []fieldError, error) {
+	files := make([]markerFile, 0, len(rep.parts))
 	err := func() error {
-		for _, part := range v.parts {
+		for _, part := range rep.parts {
 			live := op.s.c.paths.live(part)
 			f := markerFile{Part: part, Live: live, Staged: stagedName(live), PreImport: preImportName(live)}
 			switch _, err := op.s.c.fs.lstat(live); {
@@ -149,7 +186,7 @@ func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verifi
 				return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
 			}
 			files = append(files, f)
-			if err := copyStaged(ctx, w, archive, part, v); err != nil {
+			if err := writeStaged(ctx, w, part, rep.write); err != nil {
 				return err
 			}
 		}
@@ -158,7 +195,7 @@ func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verifi
 	}()
 	var warnings []fieldError
 	if err == nil {
-		warnings, err = op.validate(ctx, files)
+		warnings, err = op.validate(ctx, files, rep.reset)
 	}
 	if err != nil {
 		op.discard(files)
@@ -167,38 +204,47 @@ func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verifi
 	return files, warnings, nil
 }
 
-// copyStaged writes part's span of archive to w, refusing bytes whose
-// SHA-256 is not the manifest's before w is synced, and closes w.
-func copyStaged(ctx context.Context, w syncWriter, archive io.ReadSeeker, part string, v *verified) error {
-	err := func() error {
-		sp := v.spans[part]
-		if _, err := archive.Seek(sp.offset, io.SeekStart); err != nil {
-			return fmt.Errorf("snapshot: read the archive: %w", err)
-		}
-		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(ctxReader{ctx: ctx, r: archive}, sp.size))
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case err != nil:
-			return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
-		case n != sp.size:
-			return invalidRefusal(part, fmt.Sprintf("%s ends after %d of its %d bytes", entryName(part), n, sp.size))
-		case hex.EncodeToString(h.Sum(nil)) != v.manifest.Parts[part].SHA256:
-			return invalidRefusal(part, "its staged bytes do not match the manifest's sha256")
-		}
-		return w.Sync()
-	}()
+// writeStaged writes part's staged bytes to w through write, syncs w and
+// closes it.
+func writeStaged(ctx context.Context, w syncWriter, part string, write func(context.Context, io.Writer, string) error) error {
+	err := write(ctx, w, part)
+	if err == nil {
+		err = w.Sync()
+	}
 	if cerr := w.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("snapshot: stage the %s file: %w", part, cerr)
 	}
 	return err
 }
 
+// copyStaged writes part's span of archive to w, refusing bytes whose
+// SHA-256 is not the manifest's, which writeStaged checks before it syncs
+// w.
+func copyStaged(ctx context.Context, w io.Writer, archive io.ReadSeeker, part string, v *verified) error {
+	sp := v.spans[part]
+	if _, err := archive.Seek(sp.offset, io.SeekStart); err != nil {
+		return fmt.Errorf("snapshot: read the archive: %w", err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(ctxReader{ctx: ctx, r: archive}, sp.size))
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		return fmt.Errorf("snapshot: stage the %s file: %w", part, err)
+	case n != sp.size:
+		return invalidRefusal(part, fmt.Sprintf("%s ends after %d of its %d bytes", entryName(part), n, sp.size))
+	case hex.EncodeToString(h.Sum(nil)) != v.manifest.Parts[part].SHA256:
+		return invalidRefusal(part, "its staged bytes do not match the manifest's sha256")
+	}
+	return nil
+}
+
 // validate opens each staged file under its own lock and runs its part's
-// check, answering every part's warnings. bbolt syncs what a check
-// commits.
-func (op *operation) validate(ctx context.Context, files []markerFile) ([]fieldError, error) {
+// check, answering every part's warnings; with reset it runs the part's
+// reset instead, a nil one leaving the file as Open made it. bbolt syncs
+// what a check commits.
+func (op *operation) validate(ctx context.Context, files []markerFile, reset bool) ([]fieldError, error) {
 	var warnings []fieldError
 	for i := range files {
 		f := &files[i]
@@ -208,7 +254,10 @@ func (op *operation) validate(ctx context.Context, files []markerFile) ([]fieldE
 			return nil, openRefusal(f.Part, err)
 		}
 		var w []fieldError
-		if pf.validate != nil {
+		switch {
+		case reset && pf.reset != nil:
+			err = pf.reset(ctx, db)
+		case !reset && pf.validate != nil:
 			w, err = pf.validate(ctx, db)
 		}
 		if cerr := db.Close(); err == nil && cerr != nil {
@@ -225,11 +274,20 @@ func (op *operation) validate(ctx context.Context, files []markerFile) ([]fieldE
 // openRefusal is a staged file that does not open: snapshot_invalid when
 // its bytes are not a file this build opens, else the error itself.
 func openRefusal(part string, err error) error {
-	switch class, _ := bolttable.OpenFailure(err); class {
-	case "damaged", "format", "newer":
+	if class, ok := unopenable(err); ok {
 		return invalidRefusal(part, fmt.Sprintf("%s does not open: %s", entryName(part), class))
 	}
 	return fmt.Errorf("snapshot: open the staged %s file: %w", part, err)
+}
+
+// unopenable answers an open's class when it says the bytes are not a
+// file this build opens: damaged, format or newer.
+func unopenable(err error) (string, bool) {
+	switch class, _ := bolttable.OpenFailure(err); class {
+	case "damaged", "format", "newer":
+		return class, true
+	}
+	return "", false
 }
 
 // checkRefusal is a part check's error as the import's answer: a check's

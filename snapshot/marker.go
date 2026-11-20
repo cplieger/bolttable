@@ -16,6 +16,8 @@ const (
 	opKeep      = "keep"
 	opResolve   = "resolve"
 	kindImport  = "import"
+	kindRestore = "restore"
+	kindReset   = "reset"
 	kindResolve = "resolve"
 )
 

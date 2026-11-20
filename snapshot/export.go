@@ -53,7 +53,7 @@ func (s *Snapshot) Export(ctx context.Context, parts []string, w io.Writer) erro
 		run.doneReading()
 		return fmt.Errorf("snapshot: export: %w", err)
 	}
-	defer s.removeExportDir(dir)
+	defer s.removeSpoolDir(dir)
 	copies, entries, err := s.copyParts(ctx, chosen, dir)
 	run.doneReading()
 	if err != nil {
@@ -196,25 +196,25 @@ func entryHeader(name string, size int64, mod time.Time) *tar.Header {
 	return &tar.Header{Typeflag: tar.TypeReg, Name: name, Size: size, Mode: 0o600, ModTime: mod, Format: format}
 }
 
-// removeExportDir removes an export's directory, logging a failure, which
-// the next start's sweep repeats.
-func (s *Snapshot) removeExportDir(dir string) {
+// removeSpoolDir removes an export's or a restore's directory, logging a
+// failure, which the next start's sweep repeats.
+func (s *Snapshot) removeSpoolDir(dir string) {
 	if err := os.RemoveAll(dir); err != nil {
-		s.c.logger.Warn("snapshot: remove an export's directory", "dir", dir, "err", err)
+		s.c.logger.Warn("snapshot: remove a spool directory", "dir", dir, "err", err)
 	}
 }
 
-// sweepExports removes every export directory a crash left in the spool
-// directory, and nothing else there.
-func (s *Snapshot) sweepExports() {
+// sweepSpool removes every export's and restore's directory a crash left
+// in the spool directory, and nothing else there.
+func (s *Snapshot) sweepSpool() {
 	entries, err := os.ReadDir(s.c.spoolDir)
 	if err != nil {
 		s.c.logger.Warn("snapshot: read the spool directory", "dir", s.c.spoolDir, "err", err)
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), exportDirPrefix) {
-			s.removeExportDir(filepath.Join(s.c.spoolDir, e.Name()))
+		if e.IsDir() && (strings.HasPrefix(e.Name(), exportDirPrefix) || strings.HasPrefix(e.Name(), copyDirPrefix)) {
+			s.removeSpoolDir(filepath.Join(s.c.spoolDir, e.Name()))
 		}
 	}
 }

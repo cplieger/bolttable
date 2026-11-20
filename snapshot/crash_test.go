@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,17 +84,41 @@ var rowSpecs = map[crashRow]rowSpec{
 	rowAfterMarkerRemoved: {name: "after the marker's removal", files: finishedStates, marker: presenceAbsent, kept: presencePresent, staging: presenceAbsent},
 }
 
-// crashSource is an archive of a mix's parts and each part's bytes.
+// crashSource is one replace a crash run makes: by default an import of
+// an archive of a mix's parts, with each part's bytes.
 type crashSource struct {
 	entries map[string][]byte
+	// written takes each chosen part's new bytes from what the run wrote
+	// to its staged file, for a source whose staged bytes are not an
+	// archive entry.
+	written bool
+	// fresh is each chosen part's content where its new file's bytes are
+	// not known ahead: one Open made, or one a reopen wrote into.
+	fresh map[string]map[string]string
+	// run makes the replace; nil imports archive's parts.
+	run func(ctx context.Context, lf *liveFixture) error
+	// edit changes the config before the handles open.
+	edit    func(t *testing.T, c *engineConfig)
+	name    string
+	kind    string
 	archive []byte
 	parts   []string
+	// absent are parts whose live file does not exist before the replace.
+	absent []string
 }
 
 func newCrashSource(t *testing.T, parts []string) *crashSource {
 	t.Helper()
-	src := &crashSource{archive: sourceArchive(t, parts...), parts: parts, entries: map[string][]byte{}}
-	tr := tar.NewReader(bytes.NewReader(src.archive))
+	src := &crashSource{archive: sourceArchive(t, parts...), parts: parts, kind: kindImport}
+	src.entries = archiveEntries(t, src.archive)
+	return src
+}
+
+// archiveEntries is each part's bytes in archive.
+func archiveEntries(t *testing.T, archive []byte) map[string][]byte {
+	t.Helper()
+	entries := map[string][]byte{}
+	tr := tar.NewReader(bytes.NewReader(archive))
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -106,9 +131,9 @@ func newCrashSource(t *testing.T, parts []string) *crashSource {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src.entries[strings.TrimSuffix(hdr.Name, ".db")] = body
+		entries[strings.TrimSuffix(hdr.Name, ".db")] = body
 	}
-	return src
+	return entries
 }
 
 // crashRun is one import over the crash double, stopped at a call.
@@ -133,26 +158,65 @@ type crashOptions struct {
 func startCrash(t *testing.T, src *crashSource, o crashOptions) *crashRun {
 	t.Helper()
 	var cfs *crashFS
-	lf := importFixture(t, liveOptions{edit: func(c *engineConfig) {
+	lf := importFixture(t, liveOptions{unopened: src.absent, edit: func(c *engineConfig) {
 		root := filepath.Dir(filepath.Dir(c.paths.Data))
 		cfs = newCrashFS(t, root, filepath.Dir(c.paths.Data), filepath.Dir(c.paths.Accounts))
 		c.fs = cfs
 		c.logger = slog.New(slog.DiscardHandler)
+		if src.edit != nil {
+			src.edit(t, c)
+		}
 		if o.edit != nil {
 			o.edit(c, cfs)
 		}
 	}})
 	r := &crashRun{lf: lf, cfs: cfs, src: src, before: map[string][]byte{}}
 	for _, part := range partOrder {
-		b, err := os.ReadFile(lf.paths.live(part))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.before[part] = b
+		r.before[part] = readIfPresent(t, lf.paths.live(part))
 	}
 	cfs.arm(t, o.at)
-	_, r.err = lf.run(t.Context(), src.archive, src.parts, false, false)
+	if src.run != nil {
+		r.err = src.run(t.Context(), lf)
+	} else {
+		_, r.err = lf.run(t.Context(), src.archive, src.parts, false, false)
+	}
 	return r
+}
+
+// oldState is part's files when nothing replaced them: its live file as
+// before, or none when the replace began with no live file.
+func (r *crashRun) oldState(part string) string {
+	if r.before[part] == nil {
+		return "-/-/-"
+	}
+	return "old/-/-"
+}
+
+// finishedState is a chosen part's files once its replace finished: the
+// new file live, the replaced one kept, none for a part with no live file.
+func (r *crashRun) finishedState(part string) string {
+	if r.before[part] == nil {
+		return "new/-/-"
+	}
+	return "new/-/old"
+}
+
+// absentStates are states as a part with no live file has them: no old
+// live file, and nothing set aside.
+func absentStates(states []string) []string {
+	var out []string
+	for _, st := range states {
+		f := strings.Split(st, "/")
+		for i := range f {
+			if f[i] == "old" {
+				f[i] = "-"
+			}
+		}
+		if s := strings.Join(f, "/"); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cleanLog is the calls an uninterrupted import of src makes.
@@ -222,15 +286,30 @@ func (r *crashRun) content(t *testing.T, part, path string) string {
 	t.Helper()
 	b := readIfPresent(t, path)
 	entry, chosen := r.src.entries[part]
+	if r.src.written && slices.Contains(r.src.parts, part) {
+		// The run writes each staged file whole between two calls, so what it
+		// wrote is the whole new file.
+		entry, _ = r.cfs.written(stagedName(r.lf.paths.live(part)))
+	}
 	switch {
 	case b == nil:
 		return "-"
-	case bytes.Equal(b, r.before[part]):
+	case r.before[part] != nil && bytes.Equal(b, r.before[part]):
 		return "old"
-	case chosen && bytes.Equal(b, entry):
+	case chosen && len(entry) > 0 && bytes.Equal(b, entry):
 		return "new"
 	case chosen && bytes.HasPrefix(entry, b):
 		return "partial"
+	}
+	if want, ok := r.src.fresh[part]; ok {
+		// A new file Open made or reopened is whole once Open returns, since
+		// bbolt syncs it, so only the empty file create made is partial.
+		if len(b) == 0 {
+			return "partial"
+		}
+		if maps.Equal(walkFile(t, path), want) {
+			return "new"
+		}
 	}
 	return "other"
 }
@@ -260,9 +339,12 @@ func (r *crashRun) stagingLeft(t *testing.T) []string {
 func (r *crashRun) checkRestart(t *testing.T, st restartState, spec *rowSpec) {
 	t.Helper()
 	for _, part := range partOrder {
-		want := []string{"old/-/-"}
+		want := []string{r.oldState(part)}
 		if slices.Contains(r.src.parts, part) {
 			want = spec.files
+			if r.before[part] == nil {
+				want = absentStates(want)
+			}
 		}
 		if !slices.Contains(want, st.files[part]) {
 			t.Errorf("%s: the %s files at restart are %s, want one of %v", spec.name, part, st.files[part], want)
@@ -329,9 +411,9 @@ func (r *crashRun) checkRecovered(t *testing.T, st restartState, files *Files) {
 func (r *crashRun) checkFinished(t *testing.T, st restartState, files *Files) {
 	t.Helper()
 	for _, part := range partOrder {
-		want := "old/-/-"
+		want := r.oldState(part)
 		if slices.Contains(r.src.parts, part) {
-			want = "new/-/old"
+			want = r.finishedState(part)
 		}
 		if got := r.fileState(t, part); got != want {
 			t.Errorf("the %s files after Recover are %s, want %s", part, got, want)
@@ -360,12 +442,18 @@ func (r *crashRun) checkFinished(t *testing.T, st restartState, files *Files) {
 	if !ok {
 		t.Fatal("Kept() names no generation")
 	}
-	kept, err := swapOrder(r.src.parts)
+	chosen, err := swapOrder(r.src.parts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Op != kindImport || !k.Started.Equal(m.Started) || !slices.Equal(k.Parts, kept) || len(k.Missing) > 0 {
-		t.Errorf("Kept() = %+v, want the import started %v keeping %v", k, m.Started, kept)
+	kept := []string{}
+	for _, part := range chosen {
+		if r.before[part] != nil {
+			kept = append(kept, part)
+		}
+	}
+	if k.Op != r.src.kind || !k.Started.Equal(m.Started) || !slices.Equal(k.Parts, kept) || len(k.Missing) > 0 {
+		t.Errorf("Kept() = %+v, want the %s started %v keeping %v", k, r.src.kind, m.Started, kept)
 	}
 }
 
@@ -374,7 +462,7 @@ func (r *crashRun) checkFinished(t *testing.T, st restartState, files *Files) {
 func (r *crashRun) checkDiscarded(t *testing.T, st restartState, files *Files) {
 	t.Helper()
 	for _, part := range partOrder {
-		if got := r.fileState(t, part); got != "old/-/-" {
+		if got := r.fileState(t, part); got != r.oldState(part) {
 			t.Errorf("the %s files after Recover are %s, want the file as before", part, got)
 		}
 	}

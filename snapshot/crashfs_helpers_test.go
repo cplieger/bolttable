@@ -81,13 +81,15 @@ type crashFS struct {
 	files   map[string]*crashFile
 	// atomic is the bytes each writeAtomic was given, by path.
 	atomic map[string][]byte
-	root   string
-	store  string
-	calls  []fsCall
-	at     int
-	links  int
-	mu     sync.Mutex
-	dead   bool
+	// wrote is the bytes written to each file create made, by path.
+	wrote map[string][]byte
+	root  string
+	store string
+	calls []fsCall
+	at    int
+	links int
+	mu    sync.Mutex
+	dead  bool
 }
 
 var _ fsys = (*crashFS)(nil)
@@ -110,7 +112,7 @@ func (c *crashFS) arm(t *testing.T, at int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.at, c.dead, c.calls = at, false, nil
-	c.pending, c.files, c.atomic = map[string][]crashOp{}, map[string]*crashFile{}, map[string][]byte{}
+	c.pending, c.files, c.atomic, c.wrote = map[string][]crashOp{}, map[string]*crashFile{}, map[string][]byte{}, map[string][]byte{}
 	for d := range c.durable {
 		listed, err := c.list(d)
 		if err != nil {
@@ -140,6 +142,14 @@ func (c *crashFS) atomicData(path string) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b, ok := c.atomic[path]
+	return b, ok
+}
+
+// written is what the process wrote to the file create made at path.
+func (c *crashFS) written(path string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.wrote[path]
 	return b, ok
 }
 
@@ -265,6 +275,7 @@ func (w *crashWriter) Write(p []byte) (int, error) {
 	n, err := w.f.Write(p)
 	w.c.mu.Lock()
 	w.cf.written += int64(n)
+	w.c.wrote[w.path] = append(w.c.wrote[w.path], p[:n]...)
 	w.c.mu.Unlock()
 	return n, err
 }

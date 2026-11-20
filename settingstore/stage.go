@@ -2,6 +2,7 @@ package settingstore
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -70,6 +71,63 @@ func (s *Store[D]) stage(ctx context.Context, staged *bolttable.DB) ([]fieldErro
 		return nil, err
 	}
 	return warnings[:min(len(warnings), maxFieldErrors)], nil
+}
+
+// StageDefaults writes a reset's settings file: on a staged file holding
+// no document row, in one transaction, the schema's defaults at this
+// build's version with every section at revision 1, the marks of every
+// path whose served value differs from the running document (none while
+// the handle is closed, whose document is the defaults), and one audit
+// entry "reset". A staged file that already holds a row is refused,
+// unchanged, so it never overwrites a document.
+func (s *Store[D]) StageDefaults(ctx context.Context, staged *bolttable.DB) error {
+	return s.stageDefaults(ctx, staged)
+}
+
+// errStagedDocument refuses StageDefaults over a file holding a document.
+var errStagedDocument = errors.New("settingstore: the staged file already holds a document")
+
+// stageDefaults is StageDefaults.
+func (s *Store[D]) stageDefaults(ctx context.Context, staged *bolttable.DB) error {
+	next := s.c.defaults()
+	prev := s.c.defaults()
+	if o := s.open(); o != nil {
+		prev = cloneDoc(&o.stored)
+	}
+	version := s.c.version
+	now := time.Now().UTC()
+	r := &row{
+		Schema: &version, Revision: 1, Sections: map[string]uint64{}, Changed: map[string]time.Time{},
+	}
+	for i := range s.c.sections {
+		r.Sections[s.c.sections[i].name] = 1
+		r.Changed[s.c.sections[i].name] = now
+	}
+	// The changes are read before sealing, which rewrites next's secrets.
+	paths, err := s.importChanges(r, &prev, &next)
+	if err != nil {
+		return err
+	}
+	if failed, serr := s.c.sealSecrets(&next); serr != nil {
+		s.logger.Error("settingstore: a secret did not seal, so the reset was not staged",
+			"store", s.c.name, "paths", failed)
+		return serr
+	}
+	if r.Document, err = json.Marshal(&next, storedJSON); err != nil {
+		return fmt.Errorf("encode the document: %w", err)
+	}
+	if len(r.Document) > maxDocument {
+		return formatError("the defaults are over 1 MiB encoded")
+	}
+	return staged.Update(ctx, func(tx *bolttable.Tx) error {
+		switch _, found, gerr := s.table.Get(tx.Read(), documentKey); {
+		case gerr != nil:
+			return gerr
+		case found:
+			return errStagedDocument
+		}
+		return s.writeRow(ctx, tx, r, &Entry{At: now, Op: "reset", Paths: paths, Revision: 1})
+	})
 }
 
 // readStaged reads the staged file's row and its document strictly, its

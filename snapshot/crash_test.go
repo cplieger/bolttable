@@ -658,10 +658,6 @@ func TestCrashAfterKeptRecord(t *testing.T) { testCrashRow(t, rowAfterKept) }
 
 func TestCrashAfterMarkerRemoved(t *testing.T) { testCrashRow(t, rowAfterMarkerRemoved) }
 
-// TestCrashBetweenRenamesReordered stops the import once every file is
-// renamed and before S3, on a file system that persists the last file's
-// second rename and drops every other uncovered operation: S2a made its
-// first rename durable, so the replaced file survives as its .pre-import.
 // secondRenameOnly persists each staged file's rename to its live path
 // and drops every other uncovered operation, the set-aside rename before it
 // included.
@@ -669,6 +665,10 @@ var secondRenameOnly = crashMode{name: "reordered", keep: func(op crashOp) bool 
 	return op.kind == entryRename && isStaged(op.from) && !isPreImport(op.to)
 }}
 
+// TestCrashBetweenRenamesReordered stops the import once every file is
+// renamed and before S3, on a file system that persists the last file's
+// second rename and drops every other uncovered operation: S2a made its
+// first rename durable, so the replaced file survives as its .pre-import.
 func TestCrashBetweenRenamesReordered(t *testing.T) {
 	for _, mix := range crashMixes {
 		t.Run(strings.Join(mix, "_"), func(t *testing.T) {

@@ -79,11 +79,10 @@ type replacement struct {
 }
 
 // importArchive is the live import, the README's steps of "Replacing a
-// file". A refusal
-// before the commit point is a *refusal and changes no live file; a
-// failure after it is snapshot_unfinished, leaving a live finish_failed
-// with maintenance held. Past the commit point the request's cancellation
-// is ignored.
+// file". A refusal before the commit point is a *refusal and changes no
+// live file; a failure after it is snapshot_unfinished, leaving a live
+// finish_failed with maintenance held. Past the commit point the
+// request's cancellation is ignored.
 func (s *Snapshot) importArchive(ctx context.Context, req *importRequest) (*importAnswer, error) {
 	return s.replace(ctx, kindImport, req.dryRun, req.confirm, func(ctx context.Context) (*replacement, error) {
 		return s.archiveReplacement(ctx, req.archive, req.size, req.parts)

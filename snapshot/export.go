@@ -32,8 +32,9 @@ var backupLive = (*bolttable.Live).Backup
 // part's file as one consistent copy. Every part is copied and hashed and
 // the manifest MACed before w gets its first byte, so a failure there
 // writes nothing; an import's swap cancelling the export, or a failing w,
-// after it leaves a truncated archive on w and answers the error. A part with no Live is opened under Files.Lock, copied and
-// closed; its absent file wraps fs.ErrNotExist. A blocked start answers
+// after it leaves a truncated archive on w and answers the error. A part
+// with no Live is opened under Files.Lock, copied and closed; its absent
+// file wraps fs.ErrNotExist. A blocked start answers
 // snapshot_blocked. An import's swap cancels a running export and refuses
 // a new one as snapshot_busy until it ends.
 func (s *Snapshot) Export(ctx context.Context, parts []string, w io.Writer) error {

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -129,21 +130,54 @@ func takeLease(name string, wait time.Duration, shared bool) (*filesafe.Lease, e
 // Release releases the lock. A second Release returns nil. While an open DB
 // runs under the lock (Options.Lock) or a Live holds it, Release fails and
 // the lock stays held: Close the DB or the Live first.
-func (l *Lock) Release() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	switch {
-	case l.released:
-		return nil
-	case l.inUse, l.live != nil:
-		return errors.New("bolttable: Release of a lock an open DB or a Live holds")
+func (l *Lock) Release() error { return ReleaseLocks(l) }
+
+// ReleaseLocks releases every lock given or none: while an open DB or a Live
+// holds any of them, it fails and every lock stays held. A nil or released
+// lock is skipped.
+func ReleaseLocks(locks ...*Lock) error {
+	releaseMu.Lock()
+	defer releaseMu.Unlock()
+	held := lockEach(locks)
+	defer func() {
+		for _, l := range held {
+			l.mu.Unlock()
+		}
+	}()
+	for _, l := range held {
+		if !l.released && (l.inUse || l.live != nil) {
+			return fmt.Errorf("bolttable: release of %s, which an open DB or a Live holds", l.path)
+		}
 	}
-	l.released = true
-	if err := l.lease.Close(); err != nil {
-		return fmt.Errorf("bolttable: release %s: %w", l.path, err)
+	var errs []error
+	for _, l := range held {
+		if l.released {
+			continue
+		}
+		l.released = true
+		if err := l.lease.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("bolttable: release %s: %w", l.path, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
+
+// lockEach takes the mutex of each distinct non-nil lock and answers them.
+func lockEach(locks []*Lock) []*Lock {
+	held := make([]*Lock, 0, len(locks))
+	for _, l := range locks {
+		if l == nil || slices.Contains(held, l) {
+			continue
+		}
+		l.mu.Lock()
+		held = append(held, l)
+	}
+	return held
+}
+
+// releaseMu serializes ReleaseLocks, the one caller holding several locks'
+// mutexes at once, so two calls never take them in opposite orders.
+var releaseMu sync.Mutex
 
 // adopt marks l in use by an Open of path that the Live by runs, nil for
 // none. A released lock or one for another path is the caller's bug; one in

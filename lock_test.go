@@ -303,6 +303,48 @@ func TestReleaseWhileInUse(t *testing.T) {
 	mustLock(t, path)
 }
 
+func TestReleaseLocksAllOrNone(t *testing.T) {
+	free, bound := tempPath(t), tempPath(t)
+	freeLock, boundLock := mustLock(t, free), mustLock(t, bound)
+	live, err := NewLive(bound, newFixture(t).schema, Options{Lock: boundLock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseLocks(freeLock, nil, boundLock); err == nil {
+		t.Error("ReleaseLocks succeeded while a Live holds one lock")
+	}
+	assertLocked(t, free)
+	assertLocked(t, bound)
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseLocks(freeLock, nil, boundLock); err != nil {
+		t.Fatalf("ReleaseLocks after the Live closed = %v", err)
+	}
+	mustLock(t, free)
+	mustLock(t, bound)
+	if err := ReleaseLocks(freeLock, boundLock); err != nil {
+		t.Errorf("a second ReleaseLocks = %v, want nil", err)
+	}
+}
+
+func TestReleaseLocksWhileInUse(t *testing.T) {
+	path := tempPath(t)
+	l := mustLock(t, path)
+	db := mustOpen(t, path, newFixture(t).schema, Options{Lock: l})
+	if err := ReleaseLocks(l); err == nil {
+		t.Error("ReleaseLocks succeeded while a DB runs under the lock")
+	}
+	assertLocked(t, path)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseLocks(l); err != nil {
+		t.Errorf("ReleaseLocks after Close = %v", err)
+	}
+	mustLock(t, path)
+}
+
 func TestAdoptedLockArguments(t *testing.T) {
 	cases := map[string]func(path string) Options{
 		"released": func(path string) Options {

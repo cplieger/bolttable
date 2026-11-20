@@ -374,10 +374,19 @@ func (op *operation) keep(ctx context.Context) (step, path string, err error) {
 	}
 	s.c.files.setKept(op.marker.kept())
 	marker := s.c.paths.Marker
+	locks := make([]string, 0, len(op.marker.Files))
 	for _, f := range op.marker.Files {
-		if err := op.removeIfPresent(lockName(f.Staged)); err != nil {
+		lock := lockName(f.Staged)
+		if err := op.removeIfPresent(lock); err != nil {
 			return stepFinish, marker, fmt.Errorf("snapshot: remove a staged lock: %w", err)
 		}
+		locks = append(locks, lock)
+	}
+	// The locks' removals are durable before the marker's, or a start after
+	// a power loss could find a staged lock with no marker and report a
+	// finished import as discarded.
+	if _, err := op.syncDirs(locks); err != nil {
+		return stepFinish, marker, err
 	}
 	if err := s.c.fs.remove(marker); err != nil {
 		return stepFinish, marker, fmt.Errorf("snapshot: remove the marker: %w", err)

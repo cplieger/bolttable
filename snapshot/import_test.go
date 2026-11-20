@@ -1012,6 +1012,14 @@ func TestRecordFailureAfterCommitIsLiveFinishFailed(t *testing.T) {
 			path: func(lf *liveFixture) string { return lf.s.c.paths.Marker },
 		},
 		{
+			name: "staged_lock_sync",
+			step: "finish",
+			match: func(lf *liveFixture, prev []fsCall, c fsCall) bool {
+				return c.op == "syncDir" && lastIs(prev, "remove", lockName(stagedName(lf.paths.Data)))
+			},
+			path: func(lf *liveFixture) string { return lf.s.c.paths.Marker },
+		},
+		{
 			name: "marker",
 			step: "finish",
 			match: func(lf *liveFixture, _ []fsCall, c fsCall) bool {

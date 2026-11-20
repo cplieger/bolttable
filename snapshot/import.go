@@ -148,7 +148,7 @@ func (op *operation) stage(ctx context.Context, archive io.ReadSeeker, v *verifi
 				return err
 			}
 		}
-		_, err := op.syncDirs(stagedPaths(files))
+		_, err := syncDirs(op.s.c.fs, stagedPaths(files))
 		return err
 	}()
 	var warnings []fieldError
@@ -251,9 +251,9 @@ func checkRefusal(part string, err error) error {
 func (op *operation) discard(files []markerFile) {
 	errs := make([]error, 0, 2*len(files)+1)
 	for _, f := range files {
-		errs = append(errs, op.removeIfPresent(f.Staged), op.removeIfPresent(lockName(f.Staged)))
+		errs = append(errs, removeIfPresent(op.s.c.fs, f.Staged), removeIfPresent(op.s.c.fs, lockName(f.Staged)))
 	}
-	_, err := op.syncDirs(stagedPaths(files))
+	_, err := syncDirs(op.s.c.fs, stagedPaths(files))
 	errs = append(errs, err)
 	if err := errors.Join(errs...); err != nil {
 		op.s.c.logger.Warn("snapshot: delete the staged files", "err", err)
@@ -261,8 +261,8 @@ func (op *operation) discard(files []markerFile) {
 }
 
 // removeIfPresent removes path, answering nil when it is gone already.
-func (op *operation) removeIfPresent(path string) error {
-	if err := op.s.c.fs.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+func removeIfPresent(fsy fsys, path string) error {
+	if err := fsy.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -279,7 +279,7 @@ func stagedPaths(files []markerFile) []string {
 
 // syncDirs syncs the directory of each of paths once, in order,
 // answering the directory that failed.
-func (op *operation) syncDirs(paths []string) (string, error) {
+func syncDirs(fsy fsys, paths []string) (string, error) {
 	var done []string
 	for _, p := range paths {
 		dir := filepath.Dir(p)
@@ -287,7 +287,7 @@ func (op *operation) syncDirs(paths []string) (string, error) {
 			continue
 		}
 		done = append(done, dir)
-		if err := op.s.c.fs.syncDir(dir); err != nil {
+		if err := fsy.syncDir(dir); err != nil {
 			return dir, fmt.Errorf("snapshot: sync %s: %w", dir, err)
 		}
 	}
@@ -314,7 +314,7 @@ func (op *operation) commit(ctx context.Context) error {
 		return nil
 	}
 	err = fmt.Errorf("snapshot: write the marker: %w", err)
-	if berr := errors.Join(op.removeIfPresent(path), op.s.c.fs.syncDir(filepath.Dir(path))); berr != nil {
+	if berr := errors.Join(removeIfPresent(op.s.c.fs, path), op.s.c.fs.syncDir(filepath.Dir(path))); berr != nil {
 		return op.fail(stepCommit, []string{path}, errors.Join(err, berr))
 	}
 	op.discard(op.marker.Files)
@@ -362,39 +362,55 @@ func (op *operation) keep(ctx context.Context) (step, path string, err error) {
 	for _, f := range op.marker.Files {
 		lives = append(lives, f.Live)
 	}
-	if dir, err := op.syncDirs(lives); err != nil {
+	if dir, err := syncDirs(op.s.c.fs, lives); err != nil {
 		return stepSync, dir, err
 	}
-	kept := s.c.paths.Kept
-	if err := s.c.fs.writeAtomic(ctx, kept, op.record); err != nil {
-		return stepKeep, kept, fmt.Errorf("snapshot: write the kept record: %w", err)
-	}
-	if err := s.c.fs.syncDir(filepath.Dir(kept)); err != nil {
-		return stepKeep, kept, fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(kept), err)
+	if err := writeKept(ctx, s.c.fs, s.c.paths.Kept, op.record); err != nil {
+		return stepKeep, s.c.paths.Kept, err
 	}
 	s.c.files.setKept(op.marker.kept())
-	marker := s.c.paths.Marker
 	locks := make([]string, 0, len(op.marker.Files))
 	for _, f := range op.marker.Files {
-		lock := lockName(f.Staged)
-		if err := op.removeIfPresent(lock); err != nil {
-			return stepFinish, marker, fmt.Errorf("snapshot: remove a staged lock: %w", err)
+		locks = append(locks, lockName(f.Staged))
+	}
+	if err := removeMarker(s.c.fs, s.c.paths.Marker, locks); err != nil {
+		return stepFinish, s.c.paths.Marker, err
+	}
+	return "", "", nil
+}
+
+// writeKept writes the kept record and makes it durable (S4).
+func writeKept(ctx context.Context, fsy fsys, path string, record []byte) error {
+	if err := fsy.writeAtomic(ctx, path, record); err != nil {
+		return fmt.Errorf("snapshot: write the kept record: %w", err)
+	}
+	if err := fsy.syncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(path), err)
+	}
+	return nil
+}
+
+// removeMarker removes the staged locks, then the marker, each removal
+// made durable (S5).
+func removeMarker(fsy fsys, marker string, locks []string) error {
+	for _, lock := range locks {
+		if err := removeIfPresent(fsy, lock); err != nil {
+			return fmt.Errorf("snapshot: remove a staged lock: %w", err)
 		}
-		locks = append(locks, lock)
 	}
 	// The locks' removals are durable before the marker's, or a start after
 	// a power loss could find a staged lock with no marker and report a
 	// finished import as discarded.
-	if _, err := op.syncDirs(locks); err != nil {
-		return stepFinish, marker, err
+	if _, err := syncDirs(fsy, locks); err != nil {
+		return err
 	}
-	if err := s.c.fs.remove(marker); err != nil {
-		return stepFinish, marker, fmt.Errorf("snapshot: remove the marker: %w", err)
+	if err := fsy.remove(marker); err != nil {
+		return fmt.Errorf("snapshot: remove the marker: %w", err)
 	}
-	if err := s.c.fs.syncDir(filepath.Dir(marker)); err != nil {
-		return stepFinish, marker, fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(marker), err)
+	if err := fsy.syncDir(filepath.Dir(marker)); err != nil {
+		return fmt.Errorf("snapshot: sync %s: %w", filepath.Dir(marker), err)
 	}
-	return "", "", nil
+	return nil
 }
 
 // fail leaves the committed operation unfinished at step: a live

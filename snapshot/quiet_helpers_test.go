@@ -148,6 +148,13 @@ func (h *hookFS) lstat(path string) (fs.FileInfo, error) {
 	return h.osFS.lstat(path)
 }
 
+func (h *hookFS) readBounded(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	if err := h.call("readBounded", path); err != nil {
+		return nil, err
+	}
+	return h.osFS.readBounded(ctx, path, maxBytes)
+}
+
 func (h *hookFS) writeAtomic(ctx context.Context, path string, data []byte) error {
 	if err := h.call("writeAtomic", path); err != nil {
 		return err

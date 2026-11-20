@@ -1,0 +1,474 @@
+package snapshot
+
+import (
+	"context"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"slices"
+
+	"github.com/cplieger/go/filesafe"
+)
+
+// The blocked states.
+const (
+	stateStrayPreImport   = "stray_pre_import"
+	stateMarkerUnreadable = "marker_unreadable"
+	stateMarkerMismatch   = "marker_mismatch"
+	stateFinishFailed     = "finish_failed"
+)
+
+// maxRecord bounds the marker and the kept record.
+const maxRecord = 64 << 10
+
+// record is the marker or the kept record as Recover read it.
+type record struct {
+	m   *marker
+	raw []byte
+}
+
+// onDisk is which of a part's files Recover found.
+type onDisk struct {
+	live, staged, stagedLock, pre bool
+}
+
+// found is what Recover reads before it acts.
+type found struct {
+	marker, kept *record
+	files        map[string]onDisk
+}
+
+// The renames a committed file still needs.
+type need int
+
+const (
+	needNone need = iota
+	needSecond
+	needBoth
+)
+
+// The ways Recover acts on what it found.
+type planKind int
+
+const (
+	planNone planKind = iota
+	// planDiscard deletes staging no marker names.
+	planDiscard
+	// planFinish rolls the marker's operation forward from its files.
+	planFinish
+	// planRemoveMarker finishes an operation whose kept record is written.
+	planRemoveMarker
+)
+
+// plan is what Recover does with what it found.
+type plan struct {
+	needs map[string]need
+	kind  planKind
+}
+
+// recoverState reads the marker, the kept record and each part's files,
+// then finishes or discards by DESIGN's state table, or records the
+// blocked state touching nothing.
+func (f *Files) recoverState(fsy fsys) {
+	fd, b := read(fsy, &f.paths)
+	var p *plan
+	if b == nil {
+		p, b = assess(fd, &f.paths)
+	}
+	if b != nil {
+		f.block(&Outcome{Blocked: b})
+		return
+	}
+	if b := removeTemps(fsy, &f.paths); b != nil {
+		f.block(&Outcome{Blocked: b})
+		return
+	}
+	switch p.kind {
+	case planDiscard:
+		f.discard(fsy, fd)
+	case planFinish, planRemoveMarker:
+		f.finish(fsy, fd, p)
+	default:
+		if fd.kept != nil {
+			f.kept = keptOf(fd.kept.m, fd)
+		}
+	}
+}
+
+// block records o, whose Blocked is set, and logs it.
+func (f *Files) block(o *Outcome) {
+	f.outcome = *o
+	b := o.Blocked
+	slog.Error("snapshot: the start is blocked, run import resolve", "state", b.State, "paths", b.Paths, "err", b.Err)
+}
+
+// failedAt is a finish_failed state at path.
+func failedAt(path string, err error) *Blocked {
+	return &Blocked{State: stateFinishFailed, Paths: []string{path}, Err: err}
+}
+
+// read is the marker, the kept record and each part's files. A record that
+// does not parse, or names other paths than p, is its blocked state.
+func read(fsy fsys, p *Paths) (*found, *Blocked) {
+	fd := &found{files: map[string]onDisk{}}
+	var b *Blocked
+	if fd.marker, b = readRecord(fsy, p.Marker, p); b != nil {
+		return nil, b
+	}
+	if fd.kept, b = readRecord(fsy, p.Kept, p); b != nil {
+		return nil, b
+	}
+	for _, part := range partOrder {
+		live := p.live(part)
+		var d onDisk
+		for _, at := range []struct {
+			found *bool
+			path  string
+		}{
+			{&d.live, live}, {&d.staged, stagedName(live)}, {&d.stagedLock, lockName(stagedName(live))}, {&d.pre, preImportName(live)},
+		} {
+			switch _, err := fsy.lstat(at.path); {
+			case err == nil:
+				*at.found = true
+			case !errors.Is(err, fs.ErrNotExist):
+				return nil, failedAt(at.path, fmt.Errorf("snapshot: read %s: %w", at.path, err))
+			}
+		}
+		fd.files[part] = d
+	}
+	return fd, nil
+}
+
+// readRecord reads and parses the record at path; nil when absent.
+func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
+	raw, err := fsy.readBounded(context.Background(), path, maxRecord)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, filesafe.ErrFileTooLarge), errors.Is(err, filesafe.ErrNotRegular), errors.Is(err, filesafe.ErrSymlinkTarget):
+		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{path}}
+	case err != nil:
+		return nil, failedAt(path, fmt.Errorf("snapshot: read %s: %w", path, err))
+	}
+	m, err := parseMarker(raw)
+	if err != nil {
+		slog.Error("snapshot: a record does not parse", "path", path, "err", err)
+		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{path}}
+	}
+	if !p.names(m) {
+		return nil, &Blocked{State: stateMarkerMismatch, Paths: []string{path}}
+	}
+	return &record{m: m, raw: raw}, nil
+}
+
+// The operations and kinds a marker this build writes names.
+var (
+	markerOps   = []string{opImport}
+	markerKinds = []string{kindImport}
+)
+
+// parseMarker decodes a marker or kept record strictly: every member this
+// build writes and no other, each file one of its parts in order.
+func parseMarker(raw []byte) (*marker, error) {
+	var m marker
+	if err := jsonv2.Unmarshal(raw, &m, strict); err != nil {
+		return nil, err
+	}
+	switch {
+	case m.Format != markerFormat:
+		return nil, fmt.Errorf("format %d", m.Format)
+	case !slices.Contains(markerOps, m.Op):
+		return nil, fmt.Errorf("operation %q", m.Op)
+	case !slices.Contains(markerKinds, m.Kind):
+		return nil, fmt.Errorf("kind %q", m.Kind)
+	case len(m.ID) != 32 || !isLowerHex(m.ID):
+		return nil, fmt.Errorf("id %q", m.ID)
+	case m.Started.IsZero():
+		return nil, errors.New("no start time")
+	case len(m.Files) != len(m.Parts):
+		return nil, fmt.Errorf("%d files for %d parts", len(m.Files), len(m.Parts))
+	}
+	if _, err := swapOrder(m.Parts); err != nil {
+		return nil, err
+	}
+	for i, f := range m.Files {
+		if f.Part != m.Parts[i] {
+			return nil, fmt.Errorf("file %d is the %s part, its part is %s", i, f.Part, m.Parts[i])
+		}
+	}
+	return &m, nil
+}
+
+// names reports whether every file m names is its part's under p.
+func (p *Paths) names(m *marker) bool {
+	for _, f := range m.Files {
+		live := p.live(f.Part)
+		if f.Live != live || f.Staged != stagedName(live) || f.PreImport != preImportName(live) {
+			return false
+		}
+	}
+	return true
+}
+
+// assess answers what Recover does with fd, or the blocked state.
+func assess(fd *found, p *Paths) (*plan, *Blocked) {
+	switch {
+	case fd.marker != nil && fd.kept != nil:
+		if fd.kept.m.ID != fd.marker.m.ID {
+			return nil, &Blocked{State: stateMarkerMismatch, Paths: []string{p.Marker, p.Kept}}
+		}
+		return &plan{kind: planRemoveMarker}, nil
+	case fd.marker != nil:
+		return assessFinish(fd, p)
+	}
+	return assessUnmarked(fd, p)
+}
+
+// assessUnmarked answers what Recover does with no marker: a .pre-import
+// the kept record does not name is stray, and staging is discarded.
+func assessUnmarked(fd *found, p *Paths) (*plan, *Blocked) {
+	var named []string
+	if fd.kept != nil {
+		for _, f := range fd.kept.m.Files {
+			if !f.LiveAbsent {
+				named = append(named, f.PreImport)
+			}
+		}
+	}
+	var strays []string
+	staging := false
+	for _, part := range partOrder {
+		d, pre := fd.files[part], preImportName(p.live(part))
+		if d.pre && !slices.Contains(named, pre) {
+			strays = append(strays, pre)
+		}
+		staging = staging || d.staged || d.stagedLock
+	}
+	switch {
+	case len(strays) > 0:
+		return nil, &Blocked{State: stateStrayPreImport, Paths: strays}
+	case staging:
+		return &plan{kind: planDiscard}, nil
+	}
+	return &plan{kind: planNone}, nil
+}
+
+// assessFinish answers the renames each of the marker's files still needs,
+// or marker_mismatch naming every file whose state is no row of the table:
+// a live file with neither a staged nor a kept file beside it, a finish
+// that would rename over an existing file, and an unchosen part's staged
+// or kept file.
+func assessFinish(fd *found, p *Paths) (*plan, *Blocked) {
+	pl := &plan{kind: planFinish, needs: map[string]need{}}
+	bad := []string{p.Marker}
+	for _, part := range partOrder {
+		d, live := fd.files[part], p.live(part)
+		i := slices.IndexFunc(fd.marker.m.Files, func(f markerFile) bool { return f.Part == part })
+		if i < 0 {
+			if d.staged {
+				bad = append(bad, stagedName(live))
+			}
+			if d.pre {
+				bad = append(bad, preImportName(live))
+			}
+			continue
+		}
+		n, at := fileNeed(&fd.marker.m.Files[i], d)
+		if at != "" {
+			bad = append(bad, at)
+			continue
+		}
+		pl.needs[part] = n
+	}
+	if len(bad) > 1 {
+		return nil, &Blocked{State: stateMarkerMismatch, Paths: bad}
+	}
+	return pl, nil
+}
+
+// fileNeed is the renames f still needs given what is on disk, or the path
+// whose state is no row of the table.
+func fileNeed(f *markerFile, d onDisk) (n need, unmatched string) {
+	if f.LiveAbsent {
+		return absentNeed(f, d)
+	}
+	switch {
+	case d.live && d.staged && d.pre:
+		return needNone, f.PreImport
+	case d.live && d.staged:
+		return needBoth, ""
+	case d.staged && d.pre:
+		return needSecond, ""
+	case d.live && d.pre:
+		return needNone, ""
+	}
+	return needNone, f.Live
+}
+
+// absentNeed is fileNeed of a file with no live file at staging, which
+// sets nothing aside.
+func absentNeed(f *markerFile, d onDisk) (n need, unmatched string) {
+	switch {
+	case d.pre:
+		return needNone, f.PreImport
+	case d.live && d.staged:
+		return needNone, f.Live
+	case d.staged:
+		return needSecond, ""
+	case d.live:
+		return needNone, ""
+	}
+	return needNone, f.Live
+}
+
+// removeTemps deletes the filesafe temporaries a crash of a record's write
+// strands beside the marker and the kept record.
+func removeTemps(fsy fsys, p *Paths) *Blocked {
+	for _, dir := range uniqueDirs(p.Marker, p.Kept) {
+		if b := removeTempsIn(fsy, dir); b != nil {
+			return b
+		}
+	}
+	return nil
+}
+
+// removeTempsIn deletes the filesafe temporaries in dir and makes the
+// deletions durable.
+func removeTempsIn(fsy fsys, dir string) *Blocked {
+	entries, err := fsy.readDir(dir)
+	if err != nil {
+		return failedAt(dir, fmt.Errorf("snapshot: read %s: %w", dir, err))
+	}
+	removed := false
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !filesafe.IsPackageTemp(e.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if err := removeIfPresent(fsy, path); err != nil {
+			return failedAt(path, fmt.Errorf("snapshot: remove %s: %w", path, err))
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	if err := fsy.syncDir(dir); err != nil {
+		return failedAt(dir, fmt.Errorf("snapshot: sync %s: %w", dir, err))
+	}
+	return nil
+}
+
+// uniqueDirs are the directories of paths, each once, in order.
+func uniqueDirs(paths ...string) []string {
+	var dirs []string
+	for _, p := range paths {
+		if d := filepath.Dir(p); !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+// discard deletes every staged file and staged lock no marker names and
+// makes the deletions durable: the import never committed.
+func (f *Files) discard(fsy fsys, fd *found) {
+	o := &Outcome{Op: opImport, Parts: []string{}}
+	var removed []string
+	for _, part := range partOrder {
+		d, staged := fd.files[part], stagedName(f.paths.live(part))
+		if !d.staged && !d.stagedLock {
+			continue
+		}
+		o.Parts = append(o.Parts, part)
+		for _, path := range []string{staged, lockName(staged)} {
+			if err := removeIfPresent(fsy, path); err != nil {
+				o.Blocked = failedAt(path, fmt.Errorf("snapshot: remove %s: %w", path, err))
+				f.block(o)
+				return
+			}
+			removed = append(removed, path)
+		}
+	}
+	if dir, err := syncDirs(fsy, removed); err != nil {
+		o.Blocked = failedAt(dir, err)
+		f.block(o)
+		return
+	}
+	f.outcome = *o
+	slog.Error("snapshot: an import stopped before its commit point and was discarded", "parts", o.Parts)
+	if fd.kept != nil {
+		f.kept = keptOf(fd.kept.m, fd)
+	}
+}
+
+// finish rolls the marker's operation forward from its files' states:
+// each file's remaining renames, the renamed entries' directories (S3),
+// the kept record (S4), then the staged locks and the marker (S5). A
+// failure stops at its step, a finish_failed naming the step's path.
+func (f *Files) finish(fsy fsys, fd *found, pl *plan) {
+	m := fd.marker.m
+	o := &Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}
+	path, err := f.rollForward(fsy, fd, pl)
+	if err == nil {
+		locks := make([]string, 0, len(partOrder))
+		for _, part := range partOrder {
+			locks = append(locks, lockName(stagedName(f.paths.live(part))))
+		}
+		path, err = f.paths.Marker, removeMarker(fsy, f.paths.Marker, locks)
+	}
+	if err != nil {
+		o.Blocked = failedAt(path, err)
+		f.block(o)
+		return
+	}
+	f.outcome = *o
+	k := keptOf(m, fd)
+	if pl.kind == planFinish {
+		// The renames just set every file aside that fd found unrenamed.
+		k.Missing = nil
+	}
+	f.kept = k
+	slog.Warn("snapshot: finished an operation committed before the last stop", "op", m.Op, "id", m.ID, "parts", m.Parts)
+}
+
+// rollForward makes each file's remaining renames, then S3 and S4, unless
+// the kept record is written; it answers the path a failed step names.
+func (f *Files) rollForward(fsy fsys, fd *found, pl *plan) (string, error) {
+	if pl.kind != planFinish {
+		return "", nil
+	}
+	m := fd.marker.m
+	lives := make([]string, 0, len(m.Files))
+	for i := range m.Files {
+		mf := &m.Files[i]
+		lives = append(lives, mf.Live)
+		if n := pl.needs[mf.Part]; n != needNone {
+			if err := renameIn(fsy, mf, n == needBoth); err != nil {
+				return mf.Live, fmt.Errorf("snapshot: rename the %s file: %w", mf.Part, err)
+			}
+		}
+	}
+	if dir, err := syncDirs(fsy, lives); err != nil {
+		return dir, err
+	}
+	if err := writeKept(context.Background(), fsy, f.paths.Kept, fd.marker.raw); err != nil {
+		return f.paths.Kept, err
+	}
+	return "", nil
+}
+
+// keptOf is the kept generation m's record names, Missing each .pre-import
+// fd did not find.
+func keptOf(m *marker, fd *found) *Kept {
+	k := m.kept()
+	for _, mf := range m.Files {
+		if !mf.LiveAbsent && !fd.files[mf.Part].pre {
+			k.Missing = append(k.Missing, mf.PreImport)
+		}
+	}
+	return k
+}

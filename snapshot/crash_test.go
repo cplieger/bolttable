@@ -358,8 +358,12 @@ func (r *crashRun) checkFinished(t *testing.T, st restartState, files *Files) {
 	if !ok {
 		t.Fatal("Kept() names no generation")
 	}
-	if k.Op != kindImport || !k.Started.Equal(m.Started) || !slices.Equal(k.Parts, r.src.parts) || len(k.Missing) > 0 {
-		t.Errorf("Kept() = %+v, want the import started %v keeping %v", k, m.Started, r.src.parts)
+	kept, err := swapOrder(r.src.parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Op != kindImport || !k.Started.Equal(m.Started) || !slices.Equal(k.Parts, kept) || len(k.Missing) > 0 {
+		t.Errorf("Kept() = %+v, want the import started %v keeping %v", k, m.Started, kept)
 	}
 }
 
@@ -612,6 +616,94 @@ func TestCrashAtEveryOperation(t *testing.T) {
 					t.Run(pointName(clean, i)+"_"+mode.name, func(t *testing.T) {
 						t.Parallel()
 						crashAt(t, src, clean, i, mode, nil)
+					})
+				}
+			}
+		})
+	}
+}
+
+// TestCrashDuringRecover stops a start's Recover at each of its calls, in
+// every mode, while it finishes a committed import and while it discards
+// an uncommitted one: the start after it ends at the same files.
+func TestCrashDuringRecover(t *testing.T) {
+	all := []string{partAccounts, partSettings, partData}
+	cases := map[string]struct {
+		setup func(t *testing.T, f *stateFixture) []byte
+		// want is every part's files at the end; kept whether the marker's
+		// content is the kept record.
+		want string
+		kept bool
+	}{
+		"finishing a committed import": {
+			setup: func(t *testing.T, f *stateFixture) []byte { return f.afterMarker(t, all) },
+			want:  "new %[1]s/-/old %[1]s", kept: true,
+		},
+		"discarding an uncommitted import": {
+			setup: func(t *testing.T, f *stateFixture) []byte {
+				for _, part := range all {
+					live := f.resolved.live(part)
+					put(t, live, "old "+part)
+					put(t, stagedName(live), "new "+part)
+					put(t, lockName(stagedName(live)), "")
+				}
+				return nil
+			},
+			want: "old %[1]s/-/-",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			start := func(t *testing.T, at int) (*stateFixture, *crashFS, []byte) {
+				f := newStateFixture(t)
+				raw := c.setup(t, f)
+				cfs := newCrashFS(t, f.dir, filepath.Dir(f.resolved.Data), filepath.Dir(f.resolved.Accounts))
+				cfs.arm(t, at)
+				files, err := recoverFiles(&f.paths, cfs)
+				if err != nil {
+					t.Fatalf("Recover = %v", err)
+				}
+				if err := files.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return f, cfs, raw
+			}
+			_, clean, _ := start(t, -1)
+			log := clean.log()
+			for i := range len(log) + 1 {
+				for _, mode := range crashModes {
+					t.Run(pointName(log, i)+"_"+mode.name, func(t *testing.T) {
+						t.Parallel()
+						f, cfs, raw := start(t, i)
+						cfs.restart(t, mode)
+						files := recoverFixture(t, f.paths)
+						if b := files.Outcome().Blocked; b != nil {
+							t.Fatalf("the next start blocked: %v", b)
+						}
+						for _, part := range all {
+							if got, want := f.state(t, part), fmt.Sprintf(c.want, part); got != want {
+								t.Errorf("the %s files are %s, want %s", part, got, want)
+							}
+							if _, err := os.Lstat(lockName(stagedName(f.resolved.live(part)))); !errors.Is(err, fs.ErrNotExist) {
+								t.Errorf("the staged %s lock: %v, want it removed", part, err)
+							}
+						}
+						if b := readIfPresent(t, f.resolved.Marker); b != nil {
+							t.Errorf("the marker is left: %s", b)
+						}
+						switch got := readIfPresent(t, f.resolved.Kept); {
+						case c.kept && !bytes.Equal(got, raw):
+							t.Errorf("the kept record = %q, want the marker's content %q", got, raw)
+						case !c.kept && got != nil:
+							t.Errorf("a kept record %q after a discarded import", got)
+						}
+						_, kept := files.Kept()
+						if kept != c.kept {
+							t.Errorf("Kept() reports a generation: %v, want %v", kept, c.kept)
+						}
+						if o := files.Outcome(); i == len(log) && o.Op != "" {
+							t.Errorf("the start after a finished Recover reports %+v, want nothing left to do", o)
+						}
 					})
 				}
 			}

@@ -1,13 +1,17 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cplieger/bolttable"
@@ -382,4 +386,111 @@ func TestFilesLockOfUnknownPartPanics(t *testing.T) {
 		}
 	}()
 	files.Lock("product")
+}
+
+// logRecords is a slog handler keeping each record's level and message.
+type logRecords struct {
+	records []slog.Record
+	mu      sync.Mutex
+}
+
+func (l *logRecords) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *logRecords) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, r)
+	return nil
+}
+
+func (l *logRecords) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+func (l *logRecords) WithGroup(string) slog.Handler { return l }
+
+// levels is each record's level at WARN or above.
+func (l *logRecords) levels() []slog.Level {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []slog.Level
+	for _, r := range l.records {
+		if r.Level >= slog.LevelWarn {
+			out = append(out, r.Level)
+		}
+	}
+	return out
+}
+
+// captureLogs points the default logger at a capture until cleanup.
+func captureLogs(t *testing.T) *logRecords {
+	t.Helper()
+	prev := slog.Default()
+	l := &logRecords{}
+	slog.SetDefault(slog.New(l))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return l
+}
+
+// TestRecoverLogLevels swaps the default logger, so it runs serially.
+func TestRecoverLogLevels(t *testing.T) {
+	cases := map[string]struct {
+		setup func(t *testing.T, f *stateFixture)
+		want  []slog.Level
+	}{
+		"nothing to do": {setup: func(*testing.T, *stateFixture) {}},
+		"a committed import finished": {
+			setup: func(t *testing.T, f *stateFixture) { f.afterMarker(t, []string{partData}) },
+			want:  []slog.Level{slog.LevelWarn},
+		},
+		"an import discarded": {
+			setup: func(t *testing.T, f *stateFixture) {
+				put(t, f.resolved.Data, "old data")
+				put(t, stagedName(f.resolved.Data), "new data")
+			},
+			want: []slog.Level{slog.LevelError},
+		},
+		"a blocked start": {
+			setup: func(t *testing.T, f *stateFixture) { put(t, preImportName(f.resolved.Data), "old data") },
+			want:  []slog.Level{slog.LevelError},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newStateFixture(t)
+			c.setup(t, f)
+			logs := captureLogs(t)
+			recoverFixture(t, f.paths)
+			if got := logs.levels(); !slices.Equal(got, c.want) {
+				t.Errorf("Recover logged at %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestRecoverNeverFailsForFileState(t *testing.T) {
+	for name, c := range blockedCases {
+		t.Run(name, func(t *testing.T) {
+			f := newStateFixture(t)
+			c.setup(t, f)
+			files, err := Recover(f.paths)
+			if err != nil {
+				t.Fatalf("Recover = %v, want Files with the blocked state", err)
+			}
+			t.Cleanup(func() { _ = files.Close() })
+			if files.Outcome().Blocked == nil {
+				t.Errorf("Outcome().Blocked = nil, want %s", c.state)
+			}
+		})
+	}
+	t.Run("a failure that persists", func(t *testing.T) {
+		f := newStateFixture(t)
+		f.afterMarker(t, []string{partData})
+		files, err := recoverFiles(&f.paths, &hookFS{fail: failEvery(errStuck, func(c fsCall) bool { return c.op == "rename" })})
+		if err != nil {
+			t.Fatalf("Recover = %v, want Files with the blocked state", err)
+		}
+		t.Cleanup(func() { _ = files.Close() })
+		if b := files.Outcome().Blocked; b == nil || b.State != "finish_failed" {
+			t.Errorf("Outcome().Blocked = %v, want finish_failed", b)
+		}
+	})
 }

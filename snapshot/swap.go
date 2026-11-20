@@ -59,7 +59,7 @@ func (m *maintenance) leave(level quiet) {
 // handle when it has one, whose Swap closes it around the renames and
 // reopens it.
 func (s *Snapshot) swapFile(ctx context.Context, f *markerFile) error {
-	rename := func() error { return s.renameIn(f) }
+	rename := func() error { return renameIn(s.c.fs, f, !f.LiveAbsent) }
 	live := s.c.part(f.Part).live
 	if live == nil {
 		return rename()
@@ -69,18 +69,18 @@ func (s *Snapshot) swapFile(ctx context.Context, f *markerFile) error {
 	return live.Swap(ctx, rename)
 }
 
-// renameIn sets the live file aside as its .pre-import, unless there was
-// none, then renames the staged file to the live path.
-func (s *Snapshot) renameIn(f *markerFile) error {
-	if !f.LiveAbsent {
-		if err := s.c.fs.rename(f.Live, f.PreImport); err != nil {
+// renameIn sets the live file aside as its .pre-import when setAside, then
+// renames the staged file to the live path.
+func renameIn(fsy fsys, f *markerFile, setAside bool) error {
+	if setAside {
+		if err := fsy.rename(f.Live, f.PreImport); err != nil {
 			return err
 		}
 		// Without this sync a crash could persist the second rename and lose
 		// the first, and the old file with it.
-		if err := s.c.fs.syncDir(filepath.Dir(f.Live)); err != nil {
+		if err := fsy.syncDir(filepath.Dir(f.Live)); err != nil {
 			return err
 		}
 	}
-	return s.c.fs.rename(f.Staged, f.Live)
+	return fsy.rename(f.Staged, f.Live)
 }

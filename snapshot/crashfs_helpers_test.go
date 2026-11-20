@@ -69,13 +69,12 @@ func keepWritten(f crashFile) int64 { return f.written }
 
 // crashFS is fsys over a real tree that numbers every call and, from the
 // chosen one on, fails each with errCrash, as a process stopped there. It
-// records per watched directory the entry operations since that
-// directory's last syncDir and keeps each file an operation names through
-// a hard link in a private store, so restart can rewrite the directories
-// to what a crash leaves. writeAtomic is filesafe's own steps, so a crash
-// inside it leaves its temporary or an uncovered rename. Lock files and
-// bbolt's writes are not modelled: bbolt syncs its pages and a lease file
-// persists.
+// records per watched directory the entry operations since its last
+// syncDir, each named file kept through a hard link in a private store, so
+// restart can rewrite the directories to what a crash leaves. writeAtomic
+// is filesafe's own steps, so a crash inside it leaves its temporary or an
+// uncovered rename. bbolt's writes and bolttable's lock files are not
+// modelled: bbolt syncs its pages and a lease file persists.
 type crashFS struct {
 	durable map[string]map[string]string
 	pending map[string][]crashOp

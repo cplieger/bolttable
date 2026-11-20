@@ -8,19 +8,14 @@ import (
 	"github.com/cplieger/bolttable"
 )
 
-// The blocked states.
-const (
-	stateFinishFailed = "finish_failed"
-)
-
 // Recover is the first call of a start, before any handle opens. It
 // refuses Paths that name no file or two names on one file, makes each live
-// path's missing parent directory at 0700 and takes the three live paths'
-// locks, which each part's Live adopts through Files.Lock. Besides refused
-// Paths, its one error is a lock another process holds (bolttable.ErrLocked,
-// a running app or a second repair): it then releases what it took and
-// touches nothing. A file state it cannot repair, a parent directory it
-// cannot make included, answers Files whose Outcome is Blocked.
+// path's missing parent directory at 0700, takes the three live paths' locks
+// (each part's Live adopts its own through Files.Lock), then finishes a
+// committed operation or discards an uncommitted one's staging, as Outcome
+// reports. Its one error besides refused Paths is a lock another process
+// holds (bolttable.ErrLocked), with nothing touched; a state it can neither
+// finish nor discard answers Files whose Outcome is Blocked.
 func Recover(p Paths) (*Files, error) { //nolint:gocritic // hugeParam: one call per start
 	return recoverFiles(&p, osFS{})
 }
@@ -55,8 +50,10 @@ func recoverFiles(p *Paths, fsy fsys) (*Files, error) {
 		}
 	}
 	if len(failed.paths) > 0 {
-		f.outcome.Blocked = &Blocked{State: stateFinishFailed, Paths: failed.paths, Err: errors.Join(failed.errs...)}
+		f.block(&Outcome{Blocked: &Blocked{State: stateFinishFailed, Paths: failed.paths, Err: errors.Join(failed.errs...)}})
+		return f, nil
 	}
+	f.recoverState(fsy)
 	return f, nil
 }
 

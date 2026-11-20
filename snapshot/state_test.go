@@ -219,6 +219,12 @@ var blockedCases = map[string]blockedCase{
 		writeRecord(t, f.resolved.Marker, m)
 		return []string{f.resolved.Marker}
 	}},
+	"marker not JSON beside a kept file": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
+		f.afterMarker(t, []string{partData})
+		put(t, preImportName(f.resolved.Data), "someone's file")
+		put(t, f.resolved.Marker, "not a marker")
+		return []string{f.resolved.Marker}
+	}},
 	"kept record not JSON": {state: "marker_unreadable", setup: func(t *testing.T, f *stateFixture) []string {
 		put(t, f.resolved.Data, "new data")
 		put(t, preImportName(f.resolved.Data), "old data")
@@ -415,6 +421,8 @@ func TestRecoverFinishFailedBlocks(t *testing.T) {
 		// path is what the state names; files each part's state at the stop.
 		path  func(f *stateFixture) string
 		files map[string]string
+		// kept is whether the kept record was written before the stop.
+		kept bool
 	}{
 		"a staged file's rename": {
 			fail: func(f *stateFixture) func(c fsCall) bool {
@@ -443,6 +451,7 @@ func TestRecoverFinishFailedBlocks(t *testing.T) {
 				return func(c fsCall) bool { return c.op == "remove" && c.paths[0] == f.resolved.Marker }
 			},
 			path: func(f *stateFixture) string { return f.resolved.Marker },
+			kept: true,
 			files: map[string]string{
 				partAccounts: "new accounts/-/old accounts",
 				partSettings: "new settings/-/old settings",
@@ -481,6 +490,9 @@ func TestRecoverFinishFailedBlocks(t *testing.T) {
 			}
 			if b, err := os.ReadFile(f.resolved.Marker); err != nil || string(b) != string(raw) {
 				t.Errorf("the marker at the stop = %q, %v; want it kept", b, err)
+			}
+			if k, ok := files.Kept(); ok != c.kept || ok && !slices.Equal(k.Parts, all) {
+				t.Errorf("Kept() = %+v, %v; want a generation %v", k, ok, c.kept)
 			}
 			if err := files.Close(); err != nil {
 				t.Fatal(err)
@@ -778,6 +790,9 @@ func TestRecoverDecisionFailureBlocks(t *testing.T) {
 				if _, err := os.Lstat(p); err != nil {
 					t.Errorf("%s at the stop: %v, want it kept", p, err)
 				}
+			}
+			if k, ok := files.Kept(); !ok || !slices.Equal(k.Parts, parts) {
+				t.Errorf("Kept() = %+v, %v; want the generation its kept record still names", k, ok)
 			}
 			if err := files.Close(); err != nil {
 				t.Fatal(err)

@@ -25,7 +25,7 @@ func recoverFiles(p *Paths, fsy fsys) (*Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Files{paths: paths, locks: map[string]*bolttable.Lock{}}
+	f := &Files{paths: paths, locks: map[string]*bolttable.Lock{}, fs: fsy}
 	var failed lockFailures
 	// A path whose directory exists is locked before any directory is
 	// made, so a held lock refuses with nothing made.
@@ -49,11 +49,14 @@ func recoverFiles(p *Paths, fsy fsys) (*Files, error) {
 			return nil, err
 		}
 	}
-	if len(failed.paths) > 0 {
-		f.block(&Outcome{Blocked: &Blocked{State: stateFinishFailed, Paths: failed.paths, Err: errors.Join(failed.errs...)}})
-		return f, nil
+	r := failed.result()
+	if r == nil {
+		r = recoverState(fsy, &f.paths, moveDirect)
 	}
-	f.recoverState(fsy)
+	f.apply(r)
+	if b := r.outcome.Blocked; b != nil {
+		logBlocked(b)
+	}
 	return f, nil
 }
 
@@ -69,6 +72,14 @@ func (l *lockFailures) add(path string, err error) {
 	l.errs = append(l.errs, err)
 }
 
+// result is the finish_failed state of the failures, nil for none.
+func (l *lockFailures) result() *result {
+	if len(l.paths) == 0 {
+		return nil
+	}
+	return blockedAt(stepRead, &Blocked{State: stateFinishFailed, Paths: l.paths, Err: errors.Join(l.errs...)})
+}
+
 // take takes part's lock. Another holder releases every lock f took and
 // answers the refusal; any other failure is recorded in failed, leaving
 // the part's lock untaken.
@@ -77,11 +88,16 @@ func (f *Files) take(part string, failed *lockFailures) error {
 	l, err := bolttable.LockPath(live, 0)
 	switch {
 	case errors.Is(err, bolttable.ErrLocked):
-		return errors.Join(fmt.Errorf("snapshot: %s is locked by another process, is the app running?: %w", live, err), f.Close())
+		return errors.Join(lockedError(live, err), f.Close())
 	case err != nil:
 		failed.add(live, err)
 	default:
 		f.locks[part] = l
 	}
 	return nil
+}
+
+// lockedError is the refusal of live's lock, which another process holds.
+func lockedError(live string, err error) error {
+	return fmt.Errorf("snapshot: %s is locked by another process, is the app running?: %w", live, err)
 }

@@ -11,10 +11,12 @@ const markerFormat = 1
 
 // The operation a marker commits, and the kind of import it finishes.
 const (
-	opImport   = "import"
-	opRevert   = "revert"
-	opKeep     = "keep"
-	kindImport = "import"
+	opImport    = "import"
+	opRevert    = "revert"
+	opKeep      = "keep"
+	opResolve   = "resolve"
+	kindImport  = "import"
+	kindResolve = "resolve"
 )
 
 // marker is the commit point's record: once it is durable the operation

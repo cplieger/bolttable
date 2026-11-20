@@ -25,20 +25,20 @@ type maintenance struct {
 	writes, all []func()
 }
 
-// enter quiets each of qs at level in order. On an error, which holds
-// nothing of the quiescer that answered it, the ones already entered stay
-// entered, for leave.
+// enter quiets at level, in order, each of qs not yet entered there. On an
+// error, which holds nothing of the quiescer that answered it, the ones
+// already entered stay entered, for leave or a later enter.
 func (m *maintenance) enter(ctx context.Context, qs []wirestand.Quiescer, level quiet) error {
-	for i, q := range qs {
-		resume, err := q.Quiesce(ctx, level)
+	list := &m.writes
+	if level == quietAll {
+		list = &m.all
+	}
+	for i := len(*list); i < len(qs); i++ {
+		resume, err := qs[i].Quiesce(ctx, level)
 		if err != nil {
 			return fmt.Errorf("snapshot: quiesce %d of %d: %w", i+1, len(qs), err)
 		}
-		if level == quietAll {
-			m.all = append(m.all, resume)
-		} else {
-			m.writes = append(m.writes, resume)
-		}
+		*list = append(*list, resume)
 	}
 	return nil
 }

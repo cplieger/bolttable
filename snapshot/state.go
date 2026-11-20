@@ -74,42 +74,73 @@ type plan struct {
 	kind  planKind
 }
 
-// recoverState reads the marker, the kept record and each part's files,
-// then finishes or discards by DESIGN's state table, or records the
-// blocked state touching nothing.
-func (f *Files) recoverState(fsy fsys) {
-	fd, b := read(fsy, &f.paths)
-	var p *plan
-	if b == nil {
-		p, b = assess(fd, &f.paths)
-	}
-	if b != nil {
-		f.block(&Outcome{Blocked: b})
-		return
-	}
-	if b := removeTemps(fsy, &f.paths); b != nil {
-		f.block(&Outcome{Blocked: b})
-		return
-	}
-	switch p.kind {
-	case planDiscard:
-		f.discard(fsy, fd)
-	case planFinish, planRemoveMarker:
-		f.finish(fsy, fd, p)
-	case planDecide:
-		f.finishDecision(fsy, fd, p)
-	default:
-		if fd.kept != nil {
-			f.kept, f.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
-		}
-	}
+// result is what reading a start's state and acting on it left: the
+// outcome, the kept generation, and the step a finish_failed stopped at.
+type result struct {
+	kept    *Kept
+	keptBy  *marker
+	step    string
+	outcome Outcome
 }
 
-// block records o, whose Blocked is set, and logs it.
-func (f *Files) block(o *Outcome) {
-	f.outcome = *o
-	b := o.Blocked
-	slog.Error("snapshot: the start is blocked, run import resolve", "state", b.State, "paths", b.Paths, "err", b.Err)
+// blockedAt is a result holding b, stopped at step.
+func blockedAt(step string, b *Blocked) *result {
+	return &result{outcome: Outcome{Blocked: b}, step: step}
+}
+
+// mover runs a part's renames. At a start it calls them; in a running
+// process the part's handle runs them inside its Swap. A nil rename has a
+// running process's handle opened when it is closed.
+type mover func(part string, rename func() error) error
+
+// moveDirect is a start's mover: no handle is open.
+func moveDirect(_ string, rename func() error) error {
+	if rename == nil {
+		return nil
+	}
+	return rename()
+}
+
+// recoverState reads the marker, the kept record and each part's files,
+// then finishes or discards by DESIGN's state table, or answers the
+// blocked state touching nothing.
+func recoverState(fsy fsys, p *Paths, move mover) *result {
+	fd, b := read(fsy, p)
+	var pl *plan
+	if b == nil {
+		pl, b = assess(fd, p)
+	}
+	if b != nil {
+		return blockedAt(stepRead, b)
+	}
+	if b := removeTemps(fsy, p); b != nil {
+		return blockedAt(stepRemove, b)
+	}
+	switch pl.kind {
+	case planDiscard:
+		return discard(fsy, p, fd)
+	case planFinish, planRemoveMarker:
+		return finish(fsy, p, fd, pl, move)
+	case planDecide:
+		return finishDecision(fsy, p, fd, pl, move)
+	}
+	r := &result{}
+	if fd.kept != nil {
+		r.kept, r.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
+	}
+	return r
+}
+
+// apply records r as what Files found and did.
+func (f *Files) apply(r *result) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outcome, f.kept, f.keptBy = r.outcome, r.kept, r.keptBy
+}
+
+// logBlocked logs b, which only resolve repairs.
+func logBlocked(b *Blocked) {
+	slog.Error("snapshot: blocked, run import resolve", "state", b.State, "paths", b.Paths, "err", b.Err, "live", b.Live)
 }
 
 // failedAt is a finish_failed state at path.
@@ -120,7 +151,7 @@ func failedAt(path string, err error) *Blocked {
 // read is the marker, the kept record and each part's files. A record that
 // does not parse, or names other paths than p, is its blocked state.
 func read(fsy fsys, p *Paths) (*found, *Blocked) {
-	fd := &found{files: map[string]onDisk{}}
+	fd := &found{}
 	var b *Blocked
 	if fd.marker, b = readRecord(fsy, p.Marker, p); b != nil {
 		return nil, b
@@ -132,6 +163,17 @@ func read(fsy fsys, p *Paths) (*found, *Blocked) {
 		slog.Error("snapshot: the kept record is not an import's", "path", p.Kept, "op", fd.kept.m.Op)
 		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{p.Kept}}
 	}
+	files, b := scan(fsy, p)
+	if b != nil {
+		return nil, b
+	}
+	fd.files = files
+	return fd, nil
+}
+
+// scan is which of each part's files are present.
+func scan(fsy fsys, p *Paths) (map[string]onDisk, *Blocked) {
+	files := map[string]onDisk{}
 	for _, part := range partOrder {
 		live := p.live(part)
 		var d onDisk
@@ -148,21 +190,36 @@ func read(fsy fsys, p *Paths) (*found, *Blocked) {
 				return nil, failedAt(at.path, fmt.Errorf("snapshot: read %s: %w", at.path, err))
 			}
 		}
-		fd.files[part] = d
+		files[part] = d
 	}
-	return fd, nil
+	return files, nil
+}
+
+// readRecordBytes reads the record at path: nil when absent, unreadable
+// when it is no regular file within maxRecord, or the read's failure.
+func readRecordBytes(fsy fsys, path string) (raw []byte, unreadable bool, b *Blocked) {
+	raw, err := fsy.readBounded(context.Background(), path, maxRecord)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case errors.Is(err, filesafe.ErrFileTooLarge), errors.Is(err, filesafe.ErrNotRegular), errors.Is(err, filesafe.ErrSymlinkTarget):
+		return nil, true, nil
+	case err != nil:
+		return nil, false, failedAt(path, fmt.Errorf("snapshot: read %s: %w", path, err))
+	}
+	return raw, false, nil
 }
 
 // readRecord reads and parses the record at path; nil when absent.
 func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
-	raw, err := fsy.readBounded(context.Background(), path, maxRecord)
+	raw, unreadable, b := readRecordBytes(fsy, path)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, nil
-	case errors.Is(err, filesafe.ErrFileTooLarge), errors.Is(err, filesafe.ErrNotRegular), errors.Is(err, filesafe.ErrSymlinkTarget):
+	case b != nil:
+		return nil, b
+	case unreadable:
 		return nil, &Blocked{State: stateMarkerUnreadable, Paths: []string{path}}
-	case err != nil:
-		return nil, failedAt(path, fmt.Errorf("snapshot: read %s: %w", path, err))
+	case raw == nil:
+		return nil, nil
 	}
 	m, err := parseMarker(raw)
 	if err != nil {
@@ -178,7 +235,7 @@ func readRecord(fsy fsys, path string, p *Paths) (*record, *Blocked) {
 // The operations and kinds a marker this build writes names.
 var (
 	markerOps   = []string{opImport, opRevert, opKeep}
-	markerKinds = []string{kindImport}
+	markerKinds = []string{kindImport, kindResolve}
 )
 
 // parseMarker decodes a marker or kept record strictly: every member this
@@ -444,134 +501,146 @@ func uniqueDirs(paths ...string) []string {
 
 // discard deletes every staged file and staged lock no marker names and
 // makes the deletions durable: the import never committed.
-func (f *Files) discard(fsy fsys, fd *found) {
-	o := &Outcome{Op: opImport, Parts: []string{}}
+func discard(fsy fsys, p *Paths, fd *found) *result {
+	r := &result{outcome: Outcome{Op: opImport, Parts: []string{}}}
 	var removed []string
 	for _, part := range partOrder {
-		d, staged := fd.files[part], stagedName(f.paths.live(part))
+		d, staged := fd.files[part], stagedName(p.live(part))
 		if !d.staged && !d.stagedLock {
 			continue
 		}
-		o.Parts = append(o.Parts, part)
+		r.outcome.Parts = append(r.outcome.Parts, part)
 		for _, path := range []string{staged, lockName(staged)} {
 			if err := removeIfPresent(fsy, path); err != nil {
-				o.Blocked = failedAt(path, fmt.Errorf("snapshot: remove %s: %w", path, err))
-				f.block(o)
-				return
+				r.outcome.Blocked, r.step = failedAt(path, fmt.Errorf("snapshot: remove %s: %w", path, err)), stepRemove
+				return r
 			}
 			removed = append(removed, path)
 		}
 	}
 	if dir, err := syncDirs(fsy, removed); err != nil {
-		o.Blocked = failedAt(dir, err)
-		f.block(o)
-		return
+		r.outcome.Blocked, r.step = failedAt(dir, err), stepSync
+		return r
 	}
-	f.outcome = *o
-	slog.Error("snapshot: an import stopped before its commit point and was discarded", "parts", o.Parts)
+	slog.Error("snapshot: an import stopped before its commit point and was discarded", "parts", r.outcome.Parts)
 	if fd.kept != nil {
-		f.kept, f.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
+		r.kept, r.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
 	}
+	return r
 }
 
 // finish rolls the marker's operation forward from its files' states:
 // each file's remaining renames, the renamed entries' directories (S3),
 // the kept record (S4), then the staged locks and the marker (S5). A
 // failure stops at its step, a finish_failed naming the step's path.
-func (f *Files) finish(fsy fsys, fd *found, pl *plan) {
+func finish(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 	m := fd.marker.m
-	o := &Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}
-	path, err := f.rollForward(fsy, fd, pl)
+	r := &result{outcome: Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}}
+	step, path, err := rollForward(fsy, p, fd, pl, move)
 	if err == nil {
-		path, err = f.paths.Marker, removeMarker(fsy, f.paths.Marker, f.stagedLocks())
+		step, path, err = stepFinish, p.Marker, removeMarker(fsy, p.Marker, stagedLocks(p))
+	}
+	if err == nil || step == stepFinish || pl.kind == planRemoveMarker {
+		// The kept record is written: the generation stands whatever
+		// follows.
+		k := keptOf(m, fd)
+		if pl.kind == planFinish {
+			// The renames just set every file aside that fd found unrenamed.
+			k.Missing = nil
+		}
+		r.kept, r.keptBy = k, m
 	}
 	if err != nil {
-		o.Blocked = failedAt(path, err)
-		f.block(o)
-		return
+		r.outcome.Blocked, r.step = failedAt(path, err), step
+		return r
 	}
-	f.outcome = *o
-	k := keptOf(m, fd)
-	if pl.kind == planFinish {
-		// The renames just set every file aside that fd found unrenamed.
-		k.Missing = nil
-	}
-	f.kept, f.keptBy = k, m
 	slog.Warn("snapshot: finished an operation committed before the last stop", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	return r
 }
 
 // finishDecision rolls a revert's or a keep's marker forward from its
 // files' states: each kept file it still needs put back or deleted, then
 // S3 and S4 (settleDecision), then the staged locks and the marker (S5).
 // A failure stops at its step, a finish_failed naming the step's path.
-func (f *Files) finishDecision(fsy fsys, fd *found, pl *plan) {
+func finishDecision(fsy fsys, p *Paths, fd *found, pl *plan, move mover) *result {
 	m := fd.marker.m
-	o := &Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}
-	path, err := f.decideRemaining(fsy, m, pl)
+	r := &result{outcome: Outcome{Op: m.Op, Committed: true, Started: m.Started, Parts: slices.Clone(m.Parts)}}
+	step, path, err := decideRemaining(fsy, p, m, pl, move)
 	if err == nil {
-		path, err = f.paths.Marker, removeMarker(fsy, f.paths.Marker, f.stagedLocks())
+		step, path, err = stepFinish, p.Marker, removeMarker(fsy, p.Marker, stagedLocks(p))
 	}
 	if err != nil {
-		o.Blocked = failedAt(path, err)
-		f.block(o)
-		return
+		if step != stepFinish && fd.kept != nil {
+			// The kept record stands until S4 removes it.
+			r.kept, r.keptBy = keptOf(fd.kept.m, fd), fd.kept.m
+		}
+		r.outcome.Blocked, r.step = failedAt(path, err), step
+		return r
 	}
-	f.outcome = *o
 	slog.Warn("snapshot: finished an operation committed before the last stop", "op", m.Op, "id", m.ID, "parts", m.Parts)
+	return r
 }
 
 // decideRemaining makes each kept file's revert or keep that pl needs,
-// then S3 and S4, answering the path a failed step names.
-func (f *Files) decideRemaining(fsy fsys, m *marker, pl *plan) (string, error) {
+// then S3 and S4, answering the step and the path a failure names. A
+// reverted file's handle is opened when it is closed.
+func decideRemaining(fsy fsys, p *Paths, m *marker, pl *plan, move mover) (step, path string, err error) {
 	for i := range m.Files {
 		mf := &m.Files[i]
-		if pl.needs[mf.Part] != needDecision {
-			continue
-		}
-		if err := decideFile(fsy, m.Op, mf); err != nil {
-			if m.Op == opRevert {
-				return mf.Live, err
+		switch {
+		case m.Op == opKeep && pl.needs[mf.Part] == needDecision:
+			if err := decideFile(fsy, opKeep, mf); err != nil {
+				return stepRemove, mf.PreImport, err
 			}
-			return mf.PreImport, err
+		case m.Op == opRevert:
+			var rename func() error
+			if pl.needs[mf.Part] == needDecision {
+				rename = func() error { return decideFile(fsy, opRevert, mf) }
+			}
+			if err := move(mf.Part, rename); err != nil {
+				return stepSwap, mf.Live, err
+			}
 		}
 	}
-	_, path, err := settleDecision(fsy, &f.paths, m.Files)
-	return path, err
+	return settleDecision(fsy, p, m.Files)
 }
 
 // stagedLocks are every part's staged lock.
-func (f *Files) stagedLocks() []string {
+func stagedLocks(p *Paths) []string {
 	locks := make([]string, 0, len(partOrder))
 	for _, part := range partOrder {
-		locks = append(locks, lockName(stagedName(f.paths.live(part))))
+		locks = append(locks, lockName(stagedName(p.live(part))))
 	}
 	return locks
 }
 
-// rollForward makes each file's remaining renames, then S3 and S4, unless
-// the kept record is written; it answers the path a failed step names.
-func (f *Files) rollForward(fsy fsys, fd *found, pl *plan) (string, error) {
+// rollForward makes each file's remaining renames, opening a file's
+// closed handle when it has none left, then S3 and S4, unless the kept
+// record is written; it answers the step and the path a failure names.
+func rollForward(fsy fsys, p *Paths, fd *found, pl *plan, move mover) (step, path string, err error) {
 	if pl.kind != planFinish {
-		return "", nil
+		return "", "", nil
 	}
 	m := fd.marker.m
 	lives := make([]string, 0, len(m.Files))
 	for i := range m.Files {
 		mf := &m.Files[i]
 		lives = append(lives, mf.Live)
+		var rename func() error
 		if n := pl.needs[mf.Part]; n != needNone {
-			if err := renameIn(fsy, mf, n == needBoth); err != nil {
-				return mf.Live, fmt.Errorf("snapshot: rename the %s file: %w", mf.Part, err)
-			}
+			rename = func() error { return renameIn(fsy, mf, n == needBoth) }
+		}
+		if err := move(mf.Part, rename); err != nil {
+			return stepSwap, mf.Live, fmt.Errorf("snapshot: rename the %s file: %w", mf.Part, err)
 		}
 	}
 	if dir, err := syncDirs(fsy, lives); err != nil {
-		return dir, err
+		return stepSync, dir, err
 	}
-	if err := writeKept(context.Background(), fsy, f.paths.Kept, fd.marker.raw); err != nil {
-		return f.paths.Kept, err
+	if err := writeKept(context.Background(), fsy, p.Kept, fd.marker.raw); err != nil {
+		return stepKeep, p.Kept, err
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // keptOf is the kept generation m's record names, Missing each .pre-import

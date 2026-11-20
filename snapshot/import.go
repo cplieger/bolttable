@@ -25,6 +25,11 @@ const (
 	stepSync   = "sync"
 	stepKeep   = "keep"
 	stepFinish = "finish"
+	// stepRemove deletes a kept file, a kept file's lock, a staged file or a
+	// stranded temporary.
+	stepRemove = "remove"
+	// stepRead reads the records and the files a finish starts from.
+	stepRead = "read"
 )
 
 // importRequest is an import of a spooled archive's parts.
@@ -344,12 +349,16 @@ func (op *operation) finish(ctx context.Context) error {
 }
 
 // quietAll holds every request and every export for the swap, the two
-// waits bounded together by quietAllWait.
+// waits bounded together by quietAllWait. Run again after a failure, as
+// resolve does, it enters only the quiescers not yet entered.
 func (op *operation) quietAll(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, quietAllWait)
 	defer cancel()
 	if err := op.m.enter(ctx, op.s.c.quiet, quietAll); err != nil {
 		return err
+	}
+	if op.resumeExports != nil {
+		op.resumeExports()
 	}
 	var err error
 	op.resumeExports, err = op.s.exports.hold(ctx)

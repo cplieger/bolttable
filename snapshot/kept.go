@@ -9,10 +9,6 @@ import (
 	"slices"
 )
 
-// stepRemove is the step a keep deletes a kept file or a kept file's lock
-// at, which snapshot_unfinished names.
-const stepRemove = "remove"
-
 // revert puts the kept generation's files back over the live ones and
 // answers the parts it put back: maintenance, its own marker (S2), then on
 // a detached context under the import's bounds each kept file's swap

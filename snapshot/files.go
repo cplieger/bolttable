@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,14 +15,20 @@ import (
 // Files holds the three live paths' locks for the process's life and what
 // Recover found at this start.
 type Files struct {
+	fs   fsys
 	kept *Kept
 	// keptBy is the record the kept generation was read from: the import's
 	// marker.
-	keptBy  *marker
+	keptBy *marker
+	// engine is the Snapshot running on these files, which Resolve goes
+	// through so its handles and maintenance follow.
+	engine  *Snapshot
 	locks   map[string]*bolttable.Lock
 	paths   Paths
 	outcome Outcome
 	mu      sync.Mutex
+	// resolving runs one Resolve at a time.
+	resolving sync.Mutex
 }
 
 // Lock answers the lock of part's live path, "data", "accounts" or
@@ -78,9 +85,49 @@ func (f *Files) setOutcome(o *Outcome) {
 	f.outcome = *o
 }
 
-// Resolve is a blocked state's one repair, at start or live.
+// Resolve is a blocked state's one repair, at start or live, answering the
+// Outcome it leaves, Blocked again when a step fails or a finish would
+// rename over an existing file. It never deletes or overwrites a live or
+// kept file, finishes what a commit could have made, and leaves one kept
+// record naming every .pre-import. With a Snapshot over f it runs through
+// the Snapshot's handles and maintenance, then opens every handle. Its
+// error is snapshot_busy while an operation runs, or a lock another
+// process holds.
 func (f *Files) Resolve() (Outcome, error) {
-	return Outcome{}, errors.New("snapshot: resolve is not built")
+	if s := f.bound(); s != nil {
+		o, err := s.resolve(context.Background())
+		if r, ok := errors.AsType[*refusal](err); ok && (r.Code == codeBlocked || r.Code == codeUnfinished) {
+			return o, nil
+		}
+		return o, err
+	}
+	fsy := f.fs
+	if fsy == nil {
+		fsy = osFS{}
+	}
+	return f.resolveAt(fsy, time.Now)
+}
+
+// bound is the Snapshot running on f, nil for none.
+func (f *Files) bound() *Snapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.engine
+}
+
+// errFilesBound refuses a second Snapshot over one Files, whose operations
+// would not exclude each other's.
+var errFilesBound = errors.New("Files serves another Snapshot")
+
+// bind records s as the Snapshot running on f, refusing a second one.
+func (f *Files) bind(s *Snapshot) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.engine != nil {
+		return errFilesBound
+	}
+	f.engine = s
+	return nil
 }
 
 // Close releases the locks once every handle on them has closed; before

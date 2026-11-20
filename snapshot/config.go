@@ -65,7 +65,8 @@ type Snapshot struct {
 }
 
 // newSnapshot checks c, refusing in one error every field it cannot run on,
-// and fills its defaults.
+// fills its defaults and takes c's Files, which serve one Snapshot. The
+// handles of a blocked start answer the blocked state until Resolve.
 func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	paths, err := c.paths.resolve()
 	var faults []string
@@ -91,6 +92,12 @@ func newSnapshot(c *engineConfig) (*Snapshot, error) {
 	}
 	if s.c.fs == nil {
 		s.c.fs = osFS{}
+	}
+	if err := s.c.files.bind(s); err != nil {
+		return nil, fmt.Errorf("snapshot: config refused: %w", err)
+	}
+	if b := s.c.files.Outcome().Blocked; b != nil && !b.Live {
+		s.refuseHandles(b)
 	}
 	s.sweepExports()
 	return s, nil

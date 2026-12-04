@@ -56,6 +56,7 @@ var sentinels = []struct {
 	{"ErrBackupAlias", bolttable.ErrBackupAlias, ""},
 	{"ErrNoSpace", bolttable.ErrNoSpace, ""},
 	{"ErrDrift", bolttable.ErrDrift, ""},
+	{"ErrClearUnacknowledged", bolttable.ErrClearUnacknowledged, ""},
 }
 
 // engineSentinels is every exported sentinel of go.etcd.io/bbolt/errors;
@@ -258,17 +259,29 @@ func TestCallbackDiagnosticsCarryNoValues(t *testing.T) {
 	const marker = "stored-row-marker"
 	const site = "app.extract /src/app/extract.go:12"
 	appErr := errors.New("app")
-	returned := &bolttable.CallbackError{
-		Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Key: fingerprint,
-		Err: fmt.Errorf("old row %s: %w", marker, appErr),
-	}
 	pe := &bolttable.PanicError{
 		Value: "row " + marker,
 		Stack: []byte("app.extract(" + marker + ")"),
 		Trace: site + "\nruntime.main /go/src/runtime/proc.go:283",
 	}
-	panicked := &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: pe}
-	for name, err := range map[string]error{"returned": returned, "panic": pe, "panicked": panicked} {
+	probe := &unwrapProbe{}
+	answers := map[string]error{
+		"returned": &bolttable.CallbackError{
+			Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Key: fingerprint,
+			Err: fmt.Errorf("old row %s: %w", marker, appErr),
+		},
+		"panic":          pe,
+		"returned panic": &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: pe},
+		"returned wrapped panic": &bolttable.CallbackError{
+			Kind: bolttable.CallbackIndex, Name: "app.users.by_email",
+			Err: fmt.Errorf("failed: %w", &bolttable.PanicError{Trace: marker}),
+		},
+		"returned nil panic": &bolttable.CallbackError{
+			Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: (*bolttable.PanicError)(nil),
+		},
+		"returned probe": &bolttable.CallbackError{Kind: bolttable.CallbackCheck, Name: "app.users.check", Err: probe},
+	}
+	for name, err := range answers {
 		t.Run(name, func(t *testing.T) {
 			msg := err.Error()
 			if strings.Contains(msg, marker) || strings.Contains(msg, hex.EncodeToString([]byte(marker))) {
@@ -276,20 +289,38 @@ func TestCallbackDiagnosticsCarryNoValues(t *testing.T) {
 			}
 		})
 	}
+	if msg := answers["returned panic"].Error(); strings.Contains(msg, site) {
+		t.Errorf("%q formats a panic the function returned", msg)
+	}
+	if probe.calls != 0 {
+		t.Errorf("formatting a CallbackError called its error's As or Unwrap %d times", probe.calls)
+	}
 	if got, want := pe.Error(), "panic at "+site; got != want {
 		t.Errorf("PanicError.Error() = %q, want %q", got, want)
-	}
-	if msg := panicked.Error(); !strings.Contains(msg, "panic at "+site) {
-		t.Errorf("%q does not name the panic's site", msg)
 	}
 	if msg := (&bolttable.PanicError{Value: marker}).Error(); strings.Contains(msg, marker) {
 		t.Errorf("a PanicError without a trace answers %q", msg)
 	}
-	if !errors.Is(returned, appErr) {
+	if !errors.Is(answers["returned"], appErr) {
 		t.Error("the CallbackError does not reach the function's own error")
 	}
 	var got *bolttable.PanicError
-	if !errors.As(panicked, &got) || got.Value != pe.Value {
+	if !errors.As(answers["returned panic"], &got) || got.Value != pe.Value {
 		t.Error("the CallbackError does not reach the panic's value")
 	}
+}
+
+// unwrapProbe counts the calls made to its As and Unwrap methods.
+type unwrapProbe struct{ calls int }
+
+func (*unwrapProbe) Error() string { return "probe" }
+
+func (p *unwrapProbe) Unwrap() error {
+	p.calls++
+	return nil
+}
+
+func (p *unwrapProbe) As(any) bool {
+	p.calls++
+	return false
 }

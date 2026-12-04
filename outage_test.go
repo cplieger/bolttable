@@ -93,6 +93,24 @@ func TestOutageClassTable(t *testing.T) {
 			assertClass(t, c.name, c.err, c.class)
 		}
 	})
+	t.Run("declared function's cause", func(t *testing.T) {
+		callback := &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: bolttable.ErrNewerBuild}
+		cases := []struct {
+			name  string
+			err   error
+			class string
+		}{
+			{"bare", callback, ""},
+			{"wrapped", fmt.Errorf("put: %w", callback), ""},
+			{"joined before a staging refusal", errors.Join(callback, bolttable.ErrUpgradeBlocked), "upgrade_blocked"},
+			{"joined after a staging refusal", errors.Join(bolttable.ErrUpgradeBlocked, callback), "upgrade_blocked"},
+			{"wrapped beside a commit failure", fmt.Errorf("%w: %w", callback, bolttable.ErrCommit), "unwritable"},
+			{"wrapped in a staging refusal", fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, callback), "upgrade_blocked"},
+		}
+		for _, c := range cases {
+			assertClass(t, c.name, c.err, c.class)
+		}
+	})
 	t.Run("no outage of the store", func(t *testing.T) {
 		for name, err := range map[string]error{
 			"nil":               nil,

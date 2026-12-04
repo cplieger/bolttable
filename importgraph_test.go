@@ -181,10 +181,54 @@ func namesIdent(f *ast.File, name string) bool {
 }
 
 func TestAPIHasNoEngineTypes(t *testing.T) {
+	for _, leak := range engineLeaks(t, ".", modulePath) {
+		t.Error(leak)
+	}
+}
+
+// TestEngineTypeGateFindsLeaks runs the engine-type gate over a module
+// outside GOPATH, checked out under a path with a space, whose exported
+// field and pointer-receiver method name engine types.
+func TestEngineTypeGateFindsLeaks(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := filepath.Join(t.TempDir(), "check out")
+	writeTree(t, root, map[string]string{
+		"go.mod":           "module example.com/leak\n\ngo 1.27.4\n\nrequire go.etcd.io/bbolt v1.5.0\n\nreplace go.etcd.io/bbolt => ./engine\n",
+		"engine/go.mod":    "module go.etcd.io/bbolt\n\ngo 1.27.4\n",
+		"engine/engine.go": "package bbolt\n\ntype DB struct{}\n\ntype Tx struct{}\n",
+		"leak.go": `package leak
+
+import "go.etcd.io/bbolt"
+
+type Leak struct{ Tx *bbolt.Tx }
+
+type Store struct{}
+
+func (*Store) Engine() *bbolt.DB { return nil }
+
+type Clean struct{ N int }
+`,
+	})
+	got := engineLeaks(t, root, "example.com/leak")
+	want := []string{
+		"example.com/leak.Leak names engine type go.etcd.io/bbolt.Tx",
+		"example.com/leak.Store names engine type go.etcd.io/bbolt.DB",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the gate found %q, want %q", got, want)
+	}
+}
+
+// engineLeaks lists, sorted, each exported identifier of the module at dir
+// whose type names an engine type.
+func engineLeaks(t *testing.T, dir, module string) []string {
+	t.Helper()
+	_ = module
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
-	for dir := range strings.FieldsSeq(goCmd(t, "", "list", "-f", "{{.Dir}}", "./...")) {
-		pkg := typeCheck(t, fset, imp, dir)
+	var leaks []string
+	for pkgDir := range strings.FieldsSeq(goCmdIn(t, dir, "", "list", "-f", "{{.Dir}}", "./...")) {
+		pkg := typeCheck(t, fset, imp, pkgDir)
 		for _, name := range pkg.Scope().Names() {
 			obj := pkg.Scope().Lookup(name)
 			if !obj.Exported() {
@@ -192,8 +236,23 @@ func TestAPIHasNoEngineTypes(t *testing.T) {
 			}
 			w := engineWalk{seen: map[types.Type]bool{}}
 			if eng := w.find(obj.Type()); eng != "" {
-				t.Errorf("%s.%s names engine type %s", pkg.Path(), name, eng)
+				leaks = append(leaks, fmt.Sprintf("%s.%s names engine type %s", pkg.Path(), name, eng))
 			}
+		}
+	}
+	slices.Sort(leaks)
+	return leaks
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -410,7 +469,13 @@ func modulePackageImports(t *testing.T, goos string) map[string][]string {
 // host's) and answers its standard output.
 func goCmd(t *testing.T, goos string, args ...string) string {
 	t.Helper()
+	return goCmdIn(t, ".", goos, args...)
+}
+
+func goCmdIn(t *testing.T, dir, goos string, args ...string) string {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if goos != "" {
 		cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH=amd64")

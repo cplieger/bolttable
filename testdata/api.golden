@@ -144,7 +144,8 @@ var (
 	ErrFormat = errors.New("bolttable: file has another layout or schema")
 
 	// ErrNewerBuild reports a call refused on a table whose stored contract
-	// this build does not meet, because a newer build wrote it.
+	// this build does not meet: a write to, or a cascade into, a fenced
+	// table, or a read of an unreadable one. The refusal names each reason.
 	ErrNewerBuild = errors.New("bolttable: table needs a newer build")
 
 	// ErrIndexQuarantined reports that a unique index could not be built over

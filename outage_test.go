@@ -75,7 +75,7 @@ func TestOutageClassTable(t *testing.T) {
 			}
 		}
 	})
-	t.Run("joins the catalogue names", func(t *testing.T) {
+	t.Run("joined answers", func(t *testing.T) {
 		callback := &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email"}
 		cases := []struct {
 			name  string

@@ -15,8 +15,8 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// sentinels is every sentinel of the core with the outage class the error
-// catalogue gives it, "" for the rows whose class is none.
+// sentinels is every sentinel of the core with the outage class OutageClass
+// answers for it, "" for the rows whose class is none.
 var sentinels = []struct {
 	name  string
 	err   error
@@ -85,7 +85,7 @@ var engineSentinels = map[string]error{
 
 const fingerprint = "0123456789abcdef"
 
-// typedErrors is one value of each typed error of section 1.3.
+// typedErrors is one value of each typed error of the core.
 func typedErrors() map[string]error {
 	return map[string]error{
 		"CorruptError": &bolttable.CorruptError{
@@ -122,7 +122,7 @@ func TestSentinelCensus(t *testing.T) {
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("the core's sentinels are %v; the catalogue table lists %v", got, want)
+		t.Errorf("the core's sentinels are %v; the sentinels table lists %v", got, want)
 	}
 }
 

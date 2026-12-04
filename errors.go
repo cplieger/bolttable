@@ -121,7 +121,7 @@ var (
 	// ErrNewerBuild reports a call refused on a table whose stored contract
 	// this build does not meet: a write to, or a cascade into, a fenced
 	// table, or a read of an unreadable one. The refusal names each reason.
-	ErrNewerBuild = errors.New("bolttable: table needs a newer build")
+	ErrNewerBuild = errors.New("bolttable: build does not meet the table's stored contract")
 
 	// ErrIndexQuarantined reports that a unique index could not be built over
 	// the stored rows and is not published. It is never ErrNotFound: a

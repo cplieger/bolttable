@@ -101,7 +101,7 @@ func TestImportGraph(t *testing.T) {
 				}
 			}
 		}
-		for _, dep := range strings.Fields(goCmd(t, goos, "list", "-deps", "-f", "{{.ImportPath}}", ".")) {
+		for dep := range strings.FieldsSeq(goCmd(t, goos, "list", "-deps", "-f", "{{.ImportPath}}", ".")) {
 			if reason := forbiddenCoreLink(dep); reason != "" {
 				t.Errorf("GOOS=%s: the core links %s: %s", goos, dep, reason)
 			}
@@ -183,7 +183,7 @@ func namesIdent(f *ast.File, name string) bool {
 func TestAPIHasNoEngineTypes(t *testing.T) {
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
-	for _, dir := range strings.Fields(goCmd(t, "", "list", "-f", "{{.Dir}}", "./...")) {
+	for dir := range strings.FieldsSeq(goCmd(t, "", "list", "-f", "{{.Dir}}", "./...")) {
 		pkg := typeCheck(t, fset, imp, dir)
 		for _, name := range pkg.Scope().Names() {
 			obj := pkg.Scope().Lookup(name)
@@ -353,7 +353,7 @@ func isEngine(obj types.Object) bool {
 // module with apiGolden; UPDATE_GOLDEN=1 rewrites the file from the tree.
 func TestAPIGolden(t *testing.T) {
 	var b strings.Builder
-	for _, p := range strings.Fields(goCmd(t, "linux", "list", "./...")) {
+	for p := range strings.FieldsSeq(goCmd(t, "linux", "list", "./...")) {
 		fmt.Fprintf(&b, "==> %s\n%s\n", p, goCmd(t, "linux", "doc", "-all", p))
 	}
 	got := b.String()

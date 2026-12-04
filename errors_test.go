@@ -127,16 +127,21 @@ func TestSentinelCensus(t *testing.T) {
 }
 
 func TestErrClosedIdentity(t *testing.T) {
+	// A closed handle's answer names the failure that closed it through %v.
+	answer := fmt.Errorf("%w: %v", bolttable.ErrClosed, bolttable.ErrCommitUnknown)
 	for _, s := range sentinels {
-		if s.err == bolttable.ErrClosed {
-			continue
+		if got, want := errors.Is(answer, s.err), s.err == bolttable.ErrClosed; got != want {
+			t.Errorf("errors.Is(closed answer, %s) = %v, want %v", s.name, got, want)
 		}
-		if errors.Is(bolttable.ErrClosed, s.err) || errors.Is(s.err, bolttable.ErrClosed) {
-			t.Errorf("ErrClosed and %s match each other", s.name)
+		if s.err != bolttable.ErrClosed && errors.Is(s.err, bolttable.ErrClosed) {
+			t.Errorf("%s matches ErrClosed", s.name)
 		}
 	}
-	if errors.Is(bolttable.ErrClosed, bolterrors.ErrDatabaseNotOpen) {
-		t.Error("ErrClosed matches the engine's ErrDatabaseNotOpen")
+	if errors.Is(answer, bolterrors.ErrDatabaseNotOpen) {
+		t.Error("the closed answer matches the engine's ErrDatabaseNotOpen")
+	}
+	if !strings.Contains(answer.Error(), bolttable.ErrCommitUnknown.Error()) {
+		t.Errorf("%q does not name the closing failure", answer)
 	}
 }
 

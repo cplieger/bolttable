@@ -436,7 +436,8 @@ func TestAPIHasNoEngineTypes(t *testing.T) {
 
 // TestEngineTypeGateFindsLeaks runs the engine-type gate over a module
 // outside GOPATH, checked out under a path with a space, whose exported
-// field and pointer-receiver method name engine types.
+// field and pointer-receiver method name engine types on every target, a
+// function only windows builds and a variable only arm64 builds.
 func TestEngineTypeGateFindsLeaks(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	root := filepath.Join(t.TempDir(), "check out")
@@ -456,14 +457,18 @@ func (*Store) Engine() *bbolt.DB { return nil }
 
 type Clean struct{ N int }
 `,
+		"extra_windows.go": "package leak\n\nimport \"go.etcd.io/bbolt\"\n\nfunc WindowsEngine() *bbolt.DB { return nil }\n",
+		"extra_arm64.go":   "package leak\n\nimport \"go.etcd.io/bbolt\"\n\nvar ArmEngine *bbolt.Tx\n",
 	})
 	// The gates read the working directory's module, as go test runs them
-	// in the module root; the source importer resolves imports from it too.
+	// in the module root.
 	t.Chdir(root)
 	got := engineLeaks(t)
 	want := []string{
-		"example.com/leak.Leak names engine type go.etcd.io/bbolt.Tx",
-		"example.com/leak.Store names engine type go.etcd.io/bbolt.DB",
+		"example.com/leak.ArmEngine (extra_arm64.go) names engine type go.etcd.io/bbolt.Tx",
+		"example.com/leak.Leak (leak.go) names engine type go.etcd.io/bbolt.Tx",
+		"example.com/leak.Store (leak.go) names engine type go.etcd.io/bbolt.DB",
+		"example.com/leak.WindowsEngine (extra_windows.go) names engine type go.etcd.io/bbolt.DB",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the gate found %q, want %q", got, want)

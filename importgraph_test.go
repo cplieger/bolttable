@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -475,34 +476,30 @@ type Clean struct{ N int }
 	}
 }
 
-// engineLeaks lists, sorted, each exported identifier of the module whose
-// type names an engine type.
+// engineLeaks lists, sorted and once each, every exported identifier of
+// the module whose type names an engine type on any target, with the file
+// declaring it.
 func engineLeaks(t *testing.T) []string {
 	t.Helper()
-	fset := token.NewFileSet()
-	imp := importer.ForCompiler(fset, "source", nil)
 	var leaks []string
-	for _, p := range goList(t, target{}, "./...") {
-		if len(p.GoFiles) == 0 {
-			continue
-		}
-		if p.Module == nil {
-			t.Fatalf("go list: %s belongs to no module", p.ImportPath)
-		}
-		pkg := typeCheck(t, fset, imp, p)
-		for _, name := range pkg.Scope().Names() {
-			obj := pkg.Scope().Lookup(name)
-			if !obj.Exported() {
-				continue
-			}
-			w := engineWalk{module: p.Module.Path, seen: map[types.Type]bool{}}
-			if eng := w.find(obj.Type()); eng != "" {
-				leaks = append(leaks, fmt.Sprintf("%s.%s names engine type %s", pkg.Path(), name, eng))
+	for _, c := range targets {
+		fset := token.NewFileSet()
+		for _, p := range typedPackages(t, c, fset, "./...") {
+			for _, name := range p.pkg.Scope().Names() {
+				obj := p.pkg.Scope().Lookup(name)
+				if !obj.Exported() {
+					continue
+				}
+				w := engineWalk{module: p.module, seen: map[types.Type]bool{}}
+				if eng := w.find(obj.Type()); eng != "" {
+					file := filepath.Base(fset.Position(obj.Pos()).Filename)
+					leaks = append(leaks, fmt.Sprintf("%s.%s (%s) names engine type %s", p.pkg.Path(), name, file, eng))
+				}
 			}
 		}
 	}
 	slices.Sort(leaks)
-	return leaks
+	return slices.Compact(leaks)
 }
 
 // TestNoSyncGateFindsReferences runs the no-sync gate over a module with
@@ -544,31 +541,64 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// typeCheck type-checks the non-test files go list selected for p, under
-// p's import path.
-func typeCheck(t *testing.T, fset *token.FileSet, imp types.Importer, p listedPackage) *types.Package {
-	t.Helper()
-	files := make([]*ast.File, 0, len(p.GoFiles))
-	for _, name := range p.GoFiles {
-		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, f)
-	}
-	conf := types.Config{Importer: imp}
-	pkg, err := conf.Check(p.ImportPath, fset, files, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pkg
+// typedPackage is a package of the module type-checked for one target.
+type typedPackage struct {
+	pkg    *types.Package
+	module string
 }
 
-// coreTypes type-checks the core's non-test files for the host.
+// typedPackages type-checks, for c, the non-test files go list selects for
+// every package that pattern matches, under its import path. Imports come from
+// the export data c's own build writes: the source importer reads the
+// host's build context, so it would resolve another target's imports
+// against the host's files.
+func typedPackages(t *testing.T, c target, fset *token.FileSet, pattern string) []typedPackage {
+	t.Helper()
+	listed := goList(t, c, "-deps", "-export", pattern)
+	export := map[string]string{}
+	for _, p := range listed {
+		export[p.ImportPath] = p.Export
+	}
+	imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if export[path] == "" {
+			return nil, fmt.Errorf("go list wrote no export data for %s on %s", path, c)
+		}
+		f, err := os.Open(export[path])
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	})
+	conf := types.Config{Importer: imp, Sizes: types.SizesFor("gc", c.goarch)}
+	var out []typedPackage
+	for _, p := range listed {
+		if p.DepOnly || len(p.GoFiles) == 0 {
+			continue
+		}
+		if p.Module == nil {
+			t.Fatalf("go list for %s: %s belongs to no module", c, p.ImportPath)
+		}
+		files := make([]*ast.File, 0, len(p.GoFiles))
+		for _, name := range p.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+		pkg, err := conf.Check(p.ImportPath, fset, files, nil)
+		if err != nil {
+			t.Fatalf("type-checking %s for %s: %v", p.ImportPath, c, err)
+		}
+		out = append(out, typedPackage{pkg: pkg, module: p.Module.Path})
+	}
+	return out
+}
+
+// coreTypes type-checks the core's non-test files for the reference build.
 func coreTypes(t *testing.T) *types.Package {
 	t.Helper()
-	fset := token.NewFileSet()
-	return typeCheck(t, fset, importer.ForCompiler(fset, "source", nil), goList(t, target{}, ".")[0])
+	return typedPackages(t, targets[0], token.NewFileSet(), ".")[0].pkg
 }
 
 // engineWalk finds a go.etcd.io/bbolt type that a type names, looking
@@ -812,8 +842,10 @@ type listedPackage struct {
 	Error      *struct{ Err string }
 	ImportPath string
 	Dir        string
+	Export     string
 	GoFiles    []string
 	Standard   bool
+	DepOnly    bool
 }
 
 // goList runs go list -e -json with args for c and decodes its records,

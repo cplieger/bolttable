@@ -2,14 +2,15 @@
 //
 // # Errors
 //
-// Every error the package returns is the caller's own error, returned as
-// is from a function the caller passed; a context error; or an error that
-// matches one of the package's sentinels through errors.Is. A typed error,
-// such as *CorruptError, names the table, index and key fingerprint it is
-// about and matches its sentinel. No error chain holds an error of the
-// bbolt engine, and no message holds stored keys or values, or the text of
-// a declared function's error or panic value.
-//
-// OutageClass names the outage an error means, for a health check or an
-// outage page that shows no error text.
+// An error the package returns is the caller's own error, returned as is
+// from a function passed to the call; a context error; on a system the store
+// does not support, an error matching errors.ErrUnsupported; for a grouped
+// call whose function called runtime.Goexit, a *PanicError whose Value is
+// Goexit{}; or an error matching a sentinel of the package through errors.Is.
+// A declared function's failure is a *CallbackError, which unwraps to the
+// function's own error or to the *PanicError of its panic. Engine failures
+// are translated, so a bbolt error reaches a caller only where a function
+// the caller passed returned it. No message the package builds holds stored
+// keys or values, or the text of a declared function's error or panic value.
+// OutageClass names the outage an error means, for a health check.
 package bolttable

@@ -152,7 +152,9 @@ var (
 	ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
 
 	// ErrNoOp reports a call that needs its transaction's operation (its
-	// time and retention), made in a transaction bound to none.
+	// time and retention), made in a transaction bound to none, and a write
+	// to, or a step, Current or Next over, an age-enabled retention table
+	// (not NoAge) whose bound Op has no Keep entry for it.
 	ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 
 	// ErrFloorsUnknown reports that new IDs, named values and stamps are
@@ -170,6 +172,10 @@ var (
 
 	// ErrDrift reports that verification found drift it did not repair.
 	ErrDrift = errors.New("bolttable: derived state disagrees with its rows")
+
+	// ErrClearUnacknowledged reports that OnClear returned nil without
+	// acknowledging every entry its clear wrote.
+	ErrClearUnacknowledged = errors.New("bolttable: clear clean-up left entries unacknowledged")
 )
 
 // CorruptError reports stored bytes that do not decode, or a derived
@@ -234,21 +240,25 @@ const (
 )
 
 // CallbackError reports a declared function that returned an error or
-// panicked. It matches ErrCallback and unwraps to Err.
+// panicked. It matches ErrCallback and unwraps to Err. Outside this package
+// it is built with keyed fields.
 type CallbackError struct {
-	Err  error        // the function's error, or a *PanicError; never formatted by the library
 	Kind CallbackKind // the kind of function
 	Name string       // the declaration's qualified name
 	Key  string       // fingerprint of the row's key; empty for a check
+	Err  error        // the function's error, or a *PanicError; never formatted by the library
+	// recovered is the PanicError.Error of a panic the library recovered
+	// from the function; empty for an error the function returned.
+	recovered string
 }
 
 // Error names the kind, the declaration, the key's fingerprint and, for a
-// panic, the panic's location. It never formats the text of a returned Err,
-// which may quote stored data.
+// panic the library recovered, the panic's location. It never formats or
+// inspects Err, which may quote stored data.
 func (e *CallbackError) Error() string {
 	msg := ErrCallback.Error() + ": " + string(e.Kind) + " " + e.Name + location("", e.Key)
-	if pe, ok := errors.AsType[*PanicError](e.Err); ok {
-		msg += ": " + pe.Error()
+	if e.recovered != "" {
+		msg += ": " + e.recovered
 	}
 	return msg
 }
@@ -262,13 +272,15 @@ func (e *CallbackError) Unwrap() error { return e.Err }
 // PanicError holds a value recovered from a panic in a function the library
 // called. The library never formats Value or Stack into a message or a log
 // line, since both may hold data the function read; they are for the app.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
 type PanicError struct {
 	Value any
+	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the panicking goroutine's frames from the panic site
 	// outward, one "function file:line" line per frame with no argument
 	// values. Library log lines carry it.
 	Trace string
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 }
 
 // Error returns "panic at " followed by Trace's first line. It never

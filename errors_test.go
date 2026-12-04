@@ -115,8 +115,7 @@ func exportedErrorVars(pkg *types.Package) []string {
 }
 
 func TestSentinelCensus(t *testing.T) {
-	fset := token.NewFileSet()
-	got := exportedErrorVars(typeCheck(t, fset, importer.ForCompiler(fset, "source", nil), "."))
+	got := exportedErrorVars(coreTypes(t))
 	want := make([]string, 0, len(sentinels))
 	for _, s := range sentinels {
 		want = append(want, s.name)

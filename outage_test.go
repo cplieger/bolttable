@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/importer"
-	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -32,8 +30,7 @@ var classOrder = []struct {
 
 func TestOutageClassTable(t *testing.T) {
 	t.Run("constants", func(t *testing.T) {
-		fset := token.NewFileSet()
-		pkg := typeCheck(t, fset, importer.ForCompiler(fset, "source", nil), ".")
+		pkg := coreTypes(t)
 		var got []string
 		for _, name := range pkg.Scope().Names() {
 			if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && c.Exported() && strings.HasPrefix(name, "Class") {

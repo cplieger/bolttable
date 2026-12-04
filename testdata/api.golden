@@ -5,15 +5,17 @@ Package bolttable stores typed tables in one bbolt file.
 
 # Errors
 
-Every error the package returns is the caller's own error, returned as is from
-a function the caller passed; a context error; or an error that matches one of
-the package's sentinels through errors.Is. A typed error, such as *CorruptError,
-names the table, index and key fingerprint it is about and matches its sentinel.
-No error chain holds an error of the bbolt engine, and no message holds stored
-keys or values, or the text of a declared function's error or panic value.
-
-OutageClass names the outage an error means, for a health check or an outage
-page that shows no error text.
+An error the package returns is the caller's own error, returned as is from
+a function passed to the call; a context error; on a system the store does
+not support, an error matching errors.ErrUnsupported; for a grouped call
+whose function called runtime.Goexit, a *PanicError whose Value is Goexit{};
+or an error matching a sentinel of the package through errors.Is. A declared
+function's failure is a *CallbackError, which unwraps to the function's own
+error or to the *PanicError of its panic. Engine failures are translated, so a
+bbolt error reaches a caller only where a function the caller passed returned
+it. No message the package builds holds stored keys or values, or the text of a
+declared function's error or panic value. OutageClass names the outage an error
+means, for a health check.
 
 CONSTANTS
 
@@ -177,7 +179,9 @@ var (
 	ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
 
 	// ErrNoOp reports a call that needs its transaction's operation (its
-	// time and retention), made in a transaction bound to none.
+	// time and retention), made in a transaction bound to none, and a write
+	// to, or a step, Current or Next over, an age-enabled retention table
+	// (not NoAge) whose bound Op has no Keep entry for it.
 	ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 
 	// ErrFloorsUnknown reports that new IDs, named values and stamps are
@@ -195,35 +199,43 @@ var (
 
 	// ErrDrift reports that verification found drift it did not repair.
 	ErrDrift = errors.New("bolttable: derived state disagrees with its rows")
+
+	// ErrClearUnacknowledged reports that OnClear returned nil without
+	// acknowledging every entry its clear wrote.
+	ErrClearUnacknowledged = errors.New("bolttable: clear clean-up left entries unacknowledged")
 )
 
 FUNCTIONS
 
 func OutageClass(err error) (class string, ok bool)
     OutageClass names the outage an error from this module means, for a health
-    check or an outage page that shows no error text. It tries the classes in
-    the order of the constants, so an error matching two takes the first. ok
-    is false for nil, for an error that matches no sentinel of the module (the
-    caller's own error), and for every error that is no outage of the store:
-    ErrLocked, domain answers, programming errors, input refusals, a declared
-    function's failure outside an open refusal, and context errors.
+    check or an outage page that shows no error text. It reads every error
+    in err's tree except those a *CallbackError wraps, which are a declared
+    function's own, and answers the first class, in the order of the constants,
+    that one of them matches. ok is false for nil, for the caller's own error,
+    and for every error that is no outage of the store: ErrLocked, domain
+    answers, programming errors, input refusals, a declared function's failure
+    outside an open refusal, and context errors.
 
 
 TYPES
 
 type CallbackError struct {
-	Err  error        // the function's error, or a *PanicError; never formatted by the library
 	Kind CallbackKind // the kind of function
 	Name string       // the declaration's qualified name
 	Key  string       // fingerprint of the row's key; empty for a check
+	Err  error        // the function's error, or a *PanicError; never formatted by the library
+
+	// Has unexported fields.
 }
     CallbackError reports a declared function that returned an error or
-    panicked. It matches ErrCallback and unwraps to Err.
+    panicked. It matches ErrCallback and unwraps to Err. Outside this package it
+    is built with keyed fields.
 
 func (e *CallbackError) Error() string
-    Error names the kind, the declaration, the key's fingerprint and, for a
-    panic, the panic's location. It never formats the text of a returned Err,
-    which may quote stored data.
+    Error names the kind, the declaration, the key's fingerprint and,
+    for a panic the library recovered, the panic's location. It never formats or
+    inspects Err, which may quote stored data.
 
 func (*CallbackError) Is(target error) bool
     Is reports whether target is ErrCallback.
@@ -312,11 +324,11 @@ type Goexit struct{}
 
 type PanicError struct {
 	Value any
+	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the panicking goroutine's frames from the panic site
 	// outward, one "function file:line" line per frame with no argument
 	// values. Library log lines carry it.
 	Trace string
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 }
     PanicError holds a value recovered from a panic in a function the library
     called. The library never formats Value or Stack into a message or a log

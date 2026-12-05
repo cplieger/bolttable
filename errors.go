@@ -59,11 +59,12 @@ var (
 	// index key a second row.
 	ErrConflict = errors.New("bolttable: unique index conflict")
 
-	// ErrExists matches a *RowConflictError of an insert that found a row.
+	// ErrExists reports an insert that found a stored row. The answer wraps
+	// it with the table and the key's fingerprint.
 	ErrExists = errors.New("bolttable: row exists")
 
-	// ErrNotFound matches a *RowConflictError of an update of an existing
-	// row that found none.
+	// ErrNotFound reports an update of an existing row that found none. The
+	// answer wraps it with the table and the key's fingerprint.
 	ErrNotFound = errors.New("bolttable: row not found")
 
 	// ErrEmptyKey reports an encoded row key, or a unique index key, of zero
@@ -240,27 +241,21 @@ const (
 )
 
 // CallbackError reports a declared function that returned an error or
-// panicked. It matches ErrCallback and unwraps to Err. Outside this package
-// it is built with keyed fields.
+// panicked. It matches ErrCallback and unwraps to Err; a panic's site is in
+// the Trace of the *PanicError that errors.As finds.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
 type CallbackError struct {
 	Kind CallbackKind // the kind of function
 	Name string       // the declaration's qualified name
 	Key  string       // fingerprint of the row's key; empty for a check
 	Err  error        // the function's error, or a *PanicError; never formatted by the library
-	// recovered is the PanicError.Error of a panic the library recovered
-	// from the function; empty for an error the function returned.
-	recovered string
 }
 
-// Error names the kind, the declaration, the key's fingerprint and, for a
-// panic the library recovered, the panic's location. It never formats or
-// inspects Err, which may quote stored data.
+// Error names the kind, the declaration and the key's fingerprint. It never
+// formats Err, which may quote stored data.
 func (e *CallbackError) Error() string {
-	msg := ErrCallback.Error() + ": " + string(e.Kind) + " " + e.Name + location("", e.Key)
-	if e.recovered != "" {
-		msg += ": " + e.recovered
-	}
-	return msg
+	return ErrCallback.Error() + ": " + string(e.Kind) + " " + e.Name + location("", e.Key)
 }
 
 // Is reports whether target is ErrCallback.
@@ -314,30 +309,6 @@ func (e *ConflictError) Error() string {
 
 // Is reports whether target is ErrConflict.
 func (*ConflictError) Is(target error) bool { return target == ErrConflict }
-
-// RowConflictError is the answer of an insert over a stored row and of an
-// update of an absent one. It matches ErrExists when Exists is true,
-// ErrNotFound otherwise.
-type RowConflictError struct {
-	Table  string // qualified table name
-	Key    string // fingerprint of the key
-	Exists bool
-}
-
-// Error names the answer, the table and the key's fingerprint.
-func (e *RowConflictError) Error() string {
-	return e.sentinel().Error() + location(e.Table, e.Key)
-}
-
-// Is reports whether target is ErrExists (Exists true) or ErrNotFound.
-func (e *RowConflictError) Is(target error) bool { return target == e.sentinel() }
-
-func (e *RowConflictError) sentinel() error {
-	if e.Exists {
-		return ErrExists
-	}
-	return ErrNotFound
-}
 
 // qualified joins the non-empty names with dots.
 func qualified(names ...string) string {

@@ -87,11 +87,12 @@ var (
 	// index key a second row.
 	ErrConflict = errors.New("bolttable: unique index conflict")
 
-	// ErrExists matches a *RowConflictError of an insert that found a row.
+	// ErrExists reports an insert that found a stored row. The answer wraps
+	// it with the table and the key's fingerprint.
 	ErrExists = errors.New("bolttable: row exists")
 
-	// ErrNotFound matches a *RowConflictError of an update of an existing
-	// row that found none.
+	// ErrNotFound reports an update of an existing row that found none. The
+	// answer wraps it with the table and the key's fingerprint.
 	ErrNotFound = errors.New("bolttable: row not found")
 
 	// ErrEmptyKey reports an encoded row key, or a unique index key, of zero
@@ -208,14 +209,14 @@ var (
 FUNCTIONS
 
 func OutageClass(err error) (class string, ok bool)
-    OutageClass names the outage an error from this module means, for a health
-    check or an outage page that shows no error text. It reads every error
-    in err's tree except those a *CallbackError wraps, which are a declared
-    function's own, and answers the first class, in the order of the constants,
-    that one of them matches. ok is false for nil, for the caller's own error,
-    and for every error that is no outage of the store: ErrLocked, domain
-    answers, programming errors, input refusals, a declared function's failure
-    outside an open refusal, and context errors.
+    OutageClass names the outage an error from this module, such as an open's
+    failure, means for a health check or a page that shows no error text: the
+    first class, in the order of the constants, with a sentinel errors.Is finds
+    in err. ok is false for nil, the caller's own error and every error that
+    is no outage of the store: ErrLocked, domain answers, programming errors,
+    input refusals and context errors. A *CallbackError answers the class of
+    a sentinel its function's error wraps, even one that function read from
+    another store.
 
 
 TYPES
@@ -227,13 +228,12 @@ type CallbackError struct {
 	Err  error        // the function's error, or a *PanicError; never formatted by the library
 }
     CallbackError reports a declared function that returned an error or
-    panicked. It matches ErrCallback and unwraps to Err. Outside this package it
-    is built with keyed fields.
+    panicked. It matches ErrCallback and unwraps to Err; a panic's site is in
+    the Trace of the *PanicError that errors.As finds.
 
 func (e *CallbackError) Error() string
-    Error names the kind, the declaration, the key's fingerprint and,
-    for a panic the library recovered, the panic's location. It never formats or
-    inspects Err, which may quote stored data.
+    Error names the kind, the declaration and the key's fingerprint. It never
+    formats Err, which may quote stored data.
 
 func (*CallbackError) Is(target error) bool
     Is reports whether target is ErrCallback.

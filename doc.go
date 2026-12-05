@@ -1,31 +1,16 @@
-// Package bolttable provides typed tables over a bbolt file: namespaces of
-// tables with declared indexes, counters and cascades, a revision counter
-// with a change feed, a per-namespace format digest with reset, and
-// verification, statistics, online backup and compaction at open.
+// Package bolttable stores typed tables in one bbolt file.
 //
-// A Schema is declared once, usually through Must, and sealed by Open. Keys
-// go through a KeyCodec, so their byte layout, and with it the scan order, is
-// the caller's; values through a Codec, JSON by default. Every declaration
-// that shapes stored bytes enters its namespace's digest, and Open refuses a
-// file whose stored digests differ with a *FormatError unless its
-// ResetPolicy allows the reset.
+// # Errors
 //
-// Open takes the exclusive lock on <path>.lock, a file it never removes, and
-// under it removes stranded temporary files, inspects the file without
-// writing, moves an invalid file aside or resets a changed namespace when
-// Options allow it, compacts, and opens the file for writing; OpenReport
-// tells what it did. OpenReadOnly holds the same lock shared when
-// <path>.lock exists, leaves an absent lock file absent, and writes
-// nothing. LockPath takes the lock for a caller's own file operations, and
-// Options.Lock runs Open under it.
-//
-// A Live is the one handle to a live file that every store of it holds.
-// Swap replaces the file under the handle: calls meanwhile answer ErrClosed,
-// calls in flight finish first, and OnOpen hooks run at each open before any
-// call is admitted. OpenFailure names an open error's outage class.
-//
-// A transaction that writes a non-silent table, Touches a subject or sets a
-// Mark reserves the next revision and records one Change, which Since
-// returns and OnCommit receives in revision order. Every slice the package
-// returns or keeps is a copy.
+// An error the package returns is the caller's own error, returned as is
+// from a function passed to the call; a context error; on a system the store
+// does not support, an error matching errors.ErrUnsupported; for a grouped
+// call whose function called runtime.Goexit, a *PanicError whose Value is
+// Goexit{}; or an error matching a sentinel of the package through errors.Is.
+// A declared function's failure is a *CallbackError, which unwraps to the
+// function's own error or to the *PanicError of its panic. Engine failures
+// are translated, so a bbolt error reaches a caller only where a function
+// the caller passed returned it. No message the package builds holds stored
+// keys or values, or the text of a declared function's error or panic value.
+// OutageClass names the outage an error means, for a health check.
 package bolttable

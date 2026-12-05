@@ -225,8 +225,6 @@ type CallbackError struct {
 	Name string       // the declaration's qualified name
 	Key  string       // fingerprint of the row's key; empty for a check
 	Err  error        // the function's error, or a *PanicError; never formatted by the library
-
-	// Has unexported fields.
 }
     CallbackError reports a declared function that returned an error or
     panicked. It matches ErrCallback and unwraps to Err. Outside this package it
@@ -337,20 +335,5 @@ type PanicError struct {
 func (e *PanicError) Error() string
     Error returns "panic at " followed by Trace's first line. It never formats
     Value.
-
-type RowConflictError struct {
-	Table  string // qualified table name
-	Key    string // fingerprint of the key
-	Exists bool
-}
-    RowConflictError is the answer of an insert over a stored row and of
-    an update of an absent one. It matches ErrExists when Exists is true,
-    ErrNotFound otherwise.
-
-func (e *RowConflictError) Error() string
-    Error names the answer, the table and the key's fingerprint.
-
-func (e *RowConflictError) Is(target error) bool
-    Is reports whether target is ErrExists (Exists true) or ErrNotFound.
 
 

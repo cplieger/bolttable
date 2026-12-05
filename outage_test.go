@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/types"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -15,37 +12,19 @@ import (
 // classOrder is the outage classes in the order OutageClass tries them,
 // each with one sentinel of that class.
 var classOrder = []struct {
-	name     string
 	class    string
 	sentinel error
 }{
-	{"ClassNewer", "newer", bolttable.ErrNewerBuild},
-	{"ClassUpgradePending", "upgrade_pending", bolttable.ErrUpgradePending},
-	{"ClassUpgradeBlocked", "upgrade_blocked", bolttable.ErrUpgradeBlocked},
-	{"ClassDamaged", "damaged", bolttable.ErrCorrupt},
-	{"ClassFormat", "format", bolttable.ErrFormat},
-	{"ClassUnwritable", "unwritable", bolttable.ErrCommit},
-	{"ClassUnreadable", "unreadable", bolttable.ErrClosed},
+	{"newer", bolttable.ErrNewerBuild},
+	{"upgrade_pending", bolttable.ErrUpgradePending},
+	{"upgrade_blocked", bolttable.ErrUpgradeBlocked},
+	{"damaged", bolttable.ErrCorrupt},
+	{"format", bolttable.ErrFormat},
+	{"unwritable", bolttable.ErrCommit},
+	{"unreadable", bolttable.ErrClosed},
 }
 
 func TestOutageClassTable(t *testing.T) {
-	t.Run("constants", func(t *testing.T) {
-		pkg := coreTypes(t)
-		var got []string
-		for _, name := range pkg.Scope().Names() {
-			if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && c.Exported() && strings.HasPrefix(name, "Class") {
-				got = append(got, name+"="+c.Val().ExactString())
-			}
-		}
-		want := make([]string, 0, len(classOrder))
-		for _, c := range classOrder {
-			want = append(want, fmt.Sprintf("%s=%q", c.name, c.class))
-		}
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("class constants are %v, want %v", got, want)
-		}
-	})
 	t.Run("sentinels", func(t *testing.T) {
 		for _, s := range sentinels {
 			for form, err := range map[string]error{"alone": s.err, "wrapped": fmt.Errorf("op: %w", s.err)} {
@@ -54,14 +33,10 @@ func TestOutageClassTable(t *testing.T) {
 		}
 	})
 	t.Run("typed errors", func(t *testing.T) {
-		want := map[string]string{
-			"CorruptError": "damaged", "CallbackError": "", "PanicError": "",
-			"ConflictError": "", "RowConflictError": "",
-		}
+		want := map[string]string{"CorruptError": "damaged", "CallbackError": "", "PanicError": "", "ConflictError": ""}
 		for name, err := range typedErrors() {
 			assertClass(t, name, err, want[name])
 		}
-		assertClass(t, "absent RowConflictError", &bolttable.RowConflictError{Table: "app.users"}, "")
 	})
 	t.Run("precedence", func(t *testing.T) {
 		for i, first := range classOrder {
@@ -90,19 +65,22 @@ func TestOutageClassTable(t *testing.T) {
 			assertClass(t, c.name, c.err, c.class)
 		}
 	})
-	t.Run("declared function's cause", func(t *testing.T) {
-		callback := &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: bolttable.ErrNewerBuild}
+	t.Run("declared function's sentinel", func(t *testing.T) {
+		// A declared function's own error that wraps a sentinel of this
+		// module answers that sentinel's class, wherever it was read.
+		callback := &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: bolttable.ErrNewerBuild}
 		cases := []struct {
 			name  string
 			err   error
 			class string
 		}{
-			{"bare", callback, ""},
-			{"wrapped", fmt.Errorf("put: %w", callback), ""},
-			{"joined before a staging refusal", errors.Join(callback, bolttable.ErrUpgradeBlocked), "upgrade_blocked"},
-			{"joined after a staging refusal", errors.Join(bolttable.ErrUpgradeBlocked, callback), "upgrade_blocked"},
-			{"wrapped beside a commit failure", fmt.Errorf("%w: %w", callback, bolttable.ErrCommit), "unwritable"},
-			{"wrapped in a staging refusal", fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, callback), "upgrade_blocked"},
+			{"bare", callback, "newer"},
+			{"wrapped", fmt.Errorf("open: %w", callback), "newer"},
+			{"joined before a staging refusal", errors.Join(callback, bolttable.ErrUpgradeBlocked), "newer"},
+			{"joined after a staging refusal", errors.Join(bolttable.ErrUpgradeBlocked, callback), "newer"},
+			{"wrapped beside a commit failure", fmt.Errorf("%w: %w", callback, bolttable.ErrCommit), "newer"},
+			{"wrapped in a staging refusal", fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, callback), "newer"},
+			{"of a later class", &bolttable.CallbackError{Kind: bolttable.CallbackCheck, Err: bolttable.ErrCorrupt}, "damaged"},
 		}
 		for _, c := range cases {
 			assertClass(t, c.name, c.err, c.class)

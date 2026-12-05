@@ -3,6 +3,7 @@ package ordkey_test
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -222,13 +223,21 @@ var (
 	latest   = instant(math.MaxInt64, 999_999_999)
 )
 
+// shared16 is a 16-byte head, so the long boundary values differ only at
+// byte 17.
+const shared16 = "owner/repository"
+
 // boundaries is each kind's boundary values.
 var boundaries = [kinds][]component{
 	kBytes: {
 		byt(""), byt("\x00"), byt("\x00\x00"), byt("\x00\x01"), byt("\x00\xff"), byt("\x01"), byt("a"),
 		byt("a\x00"), byt("a\x00b"), byt("a\xff"), byt("ab"), byt("\xff"), byt("\xff\x00"), byt("\xff\xff"),
+		byt(shared16 + "\x00"), byt(shared16 + "\x01"),
 	},
-	kString: {str(""), str("\x00"), str("\x00\x01"), str("a"), str("a\x00"), str("ab"), str("\xff\xfe"), str("\xff\xff")},
+	kString: {
+		str(""), str("\x00"), str("\x00\x01"), str("a"), str("a\x00"), str("ab"), str("\xff\xfe"), str("\xff\xff"),
+		str(shared16 + "\x00"), str(shared16 + "\x01"),
+	},
 	kInt64:  {i64(math.MinInt64), i64(math.MinInt64 + 1), i64(-1), i64(0), i64(1), i64(math.MaxInt64)},
 	kUint64: {u64(0), u64(1), u64(1 << 63), u64(math.MaxUint64)},
 	kTime: {
@@ -273,6 +282,55 @@ func TestExtremes(t *testing.T) {
 			}
 		}
 	})
+}
+
+// unmarshalTime is the Time Time.UnmarshalBinary makes of s seconds after
+// year one and ns nanoseconds in UTC; it does not check ns against 1e9.
+func unmarshalTime(t *testing.T, s int64, ns uint32) time.Time {
+	t.Helper()
+	b := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint64([]byte{1}, uint64(s)), ns)
+	var v time.Time
+	if err := v.UnmarshalBinary(append(b, 0xff, 0xff)); err != nil {
+		t.Fatal(err)
+	}
+	if v.Nanosecond() != int(ns) {
+		t.Fatalf("Time.UnmarshalBinary now answers %d nanoseconds for %d", v.Nanosecond(), ns)
+	}
+	return v
+}
+
+func TestTimeWithASecondOfNanoseconds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   time.Time
+		want time.Time
+	}{
+		{"carries_the_second", unmarshalTime(t, 0, 1e9), instant(1, 0)},
+		{"saturates_at_the_latest_instant", unmarshalTime(t, math.MaxInt64, 1e9), latest},
+	} {
+		for _, c := range both(tim(tc.in)) {
+			name := tc.name
+			if c.desc {
+				name += "_desc"
+			}
+			t.Run(name, func(t *testing.T) {
+				w := tim(tc.want)
+				w.desc = c.desc
+				enc := encode(c)
+				if want := encode(w); !bytes.Equal(enc, want) {
+					t.Errorf("a Time of %d seconds and %d nanoseconds encodes as % X, want % X", seconds(tc.in), tc.in.Nanosecond(), enc, want)
+				}
+				r := ordkey.NewReader(enc)
+				got, err := read(r, c)
+				if err != nil || !got.t.Equal(tc.want) {
+					t.Errorf("% X reads as %v, %v, want %v", enc, got.t, err, tc.want)
+				}
+				if err := r.Done(); err != nil {
+					t.Errorf("Done after the time: %v", err)
+				}
+			})
+		}
+	}
 }
 
 func TestParentNeverMatchesChild(t *testing.T) {
@@ -399,9 +457,10 @@ func TestInputsAreNeverModified(t *testing.T) {
 				c.b = spare(c.b)
 				value := slices.Clone(c.b[:cap(c.b)])
 				dst := spare([]byte("pre"))
+				dstAll := slices.Clone(dst[:cap(dst)])
 				out := appendComponent(dst, c)
-				if !bytes.Equal(dst, []byte("pre")) || !bytes.HasPrefix(out, []byte("pre")) {
-					t.Errorf("appending %s changed dst into %q or answered % X without it", c, dst, out)
+				if !bytes.Equal(dst[:cap(dst)], dstAll) || !bytes.HasPrefix(out, []byte("pre")) {
+					t.Errorf("appending %s changed dst's array into % X or answered % X without dst", c, dst[:cap(dst)], out)
 				}
 				if !bytes.Equal(c.b[:cap(c.b)], value) {
 					t.Errorf("appending %s changed its value's bytes into % X", c, c.b[:cap(c.b)])
@@ -432,6 +491,34 @@ func TestInputsAreNeverModified(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAppendersNeverWriteIntoSpareCapacity(t *testing.T) {
+	t.Run("shared_prefix", func(t *testing.T) {
+		p := append(make([]byte, 0, 64), encode(str("p"))...)
+		for _, vs := range boundaries {
+			for _, d := range []bool{false, true} {
+				a, b := vs[0], vs[len(vs)-1]
+				a.desc, b.desc = d, d
+				lo, hi := appendComponent(p, a), appendComponent(p, b)
+				if want := encode(str("p"), a); !bytes.Equal(lo, want) {
+					t.Errorf("(\"p\", %s) appended to a shared prefix is % X, want % X", a, lo, want)
+				}
+				if want := encode(str("p"), b); !bytes.Equal(hi, want) {
+					t.Errorf("(\"p\", %s) appended to a shared prefix is % X, want % X", b, hi, want)
+				}
+			}
+		}
+	})
+	t.Run("value_over_its_own_bytes", func(t *testing.T) {
+		b := []byte("ab")
+		if got, want := ordkey.AppendBytes(b[:0], b), []byte{0x10, 0x61, 0x62, 0x00, 0x01}; !bytes.Equal(got, want) {
+			t.Errorf("AppendBytes(b[:0], b) over \"ab\" is % X, want % X", got, want)
+		}
+		if got, want := ordkey.AppendBytesDesc(b[:0], b), []byte{0x90, 0x9e, 0x9d, 0xff, 0xfe}; !bytes.Equal(got, want) {
+			t.Errorf("AppendBytesDesc(b[:0], b) over \"ab\" is % X, want % X", got, want)
+		}
+	})
 }
 
 const goldenPath = "testdata/ordkey.golden"

@@ -44,7 +44,7 @@ func (s *script) value(k kind, d bool) component {
 	c := component{kind: k, desc: d}
 	switch k {
 	case kBytes, kString:
-		c.b = s.take(int(s.next() % 16))
+		c.b = s.take(int(s.next()))
 	case kInt64:
 		c.i = int64(binary.BigEndian.Uint64(s.take(8)))
 	case kUint64:
@@ -156,6 +156,9 @@ func FuzzOrder(f *testing.F) {
 	f.Add(scriptOf(desc(tim(latest))), []byte{1, 2, 1})           // the latest instant against an earlier one
 	f.Add(scriptOf(str("a"), i64(1)), []byte{1})                  // ("a", 1) against ("a")
 	f.Add(scriptOf(str("a"), desc(tim(earliest)), u64(3)), []byte{3, 0, 2, 0, 1, 2, 4})
+	// 17-byte values sharing 16 bytes, 00 against 01 at byte 17
+	f.Add(scriptOf(byt(shared16+"\x00")), append([]byte{1, 1, 17}, shared16+"\x01"...))
+	f.Add(scriptOf(desc(str(shared16+"\x00"))), append([]byte{1, 1, 17}, shared16+"\x01"...))
 	f.Fuzz(func(t *testing.T, data, siblingScript []byte) {
 		s, sib := script(data), script(siblingScript)
 		a := s.tuple()

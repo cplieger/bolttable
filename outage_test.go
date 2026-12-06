@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
 	"go.etcd.io/bbolt"
 )
 
@@ -129,26 +128,28 @@ func TestOpenFailureClasses(t *testing.T) {
 	})
 }
 
-// An app hands OpenFailure's class to httpserver.OutagePage, which refuses
-// any spelling outside its OutageClass constants.
+// OpenFailure's spellings are the ones its doc comment names, which are
+// go/httpserver's OutageClass values an app hands to OutagePage. The test
+// pins them as text, so the module needs no httpserver requirement: a
+// library's requirement raises every consumer's selected version.
 func TestOpenFailureSpellingsAreOutageClasses(t *testing.T) {
 	cases := []struct {
 		err  error
 		name string
-		want httpserver.OutageClass
+		want string
 	}{
-		{name: "ErrInvalidFile", err: ErrInvalidFile, want: httpserver.OutageDamaged},
-		{name: "ErrCorrupt", err: ErrCorrupt, want: httpserver.OutageDamaged},
-		{name: "ErrFormat", err: ErrFormat, want: httpserver.OutageFormat},
-		{name: "ErrNewerBuild", err: ErrNewerBuild, want: httpserver.OutageNewer},
-		{name: "ErrReset", err: ErrReset, want: httpserver.OutageUnwritable},
-		{name: "ErrCommit", err: ErrCommit, want: httpserver.OutageUnwritable},
-		{name: "any other error", err: errors.New("permission denied"), want: httpserver.OutageUnreadable},
+		{name: "ErrInvalidFile", err: ErrInvalidFile, want: "damaged"},
+		{name: "ErrCorrupt", err: ErrCorrupt, want: "damaged"},
+		{name: "ErrFormat", err: ErrFormat, want: "format"},
+		{name: "ErrNewerBuild", err: ErrNewerBuild, want: "newer"},
+		{name: "ErrReset", err: ErrReset, want: "unwritable"},
+		{name: "ErrCommit", err: ErrCommit, want: "unwritable"},
+		{name: "any other error", err: errors.New("permission denied"), want: "unreadable"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			class, ok := OpenFailure(c.err)
-			if !ok || httpserver.OutageClass(class) != c.want {
+			if !ok || class != c.want {
 				t.Errorf("OpenFailure(%v) = %q, %v; want %q, true", c.err, class, ok, c.want)
 			}
 		})

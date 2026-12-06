@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -59,9 +60,16 @@ func mask(k byte) byte {
 	return 0
 }
 
+// head starts a component of kind k whose payload is at least n bytes.
+// It clips dst first, so no append writes into spare capacity that another
+// key built on the same prefix, or the value being appended, may hold.
+func head(dst []byte, k byte, n int) []byte {
+	return append(slices.Grow(slices.Clip(dst), 1+n), k)
+}
+
 func appendEscaped[T string | []byte](dst []byte, k byte, v T) []byte {
 	m := mask(k)
-	dst = append(dst, k)
+	dst = head(dst, k, len(v)+2)
 	for i := range len(v) {
 		if v[i] == 0 {
 			dst = append(dst, m, 0xff^m)
@@ -76,17 +84,27 @@ func appendUint(dst []byte, k byte, v uint64) []byte {
 	if k&desc != 0 {
 		v = ^v
 	}
-	return binary.BigEndian.AppendUint64(append(dst, k), v)
+	return binary.BigEndian.AppendUint64(head(dst, k, 8), v)
 }
 
 func appendTime(dst []byte, k byte, t time.Time) []byte {
-	sec := flipSign(t.Unix() + yearOne)
-	ns := uint32(t.Nanosecond()) //nolint:gosec // G115: Nanosecond is below 1e9
-	if k&desc != 0 {
-		sec, ns = ^sec, ^ns
+	s, ns := t.Unix()+yearOne, t.Nanosecond()
+	// Time.UnmarshalBinary does not range-check nanoseconds (up to 2^30-1):
+	// carry the extra second, saturating at the last instant, so no key is
+	// written that the reader refuses.
+	if ns >= 1e9 {
+		if s == math.MaxInt64 {
+			ns = 1e9 - 1
+		} else {
+			s, ns = s+1, ns-1e9
+		}
 	}
-	dst = binary.BigEndian.AppendUint64(append(dst, k), sec)
-	return binary.BigEndian.AppendUint32(dst, ns)
+	sec, n := flipSign(s), uint32(ns)
+	if k&desc != 0 {
+		sec, n = ^sec, ^n
+	}
+	dst = binary.BigEndian.AppendUint64(head(dst, k, 12), sec)
+	return binary.BigEndian.AppendUint32(dst, n)
 }
 
 // AppendBytes appends b as one component. Embedded zero bytes keep order.

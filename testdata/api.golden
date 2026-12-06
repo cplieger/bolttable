@@ -337,3 +337,122 @@ func (e *PanicError) Error() string
     Value.
 
 
+==> github.com/cplieger/bolttable/v2/ordkey
+package ordkey // import "github.com/cplieger/bolttable/v2/ordkey"
+
+Package ordkey encodes order-preserving, unambiguous tuple keys. Each Append
+call adds one self-delimiting component; a tuple's bytes sort as the tuple does,
+component by component, and a shorter tuple sorts before every longer tuple it
+is a prefix of. No length prefix precedes a variable field. No call mutates its
+input.
+
+VARIABLES
+
+var (
+	// ErrMalformed reports a component of another kind or direction than
+	// the Read method asked for, or one whose bytes no Append call writes.
+	ErrMalformed = errors.New("ordkey: malformed component")
+
+	// ErrTrailing reports bytes left after the last component Done expected.
+	ErrTrailing = errors.New("ordkey: trailing bytes")
+)
+
+FUNCTIONS
+
+func AppendBytes(dst, b []byte) []byte
+    AppendBytes appends b as one component. Embedded zero bytes keep order.
+
+func AppendBytesDesc(dst, b []byte) []byte
+    AppendBytesDesc appends b as one component that sorts in reverse byte order.
+    Only ReadBytesDesc reads it.
+
+func AppendInt64(dst []byte, v int64) []byte
+    AppendInt64 appends v so that negative values sort before positive ones.
+
+func AppendInt64Desc(dst []byte, v int64) []byte
+    AppendInt64Desc appends v so that larger values sort first. Only
+    ReadInt64Desc reads it.
+
+func AppendString(dst []byte, s string) []byte
+    AppendString appends s as one component, byte for byte; s need not be valid
+    UTF-8.
+
+func AppendStringDesc(dst []byte, s string) []byte
+    AppendStringDesc appends s as one component that sorts in reverse byte
+    order. Only ReadStringDesc reads it.
+
+func AppendTime(dst []byte, t time.Time) []byte
+    AppendTime appends t's instant over the full time.Time range. Its location
+    and monotonic reading are not kept: two Times for one instant encode alike.
+
+func AppendTimeDesc(dst []byte, t time.Time) []byte
+    AppendTimeDesc appends t's instant so that later instants sort first, over
+    the full time.Time range, keeping neither location nor monotonic reading.
+    Only ReadTimeDesc reads it.
+
+func AppendUint64(dst []byte, v uint64) []byte
+    AppendUint64 appends v in numeric order.
+
+func AppendUint64Desc(dst []byte, v uint64) []byte
+    AppendUint64Desc appends v so that larger values sort first. Only
+    ReadUint64Desc reads it.
+
+func PrefixEnd(prefix []byte) []byte
+    PrefixEnd returns the smallest key above every key that starts with prefix,
+    for a [prefix, PrefixEnd(prefix)) range. It returns nil when no such key
+    exists (prefix is empty or all 0xff), meaning the range has no upper bound.
+    It never modifies prefix.
+
+
+TYPES
+
+type Reader struct {
+	// Has unexported fields.
+}
+    Reader decodes components in the order they were appended. Each Read method
+    refuses a component of another kind or direction, or a malformed one,
+    with an error wrapping ErrMalformed, and then consumes nothing. A Reader
+    never modifies the bytes it reads.
+
+func NewReader(b []byte) *Reader
+    NewReader returns a Reader over b. It does not copy b; the caller keeps b
+    unchanged while the Reader is in use.
+
+func (r *Reader) Done() error
+    Done reports ErrTrailing when bytes remain, so decoding is exact-length.
+
+func (r *Reader) ReadBytes() ([]byte, error)
+    ReadBytes reads the next component, written by AppendBytes, and returns a
+    copy the caller owns.
+
+func (r *Reader) ReadBytesDesc() ([]byte, error)
+    ReadBytesDesc reads the next component, written by AppendBytesDesc,
+    and returns a copy the caller owns.
+
+func (r *Reader) ReadInt64() (int64, error)
+    ReadInt64 reads the next component, written by AppendInt64.
+
+func (r *Reader) ReadInt64Desc() (int64, error)
+    ReadInt64Desc reads the next component, written by AppendInt64Desc.
+
+func (r *Reader) ReadString() (string, error)
+    ReadString reads the next component, written by AppendString.
+
+func (r *Reader) ReadStringDesc() (string, error)
+    ReadStringDesc reads the next component, written by AppendStringDesc.
+
+func (r *Reader) ReadTime() (time.Time, error)
+    ReadTime reads the next component, written by AppendTime, and returns the
+    instant in UTC.
+
+func (r *Reader) ReadTimeDesc() (time.Time, error)
+    ReadTimeDesc reads the next component, written by AppendTimeDesc, and
+    returns the instant in UTC.
+
+func (r *Reader) ReadUint64() (uint64, error)
+    ReadUint64 reads the next component, written by AppendUint64.
+
+func (r *Reader) ReadUint64Desc() (uint64, error)
+    ReadUint64Desc reads the next component, written by AppendUint64Desc.
+
+

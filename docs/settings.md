@@ -110,7 +110,19 @@ API: none in the current release for the generation. The forget writes the gate'
 
 ## Import and export of the document
 
-**A settings import MUST be one save of one owning store's whole document, through the same validators, phases and tags as any save, online and person-only.** It is never a restore of the store file, which the [store guide](app-store.md#export-and-restore) keeps offline. Its source is the settings document inside an export in the export folder, read through the read-only staged open that Product settings only uses (below), and nothing is uploaded.
+**Every app on bolttable MUST offer a settings import after first setup, in one shape: an Import settings action in the Data section of Settings.** Its use is carrying settings to another installation. It does not undo a bad save, because every credential arrives unset. It reads the product settings document from a recorded export in the export folder, through the same routine as first setup's [Product settings only](#product-settings-only-at-first-setup), and nothing is uploaded. It is never a restore of the store file, which the [store guide](app-store.md#export-and-restore) keeps offline.
+
+**A settings import MUST be one save of the product file's whole settings document, through the same validators, phases and tags as any save.** The source is read through the read-only staged open that Product settings only uses.
+
+**The Import settings action MUST be person-only: an owner within a recent full sign-in, with a key refused before admission ([security standard rule 4.2][std-who]).** An import can point every upstream at a new destination, and rule 4.2 keeps that to a person.
+
+**The settings package MUST enforce three limits by construction, on both import entry points, this action and Product settings only:**
+
+1. Each member the schema marks `host` keeps its live value, or its default where it has none, as a restore does under [security standard rule 8.5][std-archives], so no import installs host authority.
+2. Each member the schema marks `starts` arrives at zero, so a schedule an import brings arrives off.
+3. Only a store of the product file mounts the import row. access's accounts store mounts none, so a security setting is never imported.
+
+**The Import settings action MUST use one shared picker over the store's export list, `snapshot.exports`.** An export in the installation's record of published exports ([rule 8.5][std-archives]) can be picked. Any other export is shown greyed out with "Restore with the host command". **The confirmation MUST be bound to the export's SHA-256 digest and MUST list every setting that arrives unset or off.** A file changed after the owner looked is then never the one imported, as [rule 8.7][std-archives] says of first setup, and the owner sees what to set again.
 
 **The import MUST carry the tag of each target section from a current read of the target, keyed by section, never the tags saved in the export.** An export's tags never match once the target has been reopened. An HTTP `If-Match` list matches any one of its tags ([RFC 9110][rfc9110-ifmatch]), so it cannot test every section at once, and the tags travel in the body.
 
@@ -120,9 +132,11 @@ API: none in the current release for the generation. The forget writes the gate'
 
 **A settings reset MUST write the document's validated defaults in place, under its current section tags and field authorizations, with its dependent writes and its plan in the same transaction.** It keeps unrelated product rows and the accounts store. A reset of the settings is never `store reset` of the [store guide](app-store.md#restore-is-a-host-command), which installs an empty file.
 
+API: none in the current release. bolttable's current release has no settings package. The import row in the settings package's `Endpoints`, the `host` and `starts` marks and the export list `snapshot.exports` are planned, not yet released.
+
 ### Product settings only at first setup
 
-**First setup's Product settings only MUST be a settings import into a fresh installation with a newly enrolled owner, never a restore.** It reads the product file's settings document out of an export in the export folder through a read-only staged open, which runs the same checks as `store check-archive` and installs nothing, and imports it as one save through the validators, person check and phases every import runs. It reads only an export the store guide's [Restore at first setup](app-store.md#restore-at-first-setup) lists as restorable, checks custody again on the handle it reads, and its confirmation carries the export's digest, as [security standard rule 8.7][std-archives] says. The person check reads the session first-user setup signed the new owner in with, which access logs as a full sign-in (`signed_in`), so the import runs within that recent full sign-in. It takes no tag, since no screen read precedes it, and still advances every revision. Accounts, sessions, keys, factors and proxy trust are never imported, because they live in the accounts store and the import reads only the product file's settings. Secrets arrive unset, as above. **Every person-only setting that starts work MUST arrive off until the owner turns it on.** The export schedule records no producer ID here, so it stays off until the owner turns it on in the new installation, as the store guide's [Export](app-store.md#export) says. A replacement machine then reuses its preferences without an old account set reviving a revoked key, or an old schedule writing secrets to a folder that has since been shared.
+**First setup's Product settings only MUST be a settings import into a fresh installation with a newly enrolled owner, never a restore.** It reads the product file's settings document out of an export in the export folder through a read-only staged open, which runs the same checks as `store check-archive` and installs nothing, and imports it as one save through the validators, person check and phases every import runs. It reads only an export the store guide's [Restore at first setup](app-store.md#restore-at-first-setup) lists as restorable, checks custody again on the handle it reads, and its confirmation carries the export's digest, as [security standard rule 8.7][std-archives] says. The person check reads the session first-user setup signed the new owner in with, which access logs as a full sign-in (`signed_in`), so the import runs within that recent full sign-in. It takes no tag, since no screen read precedes it, and still advances every revision. Accounts, sessions, keys, factors and proxy trust are never imported, because they live in the accounts store and the import reads only the product file's settings. Secrets arrive unset, and the three limits above hold. **Every person-only setting that starts work MUST be marked `starts`, so limit 2 brings it off until the owner turns it on.** The export schedule records no producer ID here, so it stays off until the owner turns it on in the new installation, as the store guide's [Export](app-store.md#export) says. A replacement machine then reuses its preferences without an old account set reviving a revoked key, or an old schedule writing secrets to a folder that has since been shared.
 
 **Before the owner confirms, the setup screen MUST show what each choice brings back,** read from the export's own list of the namespaces it carries and what it left out: the settings that return, the connections that will need a credential, the data the app fetches again, and the records only a full restore brings back. **The app's documentation MUST name each local-only record a rescan cannot recreate as lost under Product settings only.** The export stays in place, so the owner can still restore it whole later.
 
@@ -152,23 +166,25 @@ API: none in the current release.
 - [ ] The read carries the `secrets` map for every secret path, the `clear` list is validated as one unit, and a save answers `secret_changes` per path.
 - [ ] A secret whose seal will not open reads `unreadable` and never fails the open. In an app that rotates its key file, rotation reports unreadable paths and failed writes, and an incomplete pass never certifies completion.
 - [ ] A credential whose seal will not open degrades only what it serves, with a condition naming the entry, and the app still starts (rule 12.1). The app's condition for a refusal is recorded only when owner, entry ID and generation match the current credential, and a replacing save ends the old generation, clears its condition and, after the commit, forgets the old credential at its gate.
-- [ ] A settings import is one owning store's whole-document save, online and person-only, read from an export in the export folder, with per-section tags from a current read, validated against the final document in one write, and every secret arrives unset.
+- [ ] Every app offers the Import settings action in the Data section of Settings, owner-only within a recent full sign-in with a key refused before admission (rule 4.2). It is one whole-document save of the product file's settings, read from a recorded export in the export folder, with per-section tags from a current read, validated against the final document in one write, and every secret arrives unset.
+- [ ] On both import entry points each `host` member keeps its live value or default, each `starts` member arrives at zero, and only a product-file store mounts the row, so security settings are never imported (rule 8.5).
+- [ ] The import uses the shared picker over `snapshot.exports`, an unrecorded export greyed out with "Restore with the host command", and the confirmation is bound to the export's SHA-256 digest and lists every setting that arrives unset or off.
 - [ ] No row exports or downloads the settings document alone, and a settings reset writes validated defaults in place.
 - [ ] Product settings only is a settings import into a fresh installation with a newly enrolled owner, under the session setup signed that owner in with: no accounts data and no export setting, every secret unset, every person-only switch that starts work off. The screen shows what each choice brings back, the docs name the local-only records it loses, and an app whose settings need their accounts or credentials offers a full restore alone.
 - [ ] The settings read, save, probe and rotation are checked against rules 4.3, 4.6, 7.1 to 7.6, 10.1, 10.2 and 11.10.
 
-[std]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md
-[std-who]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#who-may-do-what
-[std-secrets]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#exports-backup-and-restore
-[std-browser]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#the-browser
-[std-outages]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#outages-and-store-failure
-[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DB.Epoch
-[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Tx.AfterCommit
-[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#pkg-variables
-[std-logging]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#logging-and-what-errors-carry
-[access-storage]: https://github.com/cplieger/access/blob/7dfd6f6/docs/storage.md
-[access-applog]: https://github.com/cplieger/access/blob/7dfd6f6/docs/security-log.md#app-entries
+[std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
+[std-who]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#who-may-do-what
+[std-secrets]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore
+[std-browser]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#the-browser
+[std-outages]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#outages-and-store-failure
+[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Epoch
+[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.AfterCommit
+[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#pkg-variables
+[std-logging]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#logging-and-what-errors-carry
+[access-storage]: https://github.com/cplieger/access/blob/446302f/docs/storage.md
+[access-applog]: https://github.com/cplieger/access/blob/446302f/docs/security-log.md#app-entries
 [hw-Endpoint]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Endpoint
 [hw-Call]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Call
 [hw-OpenToken]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#OpenToken

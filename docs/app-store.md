@@ -58,7 +58,7 @@ The accounts file's format handling is the security standard's ([rule 8.8][std-a
 
 **Opening a store MUST never create it.** Only three paths create a fresh file: first start creates the accounts store that holds access's setup token, first setup creates the product file with its setup mark, the installation's lifecycle record, and then commits the first owner in the accounts store, so a stop between the two leaves a marked product file beside accounts with no user, which is the accounts setup and resumes setup, and `store reset --part <name>` creates that part, except that `store reset --part product` leaves no product file when setup never completed (the reset row below).
 
-**Only a data folder with no product file, and no accounts store or one that holds no user, is a first start, and it runs behind the setup token of [security standard rule 5.3][std-https]. Every other state MUST put the app in its recovery state, naming the host command that resolves it, apart from the accounts setup below.** access reads an accounts store with no user as one that needs setup ([rule 12.2][std-outages]), and that store holds the setup token, so a restart between printing the token and finishing setup is still a first start. A product file that is present beside accounts with no user, whether it opens or not and with or without a setup mark, a product file that is missing or empty beside accounts that hold a user, and an accounts file that is missing, empty or will not open beside a product file are each recovery states, never setup. A lost file then never turns into an empty installation that a neighbour could claim. **An accounts store with no user beside a product file that holds its setup mark MUST be the accounts setup that follows `store reset --part accounts`,** the one way rule 12.2 lets an initialized installation return to first setup, behind the same token, and the product data stays. The reset also returns the export settings of [Export](#export) to their defaults, which the command prints and the app's docs name, and the accounts setup records the installed producer ID for the default schedule as Set up fresh does. The decision is the lifecycle module's (name pending), which reads the setup mark. The app's tests fail each file alone and both together, restart between the token and setup, and check setup, sign-in, the healthy routes, the ops listener and the recovery page each time.
+**Only a data folder with no product file, and no accounts store or one that holds no user, is a first start, and it runs behind the setup token of [security standard rule 5.3][std-https]. Every other state MUST put the app in its recovery state, naming the host command that resolves it, apart from the accounts setup below.** access reads an accounts store with no user as one that needs setup ([rule 12.2][std-outages]), and that store holds the setup token, so a restart between printing the token and finishing setup is still a first start. A product file that will not open, or that opens without a setup mark, beside accounts with no user, a product file that is missing or empty beside accounts that hold a user, and an accounts file that is missing, empty or will not open beside a product file are each recovery states, never setup. A lost file then never turns into an empty installation that a neighbour could claim. **An accounts store with no user beside a product file that holds its setup mark MUST be the accounts setup,** behind the same token, and the product data stays. It resumes a first setup stopped before the first owner committed, or follows `store reset --part accounts`, the one way rule 12.2 lets an initialized installation return to first setup. The reset also returns the export settings of [Export](#export) to their defaults, which the command prints and the app's docs name, and the accounts setup records the installed producer ID for the default schedule as Set up fresh does. The decision is the `lifecycle` package's, `github.com/cplieger/bolttable/v2/lifecycle`, which reads the setup mark. That package is planned and not released yet. The app's tests fail each file alone and both together, restart between the token and setup, and check setup, sign-in, the healthy routes, the ops listener and the recovery page each time.
 
 API: leave `Options.InvalidFile` at its zero value, `InvalidFileFail` ([`InvalidFilePolicy`][InvalidFilePolicy]), which returns the error and leaves the file untouched. In the current release [`Open`][Open] creates a missing or empty file and reports no error, so the app checks which files exist, and whether either is empty, before it opens either, and an open alone cannot tell a lost file from a first start. [`OpenFailure`][OpenFailure] names the error's class (`newer`, `damaged`, `format`, `unwritable` or `unreadable`) for the recovery state and `/healthz`. It reports [`ErrLocked`][errors] as no outage, because another process holds the file.
 
@@ -70,7 +70,7 @@ API: none yet. The current release wraps every failure of bbolt's begin or commi
 
 **A side effect of a write MUST run only after the write commits.** An effect that runs inside the transaction can act on a write that then rolls back.
 
-**An effect that must happen at least once MUST be recorded as a row in the same transaction, and a later pass MUST carry it out and record its outcome.** A process can stop between the commit and the effect, and only a committed row survives that. This is the [transactional outbox][outbox]. The pass carries the effect out idempotently, because it may run again after a restart. An external write, such as a call that changes state at an upstream, follows the API layer guide's rule for its intent and outcome ([app API layer][api-guide]).
+**An effect that must happen at least once MUST be recorded as a row in the same transaction, and a later pass MUST carry it out and record its outcome.** A process can stop between the commit and the effect, and only a committed row survives that. This is the [transactional outbox][outbox]. The pass carries the effect out idempotently, because it may run again after a restart. An external write, such as a call that changes state at an upstream, follows the API layer guide's rule for its intent and outcome ([app API layer][api-guide]). The row that refuses a person's second press of such a write while its outcome is unresolved lives in a durable namespace, and on the store's first open the app turns a row left `pending` into `unknown` before it serves a press, as the [callgate guide][callgate-acts]'s rule 8 says.
 
 **A commit callback MAY carry out an effect that a restart is allowed to drop,** because the state it acts on is read again: waking the live stream, signalling a waiter, publishing prepared components.
 
@@ -124,7 +124,7 @@ The current release states these limits, and an app design MUST NOT depend on wh
 | `store restore <archive> [--part <name>]...` | Installs the selected parts of an export, every part by default, as one group behind one marker |
 | `store check-archive <archive>` | Checks an export as a restore of every part would, and installs nothing |
 | `store restore --from-copy [<generation>]` | Rolls back to the newest copy whose stored digests match the build, or to the named generation, through the same checks, hooks and publication |
-| `store reset --part <name>`, repeatable like `store restore`'s `--part` | Installs an empty file of the build's schema for each named part, through its install hooks. The parts are named for the files, `product` and `accounts`. `store reset --part product` first opens the accounts part read-only under its held lease and asks access/store whether it holds a user; when the accounts store is present but will not open, it refuses with exit 1 before any copy or change and names the accounts recovery to run first, because it cannot tell which of the two states below it is in. It then takes its pre-install copy. When the accounts store holds a user, the new product file carries the mark, written by the lifecycle module's install hook (which keeps the live producer ID when the old file's mark reads), never by the reset itself, and the next start serves; when it holds none, or no accounts file exists, the reset leaves no product file, so the next start is a first start, with [Restore at first setup](#restore-at-first-setup) offered as on any first start. The command prints which case it took. In the first case the new product file becomes visible to a later start only with its mark: the install publishes it after the hook writes the mark, or unwinds on a hook error, and the pre-install copy lets a failed command run again |
+| `store reset --part <name>`, repeatable like `store restore`'s `--part` | Installs an empty file of the build's schema for each named part, through its install hooks. The parts are named for the files, `product` and `accounts`. `store reset --part product` first opens the accounts part read-only under its held lease and asks access/store whether it holds a user; when the accounts store is present but will not open, it refuses with exit 1 before any copy or change and names the accounts recovery to run first, because it cannot tell which of the two states below it is in. It then takes its pre-install copy. When the accounts store holds a user, the new product file carries the mark, written by the install hook of bolttable `/v2`'s planned `lifecycle` package (which keeps the live producer ID when the old file's mark reads), never by the reset itself, and the next start serves; when it holds none, or no accounts file exists, the reset leaves no product file, so the next start is a first start, with [Restore at first setup](#restore-at-first-setup) offered as on any first start. The command prints which case it took. In the first case the new product file becomes visible to a later start only with its mark: the install publishes it after the hook writes the mark, or unwinds on a hook error, and the pre-install copy lets a failed command run again |
 | `store check` | Verifies the closed store and reports, changing nothing |
 | `store repair` | Rebuilds index entries and counters on the closed store. With `--delete-unparsable <table>`, it first deletes that table's rows whose key does not parse |
 | `store rotate-key` | Rotates the sealing key and re-seals every part, as the sealing library defines the verb, in an app whose owner rotates the key file. It keeps the old key, so a `store restore --from-copy` of a copy sealed under it still opens; retiring the old key is a separate, later verb of the sealing library, which refuses until [rule 7.5][std-secrets]'s conditions hold |
@@ -235,7 +235,7 @@ API: none in the current release.
 
 **Retention MUST keep the newest N exports, 7 by default and never fewer than 1, plus the newest export from any earlier build, counting only exports in the installation's record of published exports whose file still holds the recorded bytes ([security standard rule 8.5][std-archives]).** The last state before an upgrade then survives the rotation until a newer build's exports replace it. The record lives in the accounts store beside the export settings and lists each published export by name, SHA-256 digest and the file's identity: its device, inode, size and change time, read on the opened handle once publication completes, since linking or unlinking a name changes the change time. A file whose identity, read the same way, still matches counts without being hashed again. A file whose identity changed is hashed, and counts with its new identity recorded when its bytes match the digest, or is neither counted nor deleted when they differ. Writing a file, or changing its owner, mode or links, sets its change time ([inode(7)][inode]), so changed bytes always change the identity, and a restore still hashes every byte it reads, whatever the record says. Pruning runs only after a new export passed, was published and synced, never after a failure. It deletes only a regular file whose name matches the exact export pattern and that is a recorded export still holding its recorded bytes, and it skips a run in which it cannot read the record or a file. A file the record does not list, temporary files included, is never counted or deleted, so two installations sharing one folder never prune each other's exports, and a planted file can neither evict a real export nor be deleted as one. Every deletion path, prune and any delete row the app offers, MUST keep the newest restorable export.
 
-**Every restore that installs the product part MUST keep the live installation's producer ID in the staged setup mark, and MUST draw a fresh one only when there is no live setup mark: the restore at first setup, or a product file that is lost or will not open.** A restore of last night's export on the same host then keeps its schedule running, the producer ID an export's manifest names is never taken from an export, and the export's codec carries the setup mark without it ([security standard rule 8.5][std-archives]).
+**Every restore that installs the product part MUST keep the live installation's producer ID in the staged setup mark, and MUST draw a fresh one only when there is no live setup mark: the restore at first setup, or a product file that is lost or will not open.** A restore of last night's export on the same host then keeps its schedule running, and the producer ID an export's manifest names is never taken from an export ([security standard rule 8.5][std-archives]). An export carries the setup mark whole, since its manifest already names the producer.
 
 The button, the schedule, the prune and the daily verify run one at a time, on the one maintenance slot of the [jobs guide](jobs.md#store-maintenance-jobs).
 
@@ -262,10 +262,10 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 - [ ] One store package opens every transaction, and prefixes are declared in one file. Each table has one owning package that keeps its handle unexported. A test lists every declared table, wherever declared, against the declaration file.
 - [ ] Every write goes through one helper with four outcomes: nil, refusal, write fault, corrupt row.
 - [ ] Every namespace is durable unless declared clearable, and each clearable one has its reason written beside it. Tables that reference each other clear together. A retired namespace is dropped behind a whole-file copy, and only a clearable namespace is ever cleared at open.
-- [ ] No code moves a store file aside or creates an empty one in its place. `Options.InvalidFile` is left at its zero value. Only a folder with no product file and no accounts holding a user is a first start, accounts with no user beside a marked product file are the accounts setup after `store reset --part accounts`, and every other state, a product file with no setup mark and an empty accounts file beside a product file included, is recovery naming its host command, and after the resets that command names, the folder is a first start or the installation serves. `store reset --part product` refuses beside an accounts store that will not open. Only first start, first setup and `store reset --part <name>` create a fresh file. Tests fail each file alone and both together, and restart between the token and setup.
+- [ ] No code moves a store file aside or creates an empty one in its place. `Options.InvalidFile` is left at its zero value. Only a folder with no product file and no accounts holding a user is a first start, accounts with no user beside a marked product file are the accounts setup, after an interrupted first setup or `store reset --part accounts`, and every other state, a product file with no setup mark and an empty accounts file beside a product file included, is recovery naming its host command, and after the resets that command names, the folder is a first start or the installation serves. `store reset --part product` refuses beside an accounts store that will not open. Only first start, first setup and `store reset --part <name>` create a fresh file. Tests fail each file alone and both together, and restart between the token and setup.
 - [ ] An open failure keeps `/healthz` and `/metrics` up and answers as rules 12.2 and 12.3 say. Health output is checked against rule 10.6.
 - [ ] The process exits only on an unknown commit, which in the current release is every `ErrCommit` from `DB.Update` or `DB.Batch`. Every other store failure keeps it up. The failed call is answered as an unconfirmed outcome, the exit is replaceable in tests, and the restart policy has no retry limit.
-- [ ] Every side effect runs after commit. An effect that must happen at least once is a row written in the same transaction and carried out idempotently by a later pass.
+- [ ] Every side effect runs after commit. An effect that must happen at least once is a row written in the same transaction and carried out idempotently by a later pass. The row of a person's unresolved outside act is durable, and on first open the app turns a `pending` one into `unknown`.
 - [ ] Each table's worth is stated: unique and durable, polled from an upstream and clearable, or the process's own and kept in memory.
 - [ ] Statistics history is a durable namespace with a stated bound, never read from `/metrics`.
 - [ ] Store conditions are derived from plain facts, one line each, in the app's conditions code.
@@ -287,51 +287,52 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 - [ ] The app encrypts no export, and its docs list the secrets an export carries in clear and give the leak response of rule 8.9.
 - [ ] The app keeps no archive set besides the export folder.
 
-[pkg]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20
-[Open]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Open
-[OpenReadOnly]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#OpenReadOnly
-[OpenFailure]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#OpenFailure
-[Schema]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Schema
-[Schema.Prefixes]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Schema.Prefixes
-[Define]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Define
-[DefineCounter]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DefineCounter
-[Counter.Value]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Counter.Value
-[CascadePrefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#CascadePrefix
-[CascadeIndex]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#CascadeIndex
-[DB.Update]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DB.Update
-[DB.Batch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DB.Batch
-[DB.Verify]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DB.Verify
-[VerifyReport]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#VerifyReport
-[Mismatch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Mismatch
-[Tx.AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Tx.AfterCommit
-[Table.NextID]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Table.NextID
-[Table.Prefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Table.Prefix
-[DB.Backup]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#DB.Backup
+[pkg]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0
+[Open]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Open
+[OpenReadOnly]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#OpenReadOnly
+[OpenFailure]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#OpenFailure
+[Schema]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Schema
+[Schema.Prefixes]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Schema.Prefixes
+[Define]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Define
+[DefineCounter]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DefineCounter
+[Counter.Value]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Counter.Value
+[CascadePrefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CascadePrefix
+[CascadeIndex]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CascadeIndex
+[DB.Update]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Update
+[DB.Batch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Batch
+[DB.Verify]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Verify
+[VerifyReport]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#VerifyReport
+[Mismatch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Mismatch
+[Tx.AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.AfterCommit
+[Table.NextID]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Table.NextID
+[Table.Prefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Table.Prefix
+[DB.Backup]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Backup
 [inode]: https://man7.org/linux/man-pages/man7/inode.7.html
 [rename]: https://man7.org/linux/man-pages/man2/rename.2.html
 [fsync]: https://man7.org/linux/man-pages/man2/fsync.2.html
-[Stats]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Stats
+[Stats]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Stats
 [docker-restart]: https://docs.docker.com/reference/cli/docker/container/run/#restart
-[Options]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#Options
-[ResetPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#ResetPolicy
-[FormatError]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#FormatError
-[InvalidFilePolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#InvalidFilePolicy
-[CompactPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#CompactPolicy
-[LockPath]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#LockPath
-[errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0-dev.20#pkg-variables
+[Options]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Options
+[ResetPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#ResetPolicy
+[FormatError]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#FormatError
+[InvalidFilePolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#InvalidFilePolicy
+[CompactPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CompactPolicy
+[LockPath]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#LockPath
+[errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#pkg-variables
 [sealed-rotate]: https://pkg.go.dev/github.com/cplieger/go/sealed@v1.0.0-dev.6#KeyFile.Rotate
 [sealed-retire]: https://pkg.go.dev/github.com/cplieger/go/sealed@v1.0.0-dev.6#KeyFile.Retire
-[std]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md
-[std-keys]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#api-keys-and-scopes
-[std-recovery]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#recovery
-[std-https]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#https-and-first-setup
-[std-who]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#who-may-do-what
-[std-secrets]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#exports-backup-and-restore
-[std-logging]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#logging-and-what-errors-carry
-[std-outages]: https://github.com/cplieger/access/blob/7dfd6f6/docs/app-security-standard.md#outages-and-store-failure
-[access-storage]: https://github.com/cplieger/access/blob/7dfd6f6/docs/storage.md
+[std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
+[std-keys]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#api-keys-and-scopes
+[std-recovery]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#recovery
+[std-https]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#https-and-first-setup
+[std-who]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#who-may-do-what
+[std-secrets]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore
+[std-logging]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#logging-and-what-errors-carry
+[std-outages]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#outages-and-store-failure
+[access-storage]: https://github.com/cplieger/access/blob/446302f/docs/storage.md
 [api-guide]: https://github.com/cplieger/go/blob/dev/httpwire/docs/app-api-layer.md
+[callgate-acts]: https://github.com/cplieger/go/blob/dev/callgate/docs/app-upstreams.md#8-a-write-whose-answer-was-lost-is-settled-before-any-resend
 [app-jobs]: https://github.com/cplieger/go/blob/dev/scheduler/docs/app-jobs.md#3-starting-work
 [sched-Scheduled]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#Scheduled
 [docker-bind]: https://docs.docker.com/engine/storage/bind-mounts/

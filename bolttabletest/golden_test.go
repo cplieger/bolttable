@@ -34,7 +34,7 @@ func (r *recorder) note(failed bool, s string) {
 	r.text = append(r.text, s)
 }
 
-func (r *recorder) Helper()                   {}
+func (*recorder) Helper()                     {}
 func (r *recorder) Log(a ...any)              { r.note(false, fmt.Sprint(a...)) }
 func (r *recorder) Logf(f string, a ...any)   { r.note(false, fmt.Sprintf(f, a...)) }
 func (r *recorder) Error(a ...any)            { r.note(true, fmt.Sprint(a...)) }
@@ -98,7 +98,11 @@ func readFile(t *testing.T, path string) []byte {
 }
 
 func TestLibraryKeyCodecs(t *testing.T) {
-	ts := func(sec int64, nsec int64) time.Time { return time.Unix(sec, nsec).UTC() }
+	ts := func(sec, nsec int64) time.Time { return time.Unix(sec, nsec).UTC() }
+	// The first instant time.Time holds is math.MinInt64 seconds after year
+	// 1; its Unix seconds wrap, as time.Time's own arithmetic does.
+	firstSec := int64(math.MinInt64)
+	firstSec -= 62135596800
 	t.Run("uint64", func(t *testing.T) {
 		bolttabletest.GoldenKeys(t, bolttable.Uint64Key{}, "testdata/keys/uint64.json",
 			map[string]uint64{"zero": 0, "one": 1, "max": math.MaxUint64, "mixed": 0x0102030405060708})
@@ -122,7 +126,7 @@ func TestLibraryKeyCodecs(t *testing.T) {
 				"epoch": ts(0, 0),
 				"nanos": ts(1765274400, 123456789),
 				"last":  time.Unix(math.MaxInt64-62135596800, 999999999).UTC(),
-				"early": time.Unix(math.MinInt64+62135596800, 0).UTC(),
+				"min":   time.Unix(firstSec, 0).UTC(),
 			})
 	})
 }
@@ -139,6 +143,7 @@ func (c fixtureKey) Revision() string { return c.revision }
 func (c fixtureKey) AppendKey(dst []byte, k string) []byte {
 	return append(append(dst, k...), c.suffix...)
 }
+
 func (c fixtureKey) ParseKey(b []byte) (string, error) {
 	k, ok := strings.CutSuffix(string(b), c.suffix)
 	if !ok || k == c.refuse {

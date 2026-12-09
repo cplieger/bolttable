@@ -161,7 +161,30 @@ var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failur
     ErrCommit or ErrCommitUnknown.
 
 
+FUNCTIONS
+
+func Must[T any](v T, err error) T
+    Must returns v, panicking with err when err is not nil; for package-level
+    declarations.
+
+
 TYPES
+
+type BytesKey struct{}
+    BytesKey stores a []byte key as is. Format "bolttable.bytes", revision "1".
+    An empty key is refused at the write with ErrEmptyKey.
+
+func (BytesKey) AppendKey(dst, k []byte) []byte
+    AppendKey appends k to dst.
+
+func (BytesKey) Format() string
+    Format answers the layout's name.
+
+func (BytesKey) ParseKey(b []byte) ([]byte, error)
+    ParseKey answers b itself; every byte string is a key.
+
+func (BytesKey) Revision() string
+    Revision answers "1".
 
 type CallbackError struct {
 	Kind CallbackKind
@@ -247,6 +270,34 @@ func (e *ClosedError) Error() string
 func (*ClosedError) Is(target error) bool
     Is reports whether target is ErrClosed.
 
+type Codec[V any] interface {
+	// Format names the encoding for good, under KeyCodec.Format's rules.
+	Format() string
+	// Revision freezes Append's forms and their meaning: Decode may learn
+	// more forms under it, Append never emits a new one. It follows
+	// KeyCodec.Revision's rules.
+	Revision() string
+	Append(dst []byte, v *V) ([]byte, error)
+	Decode(b []byte, v *V) error
+	// Schema describes what a decode and re-encode of a stored value keeps.
+	Schema() Descriptor
+}
+    Codec encodes a table's values. Append must be deterministic: a Put whose
+    encoding equals the stored bytes writes nothing. Decode receives a copy it
+    may keep and must decode into the zero value it is given. A codec value is
+    shared by every transaction of every open, so it must be safe for concurrent
+    use.
+
+func JSON[V any](o JSONOptions) Codec[V]
+    JSON returns a Codec over encoding/json with format "bolttable.json". It
+    describes V's type graph when called; DefineTable refuses it with ErrMisuse
+    when V holds a channel, function or complex number, a field with the string
+    option or a malformed tag name, a map key or interface encoding/json cannot
+    write and read back, or a type with its own JSON or text form that does
+    not implement SchemaDescriber. Decode reads an interface member's numbers
+    as json.Number, so a rewrite never rounds one, and refuses data after the
+    value.
+
 type ConflictError struct {
 	Table string // qualified table name
 	Index string // qualified index name
@@ -302,10 +353,117 @@ const (
 )
     The faults a *CorruptError names.
 
+type Descriptor struct {
+	// Has unexported fields.
+}
+    Descriptor is the canonical description of a value type's members:
+    what a decode and re-encode of a stored value keeps. It is comparable;
+    its zero value is invalid.
+
+func OpaqueDescriptor(name string) (Descriptor, error)
+    OpaqueDescriptor returns the descriptor of a value whose members the library
+    cannot see, such as an app codec's own encoding. name is 1 to 128 bytes of
+    lowercase ASCII letters, digits, '.', '-' and '_' and names the layout;
+    any other name answers ErrMisuse. A change of the layout's meaning is a
+    codec revision change, never a descriptor change.
+
+func (d Descriptor) Digest() string
+    Digest returns "sha256:" and the hex SHA-256 of the descriptor's format byte
+    and bytes, or "" for the zero Descriptor.
+
+func (d Descriptor) String() string
+    String returns the descriptor's readable form, one member per line in
+    path order: the path ("(root)" for the root), its kind, and "len=N" for
+    a fixed array, "key=<kind>" for a map, then "omitempty" and "omitzero" or
+    "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
+    holds its path alone. The zero Descriptor answers "".
+
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
     it called ended its goroutine through runtime.Goexit, which recover cannot
     see. Compare with pe.Value == bolttable.Goexit{}.
+
+type Int64Key struct{}
+    Int64Key encodes an int64 as one ordkey int64 component. Format
+    "bolttable.int64", revision "1".
+
+func (Int64Key) AppendKey(dst []byte, k int64) []byte
+    AppendKey appends k's encoding to dst.
+
+func (Int64Key) Format() string
+    Format answers the layout's name.
+
+func (Int64Key) ParseKey(b []byte) (int64, error)
+    ParseKey decodes b, refusing any other layout.
+
+func (Int64Key) Revision() string
+    Revision answers "1".
+
+type JSONOptions struct {
+	// Revision is the app's revision of the encoding. The codec's own
+	// Revision is this value joined to "j1", the library's revision of its
+	// JSON encoding: "a" reports "a+j1". Empty is a valid first revision.
+	Revision string
+}
+    JSONOptions configures JSON.
+
+type KeyCodec[K any] interface {
+	// Format names the layout for good: 1 to 128 bytes of lowercase ASCII
+	// letters, digits, '.', '-' and '_', "bolttable." only for the
+	// library's own codecs.
+	Format() string
+	// Revision changes whenever AppendKey's bytes or ParseKey's accepted
+	// keys change, and is compared for equality only: 0 to 64 bytes of
+	// ASCII letters, digits, '.', '-' and '_'.
+	Revision() string
+	AppendKey(dst []byte, k K) []byte
+	ParseKey(b []byte) (K, error)
+}
+    KeyCodec lays a table's keys out as bytes. The byte order is the order Scan
+    visits. AppendKey must be canonical: for every b that ParseKey accepts,
+    AppendKey(nil, ParseKey(b)) equals b, so one K names one stored key.
+    ParseKey receives a copy it may keep. A codec value is shared by every
+    transaction of every open, so it must be safe for concurrent use.
+
+func OrderedKey[K any](o OrderedKeyOptions,
+	appendKey func(dst []byte, k K) []byte,
+	parseKey func(r *ordkey.Reader) (K, error),
+) KeyCodec[K]
+    OrderedKey makes an app's tuple layout a key codec. appendKey writes the
+    key's components with ordkey's appenders; parseKey reads the same components
+    in the same order. ParseKey runs parseKey over a Reader on a copy of the
+    key the library owns, so parseKey may keep the Reader and what it read,
+    then answers ordkey.ErrTrailing when bytes remain. DefineTable refuses a nil
+    function, and a format or revision outside the rules.
+
+type Namespace struct {
+	// Has unexported fields.
+}
+    Namespace is a group of tables stored in one top-level bucket named by its
+    ID.
+
+type NamespaceOptions struct {
+	// ID is the namespace's declaration ID (NewSchema gives the rules). It
+	// never changes; the name may.
+	ID string
+	// Clearable declares the rows rebuildable or disposable: a format
+	// change of a table clears its group and cascade closure. The default,
+	// durable, refuses the open instead. Every table takes the namespace's
+	// kind, which is stored and compared at every open.
+	Clearable bool
+}
+    NamespaceOptions configures a namespace.
+
+type OrderedKeyOptions struct {
+	// Format is the app's stable name for the layout, in reverse-DNS form
+	// ("dev.cplieger.subflux.cue"). A format starting "bolttable." is
+	// refused.
+	Format string
+	// Revision is the app's revision of the layout; the codec reports it
+	// joined to "o1", ordkey's layout. Empty is a valid first revision.
+	Revision string
+}
+    OrderedKeyOptions names an app's tuple layout.
 
 type Outcome int
     Outcome is one of the four outcomes of a write, as WriteOutcome classes
@@ -351,6 +509,229 @@ type PanicError struct {
 func (e *PanicError) Error() string
     Error returns "panic at " followed by Trace's first line. It never formats
     Value.
+
+type Path struct {
+	// Has unexported fields.
+}
+    Path names a member of a JSON value by typed segments. Its zero value is the
+    root. It is comparable.
+
+func Elem() Path
+    Elem starts a path at the root's slice or array element.
+
+func MapValue() Path
+    MapValue starts a path at the root's map value.
+
+func Member(name string) Path
+    Member starts a path at the root's member name.
+
+func (p Path) Elem() Path
+    Elem appends a slice or array element segment.
+
+func (p Path) MapValue() Path
+    MapValue appends a map value segment.
+
+func (p Path) Member(name string) Path
+    Member appends a member name segment.
+
+func (p Path) String() string
+    String returns the printed form: each name quoted by strconv.Quote,
+    segments joined by ".", an element "[]", a map value "{}":
+    Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
+    prints "meta.hold" in quotes, one segment.
+
+type Schema struct {
+	// Has unexported fields.
+}
+    Schema is the set of declarations one file is opened with. Declarations are
+    made from one goroutine before Open; Open seals the schema and every later
+    declaration answers ErrMisuse. After sealing a Schema is immutable and backs
+    any number of opens at once; per-open state lives on the DB.
+
+func NewSchema(name string) (*Schema, error)
+    NewSchema returns an empty schema. name identifies the kind of file
+    ("grelot", "manade") and is recorded in the file at creation; an open of a
+    file recorded under another schema name answers ErrFormat. A declaration
+    ID (a schema name, namespace ID or table ID) is 1 to 128 bytes of lowercase
+    ASCII letters, digits, '.', '-' and '_', starting with a letter, with no
+    empty dot-separated segment; bolttable and every ID starting "bolttable."
+    are the library's. Any other name answers ErrMisuse.
+
+func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
+    Namespace declares a namespace. name follows the ID character rules,
+    is unique among the schema's namespaces and may change between builds with
+    no data step. IDs are unique across the schema's namespaces and tables
+    together. Any other declaration answers ErrMisuse, naming it and the rule.
+
+func (s *Schema) Seal() error
+    Seal runs Open's sealing checks once and seals s, so a later declaration
+    answers ErrMisuse. A ClearGroup that is not a valid declaration ID, or that
+    holds a table of a durable namespace, answers ErrMisuse naming the tables.
+    It is idempotent: a later call answers the first call's result, a failing
+    seal included. Open calls it, so a schema sealed early opens as one Open
+    seals.
+
+func (s *Schema) Table(t TableRef) (TableInfo, bool)
+    Table answers t's description and true when t is declared in s, and false
+    for a table of another schema, under Tables' rules.
+
+func (s *Schema) Tables() []TableInfo
+    Tables answers every declared table of s in declaration order. Called before
+    Seal it answers the declarations so far and must run on the declaring
+    goroutine; after Seal the list is final and safe for concurrent use.
+
+type SchemaDescriber interface {
+	SchemaDescriptor() string
+}
+    SchemaDescriber is implemented by a type with its own JSON or text
+    marshalling (json.Marshaler, json.Unmarshaler, encoding.TextMarshaler or
+    encoding.TextUnmarshaler) used inside a JSON value. Its result names the
+    type's encoding under OpaqueDescriptor's name rules; its members are opaque.
+    JSON calls it on the zero value.
+
+type StringKey struct{}
+    StringKey encodes a string as one ordkey string component, so the empty
+    string is a valid key. Format "bolttable.string", revision "1".
+
+func (StringKey) AppendKey(dst []byte, k string) []byte
+    AppendKey appends k's encoding to dst.
+
+func (StringKey) Format() string
+    Format answers the layout's name.
+
+func (StringKey) ParseKey(b []byte) (string, error)
+    ParseKey decodes b, refusing any other layout.
+
+func (StringKey) Revision() string
+    Revision answers "1".
+
+type Table[K, V any] struct {
+	// Has unexported fields.
+}
+    Table is a declared table whose keys are K and values V.
+
+func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
+	k KeyCodec[K], v Codec[V], o TableOptions,
+) (*Table[K, V], error)
+    DefineTable declares a table in ns. prefix is the table's subject byte
+    in the change feed, unique in the schema and fixed for the table's life;
+    name follows the ID character rules, is unique in ns and may change between
+    builds with no data step. It answers ErrMisuse, naming the table and the
+    rule, for a declaration outside the ID rules, a nil codec, or a codec
+    outside its Format and Revision rules. A codec is the library's only when
+    its dynamic type is one of the library's codec types, so a type embedding
+    one is an app codec.
+
+type TableInfo struct {
+	ID         string // its declaration ID
+	Name       string
+	Namespace  string // the namespace ID
+	ClearGroup string // empty when the table is its own group
+	Prefix     byte
+	Silent     bool
+	Clearable  bool // the namespace's kind
+	Sealed     bool // TableOptions.Sealed
+}
+    TableInfo describes one declared table of a schema.
+
+type TableOptions struct {
+	// ID is the table's declaration ID, starting with its namespace ID's
+	// first segment and a dot. It never changes; the name may.
+	ID string
+	// ClearGroup, a declaration ID, names tables always cleared together,
+	// which may sit in two namespaces, each clearable. Empty means the
+	// table is its own group.
+	ClearGroup string
+	// Silent tables record no change-feed subjects.
+	Silent bool
+	// Sealed declares that the values hold values sealed with sealed;
+	// stored beside Silent, outside every digest. The library cannot read
+	// a codec's bytes, so every table holding a sealed value declares it.
+	Sealed bool
+}
+    TableOptions configures a table.
+
+type TableRef interface {
+	// Has unexported methods.
+}
+    TableRef is any declared table: *Table[K, V] implements it. Calls that take
+    tables of several types take it.
+
+type TimeKey struct{}
+    TimeKey encodes a time.Time as one ordkey time component: the instant,
+    with no location. Format "bolttable.time", revision "1". ParseKey answers
+    the instant in UTC.
+
+func (TimeKey) AppendKey(dst []byte, k time.Time) []byte
+    AppendKey appends k's encoding to dst.
+
+func (TimeKey) Format() string
+    Format answers the layout's name.
+
+func (TimeKey) ParseKey(b []byte) (time.Time, error)
+    ParseKey decodes b, refusing any other layout.
+
+func (TimeKey) Revision() string
+    Revision answers "1".
+
+type Uint64Key struct{}
+    Uint64Key encodes a uint64 as its 8 big-endian bytes, which sort
+    numerically. Format "bolttable.uint64", revision "1". ParseKey refuses any
+    other length.
+
+func (Uint64Key) AppendKey(dst []byte, k uint64) []byte
+    AppendKey appends k's encoding to dst.
+
+func (Uint64Key) Format() string
+    Format answers the layout's name.
+
+func (Uint64Key) ParseKey(b []byte) (uint64, error)
+    ParseKey decodes b, refusing any other layout.
+
+func (Uint64Key) Revision() string
+    Revision answers "1".
+
+
+==> github.com/cplieger/bolttable/v2/bolttabletest
+package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
+
+Package bolttabletest holds test helpers for programs built on bolttable.
+The golden helpers pin what a declaration stores, so a change of stored bytes
+fails its own pull request, not a lookup in production.
+
+A golden file is encoding/json of one object, two-space indented with a final
+newline, its cases in name order and its bytes lowercase hex ("" for none).
+A file with an unknown member, trailing data, another version, kind or format,
+or bad hex fails before any case, in every mode. A case name is 1 to 64 bytes of
+ASCII letters, digits, '.', '-' and '_'.
+
+UPDATE_GOLDEN=1 rewrites a file, but never records new bytes for a case under
+the revision that wrote the old ones, nor keeps one its codec no longer reads:
+that fails, printing a fresh revision to declare. Every failure names the case,
+what changed and the regeneration command.
+
+FUNCTIONS
+
+func GoldenKeys[K any](t testing.TB, c bolttable.KeyCodec[K], path string, cases map[string]K)
+    GoldenKeys pins a key codec's bytes in the committed file at path. For each
+    named case it encodes the key and compares the bytes with the file, parses
+    the bytes the file records and re-encodes them to the same bytes, and checks
+    that the case's own bytes parse and re-encode alike. Under the revision the
+    file records, a case whose bytes changed or whose recorded bytes no longer
+    parse fails; a plain run under another revision fails before any case.
+
+func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
+    GoldenValues pins the forms a value codec emits. For each case it compares
+    the value's encoding with the bytes the file records, then checks that the
+    recorded bytes decode to the case's value (reflect.DeepEqual). Under the
+    revision the file records, a changed encoding or decoding fails and is never
+    rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
+    A decoder that learns to read another form while Append's bytes stay the
+    same passes with the file unchanged.
+
+func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
+    GoldenValuesEqual is GoldenValues comparing values with equal, for a type
+    reflect.DeepEqual misjudges.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

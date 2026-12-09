@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,9 +37,9 @@ type descNode struct {
 
 type descAll struct {
 	descEmbedded
-	Tagged    string               `json:"tagged"`
-	Skipped   string               `json:"-"`
-	hidden    string               //nolint:unused // the walk must skip an unexported field
+	Tagged    string `json:"tagged"`
+	Skipped   string `json:"-"`
+	hidden    string
 	Nested    descInner            `json:"nested"`
 	Items     []descInner          `json:"items"`
 	ByName    map[string]descInner `json:"by_name"`
@@ -68,10 +69,12 @@ type descAll struct {
 // Two embedded fields of one name at one depth hide each other, as in
 // encoding/json; a tagged one at that depth wins.
 type dupA struct{ X, T int }
+
 type dupB struct {
 	X int
 	T int `json:"T"`
 }
+
 type dupHolder struct {
 	dupA
 	dupB
@@ -129,6 +132,14 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Errorf("descAll:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
+	enc, err := json.Marshal(descAll{hidden: "h", Skipped: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(enc), `"h"`) || strings.Contains(string(enc), `"s"`) {
+		t.Fatalf("encoding/json wrote the unexported or skipped field: %s", enc)
+	}
+
 	root := []string{`(root) object`, `"next" ?object`, `"next".^1`, `"val" int64`}
 	if got := descriptorLines(t, bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, root) {
 		t.Errorf("descNode: %q, want %q", got, root)
@@ -140,7 +151,7 @@ func TestJSONDescriptorPaths(t *testing.T) {
 
 	// encoding/json is the oracle for which names a struct's members take.
 	got := descriptorLines(t, bolttable.JSON[dupHolder](bolttable.JSONOptions{}).Schema())
-	enc, err := json.Marshal(dupHolder{})
+	enc, err = json.Marshal(dupHolder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +165,72 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	}
 	if !slices.Equal(got[1:], wantDup) {
 		t.Errorf("dupHolder: %q, want the members encoding/json writes, %q", got[1:], wantDup)
+	}
+}
+
+type embInner struct{ A, B int }
+
+type embDeep struct{ embInner }
+
+type embTagged struct {
+	C int `json:"c"`
+}
+
+type embPtr struct{ D int }
+
+type unexportedEmb struct{ E int }
+
+// oracleShape holds encoding/json's resolution cases: a shallower field
+// and a tagged one winning, an embedded pointer, a tagged embedded struct,
+// a struct promoted through an unexported embedded type and a "-" name.
+type oracleShape struct {
+	embInner
+	embDeep
+	*embPtr
+	unexportedEmb
+	embTagged `json:"tagged_embed"`
+	Named     embTagged `json:"named"`
+	B         int       `json:"B"`
+	Dash      int       `json:"-,"` //nolint:staticcheck // SA5008: the "-" name is the case under test
+}
+
+// selfEmbedded embeds a pointer to itself, which a field walk visits once.
+type selfEmbedded struct {
+	*selfEmbedded
+	N int
+}
+
+func TestJSONDescriptorNamesMatchEncodingJSON(t *testing.T) {
+	testNamesMatch(t, oracleShape{embPtr: &embPtr{}})
+	testNamesMatch(t, selfEmbedded{})
+}
+
+// testNamesMatch compares the descriptor's top-level members with the
+// ones encoding/json writes for v, whose fields hold no omitted value.
+func testNamesMatch[V any](t *testing.T, v V) {
+	t.Helper()
+	enc, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]any
+	if err := json.Unmarshal(enc, &members); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Sorted(maps.Keys(members))
+	var got []string
+	for _, line := range descriptorLines(t, bolttable.JSON[V](bolttable.JSONOptions{}).Schema())[1:] {
+		q, err := strconv.QuotedPrefix(line)
+		if err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		if line[len(q)] == ' ' {
+			name, _ := strconv.Unquote(q)
+			got = append(got, name)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%T: the descriptor's members are %q; encoding/json writes %q", v, got, want)
 	}
 }
 
@@ -208,6 +285,12 @@ type withInterface struct {
 	S fmt.Stringer `json:"s"`
 }
 
+// withBadTag's tag name holds a backslash, which encoding/json documents
+// no name for.
+type withBadTag struct {
+	W int `json:"we\\ird"` //nolint:staticcheck // SA5008: the malformed name is the case under test
+}
+
 func TestJSONDescriptorRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -224,6 +307,7 @@ func TestJSONDescriptorRefuses(t *testing.T) {
 		{"invalid SchemaDescriptor name", defineJSON[withBadName], "withBadName.B"},
 		{"map key encoding/json cannot write", defineJSON[withStructKey], "withStructKey.M"},
 		{"interface with methods", defineJSON[withInterface], "withInterface.S"},
+		{"tag name outside encoding/json's rules", defineJSON[withBadTag], "withBadTag.W"},
 	} {
 		wantMisuse(t, c.name, c.define(t), `"app.tasks"`, c.path)
 	}
@@ -311,7 +395,8 @@ func TestPathString(t *testing.T) {
 			t.Errorf("String() = %s, want %s", got, c.want)
 		}
 	}
-	if bolttable.Member("a").Member("b") != bolttable.Member("a").Member("b") {
+	a, b := bolttable.Member("a").Member("b"), bolttable.Member("a")
+	if a != b.Member("b") {
 		t.Error("two equal paths compare unequal")
 	}
 	if bolttable.Member("a").Member("b") == bolttable.Member("a.b") {

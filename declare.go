@@ -1,0 +1,117 @@
+package bolttable
+
+import (
+	"fmt"
+	"strings"
+)
+
+// TableOptions configures a table.
+type TableOptions struct {
+	// ID is the table's declaration ID, starting with its namespace ID's
+	// first segment and a dot. It never changes; the name may.
+	ID string
+	// ClearGroup, a declaration ID, names tables always cleared together,
+	// which may sit in two namespaces, each clearable. Empty means the
+	// table is its own group.
+	ClearGroup string
+	// Silent tables record no change-feed subjects.
+	Silent bool
+	// Sealed declares that the values hold values sealed with sealed;
+	// stored beside Silent, outside every digest. The library cannot read
+	// a codec's bytes, so every table holding a sealed value declares it.
+	Sealed bool
+}
+
+// Table is a declared table whose keys are K and values V.
+type Table[K, V any] struct{ def *tableDef }
+
+// TableRef is any declared table: *Table[K, V] implements it. Calls that
+// take tables of several types take it.
+type TableRef interface {
+	table() *tableDef
+}
+
+func (t *Table[K, V]) table() *tableDef {
+	if t == nil {
+		return nil
+	}
+	return t.def
+}
+
+// tableDef is a table's declaration, shared by every open of its schema.
+type tableDef struct {
+	ns         *Namespace
+	id         string
+	name       string
+	clearGroup string
+	prefix     byte
+	silent     bool
+	sealed     bool
+}
+
+func (d *tableDef) info() TableInfo {
+	return TableInfo{
+		ID: d.id, Name: d.name, Namespace: d.ns.id, ClearGroup: d.clearGroup, Prefix: d.prefix,
+		Silent: d.silent, Clearable: d.ns.clearable, Sealed: d.sealed,
+	}
+}
+
+// DefineTable declares a table in ns. prefix is the table's subject byte
+// in the change feed, unique in the schema and fixed for the table's life;
+// name follows the ID character rules, is unique in ns and may change
+// between builds with no data step. It answers ErrMisuse, naming the table
+// and the rule, for a declaration outside the ID rules, a nil codec, or a
+// codec outside its Format and Revision rules. A codec is the library's
+// only when its dynamic type is one of the library's codec types, so a
+// type embedding one is an app codec.
+func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
+	k KeyCodec[K], v Codec[V], o TableOptions,
+) (*Table[K, V], error) {
+	if ns == nil {
+		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil", ErrMisuse, name, o.ID)
+	}
+	if r := ns.checkTable(prefix, name, o.ID); r != "" {
+		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+	}
+	r := checkKeyCodec(k)
+	if r == "" {
+		r = checkValueCodec(v)
+	}
+	if r != "" {
+		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+	}
+	d := &tableDef{
+		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
+	}
+	s := ns.schema
+	s.tables = append(s.tables, d)
+	s.ids[d.id] = fmt.Sprintf("table %q of namespace %q", name, ns.id)
+	s.prefixes[prefix] = d
+	ns.tableNames[name] = true
+	return &Table[K, V]{def: d}, nil
+}
+
+func (ns *Namespace) checkTable(prefix byte, name, id string) string {
+	s := ns.schema
+	switch {
+	case s.sealed.Load():
+		return errSealed
+	case !validID(name):
+		return "a name " + idChars
+	case ns.tableNames[name]:
+		return "the name is taken by another table of the namespace"
+	}
+	if r := checkID(id); r != "" {
+		return r
+	}
+	if first, _, _ := strings.Cut(ns.id, "."); !strings.HasPrefix(id, first+".") {
+		return fmt.Sprintf("a table ID starts with its namespace ID's first segment and a dot (%q)", first+".")
+	}
+	if r := s.idTaken(id); r != "" {
+		return r
+	}
+	if d, ok := s.prefixes[prefix]; ok {
+		return fmt.Sprintf("prefix 0x%02x is taken by table %q (ID %q)", prefix, d.name, d.id)
+	}
+	return ""
+}

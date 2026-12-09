@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "keys",
+  "format": "bolttable.bytes",
+  "revision": "1",
+  "cases": [
+    {
+      "name": "high",
+      "bytes": "ff00fe"
+    },
+    {
+      "name": "one",
+      "bytes": "00"
+    },
+    {
+      "name": "plain",
+      "bytes": "616263"
+    }
+  ]
+}

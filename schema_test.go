@@ -131,6 +131,18 @@ func TestDeclarationIDRules(t *testing.T) {
 		_, err = nilSchema.Namespace("work", bolttable.NamespaceOptions{ID: "app.work"})
 		wantMisuse(t, "nil schema", err)
 	})
+	t.Run("zero values", func(t *testing.T) {
+		var zero bolttable.Schema
+		_, err := zero.Namespace("work", bolttable.NamespaceOptions{ID: "app.work"})
+		wantMisuse(t, "Namespace of a zero Schema", err, `"work"`, "NewSchema")
+		wantMisuse(t, "Seal of a zero Schema", zero.Seal(), "NewSchema")
+		if got := zero.Tables(); len(got) != 0 {
+			t.Errorf("Tables of a zero Schema = %v, want none", got)
+		}
+		_, err = bolttable.DefineTable(new(bolttable.Namespace), 1, "tasks", bolttable.Uint64Key{}, rowCodec(),
+			bolttable.TableOptions{ID: "app.tasks"})
+		wantMisuse(t, "DefineTable in a zero Namespace", err, `"tasks"`, "Schema.Namespace")
+	})
 }
 
 func TestMust(t *testing.T) {

@@ -566,10 +566,10 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
 func (s *Schema) Seal() error
     Seal runs Open's sealing checks once and seals s, so a later declaration
     answers ErrMisuse. A ClearGroup that is not a valid declaration ID, or that
-    holds a table of a durable namespace, answers ErrMisuse naming the tables.
-    It is idempotent: a later call answers the first call's result, a failing
-    seal included. Open calls it, so a schema sealed early opens as one Open
-    seals.
+    holds a table of a durable namespace, answers ErrMisuse naming the tables;
+    a Schema not made by NewSchema answers ErrMisuse. It is idempotent:
+    a later call answers the first call's result, a failing seal included.
+    Open calls it, so a schema sealed early opens as one Open seals.
 
 func (s *Schema) Table(t TableRef) (TableInfo, bool)
     Table answers t's description and true when t is declared in s, and false

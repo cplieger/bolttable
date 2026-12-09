@@ -149,6 +149,16 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Errorf("*[]time.Time: %q", got)
 	}
 
+	// A slice and a zero-length array differ: one holds elements, the other
+	// none, and encoding/json reads [1] into [0]int as an empty array.
+	slice, empty := bolttable.JSON[*[]int](bolttable.JSONOptions{}).Schema(), bolttable.JSON[*[0]int](bolttable.JSONOptions{}).Schema()
+	if got := descriptorLines(t, empty); !slices.Equal(got, []string{`(root) ?array len=0`, `[] int64`}) {
+		t.Errorf("*[0]int: %q", got)
+	}
+	if slice == empty || slice.Digest() == empty.Digest() || slice.String() == empty.String() {
+		t.Errorf("*[]int and *[0]int describe alike: %q", slice)
+	}
+
 	// encoding/json is the oracle for which names a struct's members take.
 	got := descriptorLines(t, bolttable.JSON[dupHolder](bolttable.JSONOptions{}).Schema())
 	enc, err = json.Marshal(dupHolder{})
@@ -176,7 +186,9 @@ type embTagged struct {
 	C int `json:"c"`
 }
 
-type embPtr struct{ D int }
+// EmbPtr is exported: encoding/json cannot allocate an embedded pointer to
+// an unexported struct when it reads a member promoted through it.
+type EmbPtr struct{ D int }
 
 type unexportedEmb struct{ E int }
 
@@ -186,7 +198,7 @@ type unexportedEmb struct{ E int }
 type oracleShape struct {
 	embInner
 	embDeep
-	*embPtr
+	*EmbPtr
 	unexportedEmb
 	embTagged `json:"tagged_embed"`
 	Named     embTagged `json:"named"`
@@ -195,13 +207,15 @@ type oracleShape struct {
 }
 
 // selfEmbedded embeds a pointer to itself, which a field walk visits once.
+// Its N hides the promoted one, so encoding/json never sets the unexported
+// pointer and reads the type back.
 type selfEmbedded struct {
 	*selfEmbedded
 	N int
 }
 
 func TestJSONDescriptorNamesMatchEncodingJSON(t *testing.T) {
-	testNamesMatch(t, oracleShape{embPtr: &embPtr{}})
+	testNamesMatch(t, oracleShape{EmbPtr: &EmbPtr{}})
 	testNamesMatch(t, selfEmbedded{})
 }
 
@@ -291,6 +305,62 @@ type withBadTag struct {
 	W int `json:"we\\ird"` //nolint:staticcheck // SA5008: the malformed name is the case under test
 }
 
+// withHiddenPtr promotes Promoted through an embedded pointer to an
+// unexported struct.
+type withHiddenPtr struct {
+	*descEmbedded
+	B int
+}
+
+// hiddenOuter promotes its embedded struct's members on, so a member
+// reaches withDeepHiddenPtr through the unexported pointer two levels up.
+type hiddenOuter struct{ descInner }
+
+type withDeepHiddenPtr struct {
+	*hiddenOuter
+	B int
+}
+
+// textKey is a string key that encoding/json writes as its string and
+// reads through UnmarshalText, which lowers it.
+type textKey string
+
+func (k textKey) MarshalText() ([]byte, error) { return []byte(strings.ToUpper(string(k))), nil }
+func (k *textKey) UnmarshalText(b []byte) error {
+	*k = textKey(strings.ToLower(string(b)))
+	return nil
+}
+
+type withTextKey struct {
+	M map[textKey]int `json:"m"`
+}
+
+// jsonOnlyKey has its own JSON form, which encoding/json never uses for a
+// map key.
+type jsonOnlyKey struct{ v int }
+
+func (k jsonOnlyKey) MarshalJSON() ([]byte, error) { return json.Marshal(k.v) }
+func (jsonOnlyKey) SchemaDescriptor() string       { return "dev.app.json-only" }
+
+type withJSONOnlyKey struct {
+	M map[jsonOnlyKey]int `json:"m"`
+}
+
+// pointerTextKey has its text form on its pointer only, so encoding/json
+// cannot write it as a map key.
+type pointerTextKey struct{ v string }
+
+func (k *pointerTextKey) MarshalText() ([]byte, error) { return []byte(k.v), nil }
+func (k *pointerTextKey) UnmarshalText(b []byte) error {
+	k.v = string(b)
+	return nil
+}
+func (*pointerTextKey) SchemaDescriptor() string { return "dev.app.pointer-text" }
+
+type withPointerTextKey struct {
+	M map[pointerTextKey]int `json:"m"`
+}
+
 func TestJSONDescriptorRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -308,11 +378,110 @@ func TestJSONDescriptorRefuses(t *testing.T) {
 		{"map key encoding/json cannot write", defineJSON[withStructKey], "withStructKey.M"},
 		{"interface with methods", defineJSON[withInterface], "withInterface.S"},
 		{"tag name outside encoding/json's rules", defineJSON[withBadTag], "withBadTag.W"},
+		{"member promoted through a pointer to an unexported struct", defineJSON[withHiddenPtr], "withHiddenPtr.descEmbedded"},
+		{"member promoted on through a pointer to an unexported struct", defineJSON[withDeepHiddenPtr], "withDeepHiddenPtr.hiddenOuter"},
+		{"string map key with its own text form and no SchemaDescriptor", defineJSON[withTextKey], "withTextKey.M"},
+		{"map key with only its own JSON form", defineJSON[withJSONOnlyKey], "withJSONOnlyKey.M"},
+		{"map key with its text form on its pointer only", defineJSON[withPointerTextKey], "withPointerTextKey.M"},
 	} {
 		wantMisuse(t, c.name, c.define(t), `"app.tasks"`, c.path)
 	}
+
+	// encoding/json is the oracle: none of these round-trips through it.
+	var hidden withHiddenPtr
+	if err := json.Unmarshal([]byte(`{"Promoted":1,"B":2}`), &hidden); err == nil {
+		t.Error("encoding/json read a member promoted through a pointer to an unexported struct")
+	}
+	var deep withDeepHiddenPtr
+	if err := json.Unmarshal([]byte(`{"id":"a","B":2}`), &deep); err == nil {
+		t.Error("encoding/json read a member promoted on through a pointer to an unexported struct")
+	}
+	var lowered withTextKey
+	if err := json.Unmarshal([]byte(`{"m":{"ABC":1}}`), &lowered); err != nil || lowered.M["ABC"] == 1 {
+		t.Errorf("encoding/json read a text key back unchanged: %v, %v", lowered.M, err)
+	}
+	//nolint:staticcheck // SA1026: the unsupported key is the case under test
+	if _, err := json.Marshal(withJSONOnlyKey{M: map[jsonOnlyKey]int{{v: 1}: 1}}); err == nil {
+		t.Error("encoding/json wrote a map key that has only its own JSON form")
+	}
+	//nolint:staticcheck // SA1026: the unsupported key is the case under test
+	if _, err := json.Marshal(withPointerTextKey{M: map[pointerTextKey]int{{v: "a"}: 1}}); err == nil {
+		t.Error("encoding/json wrote a map key whose text form is on its pointer only")
+	}
 	if err := defineJSON[descAll](t); err != nil {
 		t.Errorf("a describable type: %v", err)
+	}
+}
+
+// describedKey is an integer key with its own text form, named.
+type describedKey int
+
+func (k describedKey) MarshalText() ([]byte, error) { return []byte("k" + strconv.Itoa(int(k))), nil }
+
+func (k *describedKey) UnmarshalText(b []byte) error {
+	n, err := strconv.Atoi(strings.TrimPrefix(string(b), "k"))
+	*k = describedKey(n)
+	return err
+}
+func (describedKey) SchemaDescriptor() string { return "dev.app.described-key" }
+
+// valueTextKey is a string key with MarshalText on the value only, which
+// encoding/json ignores for a key of string kind.
+type valueTextKey string
+
+func (k valueTextKey) MarshalText() ([]byte, error) { return []byte(strings.ToUpper(string(k))), nil }
+
+type mapKeys struct {
+	ByTime      map[time.Time]int    `json:"by_time"`
+	ByAddr      map[netip.Addr]int   `json:"by_addr"`
+	ByPrefix    map[netip.Prefix]int `json:"by_prefix"`
+	ByDescribed map[describedKey]int `json:"by_described"`
+	ByValueText map[valueTextKey]int `json:"by_value_text"`
+	ByUint8     map[uint8]int        `json:"by_uint8"`
+}
+
+func TestJSONDescriptorMapKeys(t *testing.T) {
+	want := []string{
+		`(root) object`,
+		`"by_addr" ?map key=opaque:netip.addr`,
+		`"by_addr".{} int64`,
+		`"by_described" ?map key=opaque:dev.app.described-key`,
+		`"by_described".{} int64`,
+		`"by_prefix" ?map key=opaque:netip.prefix`,
+		`"by_prefix".{} int64`,
+		`"by_time" ?map key=opaque:time`,
+		`"by_time".{} int64`,
+		`"by_uint8" ?map key=uint8`,
+		`"by_uint8".{} int64`,
+		`"by_value_text" ?map key=string`,
+		`"by_value_text".{} int64`,
+	}
+	if got := descriptorLines(t, bolttable.JSON[mapKeys](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, want) {
+		t.Errorf("mapKeys:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if err := defineJSON[mapKeys](t); err != nil {
+		t.Errorf("map keys encoding/json writes and reads: %v", err)
+	}
+
+	// encoding/json is the oracle: each key kind reads back what it wrote.
+	in := mapKeys{
+		ByTime:      map[time.Time]int{time.Unix(1, 0).UTC(): 1},
+		ByAddr:      map[netip.Addr]int{netip.MustParseAddr("192.0.2.1"): 2},
+		ByPrefix:    map[netip.Prefix]int{netip.MustParsePrefix("192.0.2.0/24"): 3},
+		ByDescribed: map[describedKey]int{7: 4},
+		ByValueText: map[valueTextKey]int{"abc": 5},
+		ByUint8:     map[uint8]int{255: 6},
+	}
+	enc, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out mapKeys
+	if err := json.Unmarshal(enc, &out); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := json.Marshal(out); err != nil || string(again) != string(enc) {
+		t.Errorf("encoding/json does not read the keys back: %s, then %s (%v)", enc, again, err)
 	}
 }
 

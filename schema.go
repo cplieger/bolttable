@@ -67,8 +67,8 @@ type Namespace struct {
 // together. Any other declaration answers ErrMisuse, naming it and the
 // rule.
 func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) {
-	if s == nil {
-		return nil, fmt.Errorf("%w: namespace %q (ID %q): the schema is nil", ErrMisuse, name, o.ID)
+	if s == nil || s.ids == nil {
+		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, errNoSchema)
 	}
 	if r := s.checkNamespace(name, o.ID); r != "" {
 		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r)
@@ -95,8 +95,9 @@ func (s *Schema) checkNamespace(name, id string) string {
 }
 
 const (
-	errSealed = "the schema is sealed"
-	idChars   = "is 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter, with no empty dot-separated segment"
+	errNoSchema = "the schema is nil or was not made by NewSchema"
+	errSealed   = "the schema is sealed"
+	idChars     = "is 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter, with no empty dot-separated segment"
 )
 
 // checkID answers the rule a declaration ID breaks, or "".
@@ -164,12 +165,17 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 // Seal runs Open's sealing checks once and seals s, so a later declaration
 // answers ErrMisuse. A ClearGroup that is not a valid declaration ID, or
 // that holds a table of a durable namespace, answers ErrMisuse naming the
-// tables. It is idempotent: a later call answers the first call's result,
-// a failing seal included. Open calls it, so a schema sealed early opens
-// as one Open seals.
+// tables; a Schema not made by NewSchema answers ErrMisuse. It is
+// idempotent: a later call answers the first call's result, a failing seal
+// included. Open calls it, so a schema sealed early opens as one Open
+// seals.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)
+		if s.ids == nil {
+			s.sealErr = fmt.Errorf("%w: %s", ErrMisuse, errNoSchema)
+			return
+		}
 		var refusals []string
 		for _, d := range s.tables {
 			switch {

@@ -67,8 +67,8 @@ func (d *tableDef) info() TableInfo {
 func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	k KeyCodec[K], v Codec[V], o TableOptions,
 ) (*Table[K, V], error) {
-	if ns == nil {
-		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil", ErrMisuse, name, o.ID)
+	if ns == nil || ns.schema == nil {
+		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil or was not made by Schema.Namespace", ErrMisuse, name, o.ID)
 	}
 	if r := ns.checkTable(prefix, name, o.ID); r != "" {
 		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)

@@ -153,6 +153,7 @@ type member struct {
 	kind      string // empty for a cycle segment
 	key       string // a map's key kind
 	length    int    // a fixed array's length
+	fixed     bool   // a fixed array, whose length may be 0
 	omitEmpty bool
 	omitZero  byte // omitNone, omitPlain or omitIsZero
 }
@@ -164,9 +165,9 @@ const (
 )
 
 // newDescriptor encodes members in d1: a count, then per member in path
-// order its path, kind, array length, key kind and two emission bytes,
-// each count and length an unsigned varint and each string
-// length-delimited.
+// order its path, kind, a fixed-array byte and the array's length, key
+// kind and two emission bytes, each count and length an unsigned varint
+// and each string length-delimited.
 func newDescriptor(members []member) Descriptor {
 	slices.SortFunc(members, func(a, b member) int { return slices.Compare(a.path.segments(), b.path.segments()) })
 	b := binary.AppendUvarint(nil, uint64(len(members)))
@@ -174,6 +175,7 @@ func newDescriptor(members []member) Descriptor {
 	for _, m := range members {
 		b = appendString(b, m.path.segs)
 		b = appendString(b, m.kind)
+		b = append(b, boolByte(m.fixed))
 		b = binary.AppendUvarint(b, uint64(m.length)) //nolint:gosec // G115: an array length is never negative
 		b = appendString(b, m.key)
 		b = append(b, boolByte(m.omitEmpty), m.omitZero)
@@ -199,7 +201,7 @@ func (m member) line() string {
 	if m.kind != "" {
 		fields = append(fields, m.kind)
 	}
-	if m.length > 0 || m.kind == "array" {
+	if m.fixed {
 		fields = append(fields, "len="+strconv.Itoa(m.length))
 	}
 	if m.key != "" {
@@ -284,9 +286,9 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 	case reflect.Map:
 		return w.walk(path.MapValue(), depth+1, gopath+"{}", t.Elem(), member{})
 	}
-	fields, badName := jsonFields(t)
-	if badName != "" {
-		return fmt.Errorf("JSON cannot describe %s.%s: its tag name holds a character outside letters, digits and the punctuation encoding/json documents", gopath, badName)
+	fields, bad := jsonFields(t)
+	if bad != nil {
+		return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
 	}
 	for _, f := range fields {
 		fpath := gopath + "." + f.goName
@@ -328,7 +330,7 @@ func describeKind(t reflect.Type, null string, m *member) (bool, error) {
 	case reflect.Slice:
 		m.kind = null + "array"
 	case reflect.Array:
-		m.kind, m.length = null+"array", t.Len()
+		m.kind, m.length, m.fixed = null+"array", t.Len(), true
 	case reflect.Map:
 		key, err := mapKeyKind(t.Key())
 		if err != nil {
@@ -422,18 +424,29 @@ func isByteSlice(t reflect.Type) bool {
 	return !p.Implements(marshalerType) && !p.Implements(textMarshalerType)
 }
 
-// mapKeyKind answers the kind of a map key encoding/json can write and
-// read: a string kind, a key with its own text form, or an integer.
+// mapKeyKind answers the kind of a map key as encoding/json writes and
+// reads it. A key of string kind is written as its string and read
+// through UnmarshalText when its pointer has one; a key of another kind is
+// written through MarshalText on the value and read through UnmarshalText
+// on its pointer when it has them, else as an integer. MarshalJSON is
+// never used for a key.
 func mapKeyKind(t reflect.Type) (string, error) {
-	if t.Kind() == reflect.String {
-		return "string", nil
+	if fixed, ok := fixedLeaves[t]; ok {
+		return fixed, nil
 	}
-	if ownMarshalling(t) {
+	writesText := t.Kind() != reflect.String && t.Implements(textMarshalerType)
+	readsText := reflect.PointerTo(t).Implements(textUnmarshalerType)
+	switch {
+	case t.Kind() != reflect.String && writesText != readsText:
+		return "", errors.New("encoding/json writes a map key through MarshalText on the value and reads it through UnmarshalText on its pointer, and this key has only one of them")
+	case readsText:
 		name, err := describedName(t)
 		if err != nil {
 			return "", err
 		}
 		return "opaque:" + name, nil
+	case t.Kind() == reflect.String:
+		return "string", nil
 	}
 	switch t.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -449,6 +462,7 @@ type jsonField struct {
 	typ       reflect.Type
 	name      string
 	goName    string
+	hiddenPtr string // the unexported embedded pointer it is promoted through, if any
 	index     []int
 	tagged    bool
 	quoted    bool // the string option
@@ -457,12 +471,16 @@ type jsonField struct {
 	omitZero  byte
 }
 
+// fieldRefusal names a field of a struct the walk cannot describe.
+type fieldRefusal struct{ goName, reason string }
+
 // jsonFields resolves t's members by encoding/json's documented rules: tag
 // names, embedded structs promoted breadth first, a name held at one depth
 // by two untagged fields or two tagged ones dropped.
-// It answers the Go name of a field whose tag name is outside
-// validTagName's rule, if any.
-func jsonFields(t reflect.Type) (fields []jsonField, badName string) {
+// It refuses a field whose tag name is outside validTagName's rule, and a
+// member promoted through an embedded pointer to an unexported struct,
+// which encoding/json writes and cannot allocate to read back.
+func jsonFields(t reflect.Type) ([]jsonField, *fieldRefusal) {
 	c := fieldCollector{next: []jsonField{{typ: t}}, visited: map[reflect.Type]bool{}}
 	for len(c.next) > 0 {
 		current := c.next
@@ -475,7 +493,16 @@ func jsonFields(t reflect.Type) (fields []jsonField, badName string) {
 		}
 		c.count = c.nextCount
 	}
-	return dominantFields(c.fields), c.badName
+	if c.badName != "" {
+		return nil, &fieldRefusal{c.badName, "its tag name holds a character outside letters, digits and the punctuation encoding/json documents"}
+	}
+	fields := dominantFields(c.fields)
+	for _, f := range fields {
+		if f.hiddenPtr != "" {
+			return nil, &fieldRefusal{f.hiddenPtr, fmt.Sprintf("encoding/json cannot set an embedded pointer to an unexported struct, so it cannot read back the promoted member %q", f.name)}
+		}
+	}
+	return fields, nil
 }
 
 // fieldCollector holds one breadth-first walk of embedded structs.
@@ -495,11 +522,14 @@ func (c *fieldCollector) visit(f *jsonField) {
 		case embedded != nil:
 			c.nextCount[embedded]++
 			if c.nextCount[embedded] == 1 {
-				c.next = append(c.next, jsonField{name: embedded.Name(), index: jf.index, typ: embedded})
+				c.next = append(c.next, jsonField{
+					name: embedded.Name(), index: jf.index, typ: embedded, hiddenPtr: cmp.Or(f.hiddenPtr, jf.hiddenPtr),
+				})
 			}
 		case jf.badName:
 			c.badName = cmp.Or(c.badName, jf.goName)
 		default:
+			jf.hiddenPtr = f.hiddenPtr
 			c.fields = append(c.fields, jf)
 			// A struct embedded twice at one depth yields each field twice,
 			// so dominantFields drops the name as encoding/json does.
@@ -535,7 +565,7 @@ func fieldOf(sf *reflect.StructField, index []int) (jsonField, reflect.Type, boo
 		ft = ft.Elem()
 	}
 	if name == "" && sf.Anonymous && ft.Kind() == reflect.Struct {
-		return jsonField{index: index}, ft, true
+		return jsonField{index: index, hiddenPtr: unexportedPointer(sf)}, ft, true
 	}
 	options := strings.Split(opts, ",")
 	return jsonField{
@@ -543,6 +573,15 @@ func fieldOf(sf *reflect.StructField, index []int) (jsonField, reflect.Type, boo
 		quoted: slices.Contains(options, "string"), omitEmpty: slices.Contains(options, "omitempty"),
 		omitZero: omitZeroMode(sf.Type, slices.Contains(options, "omitzero")),
 	}, nil, true
+}
+
+// unexportedPointer answers sf's name when sf is an unexported pointer,
+// which encoding/json cannot allocate, else "".
+func unexportedPointer(sf *reflect.StructField) string {
+	if sf.IsExported() || sf.Type.Kind() != reflect.Pointer {
+		return ""
+	}
+	return sf.Name
 }
 
 // dominantFields keeps, per name, the field encoding/json's dominance rule

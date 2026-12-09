@@ -9,6 +9,7 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -167,8 +168,8 @@ func moduleFiles(t *testing.T) []sourceFile {
 // every file so a file only one system, architecture or tag builds is held
 // too; the HTTP stack in a core file; the engine imported by a core file
 // under another name, which would hide its types from TestAPIGolden;
-// x/sys/unix in a file another system builds; and an exported name
-// declared in a file with a build constraint, which would make the API
+// x/sys/unix in a file without the linux build constraint; and an exported
+// name declared in a file with a build constraint, which would make the API
 // differ between builds.
 func importViolations(t *testing.T, files []sourceFile) []string {
 	t.Helper()
@@ -178,7 +179,6 @@ func importViolations(t *testing.T, files []sourceFile) []string {
 		info, err := os.Stat(filepath.Join(goroot, "src", filepath.FromSlash(imp)))
 		return !strings.Contains(first, ".") && err == nil && info.IsDir()
 	}
-	targets := goTargets(t)
 	var out []string
 	for _, f := range files {
 		allowed, listed := allowedImports[f.dir]
@@ -200,8 +200,8 @@ func importViolations(t *testing.T, files []sourceFile) []string {
 				out = append(out, f.path+" imports "+imp+", which its package's row does not allow")
 			case imp == engine && spec.Name != nil && spec.Name.Name != "bbolt":
 				out = append(out, f.path+" imports "+imp+" as "+spec.Name.Name+"; the core names it bbolt only")
-			case within(imp, xsysUnix) && !linuxOnly(t, f, targets):
-				out = append(out, f.path+" imports "+imp+" in a file that builds for a system other than linux")
+			case within(imp, xsysUnix) && !linuxOnly(t, f):
+				out = append(out, f.path+" imports "+imp+" in a file without the linux build constraint")
 			}
 		}
 		if constrained(t, f) {
@@ -255,59 +255,53 @@ func matchFile(t *testing.T, ctx build.Context, f sourceFile) bool {
 	return selected
 }
 
-// goTargets answers every system and architecture pair the toolchain
-// builds for.
-func goTargets(t *testing.T) [][2]string {
+// linuxOnly reports whether f carries the linux build constraint: a _linux
+// or _linux_<arch> name, or a build line that holds only where linux does
+// (linux, or linux and other terms).
+func linuxOnly(t *testing.T, f sourceFile) bool {
 	t.Helper()
-	var targets [][2]string
-	for line := range strings.Lines(goCmd(t, "tool", "dist", "list")) {
-		goos, goarch, ok := strings.Cut(strings.TrimSpace(line), "/")
-		if !ok {
-			t.Fatalf("go tool dist list: %q is not a target", line)
+	// The go command matches a name's GOOS suffix against GOARCH too, so a
+	// name is linux's when a linux build selects it and the same build for
+	// no system does not, on no architecture or the one the name ends in.
+	base := strings.TrimSuffix(path.Base(f.path), ".go")
+	for _, arch := range []string{"none", base[strings.LastIndex(base, "_")+1:]} {
+		if nameMatches(t, "linux", arch, f) && !nameMatches(t, "none", arch, f) {
+			return true
 		}
-		targets = append(targets, [2]string{goos, goarch})
 	}
-	return targets
-}
-
-// linuxOnly reports whether only builds where the linux tag holds (GOOS
-// linux, and android, which implies it) select f: no other target selects
-// it under any set of the other tags its build lines name.
-func linuxOnly(t *testing.T, f sourceFile, targets [][2]string) bool {
-	t.Helper()
-	var tags []string
 	for _, line := range buildLines(f.ast) {
 		expr, err := constraint.Parse(line)
 		if err != nil {
 			t.Fatalf("%s: %v", f.path, err)
 		}
-		expr.Eval(func(tag string) bool {
-			if tag != "linux" && tag != "android" && !slices.Contains(tags, tag) {
-				tags = append(tags, tag)
-			}
-			return false
-		})
-	}
-	if len(tags) > 10 {
-		t.Fatalf("%s: its build lines name %d tags, more than the gate tries", f.path, len(tags))
-	}
-	for _, target := range targets {
-		if target[0] == "linux" || target[0] == "android" {
-			continue
-		}
-		for set := range 1 << len(tags) {
-			ctx := build.Context{GOOS: target[0], GOARCH: target[1], Compiler: "gc"}
-			for i, tag := range tags {
-				if set&(1<<i) != 0 {
-					ctx.BuildTags = append(ctx.BuildTags, tag)
-				}
-			}
-			if matchFile(t, ctx, f) {
-				return false
-			}
+		if requiresLinux(expr) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// nameMatches reports whether a goos and goarch build selects f by its name
+// alone.
+func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
+	t.Helper()
+	ctx := build.Context{
+		GOOS: goos, GOARCH: goarch, Compiler: "gc",
+		OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil },
+	}
+	return matchFile(t, ctx, f)
+}
+
+// requiresLinux reports whether expr is the linux tag or a conjunction with
+// it as one of its terms.
+func requiresLinux(expr constraint.Expr) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == "linux"
+	case *constraint.AndExpr:
+		return requiresLinux(e.X) || requiresLinux(e.Y)
+	}
+	return false
 }
 
 // exportedNames lists the exported names f declares, methods included.
@@ -371,6 +365,10 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"fsync_linux_arm64.go":  goFile("bolttable", xsysUnix),
 		"droid.go":              "//go:build android\n\n" + goFile("bolttable", xsysUnix),
 		"fs_android.go":         goFile("bolttable", xsysUnix),
+		"cgo.go":                "//go:build linux && amd64 && cgo\n\n" + goFile("bolttable", xsysUnix),
+		"page_linux_darwin.go":  goFile("bolttable", xsysUnix),
+		"page_linux_x.go":       goFile("bolttable", xsysUnix),
+		"stat_darwin.go":        goFile("bolttable", xsysUnix),
 		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
 		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
 			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
@@ -391,7 +389,7 @@ func TestImportGateFindsViolations(t *testing.T) {
 	const (
 		exports   = "; only files every build selects export"
 		refused   = ", which its package's row does not allow"
-		linuxOnly = " in a file that builds for a system other than linux"
+		linuxOnly = " in a file without the linux build constraint"
 	)
 	want := []string{
 		"attention/health.go imports " + firstParty + "health/v2" + refused,
@@ -413,8 +411,11 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"mmap.go imports " + xsysUnix + linuxOnly,
 		"newpkg/newpkg.go: its package has no row in allowedImports",
 		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
+		"page_linux_darwin.go imports " + xsysUnix + linuxOnly,
+		"page_linux_x.go imports " + xsysUnix + linuxOnly,
 		"purego.go imports " + xsysUnix + linuxOnly,
 		"snapshot/snapshot.go imports " + filesafe + refused,
+		"stat_darwin.go imports " + xsysUnix + linuxOnly,
 		"statfs.go imports " + xsysUnix + linuxOnly,
 		"trace.go imports " + xsysUnix + linuxOnly,
 	}

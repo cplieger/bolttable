@@ -1,6 +1,5 @@
 // Package ownedfile checks every file bolttable owns on the descriptor it
-// opened, never by its path, and opens an operator's input file without
-// hanging on a FIFO or a device.
+// opened, never by its path.
 package ownedfile
 
 import (
@@ -8,13 +7,13 @@ import (
 	"os"
 )
 
-// ErrRefused matches every refusal of Open and OpenInput.
+// ErrRefused matches every refusal of Open.
 var ErrRefused = errors.New("ownedfile: file refused")
 
 // Check names what a refusal found.
 type Check string
 
-// The checks Open and OpenInput refuse by.
+// The checks Open refuses by.
 const (
 	CheckBaseName Check = "base name"      // the name is not one base name
 	CheckSymlink  Check = "symlink"        // the final name is a symlink
@@ -58,10 +57,3 @@ func (e *Error) Unwrap() error { return e.Err }
 func Open(root *os.Root, name string, flag int) (*os.File, error) {
 	return openOwned(root, name, flag)
 }
-
-// OpenInput opens a file an operator supplies (an archive given to
-// storecmd), which is an input and not a file bolttable owns: O_RDONLY
-// with O_NONBLOCK, then fstat requires a regular file, so a FIFO or a
-// device never hangs or feeds the read; it checks no owner or mode, then
-// clears O_NONBLOCK. A symlink to a regular file opens.
-func OpenInput(path string) (*os.File, error) { return openInput(path) }

@@ -186,88 +186,11 @@ func TestOpenedHandleChecks(t *testing.T) {
 		}
 	})
 
-	inputs := []struct {
-		name  string
-		root  bool
-		plant func(t *testing.T, path string)
-	}{
-		{"mode 0644", false, func(t *testing.T, path string) { writeFile(t, path, 0o644) }},
-		{"owned by another user", true, func(t *testing.T, path string) {
-			writeFile(t, path, 0o644)
-			if err := os.Chown(path, otherUID, otherUID); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"symlink to a regular file", false, func(t *testing.T, path string) {
-			target := filepath.Join(t.TempDir(), "archive")
-			writeFile(t, target, 0o644)
-			if err := os.Symlink(target, path); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	}
-	for _, c := range inputs {
-		t.Run("OpenInput opens "+c.name, func(t *testing.T) {
-			if c.root && os.Geteuid() != 0 {
-				t.Skip("owner arm runs as root")
-			}
-			path := filepath.Join(t.TempDir(), "archive.tar")
-			c.plant(t, path)
-			f, err := ownedfile.OpenInput(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = f.Close() }()
-			if nonblocking(t, f) {
-				t.Error("O_NONBLOCK is still set on the descriptor")
-			}
-			b := make([]byte, len(content))
-			if _, err := f.ReadAt(b, 0); err != nil || string(b) != content {
-				t.Errorf("read %q (%v)", b, err)
-			}
-		})
-	}
-
-	for _, c := range []struct {
-		name  string
-		plant func(t *testing.T, path string)
-	}{
-		{"fifo", func(t *testing.T, path string) { mkfifo(t, path) }},
-		{"directory", func(t *testing.T, path string) {
-			if err := os.Mkdir(path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	} {
-		t.Run("OpenInput refuses "+c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "archive.tar")
-			c.plant(t, path)
-			opens, closes, restore := ownedfile.CountDescriptors()
-			defer restore()
-			var err error
-			within(t, func() {
-				var f *os.File
-				f, err = ownedfile.OpenInput(path)
-				if f != nil {
-					t.Error("a refused open answered a file")
-					_ = f.Close()
-				}
-			})
-			refusedNaming(t, err, ownedfile.CheckRegular, path)
-			if o, cl := opens(), closes(); o != cl {
-				t.Errorf("%d descriptors opened, %d closed", o, cl)
-			}
-		})
-	}
-
 	t.Run("a missing file is no refusal", func(t *testing.T) {
 		dir := t.TempDir()
 		_, err := ownedfile.Open(openRoot(t, dir), "x.db", os.O_RDONLY)
 		if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ownedfile.ErrRefused) {
 			t.Errorf("err = %v, want fs.ErrNotExist and no ErrRefused", err)
-		}
-		if _, err := ownedfile.OpenInput(filepath.Join(dir, "absent")); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ownedfile.ErrRefused) {
-			t.Errorf("OpenInput err = %v, want fs.ErrNotExist and no ErrRefused", err)
 		}
 	})
 }

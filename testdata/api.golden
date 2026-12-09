@@ -413,13 +413,12 @@ func (e *PanicError) Error() string
 package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"
 
 Package ownedfile checks every file bolttable owns on the descriptor it opened,
-never by its path, and opens an operator's input file without hanging on a FIFO
-or a device.
+never by its path.
 
 VARIABLES
 
 var ErrRefused = errors.New("ownedfile: file refused")
-    ErrRefused matches every refusal of Open and OpenInput.
+    ErrRefused matches every refusal of Open.
 
 
 FUNCTIONS
@@ -433,13 +432,6 @@ func Open(root *os.Root, name string, flag int) (*os.File, error)
     clears O_NONBLOCK. A refusal closes what it opened and answers an *Error
     naming the check and the path; a missing name answers the system's error,
     matching fs.ErrNotExist.
-
-func OpenInput(path string) (*os.File, error)
-    OpenInput opens a file an operator supplies (an archive given to storecmd),
-    which is an input and not a file bolttable owns: O_RDONLY with O_NONBLOCK,
-    then fstat requires a regular file, so a FIFO or a device never hangs
-    or feeds the read; it checks no owner or mode, then clears O_NONBLOCK.
-    A symlink to a regular file opens.
 
 
 TYPES
@@ -455,7 +447,7 @@ const (
 	CheckMode     Check = "group or other" // group or other permission bits set
 
 )
-    The checks Open and OpenInput refuse by.
+    The checks Open refuses by.
 
 type Error struct {
 	Err   error // the system call's error, for fstat and blocking mode

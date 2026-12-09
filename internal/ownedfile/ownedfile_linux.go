@@ -12,7 +12,6 @@ import (
 
 // The system calls, seams for the descriptor-counting tests.
 var (
-	open    = syscall.Open
 	openat  = syscall.Openat
 	closeFD = syscall.Close
 )
@@ -43,20 +42,12 @@ func openOwned(root *os.Root, name string, flag int) (*os.File, error) {
 	if oerr != nil {
 		return nil, &os.PathError{Op: "openat", Path: path, Err: oerr}
 	}
-	return checked(fd, path, true)
+	return checked(fd, path)
 }
 
-func openInput(path string) (*os.File, error) {
-	fd, err := open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return checked(fd, path, false)
-}
-
-// checked applies the descriptor checks to fd, the owner and mode checks
-// only when owned, and answers it as a blocking *os.File or closes it.
-func checked(fd int, path string, owned bool) (*os.File, error) {
+// checked applies the descriptor checks to fd and answers it as a
+// blocking *os.File, or closes it.
+func checked(fd int, path string) (*os.File, error) {
 	var st syscall.Stat_t
 	var refusal *Error
 	switch err := syscall.Fstat(fd, &st); {
@@ -64,9 +55,9 @@ func checked(fd int, path string, owned bool) (*os.File, error) {
 		refusal = &Error{Check: checkFstat, Path: path, Err: err}
 	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
 		refusal = &Error{Check: CheckRegular, Path: path}
-	case owned && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid is never negative
+	case st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid is never negative
 		refusal = &Error{Check: CheckOwner, Path: path}
-	case owned && st.Mode&0o077 != 0:
+	case st.Mode&0o077 != 0:
 		refusal = &Error{Check: CheckMode, Path: path}
 	default:
 		if err := syscall.SetNonblock(fd, false); err != nil {

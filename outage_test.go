@@ -37,8 +37,8 @@ var (
 // function.
 var outageClassCases = []outageClassCase{
 	{"memory fault in a commit", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrInvalidFile)), damaged},
-	{"failed record in a commit", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrFileRefused)), unwritable},
-	{"declared function in staging", fixed(fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, indexCallback)), bolttable.ClassUpgradeBlocked},
+	{"ErrCommit wrapping ErrFileRefused", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrFileRefused)), unwritable},
+	{"ErrUpgradeBlocked wrapping a callback", fixed(fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, indexCallback)), bolttable.ClassUpgradeBlocked},
 	{"closed after an unknown commit", fixed(&bolttable.ClosedError{Store: "app", Class: unwritable}), unreadable},
 	{"lease wait ended", fixed(errors.Join(bolttable.ErrLocked, context.DeadlineExceeded)), ""},
 	{"callback over ErrCommitUnknown", fixed(commitUnknownCallback), unwritable},

@@ -70,7 +70,7 @@ func (*ClosedError) Is(target error) bool { return target == ErrClosed }
 // order of the constants, so an error matching two classes takes the
 // first, and a *CallbackError takes the class of a sentinel its Err wraps.
 // ok is false for nil, the caller's own error, context errors, ErrLocked,
-// the domain answers, misuse and input refusals.
+// ErrNoSpace, the domain answers, misuse and input refusals.
 func OutageClass(err error) (class Class, ok bool) {
 	for _, c := range outageClasses {
 		if matchesAny(err, c.sentinels) {

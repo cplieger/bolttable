@@ -226,9 +226,9 @@ func OutageClass(err error) (class Class, ok bool)
     Live.Err(), so a recovery page or a log line can show it with no error text.
     It tests err with errors.Is against each class's sentinels in the order
     of the constants, so an error matching two classes takes the first, and a
-    *CallbackError takes the class of a sentinel its Err wraps. ok is false for
-    nil, the caller's own error, context errors, ErrLocked, the domain answers,
-    misuse and input refusals.
+    *CallbackError takes the class of a sentinel its Err wraps. ok is false
+    for nil, the caller's own error, context errors, ErrLocked, ErrNoSpace,
+    the domain answers, misuse and input refusals.
 
 func (Class) Values() []string
     Values lists the classes in the order OutageClass checks them, for a wire

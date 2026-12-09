@@ -262,9 +262,6 @@ type PanicError struct {
 // formats Value.
 func (e *PanicError) Error() string {
 	site, _, _ := strings.Cut(e.Trace, "\n")
-	if site == "" {
-		return "panic"
-	}
 	return "panic at " + site
 }
 

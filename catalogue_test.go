@@ -101,6 +101,12 @@ var typedErrors = []typedRow{
 		parts:   []string{"panic at app.extract /src/app/x.go:12"}, absent: []string{"app.run"},
 	},
 	{
+		name:    "PanicError empty trace",
+		err:     &bolttable.PanicError{Value: "v"},
+		outcome: refused,
+		parts:   []string{"panic at "},
+	},
+	{
 		name:  "ConflictError",
 		err:   &bolttable.ConflictError{Table: "app.users", Index: "app.users.by_email", Key: fingerprint},
 		match: bolttable.ErrConflict, outcome: refused,

@@ -8,9 +8,8 @@ import (
 	"regexp"
 	"testing"
 
-	"go.etcd.io/bbolt"
-
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 // fingerprintCase is one arm of TestFingerprintIsKeyedPerFile. A unit that

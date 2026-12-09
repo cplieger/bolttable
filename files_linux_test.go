@@ -10,9 +10,8 @@ import (
 	"testing"
 	"time"
 
-	bolterrors "go.etcd.io/bbolt/errors"
-
 	"github.com/cplieger/bolttable/v2"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func init() {

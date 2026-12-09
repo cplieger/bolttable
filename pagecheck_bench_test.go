@@ -8,9 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"go.etcd.io/bbolt"
-
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 // walkFile writes a store of about size bytes of live pages: the library

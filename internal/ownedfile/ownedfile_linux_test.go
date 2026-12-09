@@ -120,8 +120,8 @@ func TestOpenedHandleChecks(t *testing.T) {
 		name  string
 		check ownedfile.Check
 		root  bool
-		plant       func(t *testing.T, dir, path string)
-		mode        os.FileMode
+		plant func(t *testing.T, dir, path string)
+		mode  os.FileMode
 	}{
 		{"symlink", ownedfile.CheckSymlink, false, func(t *testing.T, dir, path string) {
 			writeFile(t, filepath.Join(t.TempDir(), "target"), 0o600)

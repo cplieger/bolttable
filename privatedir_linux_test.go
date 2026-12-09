@@ -12,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
-
 	"github.com/cplieger/bolttable/v2"
+	gofilesafe "github.com/cplieger/go/filesafe"
 )
 
 func openAnchor(t *testing.T, dir string) *os.Root {
@@ -209,7 +208,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 	var temps []string
 	for _, d := range []string{private, filepath.Join(private, "copies")} {
 		for range 2 {
-			p := filepath.Join(d, filesafe.TempName())
+			p := filepath.Join(d, gofilesafe.TempName())
 			if err := os.WriteFile(p, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +218,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	nonRegularTemp := filepath.Join(private, filesafe.TempName())
+	nonRegularTemp := filepath.Join(private, gofilesafe.TempName())
 	if err := os.Mkdir(nonRegularTemp, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +364,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 					t.Errorf("synced %s before the name held the bytes (%q, %v)", d, b, err)
 				}
 			}
-			if err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work); err != nil {
+			if err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work, slog.New(slog.DiscardHandler)); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Contains(syncs.synced(), tg.syncPath(dir)) {
@@ -386,7 +385,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 			work := staged(t, pd, "new", "bytes")
 			restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", tg.final(dir)) })
 			defer restore()
-			err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work)
+			err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work, slog.New(slog.DiscardHandler))
 			fileErr(t, err, bolttable.FileData, tg.final(dir))
 			if !errors.Is(err, fs.ErrExist) {
 				t.Errorf("err = %v, want fs.ErrExist", err)
@@ -487,7 +486,7 @@ func init() {
 				t.Fatal(err)
 			}
 			pd := openPrivateDir(t, dir, marker+".db")
-			if err := pd.Root.Mkdir(filesafe.TempName(), 0o700); err != nil {
+			if err := pd.Root.Mkdir(gofilesafe.TempName(), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			err := pd.Clean(logger)

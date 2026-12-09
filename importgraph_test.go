@@ -30,6 +30,7 @@ const (
 	sealed     = firstParty + "sealed/v2"
 	sse        = firstParty + "sse/v3"
 	scheduler  = firstParty + "scheduler/v3"
+	xsysUnix   = "golang.org/x/sys/unix"
 	engine     = "go.etcd.io/bbolt"
 	apiGolden  = "testdata/api.golden"
 )
@@ -288,6 +289,11 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"ordkey/browser.go":     "//go:build js && wasm\n\npackage ordkey\n\nimport _ \"syscall/js\"\n",
 		"ordkey/ordkey_test.go": "package ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n\nfunc Exported() {}\n",
 		"newpkg/newpkg.go":      "package newpkg\n",
+		"statfs.go":             goFile("bolttable", xsysUnix),
+		"mmap.go":               "//go:build linux || darwin\n\n" + goFile("bolttable", xsysUnix),
+		"trace.go":              "//go:build custom && !linux\n\n" + goFile("bolttable", xsysUnix),
+		"page.go":               "//go:build linux && (amd64 || arm64)\n\n" + goFile("bolttable", xsysUnix),
+		"fsync_linux_arm64.go":  goFile("bolttable", xsysUnix),
 		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
 		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
 			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
@@ -306,8 +312,9 @@ func TestImportGateFindsViolations(t *testing.T) {
 	t.Chdir(root)
 	got := importViolations(t, moduleFiles(t))
 	const (
-		exports = "; only files every build selects export"
-		refused = ", which its package's row does not allow"
+		exports   = "; only files every build selects export"
+		refused   = ", which its package's row does not allow"
+		linuxOnly = " in a file that builds for a system other than linux"
 	)
 	want := []string{
 		"attention/health.go imports " + firstParty + "health/v2" + refused,
@@ -323,9 +330,12 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"internal/crashload/main.go imports " + mod("internal/seam") + refused,
 		"internal/ownedfile/ownedfile.go imports golang.org/x/sys/unix" + refused,
 		"lock_windows.go has a build constraint and declares Open" + exports,
+		"mmap.go imports " + xsysUnix + linuxOnly,
 		"newpkg/newpkg.go: its package has no row in allowedImports",
 		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
 		"snapshot/snapshot.go imports " + filesafe + refused,
+		"statfs.go imports " + xsysUnix + linuxOnly,
+		"trace.go imports " + xsysUnix + linuxOnly,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the gate found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

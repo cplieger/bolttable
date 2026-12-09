@@ -1,0 +1,789 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The device and the run: the data device holds the filesystem the
+// workload fills to ENOSPC in phase 4, and the log device every write of a
+// run, both sparse files.
+const (
+	dataSize      = 256 << 20
+	logSize       = 4 << 30
+	deviceSectors = dataSize / 512
+	teardownWait  = 2 * time.Minute
+	mountCmd      = "mount"
+)
+
+var (
+	// seeds is the suite's fixed list; each red control runs the first.
+	seeds = []int64{1, 2}
+	// maxLogEntries bounds one run's log (1.19 step 4).
+	maxLogEntries = 20000
+)
+
+// coverageNotices are what the suite cannot cover (1.19), one ::notice
+// each.
+var coverageNotices = []string{
+	"torn and reordered writes inside one flush epoch are not replayed",
+	"engine short writes are not covered",
+	"a device whose volatile cache acknowledges flushes it has not done is not covered",
+	"filesystems other than ext4 are not covered; their claim rests on fsync semantics",
+}
+
+// host is the machine the suite changes; tests give it a fake.
+type host struct {
+	command   func(ctx context.Context, stdin, name string, args ...string) (string, error)
+	mountinfo func() (string, error)
+	missing   func(ctx context.Context) []string
+}
+
+var theHost = host{command: runCommand, mountinfo: readMountinfo, missing: missingEnvironment}
+
+// selfPath is this binary, which the suite runs as the workload and the
+// check.
+var selfPath = func() string {
+	if p, err := os.Executable(); err == nil {
+		return p
+	}
+	return os.Args[0]
+}()
+
+// failStep, when set by a test, fails the first run of the step it names.
+var failStep string
+
+func runCommand(ctx context.Context, stdin, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func readMountinfo() (string, error) {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	return string(b), err
+}
+
+// missingEnvironment names what the host lacks for the suite: root, the
+// commands it runs, loop devices and the device-mapper targets.
+func missingEnvironment(ctx context.Context) []string {
+	var missing []string
+	if os.Geteuid() != 0 {
+		missing = append(missing, "root")
+	}
+	for _, tool := range []string{"losetup", "dmsetup", "mkfs.ext4", mountCmd, "umount"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, "the "+tool+" command")
+		}
+	}
+	if _, err := os.Stat("/dev/loop-control"); err != nil {
+		missing = append(missing, "loop devices (/dev/loop-control)")
+	}
+	if _, err := os.Stat("/dev/mapper/control"); err != nil {
+		return append(missing, "device-mapper (/dev/mapper/control)")
+	}
+	if slices.Contains(missing, "the dmsetup command") {
+		return missing
+	}
+	out, err := runCommand(ctx, "", "dmsetup", "targets")
+	if err != nil {
+		return append(missing, "device-mapper targets ("+err.Error()+")")
+	}
+	for _, target := range []string{"log-writes", "linear", "error"} {
+		if !slices.ContainsFunc(strings.Split(out, "\n"), func(l string) bool {
+			f := strings.Fields(l)
+			return len(f) > 0 && f[0] == target
+		}) {
+			missing = append(missing, "the dm-"+target+" target")
+		}
+	}
+	return missing
+}
+
+// prefixOf names everything the suite creates for the working directory
+// work, so it touches nothing it did not create.
+func prefixOf(work string) string {
+	sum := sha256.Sum256([]byte(work))
+	return "btcl-" + hex.EncodeToString(sum[:6])
+}
+
+// suiteRun is one suite's state: what it created, as teardowns to run in
+// reverse, and whether it failed.
+type suiteRun struct {
+	ctx       context.Context
+	out       io.Writer
+	work      string
+	prefix    string
+	marks     []string // the marks of the current run, by index
+	teardowns []teardown
+	failed    bool
+	seamFired bool
+}
+
+type teardown struct {
+	undo func(ctx context.Context) error
+	name string
+}
+
+// suite runs the crash-image suite in work and answers its exit status: 0
+// when every required phase is built, every red control was detected and
+// every image of every seed passed.
+func suite(ctx context.Context, work string, out io.Writer) int {
+	abs, err := filepath.Abs(work)
+	if err == nil {
+		err = os.MkdirAll(abs, 0o700) //nolint:gosec // the operator's working directory
+	}
+	s := &suiteRun{ctx: ctx, out: out, work: abs, prefix: prefixOf(abs)}
+	if err != nil {
+		s.fail("the working directory: %v", err)
+		return 1
+	}
+	if missing := theHost.missing(ctx); len(missing) > 0 {
+		for _, m := range missing {
+			s.fail("the host lacks %s", m)
+		}
+		return 1
+	}
+	for _, n := range coverageNotices {
+		fmt.Fprintf(out, "::notice title=crashload suite::%s\n", n)
+	}
+	for _, p := range missingPhases() {
+		s.fail("required phase %s is missing", p)
+	}
+	if s.step("remove leftovers", s.removeLeftovers) == nil {
+		s.runAll()
+	}
+	s.unwindTo(0)
+	if err := s.removeLeftovers(); err != nil {
+		s.fail("remove leftovers failed: %v", err)
+	}
+	if s.failed {
+		return 1
+	}
+	return 0
+}
+
+func (s *suiteRun) fail(format string, args ...any) {
+	s.failed = true
+	fmt.Fprintf(s.out, "::error title=crashload suite::%s\n", fmt.Sprintf(format, args...))
+}
+
+// runAll runs each red control on the first seed, then every seed, and
+// stops at the first failed step.
+func (s *suiteRun) runAll() {
+	for _, r := range redControls {
+		detected, ok := s.runSeed(seeds[0], r.flag)
+		if !ok {
+			return
+		}
+		if !detected {
+			s.fail("red control -%s passed every image", r.flag)
+		}
+	}
+	for _, seed := range seeds {
+		if _, ok := s.runSeed(seed, ""); !ok {
+			return
+		}
+	}
+}
+
+// step runs fn as the named step, failing the suite with its error; an
+// ended context fails it as interrupted.
+func (s *suiteRun) step(name string, fn func() error) error {
+	if err := s.ctx.Err(); err != nil {
+		s.fail("interrupted before %s: %v", name, err)
+		return err
+	}
+	err := s.seam(name)
+	if err == nil {
+		err = fn()
+	}
+	switch {
+	case err != nil && s.ctx.Err() != nil:
+		s.fail("interrupted during %s: %v", name, err)
+	case err != nil:
+		s.fail("%s failed: %v", name, err)
+	}
+	return err
+}
+
+func (s *suiteRun) seam(name string) error {
+	if name != failStep || s.seamFired {
+		return nil
+	}
+	s.seamFired = true
+	return errors.New("the suite's fault seam")
+}
+
+// push registers a teardown before the step it undoes acts, so every exit
+// path runs it; each is idempotent.
+func (s *suiteRun) push(name string, undo func(ctx context.Context) error) int {
+	s.teardowns = append(s.teardowns, teardown{undo: undo, name: name})
+	return len(s.teardowns) - 1
+}
+
+// unwindTo runs the teardowns above depth in reverse, each under its own
+// deadline whether or not the suite's context ended; a failure is an
+// ::error, and the next teardown still runs.
+func (s *suiteRun) unwindTo(depth int) bool {
+	ok := true
+	for len(s.teardowns) > depth {
+		td := s.teardowns[len(s.teardowns)-1]
+		s.teardowns = s.teardowns[:len(s.teardowns)-1]
+		ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
+		err := s.seam(td.name)
+		if err == nil {
+			err = td.undo(ctx)
+		}
+		cancel()
+		if err != nil {
+			s.fail("%s failed: %v", td.name, err)
+			ok = false
+		}
+	}
+	return ok
+}
+
+func (s *suiteRun) file(name string) string { return filepath.Join(s.work, s.prefix+"-"+name) }
+
+func (s *suiteRun) cmd(name string, args ...string) (string, error) {
+	return theHost.command(s.ctx, "", name, args...)
+}
+
+// runSeed runs the workload once on a fresh logged device and checks the
+// image at every log entry. detected reports that some image failed its
+// check; ok is false when a step failed, which ends the suite.
+func (s *suiteRun) runSeed(seed int64, red string) (detected, ok bool) {
+	base := len(s.teardowns)
+	defer s.unwindTo(base)
+	data, logFile, mnt := s.file("data.img"), s.file("log.img"), filepath.Join(s.work, "mnt")
+	logName, faultName := s.prefix+"-log", s.prefix+"-fault"
+	s.marks = nil
+	s.push("remove the backing files", func(context.Context) error { return s.removeFiles() })
+	devices := s.push("detach loop devices", s.detachLoops)
+	s.push("remove the log-writes target", s.removeTarget(logName))
+	s.push("remove the fault target", s.removeTarget(faultName))
+	s.push("unmount", s.unmount(mnt))
+	var dataDev, logDev string
+	steps := []struct {
+		fn   func() error
+		name string
+	}{
+		{name: "backing files", fn: func() error { return backingFiles(data, logFile, mnt) }},
+		{name: "format", fn: func() error { _, err := s.cmd("mkfs.ext4", "-q", "-F", data); return err }},
+		{name: "baseline", fn: func() error { return cloneFile(s.file("baseline.img"), data) }},
+		{name: "data loop device", fn: func() (err error) { dataDev, err = s.attach(data); return err }},
+		{name: "log loop device", fn: func() (err error) { logDev, err = s.attach(logFile); return err }},
+		{name: "log-writes target", fn: func() error {
+			_, err := s.cmd("dmsetup", "create", logName, "--table", fmt.Sprintf("0 %d log-writes %s %s", deviceSectors, dataDev, logDev))
+			return err
+		}},
+		{name: "fault target", fn: func() error {
+			_, err := s.cmd("dmsetup", "create", faultName, "--table", strings.TrimSuffix(plainTable(logName), "\n"))
+			return err
+		}},
+		{name: "mount", fn: func() error { return s.mount("/dev/mapper/"+faultName, mnt) }},
+		{name: "workload", fn: func() error { return s.workload(seed, red, mnt, logName, faultName) }},
+	}
+	for _, st := range steps {
+		if s.step(st.name, st.fn) != nil {
+			return false, false
+		}
+	}
+	// The log's last super block is written when its target is removed.
+	if !s.unwindTo(devices) {
+		return false, false
+	}
+	var wl *writeLog
+	if s.step("read the log", func() (err error) { wl, err = s.readLog(logFile); return err }) != nil {
+		return false, false
+	}
+	if len(wl.entries) > maxLogEntries {
+		s.fail("the log of seed %d holds %d entries, over the limit of %d", seed, len(wl.entries), maxLogEntries)
+		return false, false
+	}
+	return s.replay(seed, red, wl, mnt)
+}
+
+func backingFiles(data, logFile, mnt string) error {
+	for _, f := range []struct {
+		path string
+		size int64
+	}{{data, dataSize}, {logFile, logSize}} {
+		if err := os.WriteFile(f.path, nil, 0o600); err != nil {
+			return err
+		}
+		if err := os.Truncate(f.path, f.size); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(mnt, 0o700)
+}
+
+func (s *suiteRun) removeFiles() error {
+	matches, err := filepath.Glob(filepath.Join(s.work, s.prefix+"-*"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, m := range matches {
+		if err := os.Remove(m); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(s.work, "mnt")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (s *suiteRun) attach(file string) (string, error) {
+	out, err := s.cmd("losetup", "--find", "--show", file)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (s *suiteRun) mount(dev, dir string) error {
+	_, err := s.cmd(mountCmd, "-t", "ext4", "-o", "noauto_da_alloc", dev, dir)
+	return err
+}
+
+// plainTable maps every sector of the fault target onto the log-writes
+// target.
+func plainTable(logName string) string {
+	return fmt.Sprintf("0 %d linear /dev/mapper/%s 0\n", deviceSectors, logName)
+}
+
+// swapTable loads table into the fault target and makes it live.
+func (s *suiteRun) swapTable(name, table string) error {
+	if _, err := theHost.command(s.ctx, table, "dmsetup", "load", name); err != nil {
+		return err
+	}
+	_, err := s.cmd("dmsetup", "resume", name)
+	return err
+}
+
+// workload runs the workload on mnt and answers its lines: each mark is
+// sent to the log as m<k>, k its index in s.marks, and the three commands
+// change the fault target or remount the filesystem.
+func (s *suiteRun) workload(seed int64, red, mnt, logName, faultName string) error {
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	args := []string{"run", "-dir", mnt, "-seed", strconv.FormatInt(seed, 10), "-sync"}
+	if red != "" {
+		args = append(args, "-"+red)
+	}
+	cmd := exec.CommandContext(ctx, selfPath, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	answerErr := s.answer(bufio.NewScanner(stdout), stdin, mnt, logName, faultName)
+	if answerErr != nil {
+		cancel()
+	}
+	_ = stdin.Close()
+	waitErr := cmd.Wait()
+	switch {
+	case answerErr != nil:
+		return fmt.Errorf("seed %d: %w", seed, answerErr)
+	case waitErr != nil:
+		return fmt.Errorf("seed %d: the workload failed: %w: %s", seed, waitErr, lastLine(stderr.String()))
+	}
+	return nil
+}
+
+func (s *suiteRun) answer(lines *bufio.Scanner, stdin io.Writer, mnt, logName, faultName string) error {
+	for lines.Scan() {
+		line := lines.Text()
+		fields := strings.Fields(line)
+		var err error
+		switch {
+		case len(fields) > 0 && fields[0] == "fault-arm":
+			var table string
+			if table, err = faultTable(fields[1:], deviceSectors, "/dev/mapper/"+logName); err == nil {
+				err = s.swapTable(faultName, table)
+			}
+		case line == "fault-clear":
+			err = s.swapTable(faultName, plainTable(logName))
+		case line == "remount":
+			if _, err = s.cmd("umount", mnt); err == nil {
+				err = s.mount("/dev/mapper/"+faultName, mnt)
+			}
+		default:
+			_, err = s.cmd("dmsetup", "message", logName, "0", "mark", "m"+strconv.Itoa(len(s.marks)))
+			s.marks = append(s.marks, line)
+		}
+		if err != nil {
+			return fmt.Errorf("the workload's line %q: %w", line, err)
+		}
+		if _, err := io.WriteString(stdin, "ok\n"); err != nil {
+			return fmt.Errorf("answer the workload: %w", err)
+		}
+	}
+	return lines.Err()
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
+}
+
+// faultTable is the fault target's table with an error segment over each
+// extent, start+count in 512-byte sectors of the device, and the log-writes
+// target linearly everywhere else.
+func faultTable(extents []string, sectors uint64, logDev string) (string, error) {
+	if len(extents) == 0 {
+		return "", errors.New("fault-arm names no extent")
+	}
+	type extent struct{ start, count uint64 }
+	var xs []extent
+	for _, e := range extents {
+		a, b, ok := strings.Cut(e, "+")
+		start, err1 := strconv.ParseUint(a, 10, 64)
+		count, err2 := strconv.ParseUint(b, 10, 64)
+		if !ok || err1 != nil || err2 != nil || count == 0 || start >= sectors || count > sectors-start {
+			return "", fmt.Errorf("fault-arm extent %q is not start+count inside %d sectors", e, sectors)
+		}
+		xs = append(xs, extent{start, count})
+	}
+	slices.SortFunc(xs, func(a, b extent) int { return cmp.Compare(a.start, b.start) })
+	var table strings.Builder
+	at := uint64(0)
+	for _, x := range xs {
+		if x.start < at {
+			return "", fmt.Errorf("fault-arm extents overlap at sector %d", x.start)
+		}
+		if x.start > at {
+			fmt.Fprintf(&table, "%d %d linear %s %d\n", at, x.start-at, logDev, at)
+		}
+		fmt.Fprintf(&table, "%d %d error\n", x.start, x.count)
+		at = x.start + x.count
+	}
+	if at < sectors {
+		fmt.Fprintf(&table, "%d %d linear %s %d\n", at, sectors-at, logDev, at)
+	}
+	return table.String(), nil
+}
+
+func (s *suiteRun) readLog(path string) (*writeLog, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	wl, err := readLog(f, fi.Size())
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	s.push("close the replay files", func(context.Context) error { return f.Close() })
+	wl.imageSize = dataSize
+	return wl, nil
+}
+
+// replay applies the log entry by entry to a copy of the baseline and
+// checks a disposable copy of the image at every point, from the baseline
+// itself to the last entry; detected reports a failed check.
+func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (detected, ok bool) {
+	replayed := s.file("replay.img")
+	var img *os.File
+	if s.step("replay", func() (err error) {
+		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
+			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
+		}
+		return err
+	}) != nil {
+		return false, false
+	}
+	s.push("close the replay files", func(context.Context) error { return img.Close() })
+	n := len(wl.entries)
+	for p := 0; p <= n; p++ {
+		if p > 0 && s.step("replay", func() error { return wl.apply(img, wl.entries[p-1]) }) != nil {
+			return detected, false
+		}
+		failed, ok := s.checkPoint(seed, red, p, wl, img, mnt)
+		if !ok {
+			return detected, false
+		}
+		detected = detected || failed
+	}
+	return detected, true
+}
+
+// checkPoint checks the image at point p and prints its line; failed
+// reports a failed check, ok is false when a step failed. A red control's
+// failing check is what it must cause, so it fails nothing.
+func (s *suiteRun) checkPoint(seed int64, red string, p int, wl *writeLog, img *os.File, mnt string) (failed, ok bool) {
+	n := len(wl.entries)
+	marks, err := s.marksOf(wl.marksBefore(p))
+	if err != nil {
+		s.fail("seed %d entry %d/%d: %v", seed, p, n, err)
+		return false, false
+	}
+	last := ""
+	if len(marks) > 0 {
+		last = marks[len(marks)-1]
+	}
+	stepOK, checkErr := s.point(img, marks, mnt)
+	switch {
+	case !stepOK:
+		return false, false
+	case checkErr == nil:
+		fmt.Fprintf(s.out, "point seed=%d entry=%d/%d mark=%q ok\n", seed, p, n, last)
+		return false, true
+	}
+	fmt.Fprintf(s.out, "point seed=%d entry=%d/%d mark=%q failed: %v\n", seed, p, n, last, checkErr)
+	if red == "" {
+		s.fail("seed %d entry %d/%d after mark %q: check failed: %v", seed, p, n, last, checkErr)
+	}
+	return true, true
+}
+
+// marksOf maps the log's mark names back to the workload's lines.
+func (s *suiteRun) marksOf(names []string) ([]string, error) {
+	marks := make([]string, 0, len(names))
+	for _, name := range names {
+		k, err := strconv.Atoi(strings.TrimPrefix(name, "m"))
+		if !strings.HasPrefix(name, "m") || err != nil || k < 0 || k >= len(s.marks) {
+			return nil, fmt.Errorf("the log holds mark %q, which the suite never sent", name)
+		}
+		marks = append(marks, s.marks[k])
+	}
+	return marks, nil
+}
+
+// point mounts a disposable copy of img and runs the check on it. stepOK
+// is false when a step failed; checkErr is the check's failure.
+func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
+	depth := len(s.teardowns)
+	defer s.unwindTo(depth)
+	copyPath, marksPath := s.file("point.img"), s.file("marks")
+	s.push("remove the backing files", func(context.Context) error {
+		return errors.Join(removeIfPresent(copyPath), removeIfPresent(marksPath))
+	})
+	s.push("detach loop devices", s.detachLoops)
+	s.push("unmount", s.unmount(mnt))
+	if s.step("replay", func() error {
+		if err := cloneFile(copyPath, img.Name()); err != nil {
+			return err
+		}
+		if err := os.WriteFile(marksPath, []byte(strings.Join(append(slices.Clone(marks), ""), "\n")), 0o600); err != nil {
+			return err
+		}
+		dev, err := s.attach(copyPath)
+		if err != nil {
+			return err
+		}
+		return s.mount(dev, mnt)
+	}) != nil {
+		return false, nil
+	}
+	if err := s.ctx.Err(); err != nil {
+		s.fail("interrupted before check: %v", err)
+		return false, nil
+	}
+	if err := s.seam("check"); err != nil {
+		return true, err
+	}
+	out, err := exec.CommandContext(s.ctx, selfPath, "check", "-dir", mnt, "-marks", marksPath).CombinedOutput()
+	if s.ctx.Err() != nil {
+		s.fail("interrupted during check: %v", s.ctx.Err())
+		return false, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("%w: %s", err, lastLine(string(out)))
+	}
+	return true, nil
+}
+
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeLeftovers removes the state a killed run left, and the run's own
+// at the suite's end: mounts, then targets (one stacked on another goes
+// first), then loop devices, then the prefixed files.
+func (s *suiteRun) removeLeftovers() error {
+	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
+	defer cancel()
+	mounts, err := mountsUnder(s.work)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(mounts, func(a, b string) int { return len(b) - len(a) })
+	for _, m := range mounts {
+		if _, err := theHost.command(ctx, "", "umount", m); err != nil {
+			return err
+		}
+	}
+	if err := s.removeTargets(ctx); err != nil {
+		return err
+	}
+	if err := s.detachLoops(ctx); err != nil {
+		return err
+	}
+	return s.removeFiles()
+}
+
+// removeTargets removes the prefixed targets, in rounds, since a target
+// another one is stacked on refuses its removal until that one is gone.
+func (s *suiteRun) removeTargets(ctx context.Context) error {
+	for {
+		targets, err := prefixedTargets(ctx, s.prefix)
+		if err != nil || len(targets) == 0 {
+			return err
+		}
+		var errs []error
+		for _, t := range targets {
+			if _, err := theHost.command(ctx, "", "dmsetup", "remove", t); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) == len(targets) {
+			return errors.Join(errs...)
+		}
+	}
+}
+
+func (s *suiteRun) unmount(dir string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		mounts, err := mountsUnder(s.work)
+		if err != nil || !slices.Contains(mounts, dir) {
+			return err
+		}
+		_, err = theHost.command(ctx, "", "umount", dir)
+		return err
+	}
+}
+
+func (s *suiteRun) removeTarget(name string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		targets, err := prefixedTargets(ctx, s.prefix)
+		if err != nil || !slices.Contains(targets, name) {
+			return err
+		}
+		_, err = theHost.command(ctx, "", "dmsetup", "remove", name)
+		return err
+	}
+}
+
+func (s *suiteRun) detachLoops(ctx context.Context) error {
+	loops, err := prefixedLoops(ctx, s.work, s.prefix)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, l := range loops {
+		dev, _, _ := strings.Cut(l, " ")
+		if _, err := theHost.command(ctx, "", "losetup", "--detach", dev); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// mountsUnder answers the mount points at or under dir, from the mount
+// table's fifth field with its octal escapes decoded.
+func mountsUnder(dir string) ([]string, error) {
+	info, err := theHost.mountinfo()
+	if err != nil {
+		return nil, err
+	}
+	var mounts []string
+	for line := range strings.SplitSeq(info, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 5 {
+			continue
+		}
+		m := unescapeMount(f[4])
+		if m == dir || strings.HasPrefix(m, dir+"/") {
+			mounts = append(mounts, m)
+		}
+	}
+	return mounts, nil
+}
+
+func unescapeMount(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func prefixedTargets(ctx context.Context, prefix string) ([]string, error) {
+	out, err := theHost.command(ctx, "", "dmsetup", "ls")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], prefix+"-") {
+			names = append(names, f[0])
+		}
+	}
+	return names, nil
+}
+
+// prefixedLoops answers "device file" for each loop device over a file of
+// work carrying prefix.
+func prefixedLoops(ctx context.Context, work, prefix string) ([]string, error) {
+	out, err := theHost.command(ctx, "", "losetup", "--list", "--noheadings", "--output", "NAME,BACK-FILE")
+	if err != nil {
+		return nil, err
+	}
+	var loops []string
+	for line := range strings.SplitSeq(out, "\n") {
+		dev, file, ok := strings.Cut(strings.TrimSpace(line), " ")
+		file = strings.TrimSuffix(strings.TrimSpace(file), " (deleted)")
+		if ok && filepath.Dir(file) == work && strings.HasPrefix(filepath.Base(file), prefix+"-") {
+			loops = append(loops, dev+" "+file)
+		}
+	}
+	return loops, nil
+}

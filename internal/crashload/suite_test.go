@@ -19,10 +19,49 @@ import (
 	"time"
 )
 
+// suiteSteps names every step a run takes, in order, and every teardown,
+// which shares the name of the step it undoes; a step renamed in the
+// suite no longer fails here, which TestSuiteTearsDownAfterEveryFailedStep
+// sees as a suite that passed.
+var suiteSteps = []string{
+	"remove leftovers", "backing files", "format", "baseline", "data loop device", "log loop device",
+	"log-writes target", "fault target", "mount", "workload", "unmount", "remove the fault target",
+	"remove the log-writes target", "detach loop devices", "read the log", "replay", "remove the backing files",
+}
+
+// leftovers lists the state carrying the suite's prefix in work: mounts
+// under it, device-mapper targets and loop devices over its files.
+func leftovers(ctx context.Context, work, prefix string) ([]string, error) {
+	mounts, err := mountsUnder(work)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := prefixedTargets(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	loops, err := prefixedLoops(ctx, work, prefix)
+	if err != nil {
+		return nil, err
+	}
+	var left []string
+	for _, m := range mounts {
+		left = append(left, "mount "+m)
+	}
+	for _, t := range targets {
+		left = append(left, "target "+t)
+	}
+	for _, l := range loops {
+		left = append(left, "loop "+l)
+	}
+	return left, nil
+}
+
 // fakeHost models the kernel state the suite changes: loop devices over
 // files, device-mapper targets and mounts. Removing a log-writes target
 // writes its log to the log device's file, holding one data write and
-// every mark the suite sent, as the kernel's target does at its removal.
+// every mark the suite sent to that target, as the kernel's target does at
+// its removal.
 type fakeHost struct {
 	mu      sync.Mutex
 	nextDev int
@@ -81,13 +120,16 @@ func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string
 			return "", fmt.Errorf("dmsetup: %s exists", args[1])
 		}
 		f.targets[args[1]] = args[3]
+		f.marks[args[1]] = nil
 		return "", nil
 	case name == "dmsetup" && args[0] == "remove":
 		table, ok := f.targets[args[1]]
 		if !ok {
 			return "", fmt.Errorf("dmsetup: %s: no such device", args[1])
 		}
-		if fields := strings.Fields(table); len(fields) == 5 && fields[2] == "log-writes" {
+		// A log device detached while the target held it is released, as
+		// the kernel's lazy detach does, and keeps no log.
+		if fields := strings.Fields(table); len(fields) == 5 && fields[2] == "log-writes" && f.loops[fields[4]] != "" {
 			b := newLog().write(0, sectors(1, 'w'))
 			for _, m := range f.marks[args[1]] {
 				b.mark(m)

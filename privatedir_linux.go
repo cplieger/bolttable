@@ -77,7 +77,7 @@ func provenDir(parent *os.Root, name string, l *slog.Logger) (*os.Root, error) {
 	if err := filesafe.CheckPrivateDirInRoot(parent, name); err != nil {
 		return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
 	}
-	if err := syncDir(parent, ".", l); err != nil {
+	if err := publicationSync(parent, l); err != nil {
 		return nil, err
 	}
 	root, err := parent.OpenRoot(name)
@@ -203,7 +203,7 @@ func publishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logg
 	if err := root.Link(from, to); err != nil {
 		return &FileError{Path: joinRoot(root, to), Check: FileData, Err: err}
 	}
-	if err := syncDir(dir, ".", l); err != nil {
+	if err := publicationSync(dir, l); err != nil {
 		return err
 	}
 	if err := work.Remove(filepath.Base(from)); err != nil {
@@ -221,10 +221,10 @@ func publishReplace(anchor *os.Root, from, to string, work *os.Root, l *slog.Log
 	if err := anchor.Rename(from, to); err != nil {
 		return &FileError{Path: joinRoot(anchor, to), Check: FileReplace, Err: err}
 	}
-	if err := syncDir(anchor, ".", l); err != nil {
+	if err := publicationSync(anchor, l); err != nil {
 		return err
 	}
-	if err := syncDir(work, ".", l); err != nil {
+	if err := publicationSync(work, l); err != nil {
 		eventWorkSyncFailed.log(l, errorType(err))
 	}
 	return nil

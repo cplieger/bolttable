@@ -334,8 +334,9 @@ func TestTimeWithASecondOfNanoseconds(t *testing.T) {
 }
 
 func TestParentNeverMatchesChild(t *testing.T) {
-	// A key that does not start with the prefix sorts above the range when
-	// its strings are ascending and below it when they are descending.
+	// Each key outside the range continues or follows the prefix: it sorts
+	// above the range when its strings are ascending and below it when they
+	// are descending.
 	for _, tc := range []struct {
 		name  string
 		s     func(string) component

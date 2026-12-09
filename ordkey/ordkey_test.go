@@ -334,18 +334,35 @@ func TestTimeWithASecondOfNanoseconds(t *testing.T) {
 }
 
 func TestParentNeverMatchesChild(t *testing.T) {
-	lo := encode(str("a"))
-	hi := ordkey.PrefixEnd(lo)
-	inside := func(k []byte) bool { return bytes.Compare(lo, k) <= 0 && bytes.Compare(k, hi) < 0 }
-	for _, k := range [][]component{{str("a")}, {str("a"), i64(1)}, {str("a"), str("")}} {
-		if !inside(encode(k...)) {
-			t.Errorf("[% X, % X) does not hold %v", lo, hi, k)
-		}
-	}
-	for _, k := range [][]component{{str("ab")}, {str("a\x00")}, {str("b")}} {
-		if inside(encode(k...)) {
-			t.Errorf("[% X, % X) holds %v", lo, hi, k)
-		}
+	// Each key outside the range continues or follows the prefix: it sorts
+	// above the range when its strings are ascending and below it when they
+	// are descending.
+	for _, tc := range []struct {
+		name  string
+		s     func(string) component
+		below bool
+	}{
+		{"ascending", str, false},
+		{"descending", func(s string) component { return desc(str(s)) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lo := encode(tc.s("a"))
+			hi := ordkey.PrefixEnd(lo)
+			for _, k := range [][]component{{tc.s("a")}, {tc.s("a"), i64(1)}, {tc.s("a"), tc.s("")}} {
+				if enc := encode(k...); bytes.Compare(lo, enc) > 0 || bytes.Compare(enc, hi) >= 0 {
+					t.Errorf("[% X, % X) does not hold %v (% X)", lo, hi, k, enc)
+				}
+			}
+			for _, k := range [][]component{{tc.s("ab")}, {tc.s("a\x00")}, {tc.s("b")}} {
+				enc := encode(k...)
+				if tc.below && bytes.Compare(enc, lo) >= 0 {
+					t.Errorf("%v (% X) does not sort below [% X, % X)", k, enc, lo, hi)
+				}
+				if !tc.below && bytes.Compare(enc, hi) < 0 {
+					t.Errorf("%v (% X) does not sort above [% X, % X)", k, enc, lo, hi)
+				}
+			}
+		})
 	}
 }
 

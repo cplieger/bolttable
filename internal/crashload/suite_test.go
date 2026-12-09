@@ -1,0 +1,499 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// fakeHost models the kernel state the suite changes: loop devices over
+// files, device-mapper targets and mounts. Removing a log-writes target
+// writes its log to the log device's file, holding one data write and
+// every mark the suite sent, as the kernel's target does at its removal.
+type fakeHost struct {
+	mu      sync.Mutex
+	nextDev int
+	loops   map[string]string // device -> backing file
+	targets map[string]string // name -> table
+	marks   map[string][]string
+	mounts  map[string]string // mount point -> device
+	loads   []string          // every table loaded into a live target
+	mounted []string          // every mount, in order
+	cmds    []string
+	// at, when set, runs before each command; an error fails it.
+	at func(cmd string) error
+}
+
+func newFakeHost(t *testing.T) *fakeHost {
+	t.Helper()
+	f := &fakeHost{loops: map[string]string{}, targets: map[string]string{}, marks: map[string][]string{}, mounts: map[string]string{}}
+	prev := theHost
+	theHost = host{command: f.command, mountinfo: f.mountinfo, missing: func(context.Context) []string { return nil }}
+	t.Cleanup(func() { theHost = prev })
+	return f
+}
+
+func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	f.cmds = append(f.cmds, cmd)
+	if f.at != nil {
+		if err := f.at(cmd); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case name == "mkfs.ext4":
+		return "", nil
+	case name == "losetup" && args[0] == "--find":
+		dev := fmt.Sprintf("/dev/loop%d", f.nextDev)
+		f.nextDev++
+		f.loops[dev] = args[2]
+		return dev + "\n", nil
+	case name == "losetup" && args[0] == "--detach":
+		if _, ok := f.loops[args[1]]; !ok {
+			return "", fmt.Errorf("losetup: %s: no such device", args[1])
+		}
+		delete(f.loops, args[1])
+		return "", nil
+	case name == "losetup" && args[0] == "--list":
+		var out strings.Builder
+		for _, dev := range slices.Sorted(maps.Keys(f.loops)) {
+			fmt.Fprintf(&out, "%s %s\n", dev, f.loops[dev])
+		}
+		return out.String(), nil
+	case name == "dmsetup" && args[0] == "create":
+		if _, ok := f.targets[args[1]]; ok {
+			return "", fmt.Errorf("dmsetup: %s exists", args[1])
+		}
+		f.targets[args[1]] = args[3]
+		return "", nil
+	case name == "dmsetup" && args[0] == "remove":
+		table, ok := f.targets[args[1]]
+		if !ok {
+			return "", fmt.Errorf("dmsetup: %s: no such device", args[1])
+		}
+		if fields := strings.Fields(table); len(fields) == 5 && fields[2] == "log-writes" {
+			b := newLog().write(0, sectors(1, 'w'))
+			for _, m := range f.marks[args[1]] {
+				b.mark(m)
+			}
+			if err := os.WriteFile(f.loops[fields[4]], b.flush().bytes(), 0o600); err != nil {
+				return "", err
+			}
+		}
+		delete(f.targets, args[1])
+		return "", nil
+	case name == "dmsetup" && args[0] == "ls":
+		if len(f.targets) == 0 {
+			return "No devices found\n", nil
+		}
+		var out strings.Builder
+		for _, n := range slices.Sorted(maps.Keys(f.targets)) {
+			fmt.Fprintf(&out, "%s\t(253:0)\n", n)
+		}
+		return out.String(), nil
+	case name == "dmsetup" && args[0] == "message":
+		f.marks[args[1]] = append(f.marks[args[1]], args[4])
+		return "", nil
+	case name == "dmsetup" && args[0] == "load":
+		f.loads = append(f.loads, stdin)
+		return "", nil
+	case name == "dmsetup" && args[0] == "resume":
+		return "", nil
+	case name == "mount":
+		dev, dir := args[len(args)-2], args[len(args)-1]
+		if _, ok := f.mounts[dir]; ok {
+			return "", fmt.Errorf("mount: %s busy", dir)
+		}
+		f.mounts[dir] = dev
+		f.mounted = append(f.mounted, dev)
+		return "", nil
+	case name == "umount":
+		if _, ok := f.mounts[args[0]]; !ok {
+			return "", fmt.Errorf("umount: %s: not mounted", args[0])
+		}
+		delete(f.mounts, args[0])
+		return "", nil
+	}
+	return "", fmt.Errorf("the fake host has no command %q", cmd)
+}
+
+func (f *fakeHost) mountinfo() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out strings.Builder
+	out.WriteString("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n")
+	for _, dir := range slices.Sorted(maps.Keys(f.mounts)) {
+		fmt.Fprintf(&out, "40 22 7:0 / %s rw,relatime - ext4 %s rw\n", strings.ReplaceAll(dir, " ", `\040`), f.mounts[dir])
+	}
+	return out.String(), nil
+}
+
+// state answers what the fake still holds.
+func (f *fakeHost) state() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var s []string
+	for dev, file := range f.loops {
+		s = append(s, "loop "+dev+" "+file)
+	}
+	for n := range f.targets {
+		s = append(s, "target "+n)
+	}
+	for dir := range f.mounts {
+		s = append(s, "mount "+dir)
+	}
+	return s
+}
+
+func runSuite(t *testing.T, ctx context.Context, work string) (int, string) {
+	t.Helper()
+	var out bytes.Buffer
+	rc := suite(ctx, work, &out)
+	return rc, out.String()
+}
+
+// withAllPhases fills every phase of the table with a run that marks its
+// name and an oracle that passes, and removes the red controls, so the
+// suite has nothing missing and nothing it must detect.
+func withAllPhases(t *testing.T) {
+	t.Helper()
+	prevRed := redControls
+	redControls = nil
+	t.Cleanup(func() { redControls = prevRed })
+	var phases []*phase
+	for _, p := range phaseTable {
+		phases = append(phases, &phase{name: p.name})
+	}
+	withPhases(t, phases...)
+	for _, p := range phases {
+		register(p.name, func(w *workload) error { return w.mark(p.name) }, oracleFunc(func(image) error { return nil }))
+	}
+}
+
+func errorLines(out string) []string {
+	var lines []string
+	for l := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(l, "::error") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
+	asChild(t, "")
+	f := newFakeHost(t)
+	rc, out := runSuite(t, t.Context(), t.TempDir())
+	if rc == 0 {
+		t.Error("the suite passed with every required phase missing")
+	}
+	errs := errorLines(out)
+	for _, p := range phaseTable {
+		if !slices.ContainsFunc(errs, func(l string) bool { return strings.Contains(l, "required phase "+p.name+" is missing") }) {
+			t.Errorf("no ::error names missing phase %s in %q", p.name, errs)
+		}
+	}
+	for _, r := range redControls {
+		if !slices.ContainsFunc(errs, func(l string) bool { return strings.Contains(l, "red control -"+r.flag+" passed every image") }) {
+			t.Errorf("no ::error names red control %s in %q", r.flag, errs)
+		}
+	}
+	for _, l := range errs {
+		if !strings.Contains(l, "required phase") && !strings.Contains(l, "red control") {
+			t.Errorf("unexpected failure %q", l)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestSuiteReplaysEveryEntry(t *testing.T) {
+	asChild(t, "open-1;fault-arm 2048+8 4096+16;start-0;fault-clear;remount;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	work := t.TempDir()
+	rc, out := runSuite(t, t.Context(), work)
+	if rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	// The fake's log: one write, the three marks, one flush, so each seed
+	// replays points 0 to 5.
+	for _, seed := range seeds {
+		for p, mark := range []string{"", "", "open-1", "start-0", "ack-0", "ack-0"} {
+			want := fmt.Sprintf("point seed=%d entry=%d/5 mark=%q ok", seed, p, mark)
+			if !strings.Contains(out, want+"\n") {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+	}
+	prefix := prefixOf(work)
+	armed := fmt.Sprintf("0 2048 linear /dev/mapper/%[1]s-log 0\n2048 8 error\n2056 2040 linear /dev/mapper/%[1]s-log 2056\n4096 16 error\n4112 %[2]d linear /dev/mapper/%[1]s-log 4112\n", prefix, deviceSectors-4112)
+	plain := fmt.Sprintf("0 %d linear /dev/mapper/%s-log 0\n", deviceSectors, prefix)
+	if len(f.loads) < 2 || f.loads[0] != armed || f.loads[1] != plain {
+		t.Errorf("tables loaded %q, want the armed then the plain table", f.loads)
+	}
+	if n := strings.Count(strings.Join(f.mounted, " "), "/dev/mapper/"+prefix+"-fault"); n != 2*len(seeds) {
+		t.Errorf("the filesystem was mounted %d times, want twice per seed (the remount)", n)
+	}
+	for _, notice := range coverageNotices {
+		if !strings.Contains(out, "::notice title=crashload suite::"+notice+"\n") {
+			t.Errorf("no ::notice %q", notice)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+	if entries, _ := os.ReadDir(work); len(entries) != 0 {
+		t.Errorf("the suite left %v in its working directory", entries)
+	}
+}
+
+func TestSuiteRefusesAWorkloadDefect(t *testing.T) {
+	for _, c := range []struct{ name, script, want string }{
+		{"a failing workload", "open-1;exit=2", "workload"},
+		{"a malformed fault line", "fault-arm 10", "fault-arm"},
+		{"a fault past the device", fmt.Sprintf("fault-arm %d+8", deviceSectors), "fault-arm"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asChild(t, c.script)
+			withAllPhases(t)
+			f := newFakeHost(t)
+			rc, out := runSuite(t, t.Context(), t.TempDir())
+			if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, c.want) }) {
+				t.Errorf("rc %d, want a failure naming %s:\n%s", rc, c.want, out)
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
+	}
+}
+
+func TestSuiteTearsDownAfterEveryFailedStep(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	for _, step := range append(slices.Clone(suiteSteps), "check") {
+		t.Run(step, func(t *testing.T) {
+			f := newFakeHost(t)
+			prev := failStep
+			failStep = step
+			t.Cleanup(func() { failStep = prev })
+			rc, out := runSuite(t, t.Context(), t.TempDir())
+			if rc == 0 {
+				t.Error("the suite passed with a failed step")
+			}
+			if !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, step) }) {
+				t.Errorf("no ::error names %q:\n%s", step, out)
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
+	}
+}
+
+func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replays := 0
+	f.at = func(cmd string) error {
+		if strings.HasPrefix(cmd, "losetup --find") && strings.Contains(cmd, "-point.img") {
+			if replays++; replays == 2 {
+				cancel()
+			}
+		}
+		return nil
+	}
+	rc, out := runSuite(t, ctx, t.TempDir())
+	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "interrupted") }) {
+		t.Errorf("rc %d, want an interrupted failure:\n%s", rc, out)
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
+	asChild(t, "open-1")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	work := t.TempDir()
+	prefix := prefixOf(work)
+	other := filepath.Join(t.TempDir(), "other.img")
+	f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-data.img")
+	f.loops["/dev/loop91"] = other
+	f.targets[prefix+"-log"] = "0 8 log-writes /dev/loop90 /dev/loop90"
+	f.targets[prefix+"-fault"] = "0 8 linear /dev/mapper/" + prefix + "-log 0"
+	f.targets["btcl-0123456789ab-log"] = "0 8 zero"
+	f.mounts[filepath.Join(work, "mnt")] = "/dev/mapper/" + prefix + "-fault"
+	f.mounts["/srv/elsewhere"] = "/dev/sdb1"
+	rc, out := runSuite(t, t.Context(), work)
+	if rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	got := f.state()
+	slices.Sort(got)
+	want := []string{"loop /dev/loop91 " + other, "mount /srv/elsewhere", "target btcl-0123456789ab-log"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the fake holds %v, want only the other runs' state %v", got, want)
+	}
+}
+
+func TestSuiteLimitsTheLogsEntries(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	prev := maxLogEntries
+	maxLogEntries = 3
+	t.Cleanup(func() { maxLogEntries = prev })
+	f := newFakeHost(t)
+	rc, out := runSuite(t, t.Context(), t.TempDir())
+	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "over the limit of 3") }) {
+		t.Errorf("rc %d, want the log's size refused:\n%s", rc, out)
+	}
+	if strings.Contains(out, "point seed=") {
+		t.Errorf("points were replayed from a log over the limit:\n%s", out)
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestPrefixIsTheWorkDirsHash(t *testing.T) {
+	a, b := prefixOf("/work/a"), prefixOf("/work/b")
+	if a == b || a != prefixOf("/work/a") {
+		t.Errorf("prefixes %q and %q", a, b)
+	}
+	if !regexp.MustCompile(`^btcl-[0-9a-f]{12}$`).MatchString(a) {
+		t.Errorf("prefix %q is not btcl-<12 hex digits>", a)
+	}
+}
+
+func TestFaultTable(t *testing.T) {
+	const base = "/dev/mapper/p-log"
+	got, err := faultTable([]string{"16+8", "0+4"}, 64, base)
+	want := "0 4 error\n4 12 linear /dev/mapper/p-log 4\n16 8 error\n24 40 linear /dev/mapper/p-log 24\n"
+	if err != nil || got != want {
+		t.Errorf("faultTable = %q, %v, want %q", got, err, want)
+	}
+	got, err = faultTable([]string{"56+8"}, 64, base)
+	if want := "0 56 linear /dev/mapper/p-log 0\n56 8 error\n"; err != nil || got != want {
+		t.Errorf("faultTable at the end = %q, %v, want %q", got, err, want)
+	}
+	for _, bad := range [][]string{nil, {"8"}, {"x+8"}, {"8+0"}, {"60+8"}, {"0+8", "4+8"}, {"-1+2"}} {
+		if _, err := faultTable(bad, 64, base); err == nil {
+			t.Errorf("faultTable(%q) succeeded", bad)
+		}
+	}
+}
+
+// TestSuiteLeavesNothingMapped runs the real suite as root on a kernel
+// with loop devices and the dm-log-writes, dm-linear and dm-error targets.
+func TestSuiteLeavesNothingMapped(t *testing.T) {
+	if missing := theHost.missing(t.Context()); len(missing) != 0 {
+		t.Skipf("the crash suite needs %s on this host", strings.Join(missing, ", "))
+	}
+	asChild(t, "")
+	work := func(t *testing.T) string {
+		t.Helper()
+		dir, err := os.MkdirTemp("", "crashload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
+	nothingLeft := func(t *testing.T, dir string) {
+		t.Helper()
+		if left, err := leftovers(t.Context(), dir, prefixOf(dir)); err != nil || len(left) != 0 {
+			t.Errorf("left %v (%v)", left, err)
+		}
+	}
+	for _, step := range append(slices.Clone(suiteSteps), "check") {
+		t.Run("a failed "+step, func(t *testing.T) {
+			prev := failStep
+			failStep = step
+			t.Cleanup(func() { failStep = prev })
+			dir := work(t)
+			rc, out := runSuite(t, t.Context(), dir)
+			if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, step) }) {
+				t.Errorf("rc %d, want an ::error naming %s:\n%s", rc, step, out)
+			}
+			nothingLeft(t, dir)
+		})
+	}
+	signalled := func(t *testing.T, dir string, sig syscall.Signal) (int, string) {
+		t.Helper()
+		cmd := exec.Command(selfPath, "suite", "-work", dir)
+		cmd.Env = append(os.Environ(), scriptEnv+"=")
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		sc := bufio.NewScanner(stdout)
+		sent := false
+		for sc.Scan() {
+			out.WriteString(sc.Text() + "\n")
+			if !sent && strings.HasPrefix(sc.Text(), "point ") {
+				_ = cmd.Process.Signal(sig)
+				sent = true
+			}
+		}
+		err = cmd.Wait()
+		var exit *exec.ExitError
+		if !sent || !errors.As(err, &exit) {
+			t.Fatalf("the suite was not stopped mid-replay (%v):\n%s", err, out.String())
+		}
+		return exit.ExitCode(), out.String()
+	}
+	t.Run("SIGTERM mid-replay", func(t *testing.T) {
+		dir := work(t)
+		rc, out := signalled(t, dir, syscall.SIGTERM)
+		if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "interrupted") }) {
+			t.Errorf("rc %d, want an interrupted ::error:\n%s", rc, out)
+		}
+		nothingLeft(t, dir)
+	})
+	t.Run("a rerun after SIGKILL", func(t *testing.T) {
+		dir := work(t)
+		signalled(t, dir, syscall.SIGKILL)
+		if left, _ := leftovers(t.Context(), dir, prefixOf(dir)); len(left) == 0 {
+			t.Error("a killed run left nothing to remove")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+		defer cancel()
+		rc, out := runSuite(t, ctx, dir)
+		for _, l := range errorLines(out) {
+			if !strings.Contains(l, "required phase") && !strings.Contains(l, "red control") {
+				t.Errorf("the rerun failed: %s", l)
+			}
+		}
+		if len(missingPhases()) == 0 && rc != 0 {
+			t.Errorf("the rerun answered %d with every phase built", rc)
+		}
+		nothingLeft(t, dir)
+	})
+}

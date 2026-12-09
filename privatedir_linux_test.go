@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/bolttabletest"
 	gofilesafe "github.com/cplieger/go/filesafe"
 )
 
@@ -510,4 +511,33 @@ func init() {
 			return bolttable.PublishReplace(openAnchor(t, dir), from, "x.db", pd.Work, logger)
 		}},
 	)
+}
+
+func TestPublicationFaultSkipsSyncs(t *testing.T) {
+	publishAll := func(t *testing.T) {
+		t.Helper()
+		dir := t.TempDir()
+		pd := openPrivateDir(t, dir, "x.db")
+		anchor := openAnchor(t, dir)
+		from := filepath.Join(".x.db.bolttable", "work", staged(t, pd, "new", "bytes"))
+		if err := bolttable.PublishNew(anchor, from, "x.db", anchor, pd.Work, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		from = filepath.Join(".x.db.bolttable", "work", staged(t, pd, "compact", "new"))
+		if err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	syncs := recordSyncs(t)
+	restore := bolttabletest.SkipPublicationSyncs()
+	publishAll(t)
+	restore()
+	if got := syncs.synced(); len(got) != 0 {
+		t.Errorf("under the fault the private directory's creation and both publications synced %v", got)
+	}
+	publishAll(t)
+	if got := len(syncs.synced()); got != 6 {
+		t.Errorf("after restore %d syncs, want 6: the anchor, the private directory and itself at F2, the new name's parent, the replaced name's parent and work/", got)
+	}
 }

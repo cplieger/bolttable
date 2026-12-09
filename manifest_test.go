@@ -1,0 +1,365 @@
+package bolttable_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cplieger/bolttable/v2"
+)
+
+// The helpers below build manifest bytes by 2.3's "Bytes" rules, as the
+// tests' independent account of the encoding.
+
+func uv(n int) []byte { return binary.AppendUvarint(nil, uint64(n)) } //nolint:gosec // G115: test counts are small
+
+func ld(b ...[]byte) []byte {
+	body := bytes.Join(b, nil)
+	return append(uv(len(body)), body...)
+}
+
+func lds(s string) []byte { return ld([]byte(s)) }
+
+func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+// entry is one scoped entry: its scope and body.
+func entry(scope string, body []byte) []byte { return cat(lds(scope), ld(body)) }
+
+// section is a feature section of the given scoped entries.
+func section(name string, entries ...[]byte) []byte {
+	return cat(lds(name), ld(append(uv(len(entries)), bytes.Join(entries, nil)...)))
+}
+
+// opaqueDescriptor is the d1 bytes of OpaqueDescriptor(name): one member,
+// the root, of kind opaque:<name>, with no length, key or emission policy.
+func opaqueDescriptor(name string) []byte {
+	return cat(uv(1), lds(""), lds("opaque:"+name), uv(0), lds(""), []byte{0, 0})
+}
+
+// tableEntry is a core table entry with no derived structure or
+// reservation and an opaque value descriptor.
+func tableEntry(id string, prefix byte, valueRevision, group, layout string) []byte {
+	return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(valueRevision),
+		lds(group), uv(0), uv(0), []byte{1}, ld(opaqueDescriptor(layout)))
+}
+
+func namespaceEntry(kind byte) []byte { return []byte{kind, 0, 0} }
+
+// manifestBytes is a manifest of the given sections, then item 4.
+func manifestBytes(id string, sections [][]byte, item4 []byte) (all []byte, digest [32]byte) {
+	head := cat([]byte("btm2\x01"), lds(id), uv(len(sections)), bytes.Join(sections, nil))
+	return cat(head, item4), sha256.Sum256(head)
+}
+
+func record(id, name string, silent, sealed byte, generation uint64) []byte {
+	return cat(lds(id), []byte{silent, sealed}, binary.BigEndian.AppendUint64(nil, generation), lds(name))
+}
+
+// manifestSchema declares one clearable namespace of three tables, in the
+// order given.
+func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
+	t.Helper()
+	s := mustSchema(t, "app")
+	ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.c", Clearable: true})
+	tables := []func(){
+		func() { defineOpaque(t, ns, 5, "pages", "app.c.pages", bolttable.TableOptions{}, "r1") },
+		func() {
+			defineOpaque(t, ns, 6, "feeds", "app.c.feeds", bolttable.TableOptions{ClearGroup: "app.scan", Silent: true}, "")
+		},
+		func() { defineOpaque(t, ns, 7, "keys", "app.c.keys", bolttable.TableOptions{Sealed: true}, "r2") },
+	}
+	for _, i := range order {
+		tables[i]()
+	}
+	return s
+}
+
+// opaqueRow is an app value codec of revision revision whose descriptor
+// is opaque, layout dev.app.v.
+type opaqueRow struct{ appValue }
+
+func (opaqueRow) Schema() bolttable.Descriptor {
+	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.v"))
+}
+
+func defineOpaque(t *testing.T, ns *bolttable.Namespace, prefix byte, name, id string, o bolttable.TableOptions, revision string) {
+	t.Helper()
+	o.ID = id
+	v := opaqueRow{appValue{format: "dev.app.v", revision: revision}}
+	if _, err := bolttable.DefineTable(ns, prefix, name, bolttable.Uint64Key{}, v, o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantManifest is manifestSchema's manifest, by 2.3's rules.
+func wantManifest(generations ...uint64) ([]byte, [32]byte) {
+	g := func(i int) uint64 {
+		if i < len(generations) {
+			return generations[i]
+		}
+		return 0
+	}
+	core := section("core",
+		entry("", namespaceEntry(1)),
+		entry("app.c.feeds", tableEntry("app.c.feeds", 6, "", "app.scan", "dev.app.v")),
+		entry("app.c.keys", tableEntry("app.c.keys", 7, "r2", "", "dev.app.v")),
+		entry("app.c.pages", tableEntry("app.c.pages", 5, "r1", "", "dev.app.v")),
+	)
+	item4 := cat(lds("cache"), uv(3),
+		record("app.c.feeds", "feeds", 1, 0, g(0)), record("app.c.keys", "keys", 0, 1, g(1)), record("app.c.pages", "pages", 0, 0, g(2)))
+	return manifestBytes("app.c", [][]byte{core}, item4)
+}
+
+const manifestGolden = "testdata/manifest.golden"
+
+func TestManifestGoldenBytes(t *testing.T) {
+	got := bolttable.EncodeManifest(manifestSchema(t, []int{0, 1, 2}), "app.c", map[string]uint64{"app.c.pages": 9})
+	want, digest := wantManifest(0, 0, 9)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("manifest\n%x\nwant, by 2.3's rules,\n%x", got, want)
+	}
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(manifestGolden, []byte(hex.EncodeToString(got)+"\n"), 0o644); err != nil { //nolint:gosec // G306: a committed fixture
+			t.Fatal(err)
+		}
+	}
+	golden, err := os.ReadFile(manifestGolden)
+	if err != nil {
+		t.Fatalf("%v; write it with UPDATE_GOLDEN=1 go test -run '^TestManifestGoldenBytes$' .", err)
+	}
+	if strings.TrimSpace(string(golden)) != hex.EncodeToString(got) {
+		t.Errorf("%s differs from the encoding; regenerate with UPDATE_GOLDEN=1 go test -run '^TestManifestGoldenBytes$' .", manifestGolden)
+	}
+	decls, err := manifestSchema(t, []int{0, 1, 2}).Declarations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decls) != 1 || decls[0] != (bolttable.DeclarationDigest{Namespace: "app.c", Digest: digest, Declared: true}) {
+		t.Errorf("Declarations() = %+v, want app.c's digest %s over items 1 to 3", decls, bolttable.FormatDigest(digest))
+	}
+}
+
+func TestManifestEncodingIsCanonical(t *testing.T) {
+	a := bolttable.EncodeManifest(manifestSchema(t, []int{0, 1, 2}), "app.c", nil)
+	b := bolttable.EncodeManifest(manifestSchema(t, []int{2, 0, 1}), "app.c", nil)
+	if !bytes.Equal(a, b) {
+		t.Errorf("two declaration orders encode differently:\n%x\n%x", a, b)
+	}
+	declsA, errA := threeNamespaces(t, false).Declarations()
+	declsB, errB := threeNamespaces(t, true).Declarations()
+	if errA != nil || errB != nil || !slices.Equal(declsA, declsB) {
+		t.Errorf("two namespace orders give %v, %v and %v, %v", declsA, errA, declsB, errB)
+	}
+}
+
+// threeNamespaces declares three namespaces, in reverse when reversed.
+func threeNamespaces(t *testing.T, reversed bool) *bolttable.Schema {
+	t.Helper()
+	s := mustSchema(t, "app")
+	ids := []string{"app.a", "app.b", "app.c"}
+	if reversed {
+		slices.Reverse(ids)
+	}
+	for i, id := range ids {
+		ns := mustNamespace(t, s, id[4:], bolttable.NamespaceOptions{ID: id, Clearable: id == "app.b"})
+		defineOpaque(t, ns, byte(i+1), "t", id+".t", bolttable.TableOptions{}, "")
+	}
+	return s
+}
+
+func TestDeclarationsAgree(t *testing.T) {
+	s := threeNamespaces(t, false)
+	decls, err := s.Declarations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decls) != 3 {
+		t.Fatalf("Declarations() = %+v", decls)
+	}
+	for i, id := range []string{"app.a", "app.b", "app.c"} {
+		b := bolttable.EncodeManifest(s, id, nil)
+		item4 := cat(lds(id[4:]), uv(1), record(id+".t", "t", 0, 0, 0))
+		head := b[:len(b)-len(item4)]
+		if d := decls[i]; d.Namespace != id || !d.Declared || d.Digest != sha256.Sum256(head) {
+			t.Errorf("Declarations()[%d] = %+v, want %s declared with the digest of its items 1 to 3", i, d, id)
+		}
+	}
+	for _, d := range decls {
+		text := bolttable.FormatDigest(d.Digest)
+		back, err := bolttable.ParseDigest(text)
+		if err != nil || back != d.Digest || len(text) != 71 || text != strings.ToLower(text) {
+			t.Errorf("ParseDigest(FormatDigest(%x)) = %x, %v (%q)", d.Digest, back, err, text)
+		}
+		for _, bad := range []string{strings.ToUpper(text), "SHA256:" + text[7:], text[:70], text + "0", text[7:], "sha1:" + text[7:], text[:70] + "g"} {
+			if _, err := bolttable.ParseDigest(bad); !errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("ParseDigest(%q): %v, want ErrMisuse", bad, err)
+			}
+		}
+	}
+
+	bad := mustSchema(t, "app")
+	kept := mustNamespace(t, bad, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
+	defineOpaque(t, kept, 1, "t", "app.kept.t", bolttable.TableOptions{ClearGroup: "app.g"}, "")
+	_, err = bad.Declarations()
+	wantMisuse(t, "Declarations of a schema that does not seal", err, `"app.kept.t"`)
+	if err != bad.Seal() {
+		t.Error("Declarations did not answer Seal's error")
+	}
+}
+
+func TestDigestIgnoresNonIdentityFields(t *testing.T) {
+	digest := func(declare func(ns *bolttable.Namespace), clearable bool, nsName string) [32]byte {
+		t.Helper()
+		s := mustSchema(t, "app")
+		declare(mustNamespace(t, s, nsName, bolttable.NamespaceOptions{ID: "app.n", Clearable: clearable}))
+		decls, err := s.Declarations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decls[0].Digest
+	}
+	table := func(prefix byte, name string, o bolttable.TableOptions, revision string) func(*bolttable.Namespace) {
+		return func(ns *bolttable.Namespace) { defineOpaque(t, ns, prefix, name, "app.n.t", o, revision) }
+	}
+	base := digest(table(1, "t", bolttable.TableOptions{}, ""), true, "n")
+	for _, c := range []struct {
+		name string
+		got  [32]byte
+	}{
+		{"Silent", digest(table(1, "t", bolttable.TableOptions{Silent: true}, ""), true, "n")},
+		{"Sealed", digest(table(1, "t", bolttable.TableOptions{Sealed: true}, ""), true, "n")},
+		{"table name", digest(table(1, "renamed", bolttable.TableOptions{}, ""), true, "n")},
+		{"namespace name", digest(table(1, "t", bolttable.TableOptions{}, ""), true, "renamed")},
+	} {
+		if c.got != base {
+			t.Errorf("a change of %s changed the digest", c.name)
+		}
+	}
+	s := mustSchema(t, "app")
+	defineOpaque(t, mustNamespace(t, s, "n", bolttable.NamespaceOptions{ID: "app.n", Clearable: true}), 1, "t", "app.n.t", bolttable.TableOptions{}, "")
+	plain, moved := bolttable.EncodeManifest(s, "app.n", nil), bolttable.EncodeManifest(s, "app.n", map[string]uint64{"app.n.t": 7})
+	if bytes.Equal(plain, moved) {
+		t.Error("the generation is not stored")
+	}
+	item4 := len(cat(lds("n"), uv(1), record("app.n.t", "t", 0, 0, 0)))
+	if !bytes.Equal(plain[:len(plain)-item4], moved[:len(moved)-item4]) {
+		t.Error("the generation is stored inside items 1 to 3")
+	}
+
+	for _, c := range []struct {
+		name string
+		got  [32]byte
+	}{
+		{"namespace kind", digest(table(1, "t", bolttable.TableOptions{}, ""), false, "n")},
+		{"prefix", digest(table(2, "t", bolttable.TableOptions{}, ""), true, "n")},
+		{"value revision", digest(table(1, "t", bolttable.TableOptions{}, "r2"), true, "n")},
+		{"ClearGroup", digest(table(1, "t", bolttable.TableOptions{ClearGroup: "app.g"}, ""), true, "n")},
+		{"key codec", digest(func(ns *bolttable.Namespace) {
+			if _, err := bolttable.DefineTable(ns, 1, "t", bolttable.BytesKey{}, opaqueRow{appValue{format: "dev.app.v"}}, bolttable.TableOptions{ID: "app.n.t"}); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "n")},
+		{"descriptor", digest(func(ns *bolttable.Namespace) {
+			if _, err := bolttable.DefineTable(ns, 1, "t", bolttable.Uint64Key{}, appValue{format: "dev.app.v"}, bolttable.TableOptions{ID: "app.n.t"}); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "n")},
+		{"table ID", digest(func(ns *bolttable.Namespace) { defineOpaque(t, ns, 1, "t", "app.n.u", bolttable.TableOptions{}, "") }, true, "n")},
+	} {
+		if c.got == base {
+			t.Errorf("a change of %s left the digest unchanged", c.name)
+		}
+	}
+}
+
+// storedManifest is a namespace app.n manifest of the given sections with
+// one table record per table entry id given.
+func storedManifest(sections [][]byte, tables ...string) []byte {
+	item4 := cat(lds("n"), uv(len(tables)))
+	for _, id := range tables {
+		item4 = append(item4, record(id, "t", 0, 0, 0)...)
+	}
+	b, _ := manifestBytes("app.n", sections, item4)
+	return b
+}
+
+func wantCorruptManifest(t *testing.T, name string, key string, b []byte) {
+	t.Helper()
+	_, err := bolttable.ReencodeManifest(key, b)
+	ce, ok := errors.AsType[*bolttable.CorruptError](err)
+	if !ok || ce.What != bolttable.CorruptManifest || ce.Namespace != key {
+		t.Errorf("%s: %v, want a *CorruptError CorruptManifest naming %s", name, err, key)
+	}
+}
+
+func TestManifestDecodeRoundTrip(t *testing.T) {
+	core := section("core", entry("", namespaceEntry(0)), entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")))
+	unknown := section("zz", entry("", []byte("namespace body")), entry("app.n.t", []byte{0xff, 0}))
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{
+		{"core", storedManifest([][]byte{core}, "app.n.t")},
+		{"an unknown section kept whole", storedManifest([][]byte{core, unknown}, "app.n.t")},
+		{"the golden manifest", func() []byte { b, _ := wantManifest(3, 4, 5); return b }()},
+	} {
+		key := "app.n"
+		if c.name == "the golden manifest" {
+			key = "app.c"
+		}
+		got, err := bolttable.ReencodeManifest(key, c.b)
+		if err != nil || !bytes.Equal(got, c.b) {
+			t.Errorf("%s: re-encoding gave %x, %v; want the stored bytes %x", c.name, got, err, c.b)
+		}
+	}
+}
+
+func TestUnreadableManifestRefuses(t *testing.T) {
+	core := section("core", entry("", namespaceEntry(0)), entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")))
+	good := storedManifest([][]byte{core}, "app.n.t")
+	nonMinimal := bytes.Replace(good, cat([]byte("btm2\x01"), lds("app.n"), uv(1)), cat([]byte("btm2\x01"), lds("app.n"), []byte{0x81, 0x00}), 1)
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{
+		{"truncated", good[:len(good)-3]},
+		{"empty", nil},
+		{"a trailing byte", append(slices.Clone(good), 0)},
+		{"a non-minimal varint", nonMinimal},
+		{"a section repeated", storedManifest([][]byte{core, core}, "app.n.t")},
+		{"sections out of order", storedManifest([][]byte{section("zz", entry("", nil)), core}, "app.n.t")},
+		{"a scope repeated", storedManifest([][]byte{section("core", entry("", namespaceEntry(0)), entry("", namespaceEntry(0)))})},
+		{"entries out of order", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")), entry("", namespaceEntry(0)))}, "app.n.t")},
+		{"a kind byte of 2", storedManifest([][]byte{section("core", entry("", namespaceEntry(2)))})},
+		{"no namespace-scoped entry", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")))}, "app.n.t")},
+		{"no core section", storedManifest(nil)},
+		{"a table entry that does not split", storedManifest([][]byte{section("core", entry("", namespaceEntry(0)), entry("app.n.t", []byte{9}))}, "app.n.t")},
+		{"a table entry under another scope", storedManifest([][]byte{section("core", entry("", namespaceEntry(0)), entry("app.n.t", tableEntry("app.n.u", 1, "", "", "dev.app.v")))}, "app.n.t")},
+		{"a table record missing", storedManifest([][]byte{core})},
+		{"a table record no entry scopes", storedManifest([][]byte{core}, "app.n.t", "app.n.u")},
+		{"a Silent bit of 2", bytes.Replace(good, record("app.n.t", "t", 0, 0, 0), record("app.n.t", "t", 2, 0, 0), 1)},
+	} {
+		wantCorruptManifest(t, c.name, "app.n", c.b)
+	}
+	wantCorruptManifest(t, "keyed under another namespace ID", "app.other", good)
+}
+
+func TestUnknownManifestHeaderIsFormat(t *testing.T) {
+	core := section("core", entry("", namespaceEntry(0)))
+	good := storedManifest([][]byte{core})
+	for _, header := range []string{"btm3\x01", "btm2\x02", "BTM2\x01"} {
+		b := append([]byte(header), good[5:]...)
+		if _, err := bolttable.ReencodeManifest("app.n", b); !errors.Is(err, bolttable.ErrFormat) || errors.Is(err, bolttable.ErrCorrupt) {
+			t.Errorf("header %q: %v, want ErrFormat", header, err)
+		}
+	}
+	if _, err := bolttable.ReencodeManifest("app.n", []byte("btm")); !errors.Is(err, bolttable.ErrCorrupt) {
+		t.Errorf("a header cut short: %v, want CorruptManifest", err)
+	}
+}

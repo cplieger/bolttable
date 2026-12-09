@@ -14,8 +14,9 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The helpers below build manifest bytes by 2.3's "Bytes" rules, as the
-// tests' independent account of the encoding.
+// The helpers below build manifest bytes by the stored encoding's rules
+// (minimal unsigned varints, length-delimited strings), as the tests'
+// independent account of the encoding.
 
 func uv(n int) []byte { return binary.AppendUvarint(nil, uint64(n)) }
 
@@ -37,9 +38,10 @@ func section(name string, entries ...[]byte) []byte {
 }
 
 // opaqueDescriptor is the d1 bytes of OpaqueDescriptor(name): one member,
-// the root, of kind opaque:<name>, with no length, key or emission policy.
+// the root, of kind opaque:<name>, not a fixed array, with no length, key
+// or emission policy.
 func opaqueDescriptor(name string) []byte {
-	return cat(uv(1), lds(""), lds("opaque:"+name), uv(0), lds(""), []byte{0, 0})
+	return cat(uv(1), lds(""), lds("opaque:"+name), []byte{0}, uv(0), lds(""), []byte{0, 0})
 }
 
 // tableEntry is a core table entry with no derived structure or
@@ -97,7 +99,7 @@ func defineOpaque(t *testing.T, ns *bolttable.Namespace, prefix byte, name, id s
 	}
 }
 
-// wantManifest is manifestSchema's manifest, by 2.3's rules.
+// wantManifest is manifestSchema's manifest, built by the helpers above.
 func wantManifest(generations ...uint64) ([]byte, [32]byte) {
 	g := func(i int) uint64 {
 		if i < len(generations) {
@@ -122,7 +124,7 @@ func TestManifestGoldenBytes(t *testing.T) {
 	got := bolttable.EncodeManifest(manifestSchema(t, []int{0, 1, 2}), "app.c", map[string]uint64{"app.c.pages": 9})
 	want, digest := wantManifest(0, 0, 9)
 	if !bytes.Equal(got, want) {
-		t.Fatalf("manifest\n%x\nwant, by 2.3's rules,\n%x", got, want)
+		t.Fatalf("manifest\n%x\nwant, built by the helpers,\n%x", got, want)
 	}
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(manifestGolden, []byte(hex.EncodeToString(got)+"\n"), 0o644); err != nil {

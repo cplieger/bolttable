@@ -52,7 +52,7 @@ func splitEntries(body []byte) ([]scopedEntry, bool) {
 
 func appendBytes(b, v []byte) []byte { return append(appendCount(b, len(v)), v...) }
 
-// byteReader reads 2.3's encoding: minimal unsigned varints and
+// byteReader reads the stored encoding: minimal unsigned varints and
 // length-delimited strings. The first fault sets bad and every later
 // read answers zero.
 type byteReader struct {

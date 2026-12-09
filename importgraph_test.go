@@ -25,6 +25,11 @@ const (
 	modulePath = "github.com/cplieger/bolttable/v2"
 	firstParty = "github.com/cplieger/go/"
 	filesafe   = firstParty + "filesafe"
+	httpwire   = firstParty + "httpwire"
+	errcode    = firstParty + "errcode"
+	sealed     = firstParty + "sealed/v2"
+	sse        = firstParty + "sse/v3"
+	scheduler  = firstParty + "scheduler/v3"
 	engine     = "go.etcd.io/bbolt"
 	apiGolden  = "testdata/api.golden"
 )
@@ -37,48 +42,58 @@ func mod(p string) string { return modulePath + "/" + p }
 // or edge is added here on purpose.
 var allowedImports = map[string][]string{
 	"": {
-		engine, engine + "/errors", "golang.org/x/sys/unix", filesafe,
-		mod("ordkey"), mod("internal/seam"), mod("internal/describe"), mod("internal/nosync"),
+		engine, engine + "/errors", "golang.org/x/sys/unix", filesafe, mod("ordkey"),
+		mod("internal/seam"), mod("internal/nosync"), mod("internal/describe"), mod("internal/ownedfile"),
 	},
 	"ordkey":        nil,
 	"bolttabletest": {modulePath, mod("ordkey"), mod("internal/seam"), mod("internal/describe")},
 	"changefeed": {
-		modulePath, firstParty + "sse/v2", firstParty + "sse/v2/feedwire",
-		firstParty + "httpwire", firstParty + "httpserver/v2",
+		modulePath, sse, sse + "/feedwire", httpwire, errcode, mod("boltwire"),
 	},
-	"changefeed/changefeedtest": {
-		mod("changefeed"), mod("bolttabletest"), mod("changefeed/internal/feedseam"),
-		firstParty + "httpwire", firstParty + "httpwire/httpwiretest",
+	"changefeed/internal/wirefixture": {
+		mod("changefeed"), modulePath, httpwire, mod("boltwire"), sse,
 	},
-	"changefeed/internal/feedseam": nil,
+	"changefeed/internal/livescenario": {
+		modulePath, mod("changefeed"), httpwire, sse, mod("boltwire"),
+	},
 	"settingstore": {
-		modulePath, mod("changefeed"), firstParty + "httpwire",
-		firstParty + "sealed", firstParty + "masked",
+		modulePath, mod("changefeed"), mod("boltwire"), httpwire, errcode, sealed, firstParty + "masked",
 	},
-	"settingstore/internal/wirefixture": {mod("settingstore"), firstParty + "wiregen/v3"},
+	"settingstore/internal/wirefixture": {
+		mod("settingstore"), mod("changefeed"), modulePath, httpwire, mod("boltwire"), firstParty + "wiregen/v3",
+	},
 	"snapshot": {
-		modulePath, filesafe, firstParty + "httpwire",
-		firstParty + "httpserver/v2", firstParty + "sealed",
+		modulePath, httpwire, errcode, sealed, mod("internal/ownedfile"), mod("settingstore"),
+		mod("boltwire"), "golang.org/x/sys/unix", mod("snapshot/internal/rows"),
 	},
-	"snapshot/snapshottest": {mod("snapshot"), modulePath, firstParty + "sealed"},
+	"snapshot/snapshottest":         {mod("snapshot"), modulePath, sealed},
+	"snapshot/internal/rows":        {httpwire},
+	"snapshot/internal/wirefixture": {mod("snapshot/internal/rows"), httpwire, mod("boltwire")},
+	"storecmd":                      {mod("snapshot"), modulePath, sealed},
+	"lifecycle":                     {modulePath, mod("snapshot"), sealed, httpwire, errcode},
+	"lifecycle/lifecycletest":       {mod("lifecycle"), modulePath},
 	"attention": {
-		modulePath, mod("changefeed"), firstParty + "measure/v2",
-		firstParty + "textsafe", firstParty + "httpwire",
+		modulePath, mod("changefeed"), firstParty + "measure/v2", httpwire, errcode, mod("boltwire"),
 	},
-	"attention/attentiontest": {mod("attention")},
-	"jobstore":                {modulePath, firstParty + "scheduler/v2"},
-	"ceiling":                 {modulePath, firstParty + "measure/v2", firstParty + "httpwire"},
-	"rollup":                  {modulePath, mod("ordkey")},
-	"cmd/bolttable":           {modulePath},
-	"internal/crashload":      {modulePath, mod("bolttabletest"), mod("internal/nosync")},
-	"internal/seam":           nil,
-	"internal/describe":       nil,
-	"internal/nosync":         nil,
+	"attention/internal/wirefixture": {mod("attention"), modulePath, httpwire, mod("boltwire")},
+	"jobstore":                       {modulePath, scheduler, mod("changefeed")},
+	"maintenance":                    {modulePath, mod("snapshot"), scheduler},
+	"ceiling":                        {modulePath, firstParty + "measure/v2", httpwire, errcode},
+	"rollup":                         {modulePath, mod("ordkey")},
+	"cmd/bolttable":                  {modulePath},
+	"internal/crashload":             {modulePath, mod("bolttabletest"), mod("internal/nosync")},
+	"internal/seam":                  nil,
+	"internal/nosync":                nil,
+	"internal/growtest":              {modulePath, mod("bolttabletest"), mod("internal/seam")},
+	"internal/describe":              nil,
+	"internal/ownedfile":             nil,
 }
 
 // coreLinks are the only packages of the module a program importing just
 // the core links.
-var coreLinks = []string{mod("ordkey"), mod("internal/seam"), mod("internal/describe"), mod("internal/nosync")}
+var coreLinks = []string{
+	mod("ordkey"), mod("internal/seam"), mod("internal/nosync"), mod("internal/describe"), mod("internal/ownedfile"),
+}
 
 // coreModules are the modules besides this one whose packages a program
 // importing just the core may link.

@@ -46,7 +46,8 @@ var engineSentinels = []error{
 	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
 }
 
-func tryLock(t *testing.T, path string) *bolttable.Lock {
+// tryLock holds path's lease until the test ends.
+func tryLock(t *testing.T, path string) {
 	t.Helper()
 	l, err := bolttable.TryLockPath(path)
 	if err != nil {
@@ -57,11 +58,10 @@ func tryLock(t *testing.T, path string) *bolttable.Lock {
 			t.Error(err)
 		}
 	})
-	return l
 }
 
 // fileErr requires err to be a *FileError with check for path.
-func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) *bolttable.FileError {
+func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) {
 	t.Helper()
 	var fe *bolttable.FileError
 	if !errors.As(err, &fe) {
@@ -73,7 +73,6 @@ func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) *b
 	if !errors.Is(err, bolttable.ErrFileRefused) {
 		t.Errorf("%v does not match ErrFileRefused", err)
 	}
-	return fe
 }
 
 func TestLeaseExcludesEveryOpener(t *testing.T) {

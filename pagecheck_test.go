@@ -245,6 +245,11 @@ func TestWalkRefusals(t *testing.T) {
 			c.page(3, leafFlag, 300, 0)
 			return c
 		}, "element past its page"},
+		{"a branch with no elements", func() *craft {
+			c := baseCraft()
+			c.page(3, branchFlag, 0, 0)
+			return c
+		}, "element past its page"},
 		{"a key past its page", func() *craft {
 			c := baseCraft()
 			c.leaf(3, 0, elem{key: []byte("a"), value: []byte("v")})

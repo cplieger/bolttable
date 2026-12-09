@@ -369,11 +369,16 @@ func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
 	return page[start : start+n], true
 }
 
-// branchChildren pushes every child of the branch page id.
+// branchChildren pushes every child of the branch page id. A branch with
+// no elements is refused, because bbolt's cursor reads its first element
+// without checking the count (v1.5.1 cursor.go goToFirstElementOnTheStack).
 func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error) {
 	n, err := elementCount(page)
 	if err != nil {
 		return nil, err
+	}
+	if n == 0 {
+		return nil, invalidFile(faultElement, "branch page %d has no elements", id)
 	}
 	for i := range n {
 		at := pageHeaderSize + i*elementSize

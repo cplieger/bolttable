@@ -32,10 +32,11 @@ var suiteSteps = []string{
 // leftovers lists the state carrying the suite's prefix in work: mounts
 // under it, device-mapper targets and loop devices over its files.
 func leftovers(ctx context.Context, work, prefix string) ([]string, error) {
-	mounts, err := mountsUnder(work)
+	all, err := mountPoints()
 	if err != nil {
 		return nil, err
 	}
+	mounts := slices.DeleteFunc(all, func(m string) bool { return m != work && !strings.HasPrefix(m, work+"/") })
 	targets, err := prefixedTargets(ctx, prefix)
 	if err != nil {
 		return nil, err
@@ -58,27 +59,30 @@ func leftovers(ctx context.Context, work, prefix string) ([]string, error) {
 }
 
 // fakeHost models the kernel state the suite changes: loop devices over
-// files, device-mapper targets and mounts. Removing a log-writes target
+// files, device-mapper targets and mounts, stacked as the kernel stacks
+// them, with every path resolved as the kernel reports it. Removing a log-writes target
 // writes its log to the log device's file, holding one data write and
-// every mark the suite sent to that target, as the kernel's target does at
-// its removal.
+// every mark the suite sent to that target and the kernel's end mark, as
+// the kernel's target does at its removal; cutLog leaves the end mark out,
+// as a log device that filled does.
 type fakeHost struct {
 	mu      sync.Mutex
 	nextDev int
 	loops   map[string]string // device -> backing file
 	targets map[string]string // name -> table
 	marks   map[string][]string
-	mounts  map[string]string // mount point -> device
-	loads   []string          // every table loaded into a live target
-	mounted []string          // every mount, in order
+	mounts  map[string][]string // mount point -> devices, the top last
+	loads   []string            // every table loaded into a live target
+	mounted []string            // every mount, in order
 	cmds    []string
+	cutLog  bool
 	// at, when set, runs before each command; an error fails it.
 	at func(cmd string) error
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
 	t.Helper()
-	f := &fakeHost{loops: map[string]string{}, targets: map[string]string{}, marks: map[string][]string{}, mounts: map[string]string{}}
+	f := &fakeHost{loops: map[string]string{}, targets: map[string]string{}, marks: map[string][]string{}, mounts: map[string][]string{}}
 	prev := theHost
 	theHost = host{command: f.command, mountinfo: f.mountinfo, missing: func(context.Context) []string { return nil }}
 	t.Cleanup(func() { theHost = prev })
@@ -99,9 +103,13 @@ func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string
 	case name == "mkfs.ext4":
 		return "", nil
 	case name == "losetup" && args[0] == "--find":
+		file, err := filepath.EvalSymlinks(args[2])
+		if err != nil {
+			return "", err
+		}
 		dev := fmt.Sprintf("/dev/loop%d", f.nextDev)
 		f.nextDev++
-		f.loops[dev] = args[2]
+		f.loops[dev] = file
 		return dev + "\n", nil
 	case name == "losetup" && args[0] == "--detach":
 		if _, ok := f.loops[args[1]]; !ok {
@@ -134,7 +142,12 @@ func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string
 			for _, m := range f.marks[args[1]] {
 				b.mark(m)
 			}
-			if err := os.WriteFile(f.loops[fields[4]], b.flush().bytes(), 0o600); err != nil {
+			b.flush()
+			log := b.cut()
+			if !f.cutLog {
+				log = b.bytes()
+			}
+			if err := os.WriteFile(f.loops[fields[4]], log, 0o600); err != nil {
 				return "", err
 			}
 		}
@@ -159,17 +172,24 @@ func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string
 		return "", nil
 	case name == "mount":
 		dev, dir := args[len(args)-2], args[len(args)-1]
-		if _, ok := f.mounts[dir]; ok {
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", err
+		}
+		if len(f.mounts[dir]) > 0 {
 			return "", fmt.Errorf("mount: %s busy", dir)
 		}
-		f.mounts[dir] = dev
+		f.mounts[dir] = []string{dev}
 		f.mounted = append(f.mounted, dev)
 		return "", nil
 	case name == "umount":
-		if _, ok := f.mounts[args[0]]; !ok {
+		stack := f.mounts[args[0]]
+		if len(stack) == 0 {
 			return "", fmt.Errorf("umount: %s: not mounted", args[0])
 		}
-		delete(f.mounts, args[0])
+		if f.mounts[args[0]] = stack[:len(stack)-1]; len(stack) == 1 {
+			delete(f.mounts, args[0])
+		}
 		return "", nil
 	}
 	return "", fmt.Errorf("the fake host has no command %q", cmd)
@@ -181,7 +201,9 @@ func (f *fakeHost) mountinfo() (string, error) {
 	var out strings.Builder
 	out.WriteString("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n")
 	for _, dir := range slices.Sorted(maps.Keys(f.mounts)) {
-		fmt.Fprintf(&out, "40 22 7:0 / %s rw,relatime - ext4 %s rw\n", strings.ReplaceAll(dir, " ", `\040`), f.mounts[dir])
+		for _, dev := range f.mounts[dir] {
+			fmt.Fprintf(&out, "40 22 7:0 / %s rw,relatime - ext4 %s rw\n", strings.ReplaceAll(dir, " ", `\040`), dev)
+		}
 	}
 	return out.String(), nil
 }
@@ -197,10 +219,23 @@ func (f *fakeHost) state() []string {
 	for n := range f.targets {
 		s = append(s, "target "+n)
 	}
-	for dir := range f.mounts {
-		s = append(s, "mount "+dir)
+	for dir, stack := range f.mounts {
+		for range stack {
+			s = append(s, "mount "+dir)
+		}
 	}
 	return s
+}
+
+// privateDir answers a new directory only this user can reach, as the
+// suite requires of its working directory.
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func runSuite(t *testing.T, ctx context.Context, work string) (int, string) {
@@ -241,7 +276,7 @@ func errorLines(out string) []string {
 func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
 	asChild(t, "")
 	f := newFakeHost(t)
-	rc, out := runSuite(t, t.Context(), t.TempDir())
+	rc, out := runSuite(t, t.Context(), privateDir(t))
 	if rc == 0 {
 		t.Error("the suite passed with every required phase missing")
 	}
@@ -270,7 +305,7 @@ func TestSuiteReplaysEveryEntry(t *testing.T) {
 	asChild(t, "open-1;fault-arm 2048+8 4096+16;start-0;fault-clear;remount;ack-0")
 	withAllPhases(t)
 	f := newFakeHost(t)
-	work := t.TempDir()
+	work := privateDir(t)
 	rc, out := runSuite(t, t.Context(), work)
 	if rc != 0 {
 		t.Fatalf("rc %d: %s", rc, out)
@@ -317,7 +352,7 @@ func TestSuiteRefusesAWorkloadDefect(t *testing.T) {
 			asChild(t, c.script)
 			withAllPhases(t)
 			f := newFakeHost(t)
-			rc, out := runSuite(t, t.Context(), t.TempDir())
+			rc, out := runSuite(t, t.Context(), privateDir(t))
 			if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, c.want) }) {
 				t.Errorf("rc %d, want a failure naming %s:\n%s", rc, c.want, out)
 			}
@@ -337,7 +372,7 @@ func TestSuiteTearsDownAfterEveryFailedStep(t *testing.T) {
 			prev := failStep
 			failStep = step
 			t.Cleanup(func() { failStep = prev })
-			rc, out := runSuite(t, t.Context(), t.TempDir())
+			rc, out := runSuite(t, t.Context(), privateDir(t))
 			if rc == 0 {
 				t.Error("the suite passed with a failed step")
 			}
@@ -366,7 +401,7 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 		}
 		return nil
 	}
-	rc, out := runSuite(t, ctx, t.TempDir())
+	rc, out := runSuite(t, ctx, privateDir(t))
 	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "interrupted") }) {
 		t.Errorf("rc %d, want an interrupted failure:\n%s", rc, out)
 	}
@@ -379,7 +414,7 @@ func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
 	asChild(t, "open-1")
 	withAllPhases(t)
 	f := newFakeHost(t)
-	work := t.TempDir()
+	work := privateDir(t)
 	prefix := prefixOf(work)
 	other := filepath.Join(t.TempDir(), "other.img")
 	f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-data.img")
@@ -387,36 +422,130 @@ func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
 	f.targets[prefix+"-log"] = "0 8 log-writes /dev/loop90 /dev/loop90"
 	f.targets[prefix+"-fault"] = "0 8 linear /dev/mapper/" + prefix + "-log 0"
 	f.targets["btcl-0123456789ab-log"] = "0 8 zero"
-	f.mounts[filepath.Join(work, "mnt")] = "/dev/mapper/" + prefix + "-fault"
-	f.mounts["/srv/elsewhere"] = "/dev/sdb1"
+	f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90", "/dev/mapper/" + prefix + "-fault"}
+	f.mounts[filepath.Join(work, "kept")] = []string{"/dev/sdc1"}
+	f.mounts["/srv/elsewhere"] = []string{"/dev/sdb1"}
 	rc, out := runSuite(t, t.Context(), work)
 	if rc != 0 {
 		t.Fatalf("rc %d: %s", rc, out)
 	}
 	got := f.state()
 	slices.Sort(got)
-	want := []string{"loop /dev/loop91 " + other, "mount /srv/elsewhere", "target btcl-0123456789ab-log"}
+	want := []string{"loop /dev/loop91 " + other, "mount " + filepath.Join(work, "kept"), "mount /srv/elsewhere", "target btcl-0123456789ab-log"}
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the fake holds %v, want only the other runs' state %v", got, want)
 	}
 }
 
-func TestSuiteLimitsTheLogsEntries(t *testing.T) {
+func TestSuiteRefusesALogCutShort(t *testing.T) {
 	asChild(t, "open-1;ack-0")
 	withAllPhases(t)
-	prev := maxLogEntries
-	maxLogEntries = 3
-	t.Cleanup(func() { maxLogEntries = prev })
 	f := newFakeHost(t)
-	rc, out := runSuite(t, t.Context(), t.TempDir())
-	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "over the limit of 3") }) {
-		t.Errorf("rc %d, want the log's size refused:\n%s", rc, out)
+	f.cutLog = true
+	rc, out := runSuite(t, t.Context(), privateDir(t))
+	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "cut short") }) {
+		t.Errorf("rc %d, want the cut log refused:\n%s", rc, out)
 	}
 	if strings.Contains(out, "point seed=") {
-		t.Errorf("points were replayed from a log over the limit:\n%s", out)
+		t.Errorf("points were replayed from a cut log:\n%s", out)
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the suite left %v", s)
+	}
+}
+
+// TestSuiteLimitsTheLogsEntries: a log must stay under the limit, so the
+// fake's log of four entries (a write, two marks, a flush) passes a limit
+// of 5 and fails one of 4.
+func TestSuiteLimitsTheLogsEntries(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	for _, c := range []struct {
+		limit int
+		pass  bool
+	}{{5, true}, {4, false}} {
+		t.Run(fmt.Sprint(c.limit), func(t *testing.T) {
+			prev := maxLogEntries
+			maxLogEntries = c.limit
+			t.Cleanup(func() { maxLogEntries = prev })
+			f := newFakeHost(t)
+			rc, out := runSuite(t, t.Context(), privateDir(t))
+			refused := slices.ContainsFunc(errorLines(out), func(l string) bool {
+				return strings.Contains(l, fmt.Sprintf("4 entries, not under the limit of %d", c.limit))
+			})
+			if (rc == 0) != c.pass || refused == c.pass || strings.Contains(out, "point seed=") != c.pass {
+				t.Errorf("limit %d: rc %d, want pass %v:\n%s", c.limit, rc, c.pass, out)
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
+	}
+}
+
+func TestSuiteResolvesAWorkDirThroughASymlink(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	real := privateDir(t)
+	link := filepath.Join(t.TempDir(), "work")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	rc, out := runSuite(t, t.Context(), link)
+	if rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+	if entries, _ := os.ReadDir(real); len(entries) != 0 {
+		t.Errorf("the suite left %v in its working directory", entries)
+	}
+}
+
+func TestSuiteRefusesAWorkDirOthersCanChange(t *testing.T) {
+	asChild(t, "open-1")
+	withAllPhases(t)
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{"a group-writable directory", func(t *testing.T, dir string) {
+			if err := os.Chmod(dir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory others can read", func(t *testing.T, dir string) {
+			if err := os.Chmod(dir, 0o705); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory another user owns", func(t *testing.T, dir string) {
+			if os.Geteuid() != 0 {
+				t.Skip("only root can give a directory to another user; the mode arms run unprivileged")
+			}
+			if err := os.Chown(dir, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeHost(t)
+			dir := t.TempDir()
+			c.setup(t, dir)
+			rc, out := runSuite(t, t.Context(), dir)
+			if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "the working directory") }) {
+				t.Errorf("rc %d, want the working directory refused:\n%s", rc, out)
+			}
+			if len(f.cmds) != 0 {
+				t.Errorf("the suite ran %q in a refused directory", f.cmds)
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Errorf("the suite wrote %v in a refused directory", entries)
+			}
+		})
 	}
 }
 

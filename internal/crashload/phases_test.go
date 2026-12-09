@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -163,6 +165,40 @@ func TestMarkWaitsForTheSuitesAnswer(t *testing.T) {
 		}
 		if out.String() != "open-1\nstart-0\n" {
 			t.Errorf("wrote %q", out.String())
+		}
+	})
+	t.Run("concurrent marks each read their own answer", func(t *testing.T) {
+		suiteR, workloadW := io.Pipe()
+		workloadR, suiteW := io.Pipe()
+		w := &workload{sync: true, out: workloadW, in: bufio.NewReader(workloadR)}
+		// The suite answers each line before it reads the next, as the
+		// real suite does.
+		go func() {
+			sc := bufio.NewScanner(suiteR)
+			for sc.Scan() {
+				if _, err := io.WriteString(suiteW, "ok\n"); err != nil {
+					return
+				}
+			}
+		}()
+		t.Cleanup(func() { _ = suiteW.Close(); _ = workloadW.Close() })
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for i := range 8 {
+			wg.Go(func() { errs <- w.mark(fmt.Sprintf("op-%d", i)) })
+		}
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("concurrent marks lost an answer and still wait")
+		}
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Error(err)
+			}
 		}
 	})
 	t.Run("a mark the protocol reads as a command is refused", func(t *testing.T) {

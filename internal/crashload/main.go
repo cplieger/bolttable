@@ -1,5 +1,5 @@
-// Command crashload is bolttable's crash-image suite (section 1.19 of the
-// design): "crashload suite -work <dir>" runs the workload on a logged
+// Command crashload is bolttable's crash-image suite: "crashload suite
+// -work <dir>" runs the workload on a logged
 // ext4 device and checks an image replayed to every log entry; "crashload
 // run" is the workload and "crashload check" the check of one image.
 package main

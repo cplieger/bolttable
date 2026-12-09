@@ -32,12 +32,11 @@ const (
 var (
 	// seeds is the suite's fixed list; each red control runs the first.
 	seeds = []int64{1, 2}
-	// maxLogEntries bounds one run's log (1.19 step 4).
+	// maxLogEntries is the entry count a run's log stays under.
 	maxLogEntries = 20000
 )
 
-// coverageNotices are what the suite cannot cover (1.19), one ::notice
-// each.
+// coverageNotices are what the suite cannot cover, one ::notice each.
 var coverageNotices = []string{
 	"torn and reordered writes inside one flush epoch are not replayed",
 	"engine short writes are not covered",
@@ -148,21 +147,31 @@ type teardown struct {
 // when every required phase is built, every red control was detected and
 // every image of every seed passed.
 func suite(ctx context.Context, work string, out io.Writer) int {
-	abs, err := filepath.Abs(work)
-	if err == nil {
-		err = os.MkdirAll(abs, 0o700) //nolint:gosec // the operator's working directory
-	}
-	s := &suiteRun{ctx: ctx, out: out, work: abs, prefix: prefixOf(abs)}
-	if err != nil {
-		s.fail("the working directory: %v", err)
-		return 1
-	}
+	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
 		for _, m := range missing {
 			s.fail("the host lacks %s", m)
 		}
 		return 1
 	}
+	// The kernel reports loop backing files and mount points resolved, so
+	// the run's paths are too; root then writes only inside a directory no
+	// other user can change.
+	abs, err := filepath.Abs(work)
+	if err == nil {
+		err = os.MkdirAll(abs, 0o700) //nolint:gosec // the operator's working directory
+	}
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err == nil {
+		err = checkPrivateWork(abs)
+	}
+	if err != nil {
+		s.fail("the working directory: %v", err)
+		return 1
+	}
+	s.work, s.prefix = abs, prefixOf(abs)
 	for _, n := range coverageNotices {
 		fmt.Fprintf(out, "::notice title=crashload suite::%s\n", n)
 	}
@@ -282,7 +291,7 @@ func (s *suiteRun) runSeed(seed int64, red string) (detected, ok bool) {
 	devices := s.push("detach loop devices", s.detachLoops)
 	s.push("remove the log-writes target", s.removeTarget(logName))
 	s.push("remove the fault target", s.removeTarget(faultName))
-	s.push("unmount", s.unmount(mnt))
+	s.push("unmount", unmount(mnt))
 	var dataDev, logDev string
 	steps := []struct {
 		fn   func() error
@@ -317,8 +326,8 @@ func (s *suiteRun) runSeed(seed int64, red string) (detected, ok bool) {
 	if s.step("read the log", func() (err error) { wl, err = s.readLog(logFile); return err }) != nil {
 		return false, false
 	}
-	if len(wl.entries) > maxLogEntries {
-		s.fail("the log of seed %d holds %d entries, over the limit of %d", seed, len(wl.entries), maxLogEntries)
+	if len(wl.entries) >= maxLogEntries {
+		s.fail("the log of seed %d holds %d entries, not under the limit of %d", seed, len(wl.entries), maxLogEntries)
 		return false, false
 	}
 	return s.replay(seed, red, wl, mnt)
@@ -597,7 +606,7 @@ func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool,
 		return errors.Join(removeIfPresent(copyPath), removeIfPresent(marksPath))
 	})
 	s.push("detach loop devices", s.detachLoops)
-	s.push("unmount", s.unmount(mnt))
+	s.push("unmount", unmount(mnt))
 	if s.step("replay", func() error {
 		if err := cloneFile(copyPath, img.Name()); err != nil {
 			return err
@@ -639,18 +648,20 @@ func removeIfPresent(path string) error {
 }
 
 // removeLeftovers removes the state a killed run left, and the run's own
-// at the suite's end: mounts, then targets (one stacked on another goes
-// first), then loop devices, then the prefixed files.
+// at the suite's end: every mount stacked on the suite's mount point, then
+// targets (one stacked on another goes first), then loop devices, then the
+// prefixed files. A mount anywhere else in the working directory is not
+// the suite's, and stays.
 func (s *suiteRun) removeLeftovers() error {
 	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
 	defer cancel()
-	mounts, err := mountsUnder(s.work)
+	mnt := filepath.Join(s.work, "mnt")
+	n, err := mountsAt(mnt)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(mounts, func(a, b string) int { return len(b) - len(a) })
-	for _, m := range mounts {
-		if _, err := theHost.command(ctx, "", "umount", m); err != nil {
+	for range n {
+		if _, err := theHost.command(ctx, "", "umount", mnt); err != nil {
 			return err
 		}
 	}
@@ -683,10 +694,11 @@ func (s *suiteRun) removeTargets(ctx context.Context) error {
 	}
 }
 
-func (s *suiteRun) unmount(dir string) func(ctx context.Context) error {
+// unmount answers a teardown that unmounts the mount on top of dir, if any.
+func unmount(dir string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		mounts, err := mountsUnder(s.work)
-		if err != nil || !slices.Contains(mounts, dir) {
+		n, err := mountsAt(dir)
+		if err != nil || n == 0 {
 			return err
 		}
 		_, err = theHost.command(ctx, "", "umount", dir)
@@ -720,25 +732,32 @@ func (s *suiteRun) detachLoops(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// mountsUnder answers the mount points at or under dir, from the mount
-// table's fifth field with its octal escapes decoded.
-func mountsUnder(dir string) ([]string, error) {
+// mountPoints answers every mount point of the mount table, one per
+// mount, from its fifth field with its octal escapes decoded.
+func mountPoints() ([]string, error) {
 	info, err := theHost.mountinfo()
 	if err != nil {
 		return nil, err
 	}
 	var mounts []string
 	for line := range strings.SplitSeq(info, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 5 {
-			continue
-		}
-		m := unescapeMount(f[4])
-		if m == dir || strings.HasPrefix(m, dir+"/") {
-			mounts = append(mounts, m)
+		if f := strings.Fields(line); len(f) >= 5 {
+			mounts = append(mounts, unescapeMount(f[4]))
 		}
 	}
 	return mounts, nil
+}
+
+// mountsAt answers how many mounts are stacked on dir.
+func mountsAt(dir string) (int, error) {
+	mounts, err := mountPoints()
+	n := 0
+	for _, m := range mounts {
+		if m == dir {
+			n++
+		}
+	}
+	return n, err
 }
 
 func unescapeMount(s string) string {

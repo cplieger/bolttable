@@ -20,6 +20,10 @@ const (
 	flagMark    = 1 << 3
 	superSize   = 28
 	entrySize   = 32
+	// endMark is the mark the kernel logs at the target's removal; a log
+	// without it stopped early, as logging does once the log device fills
+	// (dm-log-writes.c log_writes_dtr, log_one_block).
+	endMark = "dm-log-writes-end"
 )
 
 // logEntry is one entry of the log.
@@ -40,25 +44,15 @@ type writeLog struct {
 }
 
 // readLog reads the size bytes of the log r, refusing a log whose super
-// block or any entry the kernel could not have written.
+// block or any entry the kernel could not have written, or that does not
+// end with the kernel's end mark. The entries it answers leave that mark
+// out.
 func readLog(r io.ReaderAt, size int64) (*writeLog, error) {
-	var super [superSize]byte
-	if _, err := r.ReadAt(super[:], 0); err != nil {
-		return nil, fmt.Errorf("read the log's super block: %w", err)
+	ss, n, err := readSuper(r, uint64(size)) //nolint:gosec // size is a file's size
+	if err != nil {
+		return nil, err
 	}
-	le := binary.LittleEndian
-	if m := le.Uint64(super[0:]); m != logMagic {
-		return nil, fmt.Errorf("the log's magic is %#x, not dm-log-writes'", m)
-	}
-	if v := le.Uint64(super[8:]); v != logVersion {
-		return nil, fmt.Errorf("the log's version is %d", v)
-	}
-	ss := uint64(le.Uint32(super[24:]))
-	if ss < 512 || bits.OnesCount64(ss) != 1 {
-		return nil, fmt.Errorf("the log's sector size is %d", ss)
-	}
-	n := le.Uint64(super[16:])
-	wl := &writeLog{r: r, sectorSize: ss}
+	wl := &writeLog{r: r, sectorSize: ss, entries: make([]logEntry, 0, n)}
 	sector := make([]byte, ss)
 	at := uint64(1)
 	for i := range n {
@@ -66,10 +60,42 @@ func readLog(r io.ReaderAt, size int64) (*writeLog, error) {
 		if err != nil {
 			return nil, fmt.Errorf("entry %d of %d: %w", i, n, err)
 		}
+		if e.flags&flagMark != 0 && e.mark == endMark && i != n-1 {
+			return nil, fmt.Errorf("entry %d of %d is the kernel's end mark", i, n)
+		}
 		wl.entries = append(wl.entries, e)
 		at = next
 	}
+	if n == 0 || wl.entries[n-1].flags&flagMark == 0 || wl.entries[n-1].mark != endMark {
+		return nil, fmt.Errorf("the log of %d entries ends without the kernel's %s mark: it was cut short", n, endMark)
+	}
+	wl.entries = wl.entries[:n-1]
 	return wl, nil
+}
+
+// readSuper reads the super block of a log of size bytes: its sector size,
+// at most the log's size, and its entry count, at most the sectors after
+// the super block's.
+func readSuper(r io.ReaderAt, size uint64) (ss, n uint64, err error) {
+	var super [superSize]byte
+	if _, err := r.ReadAt(super[:], 0); err != nil {
+		return 0, 0, fmt.Errorf("read the log's super block: %w", err)
+	}
+	le := binary.LittleEndian
+	if m := le.Uint64(super[0:]); m != logMagic {
+		return 0, 0, fmt.Errorf("the log's magic is %#x, not dm-log-writes'", m)
+	}
+	if v := le.Uint64(super[8:]); v != logVersion {
+		return 0, 0, fmt.Errorf("the log's version is %d", v)
+	}
+	ss = uint64(le.Uint32(super[24:]))
+	if ss < 512 || bits.OnesCount64(ss) != 1 || ss > size {
+		return 0, 0, fmt.Errorf("the log's sector size is %d in a log of %d bytes", ss, size)
+	}
+	if n = le.Uint64(super[16:]); n > size/ss-1 {
+		return 0, 0, fmt.Errorf("the log counts %d entries in %d sectors", n, size/ss)
+	}
+	return ss, n, nil
 }
 
 // readEntry reads the entry at sector at of a log of size bytes, sector

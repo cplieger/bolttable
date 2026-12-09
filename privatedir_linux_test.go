@@ -538,6 +538,6 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 	}
 	publishAll(t)
 	if got := len(syncs.synced()); got != 6 {
-		t.Errorf("after restore %d syncs, want 6: the anchor, the private directory and itself at F2, the new name's parent, the replaced name's parent and work/", got)
+		t.Errorf("after restore %d syncs, want 6: the anchor, the private directory and itself at the open, the new name's parent, the replaced name's parent and work/", got)
 	}
 }

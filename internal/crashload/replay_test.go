@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -52,7 +53,13 @@ func (b *logBuilder) discard(sector, sectors uint64) *logBuilder {
 	return b.entry(sector, sectors, 4, "", nil)
 }
 
-func (b *logBuilder) bytes() []byte {
+// bytes answers the log as the kernel leaves it at the target's removal,
+// its own dm-log-writes-end mark last.
+func (b *logBuilder) bytes() []byte { return b.mark("dm-log-writes-end").cut() }
+
+// cut answers the log as it stands, as the kernel leaves it once logging
+// stopped (the log device filled) before the end mark.
+func (b *logBuilder) cut() []byte {
 	s := make([]byte, b.sectorSize)
 	le := binary.LittleEndian
 	le.PutUint64(s[0:], 0x6a736677736872)
@@ -152,9 +159,22 @@ func TestReadLogRefusesDamage(t *testing.T) {
 		}},
 		{"more entries than the log holds", func() []byte {
 			b := bytes.Clone(good)
-			binary.LittleEndian.PutUint64(b[16:], 3)
+			binary.LittleEndian.PutUint64(b[16:], 4)
 			return b
 		}},
+		{"more entries than the log has sectors", func() []byte {
+			b := bytes.Clone(good)
+			binary.LittleEndian.PutUint64(b[16:], 1<<62)
+			return b
+		}},
+		{"a log cut short before the kernel's end mark", func() []byte {
+			return newLog().write(0, sectors(1, 'a')).mark("m0").cut()
+		}},
+		{"a log with no entries", func() []byte { return newLog().cut() }},
+		{"the kernel's end mark before the last entry", func() []byte {
+			return newLog().mark("dm-log-writes-end").write(0, sectors(1, 'a')).bytes()
+		}},
+		{"a super block alone", func() []byte { return good[:28] }},
 		{"a write's data past the log", func() []byte { return good[:512+512+100] }},
 		{"a mark name longer than its sector", func() []byte {
 			b := bytes.Clone(good)
@@ -168,6 +188,21 @@ func TestReadLogRefusesDamage(t *testing.T) {
 				t.Error("the damaged log was read")
 			}
 		})
+	}
+}
+
+func TestReadLogBoundsTheSectorSizeByTheLog(t *testing.T) {
+	b := bytes.Clone(newLog().bytes()[:28])
+	binary.LittleEndian.PutUint32(b[24:], 1<<30)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := readLog(bytes.NewReader(b), int64(len(b)))
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Error("a sector size larger than the log was read")
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Errorf("reading a 28-byte log allocated %d bytes", grew)
 	}
 }
 

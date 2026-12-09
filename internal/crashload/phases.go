@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
@@ -32,8 +33,7 @@ type image struct {
 	marks []string // the marks logged before the point, in order
 }
 
-// phaseTable is v2.0.0-dev.1's required phases (5.6 "The crash suite at
-// each tag"), in the order the workload runs them; a phase whose run is
+// phaseTable is v2.0.0-dev.1's required phases, in the order the workload runs them; a phase whose run is
 // nil is missing from the tree, which fails the suite.
 var phaseTable = []*phase{
 	{name: "directory-create"},
@@ -102,6 +102,9 @@ type workload struct {
 	dir  string
 	seed int64
 	sync bool
+	// mu holds one request and its answer together, so concurrent marks
+	// never read each other's answers.
+	mu sync.Mutex
 }
 
 // commands are the lines the suite reads as requests, never as marks.
@@ -121,6 +124,8 @@ func (w *workload) mark(line string) error {
 
 // request writes line and, with -sync, waits for the suite's answer.
 func (w *workload) request(line string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if _, err := fmt.Fprintln(w.out, line); err != nil {
 		return fmt.Errorf("write %q: %w", line, err)
 	}

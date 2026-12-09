@@ -9,6 +9,7 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -25,6 +26,12 @@ const (
 	modulePath = "github.com/cplieger/bolttable/v2"
 	firstParty = "github.com/cplieger/go/"
 	filesafe   = firstParty + "filesafe"
+	httpwire   = firstParty + "httpwire"
+	errcode    = firstParty + "errcode"
+	sealed     = firstParty + "sealed/v2"
+	sse        = firstParty + "sse/v3"
+	scheduler  = firstParty + "scheduler/v3"
+	xsysUnix   = "golang.org/x/sys/unix"
 	engine     = "go.etcd.io/bbolt"
 	apiGolden  = "testdata/api.golden"
 )
@@ -37,48 +44,58 @@ func mod(p string) string { return modulePath + "/" + p }
 // or edge is added here on purpose.
 var allowedImports = map[string][]string{
 	"": {
-		engine, engine + "/errors", "golang.org/x/sys/unix", filesafe,
-		mod("ordkey"), mod("internal/seam"), mod("internal/describe"), mod("internal/nosync"),
+		engine, engine + "/errors", "golang.org/x/sys/unix", filesafe, mod("ordkey"),
+		mod("internal/seam"), mod("internal/nosync"), mod("internal/describe"), mod("internal/ownedfile"),
 	},
 	"ordkey":        nil,
 	"bolttabletest": {modulePath, mod("ordkey"), mod("internal/seam"), mod("internal/describe")},
 	"changefeed": {
-		modulePath, firstParty + "sse/v2", firstParty + "sse/v2/feedwire",
-		firstParty + "httpwire", firstParty + "httpserver/v2",
+		modulePath, sse, sse + "/feedwire", httpwire, errcode, mod("boltwire"),
 	},
-	"changefeed/changefeedtest": {
-		mod("changefeed"), mod("bolttabletest"), mod("changefeed/internal/feedseam"),
-		firstParty + "httpwire", firstParty + "httpwire/httpwiretest",
+	"changefeed/internal/wirefixture": {
+		mod("changefeed"), modulePath, httpwire, mod("boltwire"), sse,
 	},
-	"changefeed/internal/feedseam": nil,
+	"changefeed/internal/livescenario": {
+		modulePath, mod("changefeed"), httpwire, sse, mod("boltwire"),
+	},
 	"settingstore": {
-		modulePath, mod("changefeed"), firstParty + "httpwire",
-		firstParty + "sealed", firstParty + "masked",
+		modulePath, mod("changefeed"), mod("boltwire"), httpwire, errcode, sealed, firstParty + "masked",
 	},
-	"settingstore/internal/wirefixture": {mod("settingstore"), firstParty + "wiregen/v3"},
+	"settingstore/internal/wirefixture": {
+		mod("settingstore"), mod("changefeed"), modulePath, httpwire, mod("boltwire"), firstParty + "wiregen/v3",
+	},
 	"snapshot": {
-		modulePath, filesafe, firstParty + "httpwire",
-		firstParty + "httpserver/v2", firstParty + "sealed",
+		modulePath, httpwire, errcode, sealed, mod("internal/ownedfile"), mod("settingstore"),
+		mod("boltwire"), "golang.org/x/sys/unix", mod("snapshot/internal/rows"),
 	},
-	"snapshot/snapshottest": {mod("snapshot"), modulePath, firstParty + "sealed"},
+	"snapshot/snapshottest":         {mod("snapshot"), modulePath, sealed},
+	"snapshot/internal/rows":        {httpwire},
+	"snapshot/internal/wirefixture": {mod("snapshot/internal/rows"), httpwire, mod("boltwire")},
+	"storecmd":                      {mod("snapshot"), modulePath, sealed},
+	"lifecycle":                     {modulePath, mod("snapshot"), sealed, httpwire, errcode},
+	"lifecycle/lifecycletest":       {mod("lifecycle"), modulePath},
 	"attention": {
-		modulePath, mod("changefeed"), firstParty + "measure/v2",
-		firstParty + "textsafe", firstParty + "httpwire",
+		modulePath, mod("changefeed"), firstParty + "measure/v2", httpwire, errcode, mod("boltwire"),
 	},
-	"attention/attentiontest": {mod("attention")},
-	"jobstore":                {modulePath, firstParty + "scheduler/v2"},
-	"ceiling":                 {modulePath, firstParty + "measure/v2", firstParty + "httpwire"},
-	"rollup":                  {modulePath, mod("ordkey")},
-	"cmd/bolttable":           {modulePath},
-	"internal/crashload":      {modulePath, mod("bolttabletest"), mod("internal/nosync")},
-	"internal/seam":           nil,
-	"internal/describe":       nil,
-	"internal/nosync":         nil,
+	"attention/internal/wirefixture": {mod("attention"), modulePath, httpwire, mod("boltwire")},
+	"jobstore":                       {modulePath, scheduler, mod("changefeed")},
+	"maintenance":                    {modulePath, mod("snapshot"), scheduler},
+	"ceiling":                        {modulePath, firstParty + "measure/v2", httpwire, errcode},
+	"rollup":                         {modulePath, mod("ordkey")},
+	"cmd/bolttable":                  {modulePath},
+	"internal/crashload":             {modulePath, mod("bolttabletest"), mod("internal/nosync")},
+	"internal/seam":                  nil,
+	"internal/nosync":                nil,
+	"internal/growtest":              {modulePath, mod("bolttabletest"), mod("internal/seam")},
+	"internal/describe":              nil,
+	"internal/ownedfile":             nil,
 }
 
 // coreLinks are the only packages of the module a program importing just
 // the core links.
-var coreLinks = []string{mod("ordkey"), mod("internal/seam"), mod("internal/describe"), mod("internal/nosync")}
+var coreLinks = []string{
+	mod("ordkey"), mod("internal/seam"), mod("internal/nosync"), mod("internal/describe"), mod("internal/ownedfile"),
+}
 
 // coreModules are the modules besides this one whose packages a program
 // importing just the core may link.
@@ -150,9 +167,10 @@ func moduleFiles(t *testing.T) []sourceFile {
 // rules in files: an import its package's row does not allow, read from
 // every file so a file only one system, architecture or tag builds is held
 // too; the HTTP stack in a core file; the engine imported by a core file
-// under another name, which would hide its types from TestAPIGolden; and an
-// exported name declared in a file with a build constraint, which would
-// make the API differ between builds.
+// under another name, which would hide its types from TestAPIGolden;
+// x/sys/unix in a file without the linux build constraint; and an exported
+// name declared in a file with a build constraint, which would make the API
+// differ between builds.
 func importViolations(t *testing.T, files []sourceFile) []string {
 	t.Helper()
 	goroot := strings.TrimSpace(goCmd(t, "env", "GOROOT"))
@@ -182,6 +200,8 @@ func importViolations(t *testing.T, files []sourceFile) []string {
 				out = append(out, f.path+" imports "+imp+", which its package's row does not allow")
 			case imp == engine && spec.Name != nil && spec.Name.Name != "bbolt":
 				out = append(out, f.path+" imports "+imp+" as "+spec.Name.Name+"; the core names it bbolt only")
+			case within(imp, xsysUnix) && !linuxOnly(t, f):
+				out = append(out, f.path+" imports "+imp+" in a file without the linux build constraint")
 			}
 		}
 		if constrained(t, f) {
@@ -203,22 +223,85 @@ var anyBuild = build.Context{GOOS: "none", GOARCH: "none", Compiler: "gc"}
 // file name suffix naming a system or an architecture.
 func constrained(t *testing.T, f sourceFile) bool {
 	t.Helper()
-	for _, g := range f.ast.Comments {
-		if g.Pos() > f.ast.Package {
+	if len(buildLines(f.ast)) > 0 {
+		return true
+	}
+	return !matchFile(t, anyBuild, f)
+}
+
+// buildLines answers f's build constraint lines.
+func buildLines(f *ast.File) []string {
+	var lines []string
+	for _, g := range f.Comments {
+		if g.Pos() > f.Package {
 			break
 		}
 		for _, c := range g.List {
 			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
-				return true
+				lines = append(lines, c.Text)
 			}
 		}
 	}
+	return lines
+}
+
+func matchFile(t *testing.T, ctx build.Context, f sourceFile) bool {
+	t.Helper()
 	dir, name := filepath.Split(filepath.FromSlash(f.path))
-	selected, err := anyBuild.MatchFile(filepath.Join(".", dir), name)
+	selected, err := ctx.MatchFile(filepath.Join(".", dir), name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return !selected
+	return selected
+}
+
+// linuxOnly reports whether f carries the linux build constraint: a _linux
+// or _linux_<arch> name, or a build line that holds only where linux does
+// (linux, or linux and other terms).
+func linuxOnly(t *testing.T, f sourceFile) bool {
+	t.Helper()
+	// The go command matches a name's GOOS suffix against GOARCH too, so a
+	// name is linux's when a linux build selects it and the same build for
+	// no system does not, on no architecture or the one the name ends in.
+	base := strings.TrimSuffix(path.Base(f.path), ".go")
+	for _, arch := range []string{"none", base[strings.LastIndex(base, "_")+1:]} {
+		if nameMatches(t, "linux", arch, f) && !nameMatches(t, "none", arch, f) {
+			return true
+		}
+	}
+	for _, line := range buildLines(f.ast) {
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			t.Fatalf("%s: %v", f.path, err)
+		}
+		if requiresLinux(expr) {
+			return true
+		}
+	}
+	return false
+}
+
+// nameMatches reports whether a goos and goarch build selects f by its name
+// alone.
+func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
+	t.Helper()
+	ctx := build.Context{
+		GOOS: goos, GOARCH: goarch, Compiler: "gc",
+		OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil },
+	}
+	return matchFile(t, ctx, f)
+}
+
+// requiresLinux reports whether expr is the linux tag or a conjunction with
+// it as one of its terms.
+func requiresLinux(expr constraint.Expr) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == "linux"
+	case *constraint.AndExpr:
+		return requiresLinux(e.X) || requiresLinux(e.Y)
+	}
+	return false
 }
 
 // exportedNames lists the exported names f declares, methods included.
@@ -273,27 +356,117 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"ordkey/browser.go":     "//go:build js && wasm\n\npackage ordkey\n\nimport _ \"syscall/js\"\n",
 		"ordkey/ordkey_test.go": "package ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n\nfunc Exported() {}\n",
 		"newpkg/newpkg.go":      "package newpkg\n",
-		"nested/go.mod":         "module example.com/nested\n",
-		"nested/nested.go":      "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
-		"vendor/x/x.go":         "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"statfs.go":             goFile("bolttable", xsysUnix),
+		"mmap.go":               "//go:build linux || darwin\n\n" + goFile("bolttable", xsysUnix),
+		"trace.go":              "//go:build custom && !linux\n\n" + goFile("bolttable", xsysUnix),
+		"page.go":               "//go:build linux && (amd64 || arm64)\n\n" + goFile("bolttable", xsysUnix),
+		"mac.go":                "//go:build darwin && custom\n\n" + goFile("bolttable", xsysUnix),
+		"purego.go":             "//go:build !cgo && !linux\n\n" + goFile("bolttable", xsysUnix),
+		"fsync_linux_arm64.go":  goFile("bolttable", xsysUnix),
+		"droid.go":              "//go:build android\n\n" + goFile("bolttable", xsysUnix),
+		"fs_android.go":         goFile("bolttable", xsysUnix),
+		"cgo.go":                "//go:build linux && amd64 && cgo\n\n" + goFile("bolttable", xsysUnix),
+		"page_linux_darwin.go":  goFile("bolttable", xsysUnix),
+		"page_linux_x.go":       goFile("bolttable", xsysUnix),
+		"stat_darwin.go":        goFile("bolttable", xsysUnix),
+		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
+		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
+			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
+		"changefeed/changefeed.go":        goFile("changefeed", firstParty+"sse/v3/feedwire", firstParty+"errcode", mod("boltwire")),
+		"changefeed/page.go":              goFile("changefeed", firstParty+"httpserver/v2"),
+		"ceiling/page.go":                 goFile("ceiling", firstParty+"httpserver/v3"),
+		"attention/health.go":             goFile("attention", firstParty+"health/v2"),
+		"lifecycle/lifecycle.go":          goFile("lifecycle", mod("snapshot"), firstParty+"sealed/v2", firstParty+"errcode"),
+		"internal/ownedfile/ownedfile.go": goFile("ownedfile", "golang.org/x/sys/unix"),
+		"internal/growtest/growtest.go":   goFile("growtest", mod("bolttabletest"), mod("internal/seam")),
+		"internal/crashload/main.go":      goFile("main", mod("internal/seam")),
+		"nested/go.mod":                   "module example.com/nested\n",
+		"nested/nested.go":                "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"vendor/x/x.go":                   "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
 	})
 	t.Chdir(root)
 	got := importViolations(t, moduleFiles(t))
-	const exports = "; only files every build selects export"
+	const (
+		exports   = "; only files every build selects export"
+		refused   = ", which its package's row does not allow"
+		linuxOnly = " in a file without the linux build constraint"
+	)
 	want := []string{
+		"attention/health.go imports " + firstParty + "health/v2" + refused,
+		"ceiling/page.go imports " + firstParty + "httpserver/v3" + refused,
+		"changefeed/page.go imports " + firstParty + "httpserver/v2" + refused,
 		"close_amd64.go has a build constraint and declares Close" + exports,
 		"db_linux.go imports net/http/httptrace: the core links no HTTP stack",
 		"dot.go imports go.etcd.io/bbolt as .; the core names it bbolt only",
+		"droid.go imports " + xsysUnix + linuxOnly,
 		"engine.go imports go.etcd.io/bbolt as bolt; the core names it bbolt only",
-		"errors.go imports golang.org/x/sys/cpu, which its package's row does not allow",
+		"errors.go imports golang.org/x/sys/cpu" + refused,
 		"fs.go has a build constraint and declares FS" + exports,
 		"fs.go has a build constraint and declares Size" + exports,
+		"fs_android.go imports " + xsysUnix + linuxOnly,
+		"internal/crashload/main.go imports " + mod("internal/seam") + refused,
+		"internal/ownedfile/ownedfile.go imports golang.org/x/sys/unix" + refused,
 		"lock_windows.go has a build constraint and declares Open" + exports,
+		"mac.go imports " + xsysUnix + linuxOnly,
+		"mmap.go imports " + xsysUnix + linuxOnly,
 		"newpkg/newpkg.go: its package has no row in allowedImports",
-		"ordkey/extra_arm64.go imports go.etcd.io/bbolt, which its package's row does not allow",
+		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
+		"page_linux_darwin.go imports " + xsysUnix + linuxOnly,
+		"page_linux_x.go imports " + xsysUnix + linuxOnly,
+		"purego.go imports " + xsysUnix + linuxOnly,
+		"snapshot/snapshot.go imports " + filesafe + refused,
+		"stat_darwin.go imports " + xsysUnix + linuxOnly,
+		"statfs.go imports " + xsysUnix + linuxOnly,
+		"trace.go imports " + xsysUnix + linuxOnly,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the gate found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// goFile is a Go file of package pkg with a blank import of each path.
+func goFile(pkg string, paths ...string) string {
+	var b strings.Builder
+	b.WriteString("package " + pkg + "\n\n")
+	for _, p := range paths {
+		b.WriteString("import _ " + strconv.Quote(p) + "\n")
+	}
+	return b.String()
+}
+
+// TestCoreLinkGateFindsViolations runs import rule 1's predicate over
+// packages a program importing the core may and may not link.
+func TestCoreLinkGateFindsViolations(t *testing.T) {
+	in := func(p, module string) listedPackage {
+		return listedPackage{ImportPath: p, Module: &struct{ Path string }{module}}
+	}
+	std := func(p string) listedPackage { return listedPackage{ImportPath: p, Standard: true} }
+	for _, c := range []struct {
+		p       listedPackage
+		refused bool
+	}{
+		{in(modulePath, modulePath), false},
+		{in(mod("ordkey"), modulePath), false},
+		{in(mod("internal/seam"), modulePath), false},
+		{in(mod("internal/nosync"), modulePath), false},
+		{in(mod("internal/describe"), modulePath), false},
+		{in(mod("internal/ownedfile"), modulePath), false},
+		{in(engine+"/errors", engine), false},
+		{in("golang.org/x/sys/unix", "golang.org/x/sys"), false},
+		{in(filesafe, filesafe), false},
+		{std("net/url"), false},
+		{in(mod("boltwire"), modulePath), true},
+		{in(mod("bolttabletest"), modulePath), true},
+		{in(mod("internal/crashload"), modulePath), true},
+		{in(firstParty+"httpwire", firstParty+"httpwire"), true},
+		{in(firstParty+"measure/v2", firstParty+"measure/v2"), true},
+		{std("net/http/httptrace"), true},
+		{std("expvar"), true},
+		{listedPackage{ImportPath: "example.com/nomodule"}, true},
+	} {
+		if reason := forbiddenCoreLink(c.p); (reason != "") != c.refused {
+			t.Errorf("forbiddenCoreLink(%s) = %q, want refused %v", c.p.ImportPath, reason, c.refused)
+		}
 	}
 }
 

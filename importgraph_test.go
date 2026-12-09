@@ -273,27 +273,93 @@ func TestImportGateFindsViolations(t *testing.T) {
 		"ordkey/browser.go":     "//go:build js && wasm\n\npackage ordkey\n\nimport _ \"syscall/js\"\n",
 		"ordkey/ordkey_test.go": "package ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n\nfunc Exported() {}\n",
 		"newpkg/newpkg.go":      "package newpkg\n",
-		"nested/go.mod":         "module example.com/nested\n",
-		"nested/nested.go":      "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
-		"vendor/x/x.go":         "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
+		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
+			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
+		"changefeed/changefeed.go":        goFile("changefeed", firstParty+"sse/v3/feedwire", firstParty+"errcode", mod("boltwire")),
+		"changefeed/page.go":              goFile("changefeed", firstParty+"httpserver/v2"),
+		"ceiling/page.go":                 goFile("ceiling", firstParty+"httpserver/v3"),
+		"attention/health.go":             goFile("attention", firstParty+"health/v2"),
+		"lifecycle/lifecycle.go":          goFile("lifecycle", mod("snapshot"), firstParty+"sealed/v2", firstParty+"errcode"),
+		"internal/ownedfile/ownedfile.go": goFile("ownedfile", "golang.org/x/sys/unix"),
+		"internal/growtest/growtest.go":   goFile("growtest", mod("bolttabletest"), mod("internal/seam")),
+		"internal/crashload/main.go":      goFile("main", mod("internal/seam")),
+		"nested/go.mod":                   "module example.com/nested\n",
+		"nested/nested.go":                "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"vendor/x/x.go":                   "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
 	})
 	t.Chdir(root)
 	got := importViolations(t, moduleFiles(t))
-	const exports = "; only files every build selects export"
+	const (
+		exports = "; only files every build selects export"
+		refused = ", which its package's row does not allow"
+	)
 	want := []string{
+		"attention/health.go imports " + firstParty + "health/v2" + refused,
+		"ceiling/page.go imports " + firstParty + "httpserver/v3" + refused,
+		"changefeed/page.go imports " + firstParty + "httpserver/v2" + refused,
 		"close_amd64.go has a build constraint and declares Close" + exports,
 		"db_linux.go imports net/http/httptrace: the core links no HTTP stack",
 		"dot.go imports go.etcd.io/bbolt as .; the core names it bbolt only",
 		"engine.go imports go.etcd.io/bbolt as bolt; the core names it bbolt only",
-		"errors.go imports golang.org/x/sys/cpu, which its package's row does not allow",
+		"errors.go imports golang.org/x/sys/cpu" + refused,
 		"fs.go has a build constraint and declares FS" + exports,
 		"fs.go has a build constraint and declares Size" + exports,
+		"internal/crashload/main.go imports " + mod("internal/seam") + refused,
+		"internal/ownedfile/ownedfile.go imports golang.org/x/sys/unix" + refused,
 		"lock_windows.go has a build constraint and declares Open" + exports,
 		"newpkg/newpkg.go: its package has no row in allowedImports",
-		"ordkey/extra_arm64.go imports go.etcd.io/bbolt, which its package's row does not allow",
+		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
+		"snapshot/snapshot.go imports " + filesafe + refused,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the gate found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// goFile is a Go file of package pkg with a blank import of each path.
+func goFile(pkg string, paths ...string) string {
+	var b strings.Builder
+	b.WriteString("package " + pkg + "\n\n")
+	for _, p := range paths {
+		b.WriteString("import _ " + strconv.Quote(p) + "\n")
+	}
+	return b.String()
+}
+
+// TestCoreLinkGateFindsViolations runs import rule 1's predicate over
+// packages a program importing the core may and may not link.
+func TestCoreLinkGateFindsViolations(t *testing.T) {
+	in := func(p, module string) listedPackage {
+		return listedPackage{ImportPath: p, Module: &struct{ Path string }{module}}
+	}
+	std := func(p string) listedPackage { return listedPackage{ImportPath: p, Standard: true} }
+	for _, c := range []struct {
+		p       listedPackage
+		refused bool
+	}{
+		{in(modulePath, modulePath), false},
+		{in(mod("ordkey"), modulePath), false},
+		{in(mod("internal/seam"), modulePath), false},
+		{in(mod("internal/nosync"), modulePath), false},
+		{in(mod("internal/describe"), modulePath), false},
+		{in(mod("internal/ownedfile"), modulePath), false},
+		{in(engine+"/errors", engine), false},
+		{in("golang.org/x/sys/unix", "golang.org/x/sys"), false},
+		{in(filesafe, filesafe), false},
+		{std("net/url"), false},
+		{in(mod("boltwire"), modulePath), true},
+		{in(mod("bolttabletest"), modulePath), true},
+		{in(mod("internal/crashload"), modulePath), true},
+		{in(firstParty+"httpwire", firstParty+"httpwire"), true},
+		{in(firstParty+"measure/v2", firstParty+"measure/v2"), true},
+		{std("net/http/httptrace"), true},
+		{std("expvar"), true},
+		{listedPackage{ImportPath: "example.com/nomodule"}, true},
+	} {
+		if reason := forbiddenCoreLink(c.p); (reason != "") != c.refused {
+			t.Errorf("forbiddenCoreLink(%s) = %q, want refused %v", c.p.ImportPath, reason, c.refused)
+		}
 	}
 }
 

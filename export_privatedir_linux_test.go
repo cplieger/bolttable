@@ -11,7 +11,7 @@ type PrivateDir struct {
 	p                  *privateDir
 }
 
-// OpenPrivateDir runs F2 for the store base inside anchor.
+// OpenPrivateDir opens the store base's private directory inside anchor.
 func OpenPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*PrivateDir, error) {
 	p, err := openPrivateDir(anchor, base, l)
 	if err != nil {
@@ -20,7 +20,7 @@ func OpenPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*PrivateDir, 
 	return &PrivateDir{Root: p.root, Work: p.work, Copies: p.copies, p: p}, nil
 }
 
-// Clean runs F4's clean-up.
+// Clean runs a writable open's clean-up.
 func (d *PrivateDir) Clean(l *slog.Logger) error { return d.p.clean(l) }
 
 // Close closes the three roots.
@@ -45,7 +45,7 @@ func SetPublishHook(f func(to string)) (restore func()) {
 	return func() { publishHook = prev }
 }
 
-// OpenDataFile opens the data file name in dir by F3's rules.
+// OpenDataFile opens the data file name in dir for reading and writing.
 func OpenDataFile(dir *os.Root, name string) (*os.File, error) {
 	return openDataFile(dir, name, os.O_RDWR)
 }

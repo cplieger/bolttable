@@ -191,9 +191,7 @@ type fingerprintKey [32]byte
 // transaction tx.
 func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
 	var k fingerprintKey
-	if _, err := rand.Read(k[:]); err != nil {
-		return k, fmt.Errorf("%w: draw the fingerprint key: %w", ErrInternal, err)
-	}
+	_, _ = rand.Read(k[:])
 	lib, err := tx.CreateBucketIfNotExists(libraryBucket)
 	if err != nil {
 		return k, fmt.Errorf("%w: create the library bucket: %v", ErrInternal, err)

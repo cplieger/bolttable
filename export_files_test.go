@@ -73,7 +73,7 @@ type LogEventRow struct {
 // LogEventTable answers the package's log events.
 func LogEventTable() []LogEventRow {
 	rows := make([]LogEventRow, 0, len(logEvents))
-	for _, e := range logEvents {
+	for _, e := range &logEvents {
 		rows = append(rows, LogEventRow{e.name, e.level, e.fields})
 	}
 	return rows

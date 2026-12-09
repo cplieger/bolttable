@@ -13,8 +13,9 @@ import (
 )
 
 // privateDir is a store's private directory .<base>.bolttable and its
-// work/ and copies/ directories, each opened as a root F2 proved. Every
-// operation inside them goes through these roots, so no name leaves them.
+// work/ and copies/ directories, each opened as a root openPrivateDir
+// proved. Every operation inside them goes through these roots, so no name
+// leaves them.
 type privateDir struct {
 	root, work, copies *os.Root
 }
@@ -27,12 +28,12 @@ const (
 // privateDirName names the private directory of the store base.
 func privateDirName(base string) string { return "." + base + privateDirTail }
 
-// openPrivateDir runs F2 for the store base inside anchor: it creates the
-// private directory, its work/ and its copies/ at 0700 or keeps existing
-// ones, proves each owner-only, a directory and no symlink, and syncs each
-// one's parent, whether or not this call created it, since an interrupted
-// open's Mkdir may never have been synced. A refusal is a *FileError with
-// FilePrivateDir, and a failed sync one with FileSync.
+// openPrivateDir opens the store base's private directory inside anchor:
+// it creates the private directory, its work/ and its copies/ at 0700 or
+// keeps existing ones, proves each owner-only, a directory and no symlink,
+// and syncs each one's parent, whether or not this call created it, since
+// an interrupted open's Mkdir may never have been synced. A refusal is a
+// *FileError with FilePrivateDir, and a failed sync one with FileSync.
 func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, error) {
 	root, err := provenDir(anchor, privateDirName(base), l)
 	if err != nil {
@@ -105,7 +106,7 @@ func (p *privateDir) close() error {
 // symlink as a link; tests replace it.
 var removeWorkEntry = func(work *os.Root, name string) error { return work.RemoveAll(name) }
 
-// clean is F4's clean-up, run under the lease: it empties work/, keeping
+// clean is a writable open's clean-up, run under the lease: it empties work/, keeping
 // work/ itself, and removes filesafe's temporaries at the top of the
 // private directory and of copies/, by name and with no age gate, since
 // everything that writes there holds the lease. A matching entry that is

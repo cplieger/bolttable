@@ -10,7 +10,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// eventRows is section 1.3's table for package bolttable: each event's
+// eventRows is the log-event table of package bolttable: each event's
 // level and its fields beyond part. A unit that lands an event appends its
 // row from its own test file's init function.
 var eventRows = map[string]bolttable.LogEventRow{

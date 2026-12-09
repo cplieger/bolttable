@@ -247,7 +247,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 		t.Errorf("work/ holds %v (%v), want nothing", entries, err)
 	}
 	if workAfter, err := os.Stat(work); err != nil || !os.SameFile(workBefore, workAfter) {
-		t.Errorf("work/ is not the directory F2 proved (%v)", err)
+		t.Errorf("work/ is not the directory the open proved (%v)", err)
 	}
 	if b, err := os.ReadFile(outside); err != nil || string(b) != "kept" {
 		t.Errorf("the symlink's target holds %q (%v)", b, err)

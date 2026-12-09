@@ -163,9 +163,17 @@ var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failur
 
 FUNCTIONS
 
+func FormatDigest(d [32]byte) string
+    FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
+    digits.
+
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
     declarations.
+
+func ParseDigest(s string) ([32]byte, error)
+    ParseDigest parses "sha256:" and 64 lowercase hex digits, the form
+    FormatDigest prints; any other string answers ErrMisuse.
 
 
 TYPES
@@ -353,6 +361,14 @@ const (
 )
     The faults a *CorruptError names.
 
+type DeclarationDigest struct {
+	Namespace string   // the namespace ID
+	Digest    [32]byte // its declaration digest
+	Declared  bool     // this build declares the namespace
+}
+    DeclarationDigest is one namespace's declaration digest as a build or a file
+    holds it, with whether this build declares the namespace.
+
 type Descriptor struct {
 	// Has unexported fields.
 }
@@ -435,6 +451,19 @@ func OrderedKey[K any](o OrderedKeyOptions,
     key the library owns, so parseKey may keep the Reader and what it read,
     then answers ordkey.ErrTrailing when bytes remain. DefineTable refuses a nil
     function, and a format or revision outside the rules.
+
+type LayoutError struct {
+	Stored uint32 // the file's layout
+	Served uint32 // the highest layout this build serves
+}
+    LayoutError is every open's answer for a file whose layout key is above the
+    layout this build serves. errors.Is(err, ErrNewerBuild) holds; class newer.
+
+func (e *LayoutError) Error() string
+    Error names both layouts.
+
+func (*LayoutError) Is(target error) bool
+    Is reports whether target is ErrNewerBuild.
 
 type Namespace struct {
 	// Has unexported fields.
@@ -556,6 +585,13 @@ func NewSchema(name string) (*Schema, error)
     ASCII letters, digits, '.', '-' and '_', starting with a letter, with no
     empty dot-separated segment; bolttable and every ID starting "bolttable."
     are the library's. Any other name answers ErrMisuse.
+
+func (s *Schema) Declarations() ([]DeclarationDigest, error)
+    Declarations returns the declaration digest of every namespace s declares,
+    sorted by namespace ID, each with Declared true. A namespace's digest is
+    SHA-256 over its manifest's header, namespace ID and feature sections:
+    names, Silent, Sealed and generations are outside it. It seals s first and
+    answers Seal's error.
 
 func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
     Namespace declares a namespace. name follows the ID character rules,

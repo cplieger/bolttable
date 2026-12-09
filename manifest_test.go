@@ -17,7 +17,7 @@ import (
 // The helpers below build manifest bytes by 2.3's "Bytes" rules, as the
 // tests' independent account of the encoding.
 
-func uv(n int) []byte { return binary.AppendUvarint(nil, uint64(n)) } //nolint:gosec // G115: test counts are small
+func uv(n int) []byte { return binary.AppendUvarint(nil, uint64(n)) }
 
 func ld(b ...[]byte) []byte {
 	body := bytes.Join(b, nil)
@@ -125,7 +125,7 @@ func TestManifestGoldenBytes(t *testing.T) {
 		t.Fatalf("manifest\n%x\nwant, by 2.3's rules,\n%x", got, want)
 	}
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
-		if err := os.WriteFile(manifestGolden, []byte(hex.EncodeToString(got)+"\n"), 0o644); err != nil { //nolint:gosec // G306: a committed fixture
+		if err := os.WriteFile(manifestGolden, []byte(hex.EncodeToString(got)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,9 +166,9 @@ func threeNamespaces(t *testing.T, reversed bool) *bolttable.Schema {
 	if reversed {
 		slices.Reverse(ids)
 	}
-	for i, id := range ids {
+	for _, id := range ids {
 		ns := mustNamespace(t, s, id[4:], bolttable.NamespaceOptions{ID: id, Clearable: id == "app.b"})
-		defineOpaque(t, ns, byte(i+1), "t", id+".t", bolttable.TableOptions{}, "")
+		defineOpaque(t, ns, id[len(id)-1], "t", id+".t", bolttable.TableOptions{}, "")
 	}
 	return s
 }
@@ -289,7 +289,7 @@ func storedManifest(sections [][]byte, tables ...string) []byte {
 	return b
 }
 
-func wantCorruptManifest(t *testing.T, name string, key string, b []byte) {
+func wantCorruptManifest(t *testing.T, name, key string, b []byte) {
 	t.Helper()
 	_, err := bolttable.ReencodeManifest(key, b)
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
@@ -335,6 +335,7 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 		{"a section repeated", storedManifest([][]byte{core, core}, "app.n.t")},
 		{"sections out of order", storedManifest([][]byte{section("zz", entry("", nil)), core}, "app.n.t")},
 		{"a scope repeated", storedManifest([][]byte{section("core", entry("", namespaceEntry(0)), entry("", namespaceEntry(0)))})},
+		{"a scope repeated in another section", storedManifest([][]byte{core, section("zz", entry("x", nil), entry("x", nil))}, "app.n.t")},
 		{"entries out of order", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")), entry("", namespaceEntry(0)))}, "app.n.t")},
 		{"a kind byte of 2", storedManifest([][]byte{section("core", entry("", namespaceEntry(2)))})},
 		{"no namespace-scoped entry", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")))}, "app.n.t")},
@@ -362,4 +363,13 @@ func TestUnknownManifestHeaderIsFormat(t *testing.T) {
 	if _, err := bolttable.ReencodeManifest("app.n", []byte("btm")); !errors.Is(err, bolttable.ErrCorrupt) {
 		t.Errorf("a header cut short: %v, want CorruptManifest", err)
 	}
+}
+
+// zeroDescriptor is an app value codec whose Schema answers nothing.
+type zeroDescriptor struct{ appValue }
+
+func (zeroDescriptor) Schema() bolttable.Descriptor { return bolttable.Descriptor{} }
+
+func TestDefineTableRefusesZeroDescriptor(t *testing.T) {
+	wantMisuse(t, "a zero Descriptor", defineValue(t, zeroDescriptor{appValue{format: "dev.app.row"}}), `"app.tasks"`, "zero Descriptor")
 }

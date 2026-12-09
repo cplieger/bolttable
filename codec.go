@@ -166,6 +166,9 @@ func checkValueCodec[V any](v Codec[V]) string {
 		}
 		return ""
 	}
+	if v.Schema() == (Descriptor{}) {
+		return "the value codec's Schema answers the zero Descriptor, which describes nothing"
+	}
 	return codecRule("value", v.Format(), v.Revision())
 }
 

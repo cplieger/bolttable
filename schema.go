@@ -13,14 +13,15 @@ import (
 // later declaration answers ErrMisuse. After sealing a Schema is immutable
 // and backs any number of opens at once; per-open state lives on the DB.
 type Schema struct {
-	ids      map[string]string // every namespace and table ID, to the declaration holding it
-	nsNames  map[string]bool
-	prefixes map[byte]*tableDef
-	sealErr  error
-	name     string
-	tables   []*tableDef
-	sealOnce sync.Once
-	sealed   atomic.Bool
+	ids        map[string]string // every namespace and table ID, to the declaration holding it
+	nsNames    map[string]bool
+	prefixes   map[byte]*tableDef
+	sealErr    error
+	name       string
+	namespaces []*Namespace
+	tables     []*tableDef
+	sealOnce   sync.Once
+	sealed     atomic.Bool
 }
 
 // NewSchema returns an empty schema. name identifies the kind of file
@@ -58,6 +59,7 @@ type Namespace struct {
 	schema     *Schema
 	tableNames map[string]bool
 	id         string
+	name       string
 	clearable  bool
 }
 
@@ -73,7 +75,8 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	if r := s.checkNamespace(name, o.ID); r != "" {
 		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r)
 	}
-	ns := &Namespace{schema: s, id: o.ID, clearable: o.Clearable, tableNames: map[string]bool{}}
+	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, tableNames: map[string]bool{}}
+	s.namespaces = append(s.namespaces, ns)
 	s.nsNames[name] = true
 	s.ids[o.ID] = fmt.Sprintf("namespace %q", name)
 	return ns, nil

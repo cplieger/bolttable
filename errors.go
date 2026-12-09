@@ -5,188 +5,161 @@ import (
 	"strings"
 )
 
-var (
-	// ErrClosed reports a call on a closed handle, on a handle that is being
-	// swapped, or on a pinned handle after its release. It matches only
-	// itself, never ErrCommit, ErrCommitUnknown or ErrWriteFenced: the
-	// failure that closed a handle is named in the message, never wrapped. A
-	// writer on its own schedule reads it as a skipped write, not a storage
-	// fault.
-	ErrClosed = errors.New("bolttable: closed")
+// ErrClosed reports a call on a closed DB or ReadDB, on a Live that is
+// closed or draining for a reopen, or on a pinned *DB after its release.
+// Every such call answers a *ClosedError, which matches ErrClosed and
+// nothing else: the failure that closed the handle is read only through
+// Live.Err, never wrapped or formatted, so the call never matches that
+// failure's sentinels. A writer that runs on its own schedule reads it
+// as a skipped write, never as a storage fault.
+var ErrClosed = errors.New("bolttable: closed")
 
-	// ErrTxDone reports a transaction used after the function it was passed
-	// to returned, or passed to a call of another open.
-	ErrTxDone = errors.New("bolttable: transaction has ended")
+// ErrTxDone reports a Tx or ReadTx used after the function it was
+// passed to returned, or passed to a call of another open.
+var ErrTxDone = errors.New("bolttable: transaction has ended")
 
-	// ErrNestedTx reports a transaction begun with a context that carries a
-	// transaction of the same open.
-	ErrNestedTx = errors.New("bolttable: transaction started inside a transaction of the same file")
+// ErrReentrant reports a call refused inside the transaction or
+// callback it runs in: it would wait for it, or begin a second
+// transaction of the same open (View, Update or Batch with a context
+// that carries a transaction of the same open). Each refusal wraps it
+// with text naming the case.
+var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
-	// ErrReentrant reports a call that would wait for the transaction or
-	// callback it runs in.
-	ErrReentrant = errors.New("bolttable: call would wait for the transaction or callback it runs in")
+// ErrCommit wraps a failure of the engine to begin or commit a write
+// transaction before its meta write. Nothing of the transaction is
+// visible, and the next commit may succeed. A failed page write keeps
+// its *os.PathError and a failed page sync its syscall.Errno; a failure
+// to grow the file carries the engine's text only, with no errno. A
+// memory fault reading a page during the commit also matches
+// ErrInvalidFile. A failed remap answers ErrCommitUnknown instead, and
+// ErrCommit never matches ErrCommitUnknown.
+var ErrCommit = errors.New("bolttable: commit failed")
 
-	// ErrCommit wraps a failure to begin or commit a write transaction before
-	// its meta write, or of a record the commit writes first (then matching
-	// ErrFileRefused too). Nothing of the transaction is visible and the next
-	// commit may succeed. A page write keeps its *os.PathError and a page
-	// sync its syscall.Errno. A memory fault reading a page joins
-	// ErrInvalidFile, and a failed remap fences the open and joins
-	// ErrWriteFenced. It never matches ErrCommitUnknown.
-	ErrCommit = errors.New("bolttable: commit failed")
+// ErrCommitUnknown reports a commit that failed at or after its meta
+// write, or whose outcome the meta check cannot read (a failed remap
+// among them), so it may be visible and may be durable. Its AfterCommit
+// functions never run, the open is fenced, and the library never
+// replays the write; a write under it is resent only under a key whose
+// record in boltwire's Keyed records store commits with the effect. It
+// never matches ErrCommit.
+var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
 
-	// ErrCommitUnknown reports a commit that failed at or after its meta
-	// write, so it may be visible and may be durable. Its after-commit
-	// functions never run, the open is fenced, and the write is never
-	// replayed: an insert under it is retried only under a durable key. It
-	// never matches ErrCommit.
-	ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
+// ErrWriteFenced reports an open that refuses writes after a commit
+// whose outcome on disk is unknown (a failed remap among them), until
+// it is reopened. ErrWriteFenced and a *WriteFenceError never match
+// ErrClosed, ErrCommit or ErrCommitUnknown.
+var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failure")
 
-	// ErrWriteFenced reports an open that refuses writes after a commit whose
-	// outcome on disk is unknown, or after the engine lost its mapping, until
-	// it is reopened. It never matches ErrClosed, ErrCommit or
-	// ErrCommitUnknown; only the answers of the commit that lost the mapping
-	// match ErrCommit too.
-	ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failure")
+// ErrFormat reports a file that is not a /v2 bolttable file: no library
+// bucket, an earlier or foreign layout, or another schema's name.
+var ErrFormat = errors.New("bolttable: file has another layout or schema")
 
-	// ErrCorrupt matches a *CorruptError.
-	ErrCorrupt = errors.New("bolttable: stored data is corrupt")
+// ErrNewerBuild reports a stored contract this build does not meet: a
+// table difference that refuses the open (*ContractError), a blocked
+// clear (*ClearRefusedError), or a file whose layout is above the
+// build's (*LayoutError).
+var ErrNewerBuild = errors.New("bolttable: build does not meet the table's stored contract")
 
-	// ErrCallback matches a *CallbackError.
-	ErrCallback = errors.New("bolttable: declared function failed")
+// ErrCorrupt matches a *CorruptError.
+var ErrCorrupt = errors.New("bolttable: stored data is corrupt")
 
-	// ErrConflict matches a *ConflictError: the write would give a unique
-	// index key a second row.
-	ErrConflict = errors.New("bolttable: unique index conflict")
+// ErrCallback matches a *CallbackError.
+var ErrCallback = errors.New("bolttable: declared function failed")
 
-	// ErrExists reports an insert that found a stored row. The answer wraps
-	// it with the table and the key's fingerprint.
-	ErrExists = errors.New("bolttable: row exists")
+// ErrConflict matches a *ConflictError: the write would give a unique
+// index key a second row.
+var ErrConflict = errors.New("bolttable: unique index conflict")
 
-	// ErrNotFound reports an update of an existing row that found none. The
-	// answer wraps it with the table and the key's fingerprint.
-	ErrNotFound = errors.New("bolttable: row not found")
+// ErrExists is the clean refusal of Insert, which found a row. The
+// answer wraps it first with the qualified table and the key's
+// fingerprint, fmt.Errorf("%w (%s, key %s)", ErrExists, table, fp), and
+// callers match it with errors.Is.
+var ErrExists = errors.New("bolttable: row exists")
 
-	// ErrEmptyKey reports an encoded row key, or a unique index key, of zero
-	// bytes, which the engine cannot store.
-	ErrEmptyKey = errors.New("bolttable: empty key")
+// ErrNotFound is the clean refusal of UpdateExisting, which found no
+// row; its answer is wrapped the way ErrExists's is.
+var ErrNotFound = errors.New("bolttable: row not found")
 
-	// ErrTooLarge reports a key or value over a limit: the engine's 32,768
-	// bytes for any key a write stores, the engine's value limit, or a
-	// table's own value limit.
-	ErrTooLarge = errors.New("bolttable: key or value too large")
+// ErrEmptyKey reports an encoded row key, or a unique index key, of
+// zero bytes, which the engine cannot store.
+var ErrEmptyKey = errors.New("bolttable: empty key")
 
-	// ErrCounterRange reports a counter whose total would leave the int64
-	// range.
-	ErrCounterRange = errors.New("bolttable: counter total out of range")
+// ErrTooLarge reports a key or value over a limit: the engine's 32,768
+// bytes for any key the write would store, the engine's value limit, or
+// a table's MaxValue.
+var ErrTooLarge = errors.New("bolttable: key or value too large")
 
-	// ErrMisuse reports a call the API's contract forbids, an invalid
-	// declaration or invalid options. The message names the rule and the
-	// field or declaration.
-	ErrMisuse = errors.New("bolttable: invalid call")
+// ErrCounterRange reports a counter whose total would leave the int64
+// range.
+var ErrCounterRange = errors.New("bolttable: counter total out of range")
 
-	// ErrCloseFailed reports a close that did not complete: the engine's
-	// close, or the close's final transaction, failed. The handle is closed
-	// all the same, and the next open treats the stop as unclean.
-	ErrCloseFailed = errors.New("bolttable: close did not complete")
+// ErrMisuse reports a call the API's contract forbids: a nil value, a
+// table, index or counter of another schema, Lookup on a non-unique
+// index, a call BeforeCommit may not make, an empty mark, an invalid
+// subject, a nil AfterCommit function, Close on a pinned DB, an invalid
+// declaration, an invalid Op or a second SetOp, or invalid Options. The
+// message names the rule and the field or declaration.
+var ErrMisuse = errors.New("bolttable: invalid call")
 
-	// ErrInternal reports a defect of this library, such as an engine error
-	// its own structure prevents that reached the boundary anyway. The
-	// message keeps the engine's text. A caller treats it as an outage and
-	// reports it upstream; it is never the caller's own error.
-	ErrInternal = errors.New("bolttable: internal error")
-)
+// ErrCloseFailed reports a close that did not complete: the engine's
+// close failed or was never called. The handle is closed all the same,
+// and the next open opens the file as any open does.
+var ErrCloseFailed = errors.New("bolttable: close did not complete")
 
-var (
-	// ErrLocked reports a store path another holder has: the exclusive lease
-	// on its lock file, or the engine lock on its data file. When a wait's
-	// context ends while the lease is held, the error matches the context's
-	// error too.
-	ErrLocked = errors.New("bolttable: store is locked by another holder")
+// ErrInternal reports a defect of this library: an engine error its own
+// structure prevents reached the boundary anyway, or the engine asked
+// for its file a second time. The message keeps the engine's text. A
+// caller treats it as an outage and reports it upstream; it is never
+// the caller's own error.
+var ErrInternal = errors.New("bolttable: internal error")
 
-	// ErrInvalidFile reports a data file whose bytes the engine cannot use
-	// safely: at open, an empty file, meta pages that fail their checks, a
-	// length shorter than the meta records or a freelist the engine would
-	// misread, with the file left as it was; in a transaction, a memory
-	// fault while the engine reads a page.
-	ErrInvalidFile = errors.New("bolttable: not a valid store file")
+// ErrLocked reports a store path another holder has: the exclusive
+// lease on its lock file, or the engine lock on its data file. When the
+// context of a wait ends while the lease is held, the error matches the
+// context's error too. A lease tried from inside a transaction or
+// callback answers it at once, wrapped with text naming that case.
+var ErrLocked = errors.New("bolttable: store is locked by another holder")
 
-	// ErrFileRefused reports a lock file, private directory, data path or
-	// outside record the store refuses, or a directory sync that failed.
-	ErrFileRefused = errors.New("bolttable: store file refused")
+// ErrInvalidFile reports a data file whose bytes the engine cannot use
+// safely. At open: an empty file, meta pages that fail their checks, a
+// length shorter than the meta records, or a freelist page the engine
+// would misread; the open leaves the file exactly as it found it. In a
+// transaction: a memory fault while the engine reads a page, which a
+// read answers as its error, a mutation as a fault that poisons its
+// transaction, and a commit joined under ErrCommit.
+var ErrInvalidFile = errors.New("bolttable: not a valid store file")
 
-	// ErrFormat reports a file that is not of this module's layout, or one
-	// created under another schema name.
-	ErrFormat = errors.New("bolttable: file has another layout or schema")
+// ErrFileRefused matches a *FileError.
+var ErrFileRefused = errors.New("bolttable: store file refused")
 
-	// ErrNewerBuild reports a call refused on a table whose stored contract
-	// this build does not meet: a write to, or a cascade into, a fenced
-	// table, or a read of an unreadable one. The refusal names each reason.
-	ErrNewerBuild = errors.New("bolttable: build does not meet the table's stored contract")
+// ErrUpgradeBlocked reports declarations that cannot be applied to this
+// file as they stand: a staged open would leave an index quarantined, a
+// conversion cannot be applied as declared, or the open needs an
+// upgrade step this development build lacks. A retry fails the same way
+// until the build or the file changes.
+var ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declarations")
 
-	// ErrIndexQuarantined reports that a unique index could not be built over
-	// the stored rows and is not published. It is never ErrNotFound: a
-	// caller reports a store fault, never "no row".
-	ErrIndexQuarantined = errors.New("bolttable: unique index quarantined")
+// ErrSequenceExhausted reports a table whose sequence is at its
+// maximum, or a file whose commit stamp is.
+var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
 
-	// ErrClearStale reports that a run-time clear named a table generation
-	// the table no longer has. The caller reads the table again and decides
-	// afresh; retrying with the same generations never succeeds.
-	ErrClearStale = errors.New("bolttable: clear names a stale table generation")
+// ErrNoOp reports Stamp, or a write to an expiring table, with no Op
+// bound to the transaction, or a write to, or a step, Current or Next
+// over, a retention table with no Op.Keep entry.
+var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 
-	// ErrUpgrade reports an upgrade at open that failed for a storage reason:
-	// too little space, an I/O error, a copy that could not be written, or a
-	// failed commit. The live tables are unchanged, and a retry may succeed.
-	ErrUpgrade = errors.New("bolttable: upgrade failed")
-
-	// ErrUpgradeBlocked reports declarations that cannot be applied to this
-	// file as they stand. A retry fails the same way until the build or the
-	// file changes.
-	ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declarations")
-
-	// ErrUpgradePending answers a read, in a read-only or inspecting open, of
-	// a table or structure the build's open would change before serving it.
-	ErrUpgradePending = errors.New("bolttable: upgrade pending")
-
-	// ErrSequenceExhausted reports a table whose sequence is at its maximum,
-	// or a file whose commit stamp is.
-	ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
-
-	// ErrNoOp reports a call that needs its transaction's operation (its
-	// time and retention), made in a transaction bound to none, and a write
-	// to, or a step, Current or Next over, an age-enabled retention table
-	// (not NoAge) whose bound Op has no Keep entry for it.
-	ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
-
-	// ErrFloorsUnknown reports that new IDs, named values and stamps are
-	// refused until trusted floors are supplied.
-	ErrFloorsUnknown = errors.New("bolttable: new IDs refused until trusted floors are supplied")
-
-	// ErrBackupAlias reports a backup destination that is the store's data
-	// file, a hard link to it, its lock file, a path inside a store's private
-	// directory, or a path whose lease another holder has.
-	ErrBackupAlias = errors.New("bolttable: backup destination aliases the store")
-
-	// ErrNoSpace reports that the filesystem holding the store lacks the
-	// bytes an operation needs.
-	ErrNoSpace = errors.New("bolttable: not enough free space")
-
-	// ErrDrift reports that verification found drift it did not repair.
-	ErrDrift = errors.New("bolttable: derived state disagrees with its rows")
-
-	// ErrClearUnacknowledged reports that OnClear returned nil without
-	// acknowledging every entry its clear wrote.
-	ErrClearUnacknowledged = errors.New("bolttable: clear clean-up left entries unacknowledged")
-)
+// ErrNoSpace reports that the filesystem holding the store lacks the
+// bytes an operation needs.
+var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
 // structure that contradicts its rows. It matches ErrCorrupt. It carries no
-// stored bytes and wraps no codec error.
+// stored bytes and does not wrap the codec's error.
 type CorruptError struct {
 	Namespace string      // namespace name; "bolttable" for the library's own records
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
-	Key       string      // fingerprint of the stored key; empty when no key applies
+	Key       string      // fingerprint of the stored key; empty when no key or no file applies
 	What      CorruptWhat // which fault was found; never data
 }
 
@@ -217,6 +190,7 @@ const (
 	CorruptLog           CorruptWhat = "change log is damaged"
 	CorruptDerived       CorruptWhat = "derived structure disagrees with its rows"
 	CorruptPayload       CorruptWhat = "blob payload does not match its header"
+	CorruptPage          CorruptWhat = "page check failed"
 )
 
 // CallbackKind names the kind of declared function a *CallbackError
@@ -229,31 +203,35 @@ const (
 	CallbackIndex     CallbackKind = "index"     // an index's entries
 	CallbackCounter   CallbackKind = "counter"   // a counter's weight
 	CallbackGroup     CallbackKind = "group"     // a grouped counter's memberships
-	CallbackLease     CallbackKind = "lease"     // a lease's times
-	CallbackRetention CallbackKind = "retention" // a retention's start
-	CallbackExpire    CallbackKind = "expire"    // an expiry or warning hook
-	CallbackOwner     CallbackKind = "owner"     // a cascade's owner
-	CallbackTag       CallbackKind = "tag"       // a change feed's tag function
-	CallbackParents   CallbackKind = "parents"   // a change feed's parents function
-	CallbackCheck     CallbackKind = "check"     // a declared check
-	CallbackConvert   CallbackKind = "convert"   // a declared conversion
-	CallbackOpen      CallbackKind = "open"      // an open hook
+	CallbackLease     CallbackKind = "lease"     // Lease.At and WarnAt
+	CallbackRetention CallbackKind = "retention" // Retention.Since
+	CallbackExpire    CallbackKind = "expire"    // OnExpire and OnWarn
+	CallbackOwner     CallbackKind = "owner"     // a cascade's Owner or OwnerKey
+	CallbackTag       CallbackKind = "tag"       // changefeed's tag function
+	CallbackParents   CallbackKind = "parents"   // changefeed's parents function
+	CallbackCheck     CallbackKind = "check"     // a Schema.DefineCheck function
+	CallbackConvert   CallbackKind = "convert"   // a Convert function
+	CallbackOpen      CallbackKind = "open"      // a Live.OnOpen hook
+	CallbackCreate    CallbackKind = "create"    // Create's init function
 )
 
 // CallbackError reports a declared function that returned an error or
-// panicked. It matches ErrCallback and unwraps to Err; a panic's site is in
-// the Trace of the *PanicError that errors.As finds.
+// panicked. It matches ErrCallback and unwraps to Err. It is a plain
+// struct, so a package outside may build one with its fields.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CallbackError struct {
-	Kind CallbackKind // the kind of function
-	Name string       // the declaration's qualified name
-	Key  string       // fingerprint of the row's key; empty for a check
-	Err  error        // the function's error, or a *PanicError; never formatted by the library
+	Kind CallbackKind
+	Name string // the declaration's qualified name
+	Key  string // fingerprint of the row's key; empty for a check
+	Err  error  // the function's error, or a *PanicError; never formatted by the library
 }
 
-// Error names the kind, the declaration and the key's fingerprint. It never
-// formats Err, which may quote stored data.
+// Error names the kind, the declaration and the key's fingerprint. It
+// never formats Err: neither a returned error's text, which may quote
+// stored data, nor a *PanicError. A panic's site is read through errors.As
+// to *PanicError, or from the library's recovery log line, which carries
+// its Trace.
 func (e *CallbackError) Error() string {
 	return ErrCallback.Error() + ": " + string(e.Kind) + " " + e.Name + location("", e.Key)
 }
@@ -265,16 +243,18 @@ func (*CallbackError) Is(target error) bool { return target == ErrCallback }
 func (e *CallbackError) Unwrap() error { return e.Err }
 
 // PanicError holds a value recovered from a panic in a function the library
-// called. The library never formats Value or Stack into a message or a log
-// line, since both may hold data the function read; they are for the app.
+// called. The library never formats Value or Stack into an error message or
+// a log line: both may hold data the function read (Stack prints argument
+// words). They are for the app, through errors.As and OnCallbackPanic.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type PanicError struct {
 	Value any
 	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
-	// Trace is the panicking goroutine's frames from the panic site
-	// outward, one "function file:line" line per frame with no argument
-	// values. Library log lines carry it.
+	// Trace is the recovering goroutine's frames, one "function file:line"
+	// line each, with no argument values and no frame of package runtime.
+	// Its first line is the function that panicked, faulted or called
+	// runtime.Goexit, or a deferred function that recovered and re-panicked.
 	Trace string
 }
 
@@ -294,8 +274,10 @@ func (e *PanicError) Error() string {
 type Goexit struct{}
 
 // ConflictError names the unique index a write collided on. It matches
-// ErrConflict. The holder row is stored; the refused write left no trace and
-// the transaction stays usable.
+// ErrConflict. The holder row is stored and still produces the key; an
+// entry whose row is absent or no longer produces it answers a
+// *CorruptError instead. The refused write left no trace and the
+// transaction stays usable.
 type ConflictError struct {
 	Table string // qualified table name
 	Index string // qualified index name
@@ -324,13 +306,18 @@ func qualified(names ...string) string {
 // location formats " (name, key fp)" for a message, leaving out what is
 // empty.
 func location(name, key string) string {
-	parts := make([]string, 0, 2)
+	var parts []string
 	if name != "" {
 		parts = append(parts, name)
 	}
 	if key != "" {
 		parts = append(parts, "key "+key)
 	}
+	return parenthesized(parts)
+}
+
+// parenthesized formats " (a, b)" for a message, or "" for no parts.
+func parenthesized(parts []string) string {
 	if len(parts) == 0 {
 		return ""
 	}

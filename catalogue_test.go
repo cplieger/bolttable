@@ -60,11 +60,7 @@ var sentinels = []sentinelRow{
 	{"ErrExists", bolttable.ErrExists, "", refused},
 	{"ErrNotFound", bolttable.ErrNotFound, "", refused},
 	{"ErrNewerBuild", bolttable.ErrNewerBuild, bolttable.ClassNewer, refused},
-	{"ErrIndexQuarantined", bolttable.ErrIndexQuarantined, bolttable.ClassUpgradeBlocked, refused},
-	{"ErrClearUnacknowledged", bolttable.ErrClearUnacknowledged, "", refused},
 	{"ErrUpgradeBlocked", bolttable.ErrUpgradeBlocked, bolttable.ClassUpgradeBlocked, refused},
-	{"ErrUpgrade", bolttable.ErrUpgrade, unwritable, writeFault},
-	{"ErrUpgradePending", bolttable.ErrUpgradePending, "", refused},
 	{"ErrEmptyKey", bolttable.ErrEmptyKey, "", refused},
 	{"ErrTooLarge", bolttable.ErrTooLarge, "", refused},
 	{"ErrCounterRange", bolttable.ErrCounterRange, "", refused},
@@ -72,7 +68,6 @@ var sentinels = []sentinelRow{
 	{"ErrSequenceExhausted", bolttable.ErrSequenceExhausted, unwritable, writeFault},
 	{"ErrNoOp", bolttable.ErrNoOp, "", refused},
 	{"ErrNoSpace", bolttable.ErrNoSpace, "", refused},
-	{"ErrDrift", bolttable.ErrDrift, "", refused},
 }
 
 const fingerprint = "0123456789abcdef"

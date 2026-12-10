@@ -94,7 +94,7 @@ API: go/sse's [`WithTopic`][sse-WithTopic] and [`WithScope`][sse-WithScope] set 
 
 **A kind whose rows differ per person within one access shape MUST be a feed kind only in an app with one person. In an app with several people, a change to one person's data MUST be announced by an addressed wake on that person's topic. The wake MUST carry no position or floor and MUST move no counter, head or mark that another connection reads. The reader re-reads its personal view on the wake and on every reconnect.** A frame names no rows, but a revision, floor or position another connection reads would still tell that reader when someone else's data changed. The app's tests check that a write only B can see changes nothing A observes.
 
-API: none in the current release. The planned change feed package will publish a wake after commit and hold an in-process waiter until a wake, its timeout or shutdown. On go/sse today, feedwire's `changed` frame requires a revision, and every [`Hub.Publish`][sse-Publish] takes the next offset of a [`Hub`][sse-Hub]'s one sequence, whose hello head and position marks every connection shares, so an addressed wake on a shared hub moves a counter other connections read until go/sse changes that.
+API: none in the current release. The planned change feed package will publish a wake after commit and hold an in-process waiter until a wake, its timeout or shutdown. go/sse from `sse/v3` `v3.0.0-dev.6` gives each grant its own audience, with its own epoch, offsets and replay: a connection served with [`Hub.Serve(w, r, grant)`][sse3-Serve] and a grant from [`sse.Topics(...)`][sse3-Topics] derived on the server, so a wake published on A's topic moves only the audiences whose grant holds that topic.
 
 ## When a stream ends
 
@@ -143,11 +143,12 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 [sse-Publish]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.Publish
 [sse-ScopeHandler]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.ScopeHandler
 [sse-Topics]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Topics
-[sse-Hub]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub
 [sse-WithOnConnect]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#WithOnConnect
 [sse-WithTopic]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#WithTopic
 [sse-WithScope]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#WithScope
 [sse-WithRequestScope]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#WithRequestScope
+[sse3-Serve]: https://pkg.go.dev/github.com/cplieger/go/sse/v3@v3.0.0-dev.6#Hub.Serve
+[sse3-Topics]: https://pkg.go.dev/github.com/cplieger/go/sse/v3@v3.0.0-dev.6#Topics
 [http-Shutdown]: https://pkg.go.dev/net/http#Server.Shutdown
 [http-RegisterOnShutdown]: https://pkg.go.dev/net/http#Server.RegisterOnShutdown
 [rfc2119]: https://www.rfc-editor.org/rfc/rfc2119

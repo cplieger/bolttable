@@ -266,8 +266,9 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		priv := filepath.Dir(copiesOf(path))
-		failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
+		stop := failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
 		wantSyncErr(t, l.MarkInstall([]byte("record")), priv)
+		stop()
 		if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "record" {
 			t.Errorf("InstallMark = %q, %v, %v, want the mark whole", rec, ok, err)
 		}
@@ -280,8 +281,9 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		}
 		priv := filepath.Dir(copiesOf(path))
 		mark := filepath.Join(priv, "install.mark")
-		failAfter(t, priv, func() bool { return !exists(mark)() })
+		stop := failAfter(t, priv, func() bool { return !exists(mark)() })
 		wantSyncErr(t, l.ClearInstall(), priv)
+		stop()
 		if _, ok, err := l.InstallMark(); ok || err != nil {
 			t.Errorf("InstallMark = %v, %v, want the mark gone", ok, err)
 		}

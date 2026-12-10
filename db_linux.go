@@ -11,6 +11,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 // opening is one open's state while its file steps run: what it holds,
@@ -148,8 +149,9 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "data-file"); err != nil {
 		return err
 	}
-	if err := validate(f, op.abs); err != nil {
-		return err
+	pages, verr := validate(f, op.abs)
+	if verr != nil {
+		return verr
 	}
 	if err := step(op.ctx, "pages"); err != nil {
 		return err
@@ -166,7 +168,58 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "parent-sync"); err != nil {
 		return err
 	}
+	if err := durableMeta(f, pages, op.abs); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "durable-meta"); err != nil {
+		return err
+	}
 	return op.startEngine(f)
+}
+
+// Test seams, nil outside tests: metaWriteHook runs before each write of
+// the durable-meta step and dataSyncHook before its sync; an error
+// replaces the call.
+var (
+	metaWriteHook func(off int64, b []byte) error
+	dataSyncHook  func() error
+)
+
+// durableMeta is the durable-meta step: it writes both meta pages back
+// through f with the bytes validation read and syncs f, so the meta the
+// engine will choose is on disk before it reuses a page an older meta
+// references, whatever a failed writeback left in the page cache. A
+// failure is a *FileError with FileData whose Err matches ErrCommit.
+func durableMeta(f *os.File, pages *checkedPages, path string) error {
+	for _, m := range pages.metas {
+		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
+		var err error
+		if metaWriteHook != nil {
+			err = metaWriteHook(off, m.b)
+		}
+		if err == nil {
+			_, err = f.WriteAt(m.b, off)
+		}
+		if err != nil {
+			return metaNotDurable(path, err)
+		}
+	}
+	var err error
+	if dataSyncHook != nil {
+		err = dataSyncHook()
+	}
+	if err == nil {
+		err = unix.Fdatasync(int(f.Fd()))
+	}
+	if err != nil {
+		return metaNotDurable(path, err)
+	}
+	return nil
+}
+
+// metaNotDurable is the durable-meta step's refusal of the open of path.
+func metaNotDurable(path string, err error) error {
+	return &FileError{Path: path, Check: FileData, Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, err)}
 }
 
 func (op *opening) startEngine(f *os.File) error {
@@ -291,23 +344,23 @@ func readLibrary(e *bbolt.DB, s *Schema) error {
 
 // validate is F6's page validation and layout read through the locked
 // descriptor f, before anything is removed or rewritten.
-func validate(f *os.File, path string) error {
+func validate(f *os.File, path string) (*checkedPages, error) {
 	if descriptorHook != nil {
 		descriptorHook("validated", f)
 	}
 	fi, err := f.Stat()
 	if err != nil {
-		return &FileError{Path: path, Check: FileData, Err: err}
+		return nil, &FileError{Path: path, Check: FileData, Err: err}
 	}
 	c, err := checkPages(f, fi.Size())
 	if err != nil {
-		return fmt.Errorf("%w (%s)", err, path)
+		return nil, fmt.Errorf("%w (%s)", err, path)
 	}
 	layout, ok, err := c.layout()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return checkLayout(layout, ok)
+	return c, checkLayout(layout, ok)
 }
 
 // openReadOnly applies the path rules, opens the anchor and runs F3 and
@@ -358,7 +411,7 @@ func checkReadOnly(ctx context.Context, f *os.File, abs string) error {
 	if err := step(ctx, "data-file"); err != nil {
 		return err
 	}
-	if err := validate(f, abs); err != nil {
+	if _, err := validate(f, abs); err != nil {
 		return err
 	}
 	return step(ctx, "pages")

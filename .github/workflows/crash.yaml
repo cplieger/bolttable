@@ -1,0 +1,31 @@
+# Runs the crash-image suite (internal/crashload) as root on a hosted runner:
+# weekly, on pull requests touching the core's sources, the crash workload,
+# its fault and no-sync switches or go.mod (an engine bump), and by hand, so a
+# branch whose pull request targets no checked base can run it with
+# `gh workflow run crash.yaml --ref <branch>`.
+name: Crash suite
+
+on:
+  pull_request:
+    paths:
+      - "*.go"
+      - "!*_test.go"
+      - internal/crashload/**
+      - internal/nosync/**
+      - internal/seam/**
+      - internal/ownedfile/**
+      - bolttabletest/faults.go
+      - go.mod
+      - .github/workflows/crash.yaml
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crash:
+    permissions:
+      contents: read
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@9687a741cf0959aa0a403d2652d0a35ac2f76aca # v3.51.0

@@ -83,7 +83,7 @@ var allowedImports = map[string][]string{
 	"ceiling":                        {modulePath, firstParty + "measure/v2", httpwire, errcode},
 	"rollup":                         {modulePath, mod("ordkey")},
 	"cmd/bolttable":                  {modulePath},
-	"internal/crashload":             {modulePath, mod("bolttabletest"), mod("internal/nosync")},
+	"internal/crashload":             {modulePath, mod("bolttabletest"), mod("internal/nosync"), filesafe},
 	"internal/seam":                  nil,
 	"internal/nosync":                nil,
 	"internal/growtest":              {modulePath, mod("bolttabletest"), mod("internal/seam")},

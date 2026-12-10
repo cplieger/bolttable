@@ -378,6 +378,40 @@ func (d Descriptor) String() string
     "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
     holds its path alone. The zero Descriptor answers "".
 
+type FileCheck string
+    FileCheck names what a *FileError refused. Its only values are the File
+    constants of this package.
+
+const (
+	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, too open, or its directory missing
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open
+	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
+	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
+	FileReplace    FileCheck = "data file not replaced"       // a compaction's or storecmd's rename over the data path failed
+	FileInstall    FileCheck = "install unfinished"           // an install mark stands: a storecmd install was interrupted; the next store command finishes it, or abandons it when it had not committed
+)
+    The checks a *FileError names.
+
+type FileError struct {
+	Err   error
+	Path  string
+	Check FileCheck
+}
+    FileError reports a file or directory beside a store that bolttable refused
+    or could not make durable. It matches ErrFileRefused and unwraps to Err,
+    the filesystem's or filesafe's error. Path is the absolute path it names;
+    it never holds stored bytes.
+
+func (e *FileError) Error() string
+    Error names the check, the path and the cause.
+
+func (*FileError) Is(target error) bool
+    Is reports whether target is ErrFileRefused.
+
+func (e *FileError) Unwrap() error
+    Unwrap returns Err.
+
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
     it called ended its goroutine through runtime.Goexit, which recover cannot
@@ -435,6 +469,28 @@ func OrderedKey[K any](o OrderedKeyOptions,
     key the library owns, so parseKey may keep the Reader and what it read,
     then answers ordkey.ErrTrailing when bytes remain. DefineTable refuses a nil
     function, and a format or revision outside the rules.
+
+type Lock struct {
+	// Has unexported fields.
+}
+    Lock is the exclusive lease on a store path, held on its lock file
+    <path>.lock. A Lock that is no longer reachable releases its lease, so keep
+    it while it must hold.
+
+func LockPath(ctx context.Context, path string) (*Lock, error)
+    LockPath takes the exclusive lease on path, creating <path>.lock at 0600
+    when absent and never removing it, and waits while another holder has
+    it until ctx ends, answering ErrLocked joined with the context's error.
+    path follows Open's path rules. The lease excludes every Open, Create
+    and LockPath of the same path, in this process and in others, on a local
+    filesystem. A read-only open takes no lease, so it does not exclude a Lock.
+
+func TryLockPath(path string) (*Lock, error)
+    TryLockPath is LockPath's single attempt: ErrLocked at once while another
+    holder has the lease.
+
+func (l *Lock) Release() error
+    Release releases the lease. A second Release returns nil.
 
 type Namespace struct {
 	// Has unexported fields.
@@ -696,6 +752,8 @@ func (Uint64Key) Revision() string
 package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
 
 Package bolttabletest holds test helpers for programs built on bolttable.
+
+Package bolttabletest holds test helpers for programs built on bolttable.
 The golden helpers pin what a declaration stores, so a change of stored bytes
 fails its own pull request, not a lookup in production.
 
@@ -732,6 +790,92 @@ func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases 
 func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type
     reflect.DeepEqual misjudges.
+
+func SkipPublicationSyncs() (restore func())
+    SkipPublicationSyncs makes every directory sync bolttable issues for a
+    publication in this process a no-op until restore is called: a new name's
+    link, a replaced name's rename and the private directory's creation then
+    reach no directory sync, so a power loss can take the name back. It is
+    the crash suite's red control and never belongs in a program that serves a
+    store.
+
+
+==> github.com/cplieger/bolttable/v2/internal/crashload
+Command crashload is bolttable's crash-image suite: "crashload suite -work
+<dir>" runs the workload on a logged ext4 device and checks an image replayed to
+every log entry; "crashload run" is the workload and "crashload check" the check
+of one image.
+
+==> github.com/cplieger/bolttable/v2/internal/ownedfile
+package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"
+
+Package ownedfile checks every file bolttable owns on the descriptor it opened,
+never by its path.
+
+VARIABLES
+
+var ErrRefused = errors.New("ownedfile: file refused")
+    ErrRefused matches every refusal of Open.
+
+
+FUNCTIONS
+
+func Open(root *os.Root, name string, flag int) (*os.File, error)
+    Open opens name, one base name in root's directory, with openat(2) on the
+    descriptor of root.Open(".") and O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC added
+    to flag, so any final symlink, one inside the root included (which os.Root
+    follows), fails. It fstats the descriptor and requires a regular file owned
+    by the process's effective uid with no group or other permission bits, then
+    clears O_NONBLOCK. A refusal closes what it opened and answers an *Error
+    naming the check and the path; a missing name answers the system's error,
+    matching fs.ErrNotExist.
+
+
+TYPES
+
+type Check string
+    Check names what a refusal found.
+
+const (
+	CheckBaseName Check = "base name"      // the name is not one base name
+	CheckSymlink  Check = "symlink"        // the final name is a symlink
+	CheckRegular  Check = "regular file"   // not a regular file
+	CheckOwner    Check = "owner"          // not owned by the effective uid
+	CheckMode     Check = "group or other" // group or other permission bits set
+
+)
+    The checks Open refuses by.
+
+type Error struct {
+	Err   error // the system call's error, for fstat and blocking mode
+	Check Check
+	Path  string
+}
+    Error is a refusal: the check that refused and the path it names. It carries
+    no byte of the file.
+
+func (e *Error) Error() string
+
+func (*Error) Is(target error) bool
+    Is reports whether target is ErrRefused.
+
+func (e *Error) Unwrap() error
+    Unwrap returns Err.
+
+
+==> github.com/cplieger/bolttable/v2/internal/seam
+package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
+
+Package seam holds the setters through which bolttabletest reaches the core's
+unexported test faults. The core assigns each one when it is initialised;
+nothing else assigns them.
+
+VARIABLES
+
+var SetPublishFault func(skip bool)
+    SetPublishFault is assigned by the core: while skip is true, every directory
+    sync of a publication is a no-op, the crash suite's red control, which must
+    then find a lost name.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

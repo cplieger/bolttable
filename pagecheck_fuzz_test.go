@@ -5,7 +5,6 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"testing"
 
@@ -65,8 +64,8 @@ func fuzzFile(ps uint32, root, freelist, pgid uint64, flags, count uint16, overf
 	return data
 }
 
-// assertBoltWalks fails the test when bbolt faults or reads out of range
-// opening data, loading its synced freelist or reading every bucket and
+// assertBoltWalks fails the test when bbolt panics, faults or reads out of
+// range opening data, loading its synced freelist or reading every bucket and
 // record, the reads after mapping that CheckPages vouches for. An error
 // bbolt returns is its own refusal. A file with no synced freelist opens
 // without the preload: bbolt rebuilds that freelist in a goroutine the
@@ -80,8 +79,8 @@ func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
-		if v, ok := recover().(runtime.Error); ok {
-			t.Fatalf("bbolt faulted reading an accepted file: %v", v)
+		if v := recover(); v != nil {
+			t.Fatalf("bbolt panicked reading an accepted file: %v", v)
 		}
 	}()
 	db, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, PreLoadFreelist: synced})

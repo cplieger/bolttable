@@ -106,12 +106,12 @@ func (p *privateDir) close() error {
 // symlink as a link; tests replace it.
 var removeWorkEntry = func(work *os.Root, name string) error { return work.RemoveAll(name) }
 
-// clean is a writable open's clean-up, run under the lease: it empties work/, keeping
-// work/ itself, and removes filesafe's temporaries at the top of the
-// private directory and of copies/, by name and with no age gate, since
-// everything that writes there holds the lease. A matching entry that is
-// not a regular file stays and is logged. Nothing else is touched. A
-// failure is a *FileError with FileCleanup.
+// clean is a writable open's clean-up, run under the lease: it empties
+// work/, keeping work/ itself, and removes filesafe's temporaries at the
+// top of the private directory and of copies/, by name and with no age
+// gate, since everything that writes there holds the lease. A matching
+// entry that is not a regular file stays and is logged. Nothing else is
+// touched. A failure is a *FileError with FileCleanup.
 func (p *privateDir) clean(l *slog.Logger) error {
 	entries, err := readDir(p.work)
 	if err != nil {

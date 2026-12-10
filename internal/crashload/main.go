@@ -21,7 +21,7 @@ func main() {
 
 const usage = `usage:
   crashload suite -work <dir>
-  crashload run -dir <dir> -seed <n> [-sync] [-red-...]
+  crashload run -dir <dir> -seed <n> [-sync] [-red | -red-publish]
   crashload check -dir <dir> -marks <file>`
 
 // realMain runs one verb and answers the exit status: 0 when it passed, 1

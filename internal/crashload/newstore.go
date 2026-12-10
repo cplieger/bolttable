@@ -70,7 +70,7 @@ func runCreate(w *workload) error {
 	if err != nil {
 		return err
 	}
-	if err := w.mark("open-1"); err != nil {
+	if err := w.markOpen(); err != nil {
 		_ = closeStore(db)
 		return err
 	}
@@ -90,7 +90,7 @@ func runReopen(w *workload) error {
 	if err != nil {
 		return err
 	}
-	if err := w.mark("open-2"); err != nil {
+	if err := w.markOpen(); err != nil {
 		_ = closeStore(db)
 		return err
 	}

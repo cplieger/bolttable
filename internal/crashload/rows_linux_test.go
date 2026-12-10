@@ -116,7 +116,7 @@ func TestPayloadIsFixedBySeedAndOperation(t *testing.T) {
 	for _, c := range []struct {
 		i    uint64
 		size int
-	}{{1, 16}, {2, 3 << 10}, {3, 40 << 10}, {4, 16}, {50, 1 << 20}, {100, 1 << 20}, {101, 40 << 10}} {
+	}{{1, 16}, {2, 3 << 10}, {3, 40 << 10}, {4, 16}, {50, 1 << 20}, {100, 1 << 20}, {101, 3 << 10}, {102, 40 << 10}} {
 		if got := payloadSize(c.i); got != c.size {
 			t.Errorf("payloadSize(%d) = %d, want %d", c.i, got, c.size)
 		}

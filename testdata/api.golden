@@ -1102,6 +1102,20 @@ Command crashload is bolttable's crash-image suite: "crashload suite -work
 every log entry; "crashload run" is the workload and "crashload check" the check
 of one image.
 
+==> github.com/cplieger/bolttable/v2/internal/nosync
+package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"
+
+Package nosync holds the switch that turns off the syncs of every engine
+open the core makes. The core assigns Set when it is initialised; only
+internal/crashload's red mode calls it.
+
+VARIABLES
+
+var Set func(on bool)
+    Set is assigned by the core: while on is true, every engine open has bbolt's
+    NoSync on, so the crash suite must find a lost acknowledged commit.
+
+
 ==> github.com/cplieger/bolttable/v2/internal/ownedfile
 package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"
 

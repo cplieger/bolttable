@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/bolttable/v2/internal/nosync"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -265,8 +266,14 @@ var (
 // tests count it.
 var closeDescriptor = func(f *os.File) { _ = f.Close() }
 
+// engineNoSync is the crash suite's no-sync red control, set only through
+// internal/nosync.
+var engineNoSync atomic.Bool
+
+func init() { nosync.Set = engineNoSync.Store }
+
 // engineOptions are the fixed options of every engine open (1.19): every
-// sync on, the persisted hashmap freelist preloaded, a 1 GiB initial
+// sync on unless the red control is set, the persisted hashmap freelist preloaded, a 1 GiB initial
 // mapping, and OpenFile handing back f, the descriptor the open validated
 // and locked, once. bbolt v1.5.1 asks again only from Tx.WriteTo with
 // WriteFlag and from Tx.CopyFile, which the library never calls, so a
@@ -275,6 +282,7 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 	var handed atomic.Bool
 	return &bbolt.Options{
 		Timeout:         time.Nanosecond,
+		NoSync:          engineNoSync.Load(),
 		PreLoadFreelist: true,
 		FreelistType:    bbolt.FreelistMapType,
 		ReadOnly:        readOnly,

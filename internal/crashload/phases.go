@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/cplieger/bolttable/v2/bolttabletest"
+	"github.com/cplieger/bolttable/v2/internal/nosync"
 )
 
 // phase is one step of the workload with the oracle that checks every
@@ -94,6 +96,13 @@ type redControl struct {
 
 var redControls = []redControl{
 	{flag: "red-publish", apply: bolttabletest.SkipPublicationSyncs},
+	{flag: "red", apply: engineSyncsOff},
+}
+
+// engineSyncsOff turns on bbolt's NoSync for every engine open of the run.
+func engineSyncsOff() (restore func()) {
+	nosync.Set(true)
+	return func() { nosync.Set(false) }
 }
 
 // workload is one run of the workload over the directory dir.
@@ -102,7 +111,10 @@ type workload struct {
 	in   *bufio.Reader
 	dir  string
 	seed int64
-	sync bool
+	ops  uint64 // the last operation started
+	// opens counts the run's writable opens and creations, the n of open-<n>.
+	opens int
+	sync  bool
 	// mu holds one request and its answer together, so concurrent marks
 	// never read each other's answers.
 	mu sync.Mutex
@@ -121,6 +133,12 @@ func (w *workload) mark(line string) error {
 		return fmt.Errorf("mark %q reads as the suite's command", line)
 	}
 	return w.request(line)
+}
+
+// markOpen writes the next open's open-<n> mark.
+func (w *workload) markOpen() error {
+	w.opens++
+	return w.mark("open-" + strconv.Itoa(w.opens))
 }
 
 // request writes line and, with -sync, waits for the suite's answer.

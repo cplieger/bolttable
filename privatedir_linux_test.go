@@ -268,10 +268,12 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	}
 	kept := map[string]string{
 		filepath.Join(private, "copies", "old-1"): "copy",
-		filepath.Join(private, "install.mark"):    "mark",
 		filepath.Join(private, "notes"):           "unknown",
 	}
 	if !viaOpen {
+		// A standing mark refuses a writable open (F2), so only the
+		// clean-up itself runs beside one.
+		kept[filepath.Join(private, "install.mark")] = "mark"
 		kept[filepath.Join(dir, "x.db")] = "rows"
 	}
 	for p, b := range kept {

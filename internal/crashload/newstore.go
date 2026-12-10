@@ -122,6 +122,12 @@ func checkStoreWhole(img image) error {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	return opensWhole(path)
+}
+
+// opensWhole opens the store file at path read-only and requires the
+// workload's declarations.
+func opensWhole(path string) error {
 	s, err := workloadSchema()
 	if err != nil {
 		return err

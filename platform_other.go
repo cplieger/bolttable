@@ -21,3 +21,21 @@ func openStore(context.Context, string, *Schema, Options, *birth) (*DB, error) {
 func openReadOnly(context.Context, string, *Schema, ReadOptions) (*ReadDB, error) {
 	return nil, errUnsupportedPlatform
 }
+
+func listCopies(string) ([]Copy, error) { return nil, errUnsupportedPlatform }
+
+func (*Lock) workFile(string) (string, error) { return "", errUnsupportedPlatform }
+
+func (*Lock) install(string) error { return errUnsupportedPlatform }
+
+func (*Lock) markInstall([]byte) error { return errUnsupportedPlatform }
+
+func (*Lock) installMark() ([]byte, bool, error) { return nil, false, errUnsupportedPlatform }
+
+func (*Lock) clearInstall() error { return errUnsupportedPlatform }
+
+func (*Lock) clearWork() error { return errUnsupportedPlatform }
+
+func (*Lock) takeCopy(context.Context, string) (Copy, error) { return Copy{}, errUnsupportedPlatform }
+
+func (*Lock) pruneCopies(int) error { return errUnsupportedPlatform }

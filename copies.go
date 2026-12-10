@@ -1,0 +1,177 @@
+package bolttable
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SpaceError reports that an operation lacked space: a space check that
+// refused it before it wrote anything (Err nil), or a copy whose write ran
+// out of space after the check passed (Err the write's error; the pending
+// copy is discarded). It matches ErrNoSpace. Its text names Op, Need and
+// Free only, never Dir or Err, so it carries no host path.
+type SpaceError struct {
+	Err  error  // the write's ENOSPC or EDQUOT error; nil for a check's refusal
+	Op   string // "install" ((*Lock).TakeCopy)
+	Dir  string // the directory whose filesystem was checked
+	Need int64  // bytes the operation needs
+	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
+}
+
+// Error prints Op, Need and Free only.
+func (e *SpaceError) Error() string {
+	return fmt.Sprintf("%s: %s needs %d bytes, free %d", ErrNoSpace.Error(), e.Op, e.Need, e.Free)
+}
+
+// Is reports whether target is ErrNoSpace.
+func (*SpaceError) Is(target error) bool { return target == ErrNoSpace }
+
+// Unwrap returns Err.
+func (e *SpaceError) Unwrap() error { return e.Err }
+
+// Copy is one copy the library keeps of a store file.
+type Copy struct {
+	Taken      time.Time // the copy file's modification time, UTC; shown to operators only
+	Path       string    // the copy's path, for OpenReadOnly
+	Generation string    // the install that took it (old-<n>-<generation>); "" for a copy an open took (old-<n>)
+	N          int       // its number; a higher number is newer
+}
+
+// Copies lists livePath's copies of both kinds, newest first, by the
+// exact name parse pruning uses. It reads only copies/ and needs no
+// lease; a file with no private directory answers none.
+func Copies(livePath string) ([]Copy, error) { return listCopies(livePath) }
+
+// WorkFile creates or checks the path's private directory and its work/
+// and answers the absolute path of a fresh name work/<kind>-<n>; it
+// creates no file. kind is 1 to 16 bytes of a-z, else ErrMisuse. A crash
+// leaves a file written there to the next writable open's clean-up.
+func (l *Lock) WorkFile(kind string) (string, error) {
+	if !isKind(kind) {
+		return "", fmt.Errorf("%w: a work file's kind is 1 to 16 bytes of a-z", ErrMisuse)
+	}
+	return l.workFile(kind)
+}
+
+// Install renames name over the lock's path, then syncs the parent and,
+// best-effort, work/. name holds a synced, closed store at a name of
+// WorkFile's form present in work/; any other name, or a DB of the path
+// open under the Lock, answers ErrMisuse with nothing renamed. A failed
+// parent sync answers its *FileError after the rename: the installed file
+// stands at the path.
+func (l *Lock) Install(name string) error { return l.install(name) }
+
+// MarkInstall writes record, at most 4 KiB, as the path's install mark,
+// install.mark in its private directory, creating or checking that
+// directory. It first syncs work/, so every staged name the record names
+// is durable, then publishes the mark as a new name, the private directory
+// synced. While a mark stands, every Open and Create of the path refuses
+// with a *FileError with FileInstall before its clean-up; a read-only open
+// is not refused. ErrMisuse when a mark already stands.
+func (l *Lock) MarkInstall(record []byte) error {
+	if len(record) > maxMarkRecord {
+		return fmt.Errorf("%w: an install mark's record is over 4 KiB", ErrMisuse)
+	}
+	return l.markInstall(record)
+}
+
+// InstallMark answers the standing mark's record; ok is false with none.
+// It opens the mark through the opened-handle check.
+func (l *Lock) InstallMark() (record []byte, ok bool, err error) { return l.installMark() }
+
+// ClearInstall syncs the lock's parent directory, so every rename the
+// install made over the path is durable, then removes the mark and syncs
+// the private directory. With none it returns nil.
+func (l *Lock) ClearInstall() error { return l.clearInstall() }
+
+// ClearWork removes every entry of the path's private directory's work/,
+// as a writable open's clean-up does, under the held lease; the install
+// mark and copies/ are kept.
+func (l *Lock) ClearWork() error { return l.clearWork() }
+
+// TakeCopy copies the lock's live file, opened read-only under this
+// Lock, and publishes it as the new name copies/old-<n>-<generation>,
+// pruning nothing. generation is 32 lowercase hex digits, a hyphen and 1
+// to 8 bytes of a-z, else ErrMisuse. A live file that does not open
+// (ErrInvalidFile, ErrFormat, *LayoutError) answers that error, and a
+// space preflight shortfall a *SpaceError with Op "install"; neither
+// publishes anything.
+func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error) {
+	if !isGeneration(generation) {
+		return Copy{}, fmt.Errorf("%w: a copy's generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z", ErrMisuse)
+	}
+	return l.takeCopy(ctx, generation)
+}
+
+// PruneCopies prunes copies/ to the keep highest numbers of either kind
+// (zero means 1; a negative keep answers ErrMisuse), removing no name
+// that does not parse exactly as a copy's.
+func (l *Lock) PruneCopies(keep int) error {
+	if keep < 0 {
+		return fmt.Errorf("%w: PruneCopies' keep is negative", ErrMisuse)
+	}
+	return l.pruneCopies(max(keep, 1))
+}
+
+// maxMarkRecord is the largest install mark record.
+const maxMarkRecord = 4 << 10
+
+// isKind reports whether kind is 1 to 16 bytes of a-z.
+func isKind(kind string) bool { return isLower(kind, 16) }
+
+// isLower reports whether s is 1 to n bytes of a-z.
+func isLower(s string, n int) bool {
+	if s == "" || len(s) > n {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if c < 'a' || c > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// isGeneration reports whether g is 32 lowercase hex digits, a hyphen
+// and 1 to 8 bytes of a-z.
+func isGeneration(g string) bool {
+	id, part, ok := strings.Cut(g, "-")
+	if !ok || len(id) != 32 || !isLower(part, 8) {
+		return false
+	}
+	for _, c := range []byte(id) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseCopyName parses name exactly as old-<n> or old-<n>-<generation>,
+// n a decimal from 1 with no leading zero.
+func parseCopyName(name string) (n int, generation string, ok bool) {
+	rest, ok := strings.CutPrefix(name, "old-")
+	if !ok {
+		return 0, "", false
+	}
+	num, generation, hasGen := strings.Cut(rest, "-")
+	if hasGen && !isGeneration(generation) {
+		return 0, "", false
+	}
+	if num == "" || num[0] < '1' || num[0] > '9' {
+		return 0, "", false
+	}
+	for _, c := range []byte(num) {
+		if c < '0' || c > '9' {
+			return 0, "", false
+		}
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil {
+		return 0, "", false
+	}
+	return n, generation, true
+}

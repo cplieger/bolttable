@@ -395,7 +395,11 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 		l := holdLock(t, path)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
-		syncs.fail[filepath.Dir(path)] = syscall.EIO
+		syncs.at = func(dir string) {
+			if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) && dir == filepath.Dir(path) {
+				syncs.fail[dir] = syscall.EIO
+			}
+		}
 		err := l.Install(name)
 		fileErr(t, err, bolttable.FileSync, filepath.Dir(path))
 		if !errors.Is(err, syscall.EIO) {
@@ -443,6 +447,7 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	if got := syncs.synced(); len(got) < 2 || got[len(got)-2] != workOf(path) || got[len(got)-1] != priv {
 		t.Errorf("syncs %v, want work/ then, after the link, the private directory", got)
 	}
+	syncs.at = nil
 	if m := mode(t, markPath); m.Perm() != 0o600 || !m.IsRegular() {
 		t.Errorf("the mark is %v, want a 0600 file", m)
 	}
@@ -482,6 +487,7 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	if got := syncs.synced(); len(got) < 2 || !slices.Equal(got[len(got)-2:], []string{dir, priv}) {
 		t.Errorf("ClearInstall syncs %v, want the parent, then after the removal the private directory", got)
 	}
+	syncs.at = nil
 	if _, ok, err := l.InstallMark(); ok || err != nil {
 		t.Errorf("InstallMark after ClearInstall = %v, %v, want none", ok, err)
 	}
@@ -586,10 +592,12 @@ func TestTakeCopyGeneration(t *testing.T) {
 	t.Run("a generation outside its grammar", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
-		for _, g := range []string{"", "app", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef-",
+		for _, g := range []string{
+			"", "app", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef-",
 			"0123456789ABCDEF0123456789abcdef-app", "0123456789abcdef0123456789abcde-app",
 			"0123456789abcdef0123456789abcdef-settings1", "0123456789abcdef0123456789abcdef-abcdefghi",
-			"0123456789abcdef0123456789abcdef-a/b"} {
+			"0123456789abcdef0123456789abcdef-a/b",
+		} {
 			if _, err := l.TakeCopy(t.Context(), g); !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("TakeCopy(%q) = %v, want ErrMisuse", g, err)
 			}

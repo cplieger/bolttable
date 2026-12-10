@@ -18,8 +18,10 @@ func init() {
 		},
 		typedRow{
 			name: "SpaceError of a write",
-			err: &bolttable.SpaceError{Op: "install", Dir: "/secret-dir/work", Need: 2 << 20, Free: 0,
-				Err: &fs.PathError{Op: "write", Path: "/secret-path/copy", Err: syscall.ENOSPC}},
+			err: &bolttable.SpaceError{
+				Op: "install", Dir: "/secret-dir/work", Need: 2 << 20, Free: 0,
+				Err: &fs.PathError{Op: "write", Path: "/secret-path/copy", Err: syscall.ENOSPC},
+			},
 			match: bolttable.ErrNoSpace, outcome: refused,
 			parts:  []string{"install", "2097152", "free 0"},
 			absent: []string{"secret-dir", "secret-path"},

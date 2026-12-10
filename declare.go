@@ -47,11 +47,18 @@ type tableDef struct {
 	keyFormat     string
 	keyRevision   string // as the codec reports it
 	valueFormat   string
-	valueRevision string // as the codec reports it
+	valueRevision string                    // as the codec reports it
+	keyCodec      any                       // the KeyCodec[K]
+	valueCodec    any                       // the Codec[V]
+	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
+	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
+	indexes       []*indexDef
 	desc          Descriptor
+	keyPath       keyPath
 	prefix        byte
 	silent        bool
 	sealed        bool
+	copyValue     bool // the value codec is an app's: stage 2 copies its result
 }
 
 func (d *tableDef) info() TableInfo {
@@ -88,6 +95,12 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
+		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v),
+		parse: func(b []byte) (any, error) { return k.ParseKey(b) },
+		decode: func(b []byte) (any, error) {
+			val := new(V)
+			return val, v.Decode(b, val)
+		},
 	}
 	s := ns.schema
 	s.tables = append(s.tables, d)

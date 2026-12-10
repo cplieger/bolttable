@@ -55,22 +55,22 @@ func init() {
 		}},
 	)
 	callbackErrorCases = append(callbackErrorCases,
-		callbackErrorCase{name: "index returns an error", run: func(t *testing.T) (error, callbackWant) {
+		callbackErrorCase{name: "index returns an error", run: func(t *testing.T) (callbackWant, error) {
 			appErr := errors.New("app refuses")
-			err, fp := putThroughIndex(t, func(uint64, *user) ([]bolttable.Entry, error) { return nil, fmt.Errorf("wrapped: %w", appErr) })
-			return err, callbackWant{cause: appErr, kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}
+			fp, err := putThroughIndex(t, func(uint64, *user) ([]bolttable.Entry, error) { return nil, fmt.Errorf("wrapped: %w", appErr) })
+			return callbackWant{cause: appErr, kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}, err
 		}},
-		callbackErrorCase{name: "index panics", run: func(t *testing.T) (error, callbackWant) {
-			err, fp := putThroughIndex(t, panickingEntries)
-			return err, callbackWant{value: "index panic", firstLine: pkgPath + ".panickingEntries", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}
+		callbackErrorCase{name: "index panics", run: func(t *testing.T) (callbackWant, error) {
+			fp, err := putThroughIndex(t, panickingEntries)
+			return callbackWant{value: "index panic", firstLine: pkgPath + ".panickingEntries", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}, err
 		}},
-		callbackErrorCase{name: "index dereferences nil", run: func(t *testing.T) (error, callbackWant) {
-			err, fp := putThroughIndex(t, nilEntries)
-			return err, callbackWant{firstLine: pkgPath + ".nilEntries", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}
+		callbackErrorCase{name: "index dereferences nil", run: func(t *testing.T) (callbackWant, error) {
+			fp, err := putThroughIndex(t, nilEntries)
+			return callbackWant{firstLine: pkgPath + ".nilEntries", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}, err
 		}},
-		callbackErrorCase{name: "index re-panics from a deferred recover", run: func(t *testing.T) (error, callbackWant) {
-			err, fp := putThroughIndex(t, repanicEntries)
-			return err, callbackWant{value: errRepanic, firstLine: pkgPath + ".repanicEntries.func1", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}
+		callbackErrorCase{name: "index re-panics from a deferred recover", run: func(t *testing.T) (callbackWant, error) {
+			fp, err := putThroughIndex(t, repanicEntries)
+			return callbackWant{value: errRepanic, firstLine: pkgPath + ".repanicEntries.func1", kind: bolttable.CallbackIndex, name: "app.users.by_x", key: fp}, err
 		}},
 	)
 	diagnosticsCases = append(diagnosticsCases, diagnosticsCase{name: "index error quoting the old row", run: indexDiagnostics})
@@ -151,16 +151,16 @@ func wantEntries(t *testing.T, what string, got []bolttable.StoredEntry, want ..
 }
 
 // putThroughIndex puts row 7 into a table whose only index is by_x over
-// fn, and answers the Put's error with row 7's fingerprint.
-func putThroughIndex(t *testing.T, fn func(uint64, *user) ([]bolttable.Entry, error)) (error, string) {
+// fn, and answers row 7's fingerprint with the Put's error.
+func putThroughIndex(t *testing.T, fn func(uint64, *user) ([]bolttable.Entry, error)) (fp string, err error) {
 	t.Helper()
 	var users *bolttable.Table[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		users = usersTable(t, ns)
 		defineIndex(t, users, "by_x", false, fn)
 	})
-	err := update(t, db, func(tx *bolttable.Tx) error { return users.Put(tx, 7, &user{Name: "seven"}) })
-	return err, fingerprintIn(t, db, u64(7))
+	err = update(t, db, func(tx *bolttable.Tx) error { return users.Put(tx, 7, &user{Name: "seven"}) })
+	return fingerprintIn(t, db, u64(7)), err
 }
 
 func panickingEntries(uint64, *user) ([]bolttable.Entry, error) { panic("index panic") }
@@ -722,13 +722,13 @@ func TestCodecBufferOwnership(t *testing.T) {
 			name string
 			want []string
 		}{
-			{copiedPut(t, bolttable.Uint64Key{}, uint64(1), jsonUser), "Uint64Key and JSON", nil},
-			{copiedPut(t, bolttable.BytesKey{}, []byte("k"), jsonUser), "BytesKey", nil},
-			{copiedPut(t, bolttable.StringKey{}, "k", jsonUser), "StringKey", nil},
-			{copiedPut(t, bolttable.Int64Key{}, int64(-1), jsonUser), "Int64Key", nil},
-			{copiedPut(t, bolttable.TimeKey{}, time.Unix(5, 0), jsonUser), "TimeKey", nil},
-			{copiedPut(t, ordered, uint64(1), jsonUser), "OrderedKey", []string{"key"}},
-			{copiedPut(t, keepKey{new([]byte)}, uint64(1), keepValue{new([]byte)}), "app codecs", []string{"key", "value"}},
+			{copiedPut(bolttable.Uint64Key{}, uint64(1), jsonUser), "Uint64Key and JSON", nil},
+			{copiedPut(bolttable.BytesKey{}, []byte("k"), jsonUser), "BytesKey", nil},
+			{copiedPut(bolttable.StringKey{}, "k", jsonUser), "StringKey", nil},
+			{copiedPut(bolttable.Int64Key{}, int64(-1), jsonUser), "Int64Key", nil},
+			{copiedPut(bolttable.TimeKey{}, time.Unix(5, 0), jsonUser), "TimeKey", nil},
+			{copiedPut(ordered, uint64(1), jsonUser), "OrderedKey", []string{"key"}},
+			{copiedPut(keepKey{new([]byte)}, uint64(1), keepValue{new([]byte)}), "app codecs", []string{"key", "value"}},
 		} {
 			var copies []string
 			restore := bolttable.SetCodecCopyRecorder(func(which string) { copies = append(copies, which) })
@@ -748,7 +748,7 @@ func TestCodecBufferOwnership(t *testing.T) {
 }
 
 // copiedPut answers a Put of k into a fresh store over the two codecs.
-func copiedPut[K any](t *testing.T, kc bolttable.KeyCodec[K], k K, vc bolttable.Codec[user]) func(t *testing.T) error {
+func copiedPut[K any](kc bolttable.KeyCodec[K], k K, vc bolttable.Codec[user]) func(t *testing.T) error {
 	return func(t *testing.T) error {
 		var tb *bolttable.Table[K, user]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
@@ -930,10 +930,6 @@ func canonicalCase[K any](t *testing.T, name string, kc bolttable.KeyCodec[K], k
 }
 
 func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
-	paris, err := time.LoadLocation("Europe/Paris")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var byName *bolttable.Table[string, located]
 	var byTime *bolttable.Table[time.Time, located]
 	var secret, name, hour *bolttable.Index[string, located]
@@ -962,8 +958,18 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 			return []bolttable.Entry{{Key: []byte(k.Location().String())}}, nil
 		})
 	})
-	when := time.Date(2026, 12, 10, 21, 0, 0, 0, paris)
+	// A named zone no host uses: encoding/json keeps only its offset, so
+	// the stored row reads back in a location named by none (time.Parse).
+	when := time.Date(2026, 12, 10, 21, 0, 0, 0, time.FixedZone("Away", 3*3600+1800))
 	v := located{When: when, Secret: "hidden", Name: "n"}
+	var stored located
+	if b, err := json.Marshal(v); err != nil || json.Unmarshal(b, &stored) != nil {
+		t.Fatal(err)
+	}
+	storedHour := stored.When.Format("15 MST")
+	if storedHour == when.Format("15 MST") {
+		t.Fatalf("the stored row's hour %q equals the caller's, so the test tells nothing apart", storedHour)
+	}
 	mustPutIn(t, db, byName, "MiXed", v)
 	mustPutIn(t, db, byTime, when, v)
 	wantClean(t, db)
@@ -971,7 +977,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 		ix   *bolttable.Index[string, located]
 		name string
 		key  string
-	}{{secret, "by_secret", "s:"}, {name, "by_key", "k:mixed"}, {hour, "by_hour", when.UTC().Format("15 MST")}} {
+	}{{secret, "by_secret", "s:"}, {name, "by_key", "k:mixed"}, {hour, "by_hour", storedHour}} {
 		got := indexStored(t, db, c.ix)
 		if len(got) != 1 || !bytes.HasPrefix(got[0].Key, []byte(c.key+"\x00")) {
 			t.Errorf("%s holds %q, want one entry under %q", c.name, got, c.key)
@@ -1030,7 +1036,9 @@ func indexDiagnostics(t *testing.T) ([]error, []string) {
 			return nil, nil
 		})
 	})
-	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, users, u64(1), []byte(`{"name":"`+storedMarker+`"}`)) }); err != nil {
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		return bolttable.PutRawRow(tx, users, u64(1), []byte(`{"name":"`+storedMarker+`"}`))
+	}); err != nil {
 		t.Fatal(err)
 	}
 	err := update(t, db, func(tx *bolttable.Tx) error { return users.Put(tx, 1, &user{Name: "new"}) })

@@ -93,7 +93,7 @@ func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 }
 
 // namespaceBuckets creates ns's bucket, and in it each table's bucket with
-// its rows bucket.
+// its rows bucket and each index's bucket.
 func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 	nsb, err := createBucket(tx, []byte(ns.id))
 	if err != nil {
@@ -104,11 +104,13 @@ func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 			continue
 		}
 		tb, err := createBucket(nsb, []byte(t.id))
-		if err == nil {
-			_, err = createBucket(tb, rowsBucket)
-		}
 		if err != nil {
 			return err
+		}
+		for _, name := range t.bucketNames() {
+			if _, err := createBucket(tb, name); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

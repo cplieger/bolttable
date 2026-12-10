@@ -14,7 +14,7 @@ import (
 // declared function appends its arms from its own test file's init
 // function.
 type callbackErrorCase struct {
-	run  func(t *testing.T) (err error, want callbackWant)
+	run  func(t *testing.T) (want callbackWant, err error)
 	name string
 }
 
@@ -33,7 +33,7 @@ var callbackErrorCases []callbackErrorCase
 func TestCallbackErrorWrapsAndRecovers(t *testing.T) {
 	for _, c := range callbackErrorCases {
 		t.Run(c.name, func(t *testing.T) {
-			err, want := c.run(t)
+			want, err := c.run(t)
 			ce, ok := errors.AsType[*bolttable.CallbackError](err)
 			if !ok {
 				t.Fatalf("%v, want a *CallbackError", err)

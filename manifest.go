@@ -34,8 +34,37 @@ type tableEntry struct {
 	valueRevision string
 	clearGroup    string
 	desc          []byte
+	derived       []derivedID // by kind byte, then name
 	descFormat    byte
 	prefix        byte
+}
+
+// derivedID is a derived structure's identity in its table's entry: its
+// kind byte ('i' a non-unique index, 'u' a unique one), name and revision.
+type derivedID struct {
+	name     string
+	revision string
+	kind     byte
+}
+
+func compareDerived(a, b derivedID) int {
+	return cmp.Or(cmp.Compare(a.kind, b.kind), strings.Compare(a.name, b.name))
+}
+
+// encode is the identity's bytes: the kind byte, then the table ID, name
+// and revision, each length-delimited.
+func (id derivedID) encode(table string) []byte {
+	return appendString(appendString(appendString([]byte{id.kind}, table), id.name), id.revision)
+}
+
+// readDerived reads one identity of table's entry, refusing a kind this
+// build does not know and another table's identity.
+func readDerived(b []byte, table string) (derivedID, bool) {
+	r := byteReader{b: b}
+	id := derivedID{kind: r.byte1()}
+	owner := r.str()
+	id.name, id.revision = r.str(), r.str()
+	return id, r.end() && owner == table && (id.kind == 'i' || id.kind == 'u')
 }
 
 // tableRecord is a table's fields outside the digest.
@@ -55,10 +84,15 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		if d.ns != ns {
 			continue
 		}
+		derived := make([]derivedID, 0, len(d.indexes))
+		for _, ix := range d.indexes {
+			derived = append(derived, derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision})
+		}
+		slices.SortFunc(derived, compareDerived)
 		m.tables = append(m.tables, tableEntry{
 			id: d.id, prefix: d.prefix, keyFormat: d.keyFormat, keyRevision: d.keyRevision,
 			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup,
-			descFormat: d.desc.format, desc: []byte(d.desc.bytes),
+			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: derived,
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
 	}
@@ -101,7 +135,10 @@ func (m *manifest) coreBody() []byte {
 		for _, f := range []string{t.id, string([]byte{t.prefix}), t.keyFormat, t.keyRevision, t.valueFormat, t.valueRevision, t.clearGroup} {
 			b = appendString(b, f)
 		}
-		b = appendCount(b, 0) // derived structures and constraints
+		b = appendCount(b, len(t.derived))
+		for _, id := range t.derived {
+			b = appendBytes(b, id.encode(t.id))
+		}
 		b = appendCount(b, 0) // reservations
 		b = append(b, t.descFormat)
 		entries = append(entries, scopedEntry{scope: t.id, body: appendBytes(b, t.desc)})
@@ -176,20 +213,37 @@ func (m *manifest) readCore(body []byte) bool {
 		return false
 	}
 	for _, e := range entries[1:] {
-		r := byteReader{b: e.body}
-		t := tableEntry{id: r.str()}
-		prefix := r.bytes()
-		t.keyFormat, t.keyRevision, t.valueFormat, t.valueRevision, t.clearGroup = r.str(), r.str(), r.str(), r.str(), r.str()
-		derived, reservations := r.count(), r.count()
-		t.descFormat = r.byte1()
-		t.desc = r.bytes()
-		if !r.end() || len(prefix) != 1 || derived != 0 || reservations != 0 || t.id != e.scope {
+		t, ok := readTableEntry(e)
+		if !ok {
 			return false
 		}
-		t.prefix = prefix[0]
 		m.tables = append(m.tables, t)
 	}
 	return true
+}
+
+// readTableEntry reads one table's entry of the core section, scoped to
+// its own table ID.
+func readTableEntry(e scopedEntry) (tableEntry, bool) {
+	r := byteReader{b: e.body}
+	t := tableEntry{id: r.str()}
+	prefix := r.bytes()
+	t.keyFormat, t.keyRevision, t.valueFormat, t.valueRevision, t.clearGroup = r.str(), r.str(), r.str(), r.str(), r.str()
+	for i := range r.count() {
+		id, ok := readDerived(r.bytes(), t.id)
+		if !ok || (i > 0 && compareDerived(t.derived[i-1], id) >= 0) {
+			return t, false
+		}
+		t.derived = append(t.derived, id)
+	}
+	reservations := r.count()
+	t.descFormat = r.byte1()
+	t.desc = r.bytes()
+	if !r.end() || len(prefix) != 1 || reservations != 0 || t.id != e.scope {
+		return t, false
+	}
+	t.prefix = prefix[0]
+	return t, true
 }
 
 // recordsMatch reports whether item 4 holds one record per table entry,

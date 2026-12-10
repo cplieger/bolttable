@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "kind": "keys",
+  "format": "bolttable.time",
+  "revision": "1",
+  "cases": [
+    {
+      "name": "epoch",
+      "bytes": "308000000e7791f70000000000"
+    },
+    {
+      "name": "first",
+      "bytes": "30800000000000000000000000"
+    },
+    {
+      "name": "last",
+      "bytes": "30ffffffffffffffff3b9ac9ff"
+    },
+    {
+      "name": "min",
+      "bytes": "30000000000000000000000000"
+    },
+    {
+      "name": "nanos",
+      "bytes": "308000000ee0c9ea20075bcd15"
+    }
+  ]
+}

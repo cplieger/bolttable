@@ -1,10 +1,12 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -164,6 +166,21 @@ func TestPrivateDirRules(t *testing.T) {
 				t.Errorf("err = %v, want a FilePrivateDir *FileError", err)
 			}
 			sameTree(t, dir, before)
+			l, err := bolttable.TryLockPath(filepath.Join(dir, "x.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Release(); err != nil {
+				t.Fatal(err)
+			}
+			before = snapshot(t, dir)
+			for _, e := range openSteps[:2] {
+				err := e.open(t, filepath.Join(dir, "x.db"))
+				if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir {
+					t.Errorf("%s = %v, want a FilePrivateDir *FileError", e.name, err)
+				}
+			}
+			sameTree(t, dir, before)
 		})
 	}
 
@@ -180,8 +197,34 @@ func TestPrivateDirRules(t *testing.T) {
 }
 
 func TestCleanupKeepsRecords(t *testing.T) {
+	t.Run("the clean-up", func(t *testing.T) { cleanupKeepsRecords(t, false) })
+	t.Run("a writable open", func(t *testing.T) { cleanupKeepsRecords(t, true) })
+}
+
+// cleanupKeepsRecords plants entries in a private directory and runs the
+// clean-up on it, itself or through a writable Open of a store.
+func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	dir := t.TempDir()
+	if viaOpen {
+		db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+	}
 	pd := openPrivateDir(t, dir, "x.db")
+	clean := func(l *slog.Logger) error {
+		if !viaOpen {
+			return pd.Clean(l)
+		}
+		o := storeOptions()
+		o.Logger = l
+		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
+		if err == nil {
+			closeDB(t, db)
+		}
+		return err
+	}
 	private := filepath.Join(dir, ".x.db.bolttable")
 	work := filepath.Join(private, "work")
 	outside := filepath.Join(dir, "outside")
@@ -227,7 +270,9 @@ func TestCleanupKeepsRecords(t *testing.T) {
 		filepath.Join(private, "copies", "old-1"): "copy",
 		filepath.Join(private, "install.mark"):    "mark",
 		filepath.Join(private, "notes"):           "unknown",
-		filepath.Join(dir, "x.db"):                "rows",
+	}
+	if !viaOpen {
+		kept[filepath.Join(dir, "x.db")] = "rows"
 	}
 	for p, b := range kept {
 		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
@@ -240,7 +285,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 	}
 
 	rec, logger := newRecorder()
-	if err := pd.Clean(logger); err != nil {
+	if err := clean(logger); err != nil {
 		t.Fatal(err)
 	}
 
@@ -280,7 +325,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 		}
 		restore := bolttable.SetRemoveWorkEntry(func(string) error { return syscall.EBUSY })
 		defer restore()
-		err := pd.Clean(slog.New(slog.DiscardHandler))
+		err := clean(slog.New(slog.DiscardHandler))
 		var fe *bolttable.FileError
 		if !errors.As(err, &fe) || fe.Check != bolttable.FileCleanup || !errors.Is(err, syscall.EBUSY) {
 			t.Errorf("err = %v, want a FileCleanup *FileError wrapping EBUSY", err)
@@ -288,7 +333,40 @@ func TestCleanupKeepsRecords(t *testing.T) {
 	})
 }
 
+func init() {
+	childActions["create-killed-after-link"] = func(path string) error {
+		bolttable.SetOpenStepHook(func(step string) error {
+			if step == "link" {
+				os.Exit(3)
+			}
+			return nil
+		})
+		s, err := newStoreSchema()
+		if err == nil {
+			_, err = bolttable.Create(context.Background(), path, s, storeOptions(), nil)
+		}
+		return err
+	}
+}
+
 func TestDataFileLinkedOnce(t *testing.T) {
+	t.Run("a crash between the link and the unlink", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), childEnv+"=create-killed-after-link", childEnv+"_PATH="+path)
+		if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
+			t.Fatalf("the child ended %v: %s", err, out)
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 2 {
+			t.Fatalf("after the crash the data file has %d links (%v), want 2", st.Nlink, err)
+		}
+		waitForDeadHolder(t, path)
+		wantBirthRecords(t, path)
+		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 1 {
+			t.Errorf("after the next open the data file has %d links (%v), want 1", st.Nlink, err)
+		}
+	})
 	dir := t.TempDir()
 	pd := openPrivateDir(t, dir, "x.db")
 	data := filepath.Join(dir, "x.db")
@@ -310,6 +388,31 @@ func TestDataFileLinkedOnce(t *testing.T) {
 	}
 	if b, err := os.ReadFile(data); err != nil || string(b) != "rows" {
 		t.Errorf("the data file holds %q (%v)", b, err)
+	}
+}
+
+// waitForDeadHolder waits, up to 10 s, until no process holds the engine
+// lock on path. A killed process's lock goes when its file's last
+// reference does, and its mapping holds one until every other reader of
+// its address space (a /proc reader) lets go, which can outlast its exit.
+func waitForDeadHolder(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the killed child's engine lock is still held after 10 s: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -402,6 +505,30 @@ func TestPublishNeverReplaces(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Create refuses a data name another actor created", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "x.db")
+		restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", path) })
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		restore()
+		closeIfOpen(t, db)
+		fileErr(t, err, bolttable.FileData, path)
+		if !errors.Is(err, fs.ErrExist) {
+			t.Errorf("err = %v, want fs.ErrExist", err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != foreign {
+			t.Errorf("the other actor's file holds %q (%v)", b, err)
+		}
+		if w := workEntries(t, path); len(w) != 1 {
+			t.Errorf("work/ holds %v, want the new store left for the next open", w)
+		}
+		db, err = bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("Open of the other actor's file = %v, want ErrInvalidFile", err)
+		}
+	})
 }
 
 func TestReplaceSyncsBothDirectories(t *testing.T) {

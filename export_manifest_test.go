@@ -27,4 +27,4 @@ func ReencodeManifest(key string, b []byte) ([]byte, error) {
 var CheckLayout = checkLayout
 
 // ServedLayout is the layout this build serves.
-const ServedLayout = servedLayout
+var ServedLayout = servedLayout

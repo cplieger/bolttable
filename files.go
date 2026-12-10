@@ -68,6 +68,7 @@ type Lock struct {
 
 	mu       sync.Mutex
 	released bool
+	adopted  bool // a DB runs under the lease
 }
 
 // LockPath takes the exclusive lease on path, creating <path>.lock at 0600
@@ -93,12 +94,17 @@ func TryLockPath(path string) (*Lock, error) {
 	return lockPath(context.Background(), path, false)
 }
 
-// Release releases the lease. A second Release returns nil.
+// Release releases the lease. A second Release returns nil. While an open
+// DB runs under the Lock, Release answers ErrMisuse and the lease stays
+// held.
 func (l *Lock) Release() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.released {
 		return nil
+	}
+	if l.adopted {
+		return fmt.Errorf("%w: a DB runs under the Lock", ErrMisuse)
 	}
 	l.released = true
 	err := l.lease.Close()
@@ -109,6 +115,30 @@ func (l *Lock) Release() error {
 		return &FileError{Path: l.path + lockSuffix, Check: FileLock, Err: err}
 	}
 	return nil
+}
+
+// adopt binds the Lock to one open of abs: a Lock of another path or a
+// released one answers ErrMisuse, one another open runs under ErrLocked.
+func (l *Lock) adopt(abs string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case l.released:
+		return fmt.Errorf("%w: Options.Lock is released", ErrMisuse)
+	case l.path != abs:
+		return fmt.Errorf("%w: Options.Lock holds another path", ErrMisuse)
+	case l.adopted:
+		return fmt.Errorf("%w: another DB runs under Options.Lock", ErrLocked)
+	}
+	l.adopted = true
+	return nil
+}
+
+// unadopt ends the open's binding, so Release can release the lease.
+func (l *Lock) unadopt() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.adopted = false
 }
 
 // errBigEndian answers every entry point on a host that is not

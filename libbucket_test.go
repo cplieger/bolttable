@@ -16,7 +16,19 @@ func init() {
 	})
 }
 
+// layoutMarkerArm is one arm of TestLayoutMarker over an open. A unit that
+// adds an open appends its arm from its own test file's init function.
+type layoutMarkerArm struct {
+	name string
+	run  func(t *testing.T)
+}
+
+var layoutMarkerArms []layoutMarkerArm
+
 func TestLayoutMarker(t *testing.T) {
+	for _, a := range layoutMarkerArms {
+		t.Run(a.name, a.run)
+	}
 	if bolttable.ServedLayout != 2 {
 		t.Errorf("this build serves layout %d, want dev.1's 2", bolttable.ServedLayout)
 	}

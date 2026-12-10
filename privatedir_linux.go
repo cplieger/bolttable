@@ -197,15 +197,25 @@ var publishHook func(to string)
 // fs.ErrExist and leaves it untouched; after a failed sync or unlink the
 // work/ name stays for the next writable open's clean-up.
 func publishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logger) error {
+	if err := linkNew(root, from, to, dir, l); err != nil {
+		return err
+	}
+	return unlinkWork(root, from, work)
+}
+
+// linkNew is publishNew's link and sync.
+func linkNew(root *os.Root, from, to string, dir *os.Root, l *slog.Logger) error {
 	if publishHook != nil {
 		publishHook(to)
 	}
 	if err := root.Link(from, to); err != nil {
 		return &FileError{Path: joinRoot(root, to), Check: FileData, Err: err}
 	}
-	if err := publicationSync(dir, l); err != nil {
-		return err
-	}
+	return publicationSync(dir, l)
+}
+
+// unlinkWork is publishNew's unlink of the published work/ name from.
+func unlinkWork(root *os.Root, from string, work *os.Root) error {
 	if err := work.Remove(filepath.Base(from)); err != nil {
 		return &FileError{Path: joinRoot(root, from), Check: FileCleanup, Err: err}
 	}

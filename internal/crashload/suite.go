@@ -727,11 +727,19 @@ func (s *suiteRun) detachLoops(ctx context.Context) error {
 	var errs []error
 	for _, l := range loops {
 		dev, _, _ := strings.Cut(l, " ")
-		if _, err := theHost.command(ctx, "", "losetup", "--detach", dev); err != nil {
+		if _, err := theHost.command(ctx, "", "losetup", "--detach", dev); err != nil && s.loopListed(ctx, l) {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// loopListed reports whether loop ("device file") is still listed, so a
+// failed detach of a device the kernel released after the list, as it
+// does once a lazily detached device's holder goes, counts as detached.
+func (s *suiteRun) loopListed(ctx context.Context, loop string) bool {
+	loops, err := prefixedLoops(ctx, s.work, s.prefix)
+	return err != nil || slices.Contains(loops, loop)
 }
 
 // mountPoints answers every mount point of the mount table, one per

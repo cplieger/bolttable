@@ -2,6 +2,9 @@ package bolttable
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
+	"runtime/debug"
 	"strings"
 )
 
@@ -263,6 +266,27 @@ type PanicError struct {
 func (e *PanicError) Error() string {
 	site, _, _ := strings.Cut(e.Trace, "\n")
 	return "panic at " + site
+}
+
+// recoveredPanic is the *PanicError of v, recovered by the deferred
+// function that calls it. Trace starts past that function's own frames
+// (runtime.Callers, recoveredPanic and the deferred function) and drops
+// every frame of package runtime, so its first line is the function that
+// panicked.
+func recoveredPanic(v any) *PanicError {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var trace strings.Builder
+	for {
+		f, more := frames.Next()
+		if !strings.HasPrefix(f.Function, "runtime.") {
+			fmt.Fprintf(&trace, "%s %s:%d\n", f.Function, f.File, f.Line)
+		}
+		if !more {
+			break
+		}
+	}
+	return &PanicError{Value: v, Stack: debug.Stack(), Trace: strings.TrimSuffix(trace.String(), "\n")}
 }
 
 // Goexit is the Value of the *PanicError the library answers when a

@@ -1,0 +1,72 @@
+package bolttable
+
+import (
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// Options configures Open and Create. Every zero value but Build's and
+// Name's works and means the default its field names. Open and Create copy
+// every value they keep, so a caller may change or reuse o afterwards.
+type Options struct {
+	// Logger receives the library's operator log lines, each with the
+	// open's Name as its part. Lines carry kinds and counts, never key,
+	// value or row bytes the library read from the file. nil means
+	// slog.Default().
+	Logger *slog.Logger
+
+	// Lock and LockWait choose how the lease is held: with Lock set the
+	// open runs under it and takes no lease of its own; otherwise it tries
+	// the lease once when LockWait is zero, and waits up to LockWait,
+	// bounded by ctx, when it is positive.
+	Lock *Lock
+
+	// Name is the store's part name, carried by every *ClosedError;
+	// required.
+	Name string
+
+	// Build is the app's version string, recorded in the file by Create;
+	// required.
+	Build string
+
+	// LockWait is how long the open waits for the lease; zero tries once
+	// and a negative wait is refused.
+	LockWait time.Duration
+}
+
+// ReadOptions configures OpenReadOnly.
+type ReadOptions struct {
+	Logger *slog.Logger
+}
+
+// accepted validates o and answers the copy the open keeps: invalid
+// options answer an error wrapping ErrMisuse that names the field. Options
+// holds no slice, map or pointer-to-struct beyond the Logger and Lock
+// handles, so the value copy is deep.
+func (o *Options) accepted() (Options, error) {
+	switch {
+	case o.Name == "":
+		return Options{}, fmt.Errorf("%w: Options.Name is required", ErrMisuse)
+	case o.Build == "":
+		return Options{}, fmt.Errorf("%w: Options.Build is required", ErrMisuse)
+	case o.LockWait < 0:
+		return Options{}, fmt.Errorf("%w: Options.LockWait is negative", ErrMisuse)
+	}
+	return *o, nil
+}
+
+// openLogger is the logger the library writes through: l, or the
+// default, with part when it is not empty.
+func openLogger(l *slog.Logger, part string) *slog.Logger {
+	if l == nil {
+		l = defaultLogger()
+	}
+	if part != "" {
+		l = l.With("part", part)
+	}
+	return l
+}
+
+// defaultLogger answers slog.Default(); tests replace it.
+var defaultLogger = slog.Default

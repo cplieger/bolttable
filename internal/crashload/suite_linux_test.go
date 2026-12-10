@@ -277,7 +277,12 @@ func errorLines(out string) []string {
 }
 
 func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
-	asChild(t, "")
+	asChild(t, "exit=0")
+	var missing []*phase
+	for _, p := range phaseTable {
+		missing = append(missing, &phase{name: p.name})
+	}
+	withPhases(t, missing...)
 	f := newFakeHost(t)
 	rc, out := runSuite(t, t.Context(), privateDir(t))
 	if rc == 0 {
@@ -410,6 +415,50 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestSuiteDetachesALoopTheKernelReleasedFirst(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		released bool
+		wantRC   int
+	}{
+		{"released before the detach", true, 0},
+		{"still listed after a failed detach", false, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asChild(t, "open-1;ack-0")
+			withAllPhases(t)
+			f := newFakeHost(t)
+			failed := false
+			f.at = func(cmd string) error {
+				dev, ok := strings.CutPrefix(cmd, "losetup --detach ")
+				if !ok || failed {
+					return nil
+				}
+				// A released device is one whose lazy detach the kernel
+				// finished between the suite's list and its detach.
+				failed = true
+				if c.released {
+					delete(f.loops, dev)
+				}
+				return fmt.Errorf("losetup: %s: detach failed: No such device or address", dev)
+			}
+			rc, out := runSuite(t, t.Context(), privateDir(t))
+			if !failed {
+				t.Fatal("the suite detached no loop device")
+			}
+			if rc != c.wantRC {
+				t.Errorf("rc %d, want %d:\n%s", rc, c.wantRC, out)
+			}
+			if c.wantRC != 0 && !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "detach failed") }) {
+				t.Errorf("no ::error names the failed detach:\n%s", out)
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
 	}
 }
 

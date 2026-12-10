@@ -163,17 +163,81 @@ var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failur
 
 FUNCTIONS
 
+func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error)
+    Create makes a new store at path under s, mode 0600, and opens it as Open
+    does. A data path that exists answers a *FileError (FileData) wrapping
+    fs.ErrExist, the file untouched. The store is built in work/ and linked
+    whole; init, when not nil, runs in its birth transaction, so the file
+    appears only with init's rows. init's error is returned as is and its panic
+    as a *CallbackError of kind CallbackCreate, each linking nothing. A failure
+    after the link leaves a complete store for Open.
+
+func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
+	k KeyCodec[K], v Codec[V], o TableOptions,
+) (*Table[K, V], error)
+    DefineTable declares a table in ns. prefix is the table's subject byte
+    in the change feed, unique in the schema and fixed for the table's life;
+    name follows the ID character rules, is unique in ns and may change between
+    builds with no data step. It answers ErrMisuse, naming the table and the
+    rule, for a declaration outside the ID rules, a nil codec, or a codec
+    outside its Format and Revision rules. A codec is the library's only when
+    its dynamic type is one of the library's codec types, so a type embedding
+    one is an app codec.
+
 func FormatDigest(d [32]byte) string
     FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
     digits.
+
+func LockPath(ctx context.Context, path string) (*Lock, error)
+    LockPath takes the exclusive lease on path, creating <path>.lock at 0600
+    when absent and never removing it, and waits while another holder has
+    it until ctx ends, answering ErrLocked joined with the context's error.
+    path follows Open's path rules. The lease excludes every Open, Create
+    and LockPath of the same path, in this process and in others, on a local
+    filesystem. A read-only open takes no lease, so it does not exclude a Lock.
 
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
     declarations.
 
+func NewSchema(name string) (*Schema, error)
+    NewSchema returns an empty schema. name identifies the kind of file
+    ("grelot", "manade") and is recorded in the file at creation; an open of a
+    file recorded under another schema name answers ErrFormat. A declaration
+    ID (a schema name, namespace ID or table ID) is 1 to 128 bytes of lowercase
+    ASCII letters, digits, '.', '-' and '_', starting with a letter, with no
+    empty dot-separated segment; bolttable and every ID starting "bolttable."
+    are the library's. Any other name answers ErrMisuse.
+
+func OpaqueDescriptor(name string) (Descriptor, error)
+    OpaqueDescriptor returns the descriptor of a value whose members the library
+    cannot see, such as an app codec's own encoding. name is 1 to 128 bytes of
+    lowercase ASCII letters, digits, '.', '-' and '_' and names the layout;
+    any other name answers ErrMisuse. A change of the layout's meaning is a
+    codec revision change, never a descriptor change.
+
+func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error)
+    Open opens the existing store at path under s and seals s. It never
+    creates a file: no data file answers a *FileError (FileData) wrapping
+    fs.ErrNotExist, and a zero-length or uninitialized one ErrInvalidFile.
+    It holds the exclusive lease on path, validates the pages through the locked
+    descriptor and reads every manifest before it answers. ctx bounds the whole
+    open; a failed open closes what it opened, in reverse order, and releases a
+    lease it took.
+
+func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error)
+    OpenReadOnly opens path for reading without a lease, under the data file's
+    shared engine lock, tried once: a writer holding the file answers ErrLocked.
+    Like Open it never creates a file; it creates no lock file or private
+    directory and never writes.
+
 func ParseDigest(s string) ([32]byte, error)
     ParseDigest parses "sha256:" and 64 lowercase hex digits, the form
     FormatDigest prints; any other string answers ErrMisuse.
+
+func TryLockPath(path string) (*Lock, error)
+    TryLockPath is LockPath's single attempt: ErrLocked at once while another
+    holder has the lease.
 
 
 TYPES
@@ -361,6 +425,24 @@ const (
 )
     The faults a *CorruptError names.
 
+type DB struct {
+	// Has unexported fields.
+}
+    DB is one open of a bolttable file. Its methods are safe for concurrent use.
+
+func (db *DB) Close(ctx context.Context) error
+    Close stops admission, waits for the calls in flight, bounded by ctx,
+    which must carry a deadline (a ctx with none answers ErrMisuse), closes
+    the file and releases the lease Open took. When ctx ends first, Close
+    answers its error and the handle keeps serving. A second Close returns nil;
+    a close whose engine close fails answers an error wrapping ErrCloseFailed,
+    the handle closed all the same.
+
+func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
+    View runs fn in one read transaction over a consistent snapshot and returns
+    fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
+    done, ErrMisuse for a nil fn, and ErrClosed after Close.
+
 type DeclarationDigest struct {
 	Namespace string   // the namespace ID
 	Digest    [32]byte // its declaration digest
@@ -375,13 +457,6 @@ type Descriptor struct {
     Descriptor is the canonical description of a value type's members:
     what a decode and re-encode of a stored value keeps. It is comparable;
     its zero value is invalid.
-
-func OpaqueDescriptor(name string) (Descriptor, error)
-    OpaqueDescriptor returns the descriptor of a value whose members the library
-    cannot see, such as an app codec's own encoding. name is 1 to 128 bytes of
-    lowercase ASCII letters, digits, '.', '-' and '_' and names the layout;
-    any other name answers ErrMisuse. A change of the layout's meaning is a
-    codec revision change, never a descriptor change.
 
 func (d Descriptor) Digest() string
     Digest returns "sha256:" and the hex SHA-256 of the descriptor's format byte
@@ -506,20 +581,9 @@ type Lock struct {
     <path>.lock. A Lock that is no longer reachable releases its lease, so keep
     it while it must hold.
 
-func LockPath(ctx context.Context, path string) (*Lock, error)
-    LockPath takes the exclusive lease on path, creating <path>.lock at 0600
-    when absent and never removing it, and waits while another holder has
-    it until ctx ends, answering ErrLocked joined with the context's error.
-    path follows Open's path rules. The lease excludes every Open, Create
-    and LockPath of the same path, in this process and in others, on a local
-    filesystem. A read-only open takes no lease, so it does not exclude a Lock.
-
-func TryLockPath(path string) (*Lock, error)
-    TryLockPath is LockPath's single attempt: ErrLocked at once while another
-    holder has the lease.
-
 func (l *Lock) Release() error
-    Release releases the lease. A second Release returns nil.
+    Release releases the lease. A second Release returns nil. While an open DB
+    runs under the Lock, Release answers ErrMisuse and the lease stays held.
 
 type Namespace struct {
 	// Has unexported fields.
@@ -538,6 +602,35 @@ type NamespaceOptions struct {
 	Clearable bool
 }
     NamespaceOptions configures a namespace.
+
+type Options struct {
+	// Logger receives the library's operator log lines, each with the
+	// open's Name as its part. Lines carry kinds and counts, never key,
+	// value or row bytes the library read from the file. nil means
+	// slog.Default().
+	Logger *slog.Logger
+
+	// Lock and LockWait choose how the lease is held: with Lock set the
+	// open runs under it and takes no lease of its own; otherwise it tries
+	// the lease once when LockWait is zero, and waits up to LockWait,
+	// bounded by ctx, when it is positive.
+	Lock *Lock
+
+	// Name is the store's part name, carried by every *ClosedError;
+	// required.
+	Name string
+
+	// Build is the app's version string, recorded in the file by Create;
+	// required.
+	Build string
+
+	// LockWait is how long the open waits for the lease; zero tries once
+	// and a negative wait is refused.
+	LockWait time.Duration
+}
+    Options configures Open and Create. Every zero value but Build's and Name's
+    works and means the default its field names. Open and Create copy every
+    value they keep, so a caller may change or reuse o afterwards.
 
 type OrderedKeyOptions struct {
 	// Format is the app's stable name for the layout, in reverse-DNS form
@@ -625,6 +718,35 @@ func (p Path) String() string
     Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
     prints "meta.hold" in quotes, one segment.
 
+type ReadDB struct {
+	// Has unexported fields.
+}
+    ReadDB is one read-only open of a bolttable file. Its methods are safe for
+    concurrent use.
+
+func (db *ReadDB) Close(ctx context.Context) error
+    Close is DB.Close on a read-only open, which holds no lease.
+
+func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error
+    View is DB.View on a read-only open.
+
+type ReadOptions struct {
+	Logger *slog.Logger
+}
+    ReadOptions configures OpenReadOnly.
+
+type ReadTx struct {
+	// Has unexported fields.
+}
+    ReadTx reads one consistent snapshot. It is valid only while the function
+    View passed it to runs, or while its Tx is.
+
+func (r *ReadTx) Declarations() ([]DeclarationDigest, error)
+    Declarations returns the declaration digest of every namespace the file
+    stores, as this transaction's snapshot holds it, sorted by namespace ID,
+    with Declared set from the open's schema. A damaged manifest answers its
+    *CorruptError.
+
 type Schema struct {
 	// Has unexported fields.
 }
@@ -632,15 +754,6 @@ type Schema struct {
     made from one goroutine before Open; Open seals the schema and every later
     declaration answers ErrMisuse. After sealing a Schema is immutable and backs
     any number of opens at once; per-open state lives on the DB.
-
-func NewSchema(name string) (*Schema, error)
-    NewSchema returns an empty schema. name identifies the kind of file
-    ("grelot", "manade") and is recorded in the file at creation; an open of a
-    file recorded under another schema name answers ErrFormat. A declaration
-    ID (a schema name, namespace ID or table ID) is 1 to 128 bytes of lowercase
-    ASCII letters, digits, '.', '-' and '_', starting with a letter, with no
-    empty dot-separated segment; bolttable and every ID starting "bolttable."
-    are the library's. Any other name answers ErrMisuse.
 
 func (s *Schema) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace s declares,
@@ -702,18 +815,6 @@ type Table[K, V any] struct {
 }
     Table is a declared table whose keys are K and values V.
 
-func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
-	k KeyCodec[K], v Codec[V], o TableOptions,
-) (*Table[K, V], error)
-    DefineTable declares a table in ns. prefix is the table's subject byte
-    in the change feed, unique in the schema and fixed for the table's life;
-    name follows the ID character rules, is unique in ns and may change between
-    builds with no data step. It answers ErrMisuse, naming the table and the
-    rule, for a declaration outside the ID rules, a nil codec, or a codec
-    outside its Format and Revision rules. A codec is the library's only when
-    its dynamic type is one of the library's codec types, so a type embedding
-    one is an app codec.
-
 type TableInfo struct {
 	ID         string // its declaration ID
 	Name       string
@@ -765,6 +866,16 @@ func (TimeKey) ParseKey(b []byte) (time.Time, error)
 
 func (TimeKey) Revision() string
     Revision answers "1".
+
+type Tx struct {
+	// Has unexported fields.
+}
+    Tx is a write transaction. It is valid only while the function it was passed
+    to runs; afterwards every method that returns an error answers ErrTxDone,
+    and Read answers the value it answered before.
+
+func (tx *Tx) Read() *ReadTx
+    Read returns a ReadTx over this transaction that sees its own writes.
 
 type Uint64Key struct{}
     Uint64Key encodes a uint64 as its 8 big-endian bytes, which sort

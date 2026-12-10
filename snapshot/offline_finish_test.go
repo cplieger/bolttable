@@ -244,18 +244,39 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 	damaged := []struct {
 		name              string
 		accounts, product func(t *testing.T, c OfflineConfig) []byte
+		// tamper damages accounts' planted copy on disk; nil for none.
+		tamper func(t *testing.T, mark string)
 	}{
 		{"copies that differ", func(t *testing.T, c OfflineConfig) []byte {
 			return markerJSON(t, "restore", map[Part]string{PartAccounts: stageName(t, c.Accounts.Path)}, nil)
 		}, func(t *testing.T, c OfflineConfig) []byte {
 			return markerJSON(t, "reset", map[Part]string{PartAccounts: stageName(t, c.Accounts.Path)}, nil)
-		}},
+		}, nil},
 		{"a copy that does not decode", func(*testing.T, OfflineConfig) []byte {
 			return []byte(`{"format":1`)
-		}, func(*testing.T, OfflineConfig) []byte { return []byte(`{"format":1`) }},
+		}, func(*testing.T, OfflineConfig) []byte { return []byte(`{"format":1`) }, nil},
 		{"accounts' copy alone naming a file outside work", func(t *testing.T, _ OfflineConfig) []byte {
 			return markerJSON(t, "restore", map[Part]string{PartAccounts: "../accounts.db"}, nil)
-		}, nil},
+		}, nil, nil},
+		{"a copy over 4 KiB", validMark, nil, func(t *testing.T, mark string) {
+			if err := os.WriteFile(mark, bytes.Repeat([]byte{'{'}, 4<<10+1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a copy group can read", validMark, nil, func(t *testing.T, mark string) {
+			if err := os.Chmod(mark, 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a copy that is a symlink", validMark, nil, func(t *testing.T, mark string) {
+			target := filepath.Join(filepath.Dir(mark), "work", "elsewhere")
+			if err := os.Rename(mark, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, mark); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	}
 	for _, tc := range damaged {
 		t.Run(tc.name+" refuses snapshot_damaged", func(t *testing.T) {
@@ -267,6 +288,10 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 				pm = tc.product(t, c)
 			}
 			plant(t, c.Product.Path, install{live: "old product", mark: pm})
+			if tc.tamper != nil {
+				tc.tamper(t, markPath(c.Accounts.Path))
+			}
+			am, _ = os.ReadFile(markPath(c.Accounts.Path))
 			_, err := OpenOffline(t.Context(), c)
 			if !errors.Is(err, ErrDamaged) {
 				t.Fatalf("error %v, want ErrDamaged", err)
@@ -291,6 +316,136 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
+	kinds := map[string]func(t *testing.T, staged string){
+		"a directory": func(t *testing.T, staged string) {
+			if err := os.Mkdir(staged, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a symlink": func(t *testing.T, staged string) {
+			if err := os.Symlink(filepath.Join(filepath.Dir(staged), "elsewhere"), staged); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, plantKind := range kinds {
+		t.Run("product's staged name is "+name, func(t *testing.T) {
+			c := validConfig(t)
+			a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
+			mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
+			plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+			plant(t, c.Product.Path, install{live: "old product", mark: mark})
+			staged := filepath.Join(workPath(c.Product.Path), p)
+			plantKind(t, staged)
+			o, err := OpenOffline(t.Context(), c)
+			if !errors.Is(err, ErrDamaged) || o != nil {
+				t.Fatalf("OpenOffline = %v, %v, want a nil Offline and ErrDamaged", o, err)
+			}
+			if !strings.Contains(err.Error(), staged) {
+				t.Errorf("error %q does not name %s", err, staged)
+			}
+			wantFile(t, c.Product.Path, "old product")
+			for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+				if _, err := os.Lstat(markPath(path)); err != nil {
+					t.Errorf("%s's marker copy: %v, want it standing", path, err)
+				}
+				if holdsLease(t, path) {
+					t.Errorf("%s: lease still held after the refusal", path)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenOfflineRecoveryFailures fails each file operation of a recovery
+// in turn: OpenOffline answers the failure with every lease released, a
+// failure before the marker is cleared leaves the marker and the staged
+// file standing, and the next OpenOffline finishes the install.
+func TestOpenOfflineRecoveryFailures(t *testing.T) {
+	injected := errors.New("injected")
+	cases := []struct {
+		name string
+		call func(c OfflineConfig, a, p string) string
+		// staged is the part whose staged file the failure leaves in work/
+		// ("" for none).
+		staged Part
+		// reset plants a reset that stages accounts and removes product.
+		reset, beforeClear bool
+	}{
+		{"accounts' install", func(_ OfflineConfig, a, _ string) string { return "install " + a }, PartAccounts, false, true},
+		{"product's install", func(_ OfflineConfig, _, p string) string { return "install " + p }, PartProduct, false, true},
+		{"product's removal", func(c OfflineConfig, _, _ string) string { return "removeLive " + c.Product.Path }, "", true, true},
+		{"the first marker clear", func(OfflineConfig, string, string) string { return "clearInstall" }, "", false, true},
+		{"emptying work", func(OfflineConfig, string, string) string { return "clearWork" }, "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validConfig(t)
+			a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
+			files, remove, op := map[Part]string{PartAccounts: a, PartProduct: p}, []Part(nil), "restore"
+			if tc.reset {
+				files, remove, op = map[Part]string{PartAccounts: a}, []Part{PartProduct}, "reset"
+			}
+			mark := markerJSON(t, op, files, remove)
+			plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+			if tc.reset {
+				plant(t, c.Product.Path, install{live: "old product", mark: mark})
+			} else {
+				plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
+			}
+			rec := recordOps(t)
+			rec.fail[tc.call(c, a, p)] = injected
+			o, err := OpenOffline(t.Context(), c)
+			if !errors.Is(err, injected) || o != nil {
+				t.Fatalf("OpenOffline = %v, %v, want a nil Offline and the injected error", o, err)
+			}
+			for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+				if holdsLease(t, path) {
+					t.Errorf("%s: lease still held after the failure", path)
+				}
+			}
+			if tc.beforeClear {
+				for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+					if _, err := os.Lstat(markPath(path)); err != nil {
+						t.Errorf("%s's marker copy: %v, want it standing", path, err)
+					}
+				}
+				switch tc.staged {
+				case PartAccounts:
+					wantFile(t, filepath.Join(workPath(c.Accounts.Path), a), "new accounts")
+				case PartProduct:
+					wantFile(t, filepath.Join(workPath(c.Product.Path), p), "new product")
+				}
+			} else if want := "finished the interrupted restore " + installID; !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not report %q", err, want)
+			}
+			delete(rec.fail, tc.call(c, a, p))
+			o = openOffline(t, c)
+			if tc.beforeClear {
+				wantFinished(t, o, false, Op(op), PartAccounts, PartProduct)
+			} else if out, ok := o.Finished(); ok {
+				t.Errorf("Finished() = %+v after the install was finished", out)
+			}
+			wantFile(t, c.Accounts.Path, "new accounts")
+			if tc.reset {
+				wantAbsent(t, c.Product.Path)
+			} else {
+				wantFile(t, c.Product.Path, "new product")
+			}
+			for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+				wantAbsent(t, markPath(path))
+				wantEmptyWork(t, path)
+			}
+		})
+	}
+}
+
+// validMark answers a well-formed marker staging accounts.
+func validMark(t *testing.T, c OfflineConfig) []byte {
+	return markerJSON(t, "restore", map[Part]string{PartAccounts: stageName(t, c.Accounts.Path)}, nil)
 }
 
 // plantNamed plants path's live bytes, a staged file at the drawn base

@@ -2,14 +2,11 @@ package snapshot
 
 import (
 	"encoding/json/v2"
-	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"time"
 )
-
-// maxMarker is the largest install marker record.
-const maxMarker = 4 << 10
 
 // stagedName is WorkFile("stage")'s base name form, the only name a
 // marker may hand Install, so it never steers a rename outside the part's
@@ -28,15 +25,13 @@ type marker struct {
 }
 
 // decodeMarker decodes b strictly: one object of known members, none
-// repeated, each within its rule; any other bytes answer an error that
-// names the broken rule and no byte of b.
+// repeated, each within its rule; any other bytes answer an error matching
+// ErrDamaged that names the broken rule and no byte of b. InstallMark
+// bounds b at 4 KiB.
 func decodeMarker(b []byte) (marker, error) {
 	var m marker
-	if len(b) > maxMarker {
-		return marker{}, errors.New("the record is over 4 KiB")
-	}
 	if err := json.Unmarshal(b, &m, json.RejectUnknownMembers(true)); err != nil {
-		return marker{}, errors.New("the record does not decode")
+		return marker{}, damaged("the record does not decode")
 	}
 	if err := m.check(); err != nil {
 		return marker{}, err
@@ -47,28 +42,28 @@ func decodeMarker(b []byte) (marker, error) {
 func (m *marker) check() error {
 	switch {
 	case m.Format != 1:
-		return errors.New("format is not 1")
+		return damaged("format is not 1")
 	case !isOpID(m.ID):
-		return errors.New("id is not 32 lowercase hex digits")
+		return damaged("id is not 32 lowercase hex digits")
 	case m.Op != OpRestore && m.Op != OpReset:
-		return errors.New("op is neither restore nor reset")
+		return damaged("op is neither restore nor reset")
 	case m.Started.IsZero():
-		return errors.New("started is missing")
+		return damaged("started is missing")
 	case m.Files == nil || m.Remove == nil:
-		return errors.New("files or remove is missing")
+		return damaged("files or remove is missing")
 	}
 	for part, name := range m.Files {
 		if !slices.Contains(Parts(), part) {
-			return errors.New("files names an unknown part")
+			return damaged("files names an unknown part")
 		}
 		if !stagedName.MatchString(name) {
-			return errors.New("files names a file that is not a staged file")
+			return damaged("files names a file that is not a staged file")
 		}
 	}
 	for i, part := range m.Remove {
 		_, staged := m.Files[part]
 		if !slices.Contains(Parts(), part) || slices.Contains(m.Remove[:i], part) || staged {
-			return errors.New("remove names an unknown part, one twice or one files names")
+			return damaged("remove names an unknown part, one twice or one files names")
 		}
 	}
 	return nil
@@ -97,3 +92,6 @@ func isOpID(id string) bool {
 	}
 	return true
 }
+
+// damaged answers an error matching ErrDamaged naming the broken rule.
+func damaged(rule string) error { return fmt.Errorf("%w: %s", ErrDamaged, rule) }

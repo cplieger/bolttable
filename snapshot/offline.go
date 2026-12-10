@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sealed/v2"
 )
 
@@ -64,7 +63,7 @@ type OfflineConfig struct {
 	// nil is slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
-	// Accounts.Schema. Required.
+	// Accounts.Schema.
 	Record Record
 	// KeyFile is the app's key file, an absolute path. Required.
 	KeyFile string
@@ -107,13 +106,14 @@ type OfflineConfig struct {
 // set it.
 var keyFileWait = 2 * time.Second
 
-// OpenOffline checks c as New checks Config.Offline, Producer apart, which
-// only ExportTo needs, and answers an error matching bolttable.ErrMisuse
-// naming every refused field. Then it takes bolttable.TryLockPath on each
-// part's live path in part order, once, creating a missing parent
-// directory at 0700 first, and opens the key file within keyFileWait; a
-// lease another holder has answers an error matching bolttable.ErrLocked
-// naming its path, with every lease released and no file touched.
+// OpenOffline checks c as New checks Config.Offline, Producer apart, and
+// answers an error matching bolttable.ErrMisuse naming each refused field.
+// It takes bolttable.TryLockPath on each part's live path in part order,
+// making a missing parent at 0700, and opens the key file within
+// keyFileWait; a held lease answers bolttable.ErrLocked naming its path.
+// Then it finishes an interrupted install by its marker, or abandons one
+// that had not committed (Finished), refuses a damaged marker with
+// ErrDamaged naming both copies, and empties work/. An error frees all.
 //
 //nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
@@ -194,7 +194,7 @@ func (o *Offline) Close() error {
 func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	for _, part := range Parts() {
 		path := filepath.Clean(c.part(part).Path)
-		if err := makeParent(filepath.Dir(path)); err != nil {
+		if err := ops.makeParent(filepath.Dir(path)); err != nil {
 			return fmt.Errorf("snapshot: lease %s: %w", part, err)
 		}
 		l, err := ops.tryLock(path)
@@ -214,16 +214,6 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	}
 	o.keyFile = kf
 	return nil
-}
-
-// makeParent creates dir at 0700 when it is missing, so a restore onto a
-// new host's empty volume can take its lease.
-func makeParent(dir string) error {
-	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-		return nil // the lease's own checks judge what stands there
-	}
-	_, err := filesafe.EnsurePrivateDir(dir)
-	return err
 }
 
 // part answers c's part p.
@@ -402,48 +392,78 @@ func (o *Offline) recover() error {
 		return err
 	}
 	if stands[0] || stands[1] {
-		m, err := agreed(records, stands)
-		if err != nil {
-			return fmt.Errorf("%w: install marker %s and %s: %w", ErrDamaged,
-				markerAt(o.parts[0].path), markerAt(o.parts[1].path), err)
-		}
-		committed := stands[1]
-		if committed {
-			err = o.finish(&m)
-		} else {
-			err = o.abandon()
-		}
-		if err != nil {
+		if err := o.resolve(records, stands); err != nil {
 			return err
-		}
-		o.finished = &Outcome{Op: m.Op, ID: m.ID, Started: m.Started, Abandoned: !committed}
-		for _, p := range m.parts() {
-			o.finished.Parts = append(o.finished.Parts, PartOutcome{Part: p})
 		}
 	}
 	for _, p := range o.parts {
 		if err := ops.clearWork(p.lock); err != nil {
-			return fmt.Errorf("snapshot: clear %s's work: %w", p.part, err)
+			err = fmt.Errorf("snapshot: clear the %s work directory: %w", p.part, err)
+			if f := o.finished; f != nil {
+				verb := "finished"
+				if f.Abandoned {
+					verb = "abandoned"
+				}
+				err = fmt.Errorf("snapshot: %s the interrupted %s %s, then: %w", verb, f.Op, f.ID, err)
+			}
+			return err
 		}
 	}
 	return nil
 }
 
-// readMarks reads each part's marker copy, in part order.
+// resolve finishes or abandons the install the standing marker copies
+// record, and keeps its Outcome for Finished.
+func (o *Offline) resolve(records [2][]byte, stands [2]bool) error {
+	m, err := agreed(records, stands)
+	if err != nil {
+		return o.damagedMarker(err)
+	}
+	committed := stands[1]
+	if committed {
+		err = o.finish(&m)
+	} else {
+		err = o.abandon()
+	}
+	if err != nil {
+		return err
+	}
+	o.finished = &Outcome{Op: m.Op, ID: m.ID, Started: m.Started, Abandoned: !committed}
+	for _, p := range m.parts() {
+		o.finished.Parts = append(o.finished.Parts, PartOutcome{Part: p})
+	}
+	return nil
+}
+
+// readMarks reads each part's marker copy, in part order. A copy
+// InstallMark refuses with no system call error, over 4 KiB or failing
+// the opened-handle check, is damaged; an I/O failure is not.
 func (o *Offline) readMarks() (records [2][]byte, stands [2]bool, err error) {
 	for i, p := range o.parts {
 		records[i], stands[i], err = ops.installMark(p.lock)
+		var fe *bolttable.FileError
+		var errno syscall.Errno
+		if errors.As(err, &fe) && fe.Check == bolttable.FileInstall && !errors.As(fe.Err, &errno) {
+			return records, stands, o.damagedMarker(fmt.Errorf("%w: %w", ErrDamaged, err))
+		}
 		if err != nil {
-			return records, stands, fmt.Errorf("snapshot: read %s's install marker: %w", p.part, err)
+			return records, stands, fmt.Errorf("snapshot: read the %s install marker: %w", p.part, err)
 		}
 	}
 	return records, stands, nil
 }
 
+// damagedMarker names both marker copies around err, which matches
+// ErrDamaged.
+func (o *Offline) damagedMarker(err error) error {
+	return fmt.Errorf("snapshot: install marker %s and %s: %w",
+		markerAt(o.parts[0].path), markerAt(o.parts[1].path), err)
+}
+
 // agreed decodes the standing copies, which must hold the same bytes.
 func agreed(records [2][]byte, stands [2]bool) (marker, error) {
 	if stands[0] && stands[1] && !bytes.Equal(records[0], records[1]) {
-		return marker{}, errors.New("the two copies differ")
+		return marker{}, damaged("the two copies differ")
 	}
 	if stands[0] {
 		return decodeMarker(records[0])
@@ -479,11 +499,18 @@ func (o *Offline) finish(m *marker) error {
 }
 
 // installStaged renames p's staged file name over its live path, unless
-// a rename before the crash already moved it out of work/.
+// a rename before the crash already moved it out of work/. A staged name
+// that is no regular file is damaged.
 func installStaged(p offlinePart, name string) error {
 	staged := filepath.Join(privateDirOf(p.path), "work", name)
-	if _, err := os.Lstat(staged); errors.Is(err, fs.ErrNotExist) {
+	fi, err := ops.lstat(staged)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case err != nil:
+		return fmt.Errorf("%w: staged file %s: %w", ErrDamaged, staged, err)
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("%w: staged file %s is not a regular file", ErrDamaged, staged)
 	}
 	return ops.install(p.lock, staged)
 }

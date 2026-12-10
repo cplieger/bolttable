@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,20 @@ func (r *recordingOps) recorded() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.calls)
+}
+
+func (r *recordingOps) makeParent(dir string) error {
+	if err := r.record("makeParent " + dir); err != nil {
+		return err
+	}
+	return r.real.makeParent(dir)
+}
+
+func (r *recordingOps) lstat(path string) (fs.FileInfo, error) {
+	if err := r.record("lstat " + filepath.Base(path)); err != nil {
+		return nil, err
+	}
+	return r.real.lstat(path)
 }
 
 func (r *recordingOps) tryLock(path string) (*bolttable.Lock, error) {

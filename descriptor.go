@@ -224,6 +224,7 @@ var (
 	unmarshalerType     = reflect.TypeFor[json.Unmarshaler]()
 	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
+	describerType       = reflect.TypeFor[SchemaDescriber]()
 	isZeroerType        = reflect.TypeFor[interface{ IsZero() bool }]()
 )
 
@@ -380,13 +381,15 @@ func ownMarshalling(t reflect.Type) bool {
 	return false
 }
 
-// describedName answers t's SchemaDescriptor result.
+// describedName answers t's SchemaDescriptor result. It checks the type,
+// then calls the method by name: deadset cannot follow an assertion on a
+// reflected value and keeps every method of the program alive for one.
 func describedName(t reflect.Type) (string, error) {
-	d, ok := reflect.TypeAssert[SchemaDescriber](reflect.New(t))
-	if !ok {
+	p := reflect.PointerTo(t)
+	if !p.Implements(describerType) {
 		return "", errors.New("a type with its own JSON or text form must implement SchemaDescriber")
 	}
-	name := d.SchemaDescriptor()
+	name := reflect.New(t).MethodByName("SchemaDescriptor").Call(nil)[0].String()
 	if !validOpaqueName(name) {
 		return "", fmt.Errorf("SchemaDescriptor answers %q, which is not 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_'", name)
 	}

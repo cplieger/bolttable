@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -230,22 +231,28 @@ func refusedUnchanged(t *testing.T, path string, c contract, check func(t *testi
 func wantContract(tables ...bolttable.TableDifference) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
-		ce, ok := errors.AsType[*bolttable.ContractError](err)
-		if !ok {
-			t.Fatalf("err = %v, want a *ContractError", err)
-		}
-		if !errors.Is(err, bolttable.ErrNewerBuild) || errors.Is(err, bolttable.ErrWriteFenced) {
-			t.Errorf("err = %v: want it to match ErrNewerBuild and not ErrWriteFenced", err)
-		}
-		if c, ok := bolttable.OutageClass(err); !ok || c != bolttable.ClassNewer {
-			t.Errorf("OutageClass = %q, %v, want newer", c, ok)
-		}
-		if ce.StoredBuild != "build-a" {
-			t.Errorf("StoredBuild = %q, want build-a", ce.StoredBuild)
-		}
-		if !slices.EqualFunc(ce.Tables, tables, sameDifference) {
-			t.Errorf("Tables = %+v,\nwant %+v", ce.Tables, tables)
-		}
+		wantContractBy(t, err, "build-a", tables...)
+	}
+}
+
+// wantContractBy is wantContract with the stored build named.
+func wantContractBy(t *testing.T, err error, storedBuild string, tables ...bolttable.TableDifference) {
+	t.Helper()
+	ce, ok := errors.AsType[*bolttable.ContractError](err)
+	if !ok {
+		t.Fatalf("err = %v, want a *ContractError", err)
+	}
+	if !errors.Is(err, bolttable.ErrNewerBuild) || errors.Is(err, bolttable.ErrWriteFenced) {
+		t.Errorf("err = %v: want it to match ErrNewerBuild and not ErrWriteFenced", err)
+	}
+	if c, ok := bolttable.OutageClass(err); !ok || c != bolttable.ClassNewer {
+		t.Errorf("OutageClass = %q, %v, want newer", c, ok)
+	}
+	if ce.StoredBuild != storedBuild {
+		t.Errorf("StoredBuild = %q, want %s", ce.StoredBuild, storedBuild)
+	}
+	if !slices.EqualFunc(ce.Tables, tables, sameDifference) {
+		t.Errorf("Tables = %+v,\nwant %+v", ce.Tables, tables)
 	}
 }
 
@@ -322,9 +329,7 @@ func wantManifestOf(t *testing.T, path string, c contract, ns string, generation
 	for _, d := range c.tables {
 		g[d.id] = 1
 	}
-	for id, v := range generations {
-		g[id] = v
-	}
+	maps.Copy(g, generations)
 	if got, want := manifestOnFile(t, path, ns), bolttable.EncodeManifest(c.schema(t), ns, g); string(got) != string(want) {
 		t.Errorf("manifest/%s = %x,\nwant %x", ns, got, want)
 	}
@@ -338,53 +343,65 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 		before func(t *testing.T, path string)
 		want   []bolttable.TableDifference
 	}{
-		{"row 3: a new table at a stored table's prefix", contract{
+		{"a new table at a stored table's prefix", contract{
 			namespaces: base.namespaces,
 			tables:     []ctable{base.tables[0], {ns: "app", id: "app.v", prefix: 2, rev: "a"}},
 		}, nil, []bolttable.TableDifference{diff("app", "app.v", finding(bolttable.FindingReserved, "prefix 2 (held by table app.u)"))}},
-		{"row 6: the declared prefix differs", base.with("app.t", func(d *ctable) { d.prefix = 3 }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)"))}},
-		{"row 7: a table stored in another namespace", contract{
+		{
+			"the declared prefix differs", base.with("app.t", func(d *ctable) { d.prefix = 3 }), nil,
+			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)"))},
+		},
+		{"a table stored in another namespace", contract{
 			namespaces: []cns{{id: "app"}, {id: "app.other"}},
 			tables:     []ctable{base.tables[0], {ns: "app.other", id: "app.u", prefix: 2, rev: "a"}},
 		}, nil, []bolttable.TableDifference{diff("app.other", "app.u", finding(bolttable.FindingReserved, "table ID app.u (held by namespace app)"))}},
-		{"row 8: an unknown section", base, func(t *testing.T, path string) {
+		{"an unknown section", base, func(t *testing.T, path string) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.t") })
 		}, []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))}},
-		{"row 9: the value codec revision", base.with("app.t", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))}},
-		{"row 9: the key codec", base.with("app.t", func(d *ctable) { d.value = jsonStringKey[row]() }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "key codec bolttable.uint64 (revision 1)"))}},
-		{"row 10: an unknown descriptor format", base, func(t *testing.T, path string) {
+		{
+			"the value codec revision", base.with("app.t", func(d *ctable) { d.rev = "b" }), nil,
+			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
+		},
+		{
+			"the key codec", base.with("app.t", func(d *ctable) { d.value = jsonStringKey[row]() }), nil,
+			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "key codec bolttable.uint64 (revision 1)"))},
+		},
+		{"an unknown descriptor format", base, func(t *testing.T, path string) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorFormat("app", b, "app.t", 9) })
 		}, []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))}},
-		{"row 12: a member's kind", base.with("app.t", func(d *ctable) { d.value = jsonValue[count64]() }), nil, nil},
-		{"row 21: a reserved member", base, nil, nil},
-		{"row 23a: Sealed dropped over a row", base.with("app.t", func(d *ctable) { d.o.Sealed = false }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingSealed, "Sealed"))}},
-		{"one side durable: stored as kept", base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" }), nil,
+		{"a member's kind", base.with("app.t", func(d *ctable) { d.value = jsonValue[count64]() }), nil, nil},
+		{"a reserved member", base, nil, nil},
+		{
+			"Sealed dropped over a row", base.with("app.t", func(d *ctable) { d.o.Sealed = false }), nil,
+			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingSealed, "Sealed"))},
+		},
+		{
+			"one side durable: stored as kept", base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" }), nil,
 			[]bolttable.TableDifference{diff("app", "app.t",
 				finding(bolttable.FindingClearBlocked, "stored as kept"),
-				finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))}},
-		{"every changed table", base.with("app.t", func(d *ctable) { d.prefix = 3 }).with("app.u", func(d *ctable) { d.rev = "b" }), nil,
+				finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
+		},
+		{
+			"every changed table", base.with("app.t", func(d *ctable) { d.prefix = 3 }).with("app.u", func(d *ctable) { d.rev = "b" }), nil,
 			[]bolttable.TableDifference{
 				diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)")),
 				diff("app", "app.u", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")),
-			}},
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stored := base
 			switch {
-			case strings.HasPrefix(c.name, "row 12"):
+			case strings.HasPrefix(c.name, "a member's kind"):
 				stored = base.with("app.t", func(d *ctable) { d.value = jsonValue[count32]() })
 				c.want = []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "count"`))}
-			case strings.HasPrefix(c.name, "row 21"):
+			case strings.HasPrefix(c.name, "a reserved member"):
 				stored = base.with("app.t", func(d *ctable) {
 					d.value, d.drops = jsonValue[row](), []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}}
 				})
 				c.build = base.with("app.t", func(d *ctable) { d.value = jsonValue[holdRow]() })
 				c.want = []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))}
-			case strings.HasPrefix(c.name, "row 23a"):
+			case strings.HasPrefix(c.name, "Sealed"):
 				stored = base.with("app.t", func(d *ctable) { d.o.Sealed = true })
 			case strings.HasPrefix(c.name, "one side"):
 				stored = base.kind("app", false)
@@ -405,8 +422,6 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 	})
 }
 
-// The arm that reads table Y and answers the *ContractError on a read of X
-// lands with the reads (unit 12).
 func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 	path := createContract(t, storedPair())
 	build := storedPair().with("app.t", func(d *ctable) { d.rev = "b" })
@@ -422,8 +437,8 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 	sameTree(t, dir, before)
 }
 
-// The clear of a table clearable on both sides lands with unit 18a; until
-// then the dev tag refuses it.
+// This tag lacks the clear, so a table clearable on both sides refuses
+// with ErrUpgradeBlocked.
 func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 	base := storedPair()
 	changed := func(c contract) contract { return c.with("app.t", func(d *ctable) { d.rev = "b" }) }
@@ -447,8 +462,6 @@ func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 	})
 }
 
-// No decode pass exists before unit 15, which adds the arm that counts row
-// reads.
 func TestMemberKindChangeIsCodecDifference(t *testing.T) {
 	base := storedPair()
 	for _, c := range []struct {
@@ -471,7 +484,6 @@ func TestMemberKindChangeIsCodecDifference(t *testing.T) {
 	}
 }
 
-// The reads of every stored value back through A land with unit 12.
 func TestRawAndAnyAreDistinctKinds(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, base.with("app.t", func(d *ctable) { d.value = jsonValue[rawRow]() }))
@@ -483,7 +495,6 @@ func TestRawAndAnyAreDistinctKinds(t *testing.T) {
 	refusedUnchanged(t, path, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[anyValue]() }), wantBlocked("the clear", "app.t"))
 }
 
-// The arms reading every value back unchanged land with unit 12.
 func TestEmissionPolicyRollback(t *testing.T) {
 	base := storedPair()
 	for _, c := range []struct {
@@ -522,7 +533,6 @@ func TestEmissionPolicyRollback(t *testing.T) {
 	}
 }
 
-// The ReservedMark arm of turning Silent off lands with unit 11.
 func TestSilentComparedAtEveryOpen(t *testing.T) {
 	base := storedPair()
 	silent := base.with("app.t", func(d *ctable) { d.o.Silent = true })
@@ -543,7 +553,6 @@ func TestSilentComparedAtEveryOpen(t *testing.T) {
 	wantManifestOf(t, path, silent, "app", nil)
 }
 
-// The staged-open arms over retired-ids/ land with units 21 and B1b.
 func TestIDMapCrossKind(t *testing.T) {
 	live := contract{
 		namespaces: []cns{{id: "app.live"}},
@@ -555,7 +564,8 @@ func TestIDMapCrossKind(t *testing.T) {
 			namespaces: []cns{{id: "app.live"}, {id: "app.shared"}},
 			tables: []ctable{
 				{ns: "app.live", id: "app.live.t", prefix: 2},
-				{ns: "app.shared", id: "app.shared.a", prefix: 3}, {ns: "app.shared", id: "app.shared.b", prefix: 4},
+				{ns: "app.shared", id: "app.shared.a", prefix: 3},
+				{ns: "app.shared", id: "app.shared.b", prefix: 4},
 			},
 		}
 		held := finding(bolttable.FindingReserved, "namespace ID app.shared (held by table app.shared of namespace app.live)")
@@ -576,7 +586,6 @@ func TestIDMapCrossKind(t *testing.T) {
 	})
 }
 
-// The arms that retire U land with B1b.
 func TestPrefixFixedForLife(t *testing.T) {
 	stored := storedPair()
 	t.Run("a stored table at another prefix", func(t *testing.T) {
@@ -591,12 +600,11 @@ func TestPrefixFixedForLife(t *testing.T) {
 	})
 }
 
-// The open report's listing lands with unit 16 and the cascade arm with
-// unit 15.
 func TestUnknownTableKept(t *testing.T) {
 	stored := storedPair()
 	path := createContract(t, stored)
 	putStoredRow(t, path, "app", "app.u", `{"n":1}`)
+	rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.u") })
 	before := namespaceBytes(t, path, "app")
 	build := contract{namespaces: stored.namespaces, tables: []ctable{{ns: "app", id: "app.t", name: "renamed", prefix: 1, rev: "a"}}}
 	opensUnder(t, path, build, "build-b")
@@ -605,15 +613,55 @@ func TestUnknownTableKept(t *testing.T) {
 		t.Errorf("namespace app's buckets changed: %q, were %q", after[1:], before[1:])
 	}
 	// The manifest is replaced whole: the rename recorded, app.u's entry
-	// carried as stored.
-	opensUnder(t, path, stored.with("app.t", func(d *ctable) { d.name = "renamed" }), "build-c")
-	wantManifestOf(t, path, stored.with("app.t", func(d *ctable) { d.name = "renamed" }), "app", nil)
+	// and the section scoped to it carried as stored.
+	renamed := stored.with("app.t", func(d *ctable) { d.name = "renamed" })
+	want := bolttable.AddSection("app", bolttable.EncodeManifest(renamed.schema(t), "app", map[string]uint64{"app.t": 1, "app.u": 1}), "zz", "app.u")
+	if got := manifestOnFile(t, path, "app"); string(got) != string(want) {
+		t.Errorf("manifest/app = %x,\nwant %x", got, want)
+	}
+	// The carried section still binds app.u when a build declares it again.
+	refusedUnchanged(t, path, renamed, func(t *testing.T, err error) {
+		t.Helper()
+		wantContractBy(t, err, "build-b", diff("app", "app.u", finding(bolttable.FindingFeature, "section zz")))
+	})
 }
 
-// The read of table u lands with unit 12.
+func TestUnreadableStoredDescriptorRefuses(t *testing.T) {
+	c := storedPair()
+	for _, desc := range [][]byte{{}, {1}, {9, 0}, {1, 3, 'n', 'n', 0}} {
+		path := createContract(t, c)
+		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorBytes("app", b, "app.t", desc) })
+		refusedUnchanged(t, path, c, func(t *testing.T, err error) {
+			t.Helper()
+			ce, ok := errors.AsType[*bolttable.CorruptError](err)
+			if !ok || ce.What != bolttable.CorruptManifest || ce.Namespace != "app" || ce.Table != "app.t" {
+				t.Errorf("descriptor %x: err = %v, want a *CorruptError CorruptManifest naming app and app.t", desc, err)
+			}
+		})
+	}
+}
+
+func TestCreationAtExhaustedGenerationRefuses(t *testing.T) {
+	stored := storedPair()
+	path := createContract(t, stored)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket(bolttable.LibraryBucket).Put([]byte("generation"), []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	})
+	build := contract{namespaces: stored.namespaces, tables: append(slices.Clone(stored.tables), ctable{ns: "app", id: "app.v", prefix: 3})}
+	refusedUnchanged(t, path, build, func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, bolttable.ErrSequenceExhausted) {
+			t.Errorf("err = %v, want ErrSequenceExhausted", err)
+		}
+	})
+	opensUnder(t, path, stored, "build-b")
+}
+
 func TestUnknownFeatureRefusesOpen(t *testing.T) {
 	for _, clearable := range []bool{false, true} {
 		c := storedPair().kind("app", clearable)
+		c.namespaces = append(c.namespaces, cns{id: "app.n"})
+		c.tables = append(c.tables, ctable{ns: "app.n", id: "app.n.v", prefix: 3})
 		for _, sc := range []struct {
 			scope string
 			want  []bolttable.TableDifference
@@ -624,8 +672,6 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 				diff("app", "app.u", finding(bolttable.FindingFeature, "section zz")),
 			}},
 		} {
-			c.namespaces = append(slices.Clone(c.namespaces), cns{id: "app.n"})
-			c.tables = append(slices.Clone(c.tables), ctable{ns: "app.n", id: "app.n.v", prefix: 3})
 			path := createContract(t, c)
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", sc.scope) })
 			refusedUnchanged(t, path, c, wantContract(sc.want...))
@@ -640,8 +686,8 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 	}
 }
 
-// The clear of a clearable table lands with unit 18a; until then the dev
-// tag refuses it.
+// This tag lacks the clear, so a clearable table refuses with
+// ErrUpgradeBlocked.
 func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 	for _, clearable := range []bool{false, true} {
 		c := storedPair().kind("app", clearable)
@@ -655,8 +701,6 @@ func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 	}
 }
 
-// Unit 15 adds the tag to the message and the case of every other
-// resolved action.
 func TestDevTagRefusesMissingStep(t *testing.T) {
 	base := storedPair()
 	for _, c := range []struct {
@@ -675,7 +719,6 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 	}
 }
 
-// The arms over unique indexes land with unit 15.
 func TestSatisfiedRemovalIsNoOp(t *testing.T) {
 	base := storedPair()
 	removing := base.with("app.t", func(d *ctable) {
@@ -696,8 +739,6 @@ func TestSatisfiedRemovalIsNoOp(t *testing.T) {
 	wantManifestOf(t, path, later, "app", nil)
 }
 
-// The arms over expiry and unique indexes need declarations of them
-// (part 4, unit 15); B's own reopen is here.
 func TestReservationsOnFreshFile(t *testing.T) {
 	base := storedPair()
 	b := base.with("app.t", func(d *ctable) {
@@ -710,9 +751,12 @@ func TestReservationsOnFreshFile(t *testing.T) {
 	before := snapshot(t, dir)
 	opensUnder(t, path, b, "build-b")
 	sameTree(t, dir, before)
+	// A build that stops declaring the drop keeps the stored reservation.
+	opensUnder(t, path, base, "build-c")
+	refusedUnchanged(t, path, base.with("app.t", func(d *ctable) { d.value = jsonValue[holdRow]() }),
+		wantContract(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))))
 }
 
-// The arm across a value revision change lands with unit 18a's clear.
 func TestTombstoneDigestsMatchFreshAndUpgraded(t *testing.T) {
 	base := storedPair()
 	c := base.with("app.t", func(d *ctable) {
@@ -727,7 +771,7 @@ func TestTombstoneDigestsMatchFreshAndUpgraded(t *testing.T) {
 	}
 }
 
-// Q1's commit point: a declared table or namespace the file does not
+// The commit point: a declared table or namespace the file does not
 // store is created with empty buckets at the next file generation, and
 // every other table keeps its generation.
 func TestCommitPointCreatesDeclaredTables(t *testing.T) {

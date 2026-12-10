@@ -117,35 +117,40 @@ func decodeManifests(entries []entry) ([]*manifest, error) {
 // checkLibrary is the open's planning read of the library bucket: the
 // schema name (ErrFormat for another), the fixed-width records
 // (CorruptRecord) and every manifest, cross-checked against the buckets
-// (CorruptManifest naming the namespace and table). It writes nothing.
-func checkLibrary(tx *bbolt.Tx, s *Schema) error {
+// (CorruptManifest naming the namespace and table), and answers the
+// manifests. It writes nothing.
+func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	lib := tx.Bucket(libraryBucket)
 	if lib == nil {
-		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
-		return fmt.Errorf("%w: the file's schema is %q, this build's %q", ErrFormat, name, s.name)
+		return nil, fmt.Errorf("%w: the file's schema is %q, this build's %q", ErrFormat, name, s.name)
 	}
 	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 {
-		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	manifests, err := storedManifests(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	recorded := map[string]*manifest{}
 	for _, m := range manifests {
 		recorded[m.namespace] = m
-		if err := crossCheck(tx.Bucket([]byte(m.namespace)), m); err != nil {
-			return err
+		if cerr := crossCheck(tx.Bucket([]byte(m.namespace)), m); cerr != nil {
+			return nil, cerr
 		}
 	}
-	return tx.ForEach(func(name []byte, _ *bbolt.Bucket) error {
+	err = tx.ForEach(func(name []byte, _ *bbolt.Bucket) error {
 		if _, ok := recorded[string(name)]; !ok && !bytes.Equal(name, libraryBucket) {
 			return &CorruptError{Namespace: string(name), What: CorruptManifest}
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return manifests, nil
 }
 
 // crossCheck requires ns, the namespace bucket of m, to hold a bucket for

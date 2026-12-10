@@ -23,9 +23,9 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	return openStore(ctx, path, s, o, &birth{schema: s, build: o.Build, init: init})
 }
 
-// birth is a new store's birth transaction: the library bucket and its
-// records, every declared namespace's manifest and buckets, then init's
-// rows.
+// birth is a new store's birth transaction: the library bucket and the
+// records it adds at creation, every declared namespace's manifest and
+// buckets, then init's rows.
 type birth struct {
 	schema *Schema
 	init   func(*Tx) error
@@ -128,6 +128,16 @@ func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 		}
 	}
 	return nil
+}
+
+// createTableBuckets creates table id's bucket in nsb, and in it its rows
+// bucket.
+func createTableBuckets(nsb *bbolt.Bucket, id string) error {
+	tb, err := createBucket(nsb, []byte(id))
+	if err == nil {
+		_, err = createBucket(tb, rowsBucket)
+	}
+	return err
 }
 
 // bucketMaker is what holds buckets: a transaction or a bucket.

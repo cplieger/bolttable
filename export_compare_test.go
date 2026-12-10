@@ -31,3 +31,19 @@ func SetDescriptorFormat(key string, b []byte, table string, format byte) []byte
 	out, _ := m.encode()
 	return out
 }
+
+// SetDescriptorBytes answers the manifest b stored under key with table's
+// descriptor bytes replaced by desc.
+func SetDescriptorBytes(key string, b []byte, table string, desc []byte) []byte {
+	m, err := decodeManifest(key, b)
+	if err != nil {
+		panic(err)
+	}
+	for i := range m.tables {
+		if m.tables[i].id == table {
+			m.tables[i].desc = desc
+		}
+	}
+	out, _ := m.encode()
+	return out
+}

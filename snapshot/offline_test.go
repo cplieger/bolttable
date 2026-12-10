@@ -1,0 +1,273 @@
+package snapshot
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/go/sealed/v2"
+)
+
+// sealedProduct makes c's product part declare the sealed table
+// app.secrets, with its re-seal hook.
+func sealedProduct(t *testing.T, c *OfflineConfig) {
+	t.Helper()
+	c.Product.Schema = testSchema(t, "product", table{ns: "app", name: "items"}, table{ns: "app", name: "secrets", sealed: true})
+	c.Product.Reseal = map[string]func(*bolttable.DB) sealed.ResealHook{"app.secrets": noReseal}
+}
+
+func TestOpenOfflineChecksConfig(t *testing.T) {
+	refusals := []struct {
+		name   string
+		field  string // what the error names
+		change func(t *testing.T, c *OfflineConfig)
+	}{
+		{"an empty product path", "Product.Path", func(_ *testing.T, c *OfflineConfig) { c.Product.Path = "" }},
+		{"a relative accounts path", "Accounts.Path", func(_ *testing.T, c *OfflineConfig) { c.Accounts.Path = "a/accounts.db" }},
+		{"two parts at one path", "Product.Path", func(_ *testing.T, c *OfflineConfig) { c.Product.Path = c.Accounts.Path }},
+		{"a nil schema", "Product.Schema", func(_ *testing.T, c *OfflineConfig) { c.Product.Schema = nil }},
+		{"a nil restore hook", "Accounts.Restore", func(_ *testing.T, c *OfflineConfig) { c.Accounts.Restore = nil }},
+		{"a nil accounts trust reset", "Accounts.TrustReset", func(_ *testing.T, c *OfflineConfig) { c.Accounts.TrustReset = nil }},
+		{"a nil accounts HoldsUser", "Accounts.HoldsUser", func(_ *testing.T, c *OfflineConfig) { c.Accounts.HoldsUser = nil }},
+		{"an empty key file", "KeyFile", func(_ *testing.T, c *OfflineConfig) { c.KeyFile = "" }},
+		{"a relative key file", "KeyFile", func(_ *testing.T, c *OfflineConfig) { c.KeyFile = "k/app.key" }},
+		{"a negative LongestTTL", "LongestTTL", func(_ *testing.T, c *OfflineConfig) { c.LongestTTL = -time.Second }},
+		{"an empty DefaultFolder", "DefaultFolder", func(_ *testing.T, c *OfflineConfig) { c.DefaultFolder = "" }},
+		{"a relative DefaultFolder", "DefaultFolder", func(_ *testing.T, c *OfflineConfig) { c.DefaultFolder = "exports" }},
+		{"a relative protected path", "Protected", func(_ *testing.T, c *OfflineConfig) { c.Protected = []string{"/run/admin", "keys"} }},
+		{"a relative confined root", "ConfinedRoots", func(_ *testing.T, c *OfflineConfig) { c.ConfinedRoots = []string{"media"} }},
+		{"an empty App", "App", func(_ *testing.T, c *OfflineConfig) { c.App = "" }},
+		{"an App outside its bytes", "App", func(_ *testing.T, c *OfflineConfig) { c.App = "App_1" }},
+		{"an App over 64 bytes", "App", func(_ *testing.T, c *OfflineConfig) { c.App = strings.Repeat("a", 65) }},
+		{"an empty AppVersion", "AppVersion", func(_ *testing.T, c *OfflineConfig) { c.AppVersion = "" }},
+		{"an AppVersion with a control byte", "AppVersion", func(_ *testing.T, c *OfflineConfig) { c.AppVersion = "1.0\n" }},
+		{"an AppVersion over 64 bytes", "AppVersion", func(_ *testing.T, c *OfflineConfig) { c.AppVersion = strings.Repeat("1", 65) }},
+		{"a MaxArchive over 1 TiB", "MaxArchive", func(_ *testing.T, c *OfflineConfig) { c.MaxArchive = 1<<40 + 1 }},
+		{"a negative MaxArchive", "MaxArchive", func(_ *testing.T, c *OfflineConfig) { c.MaxArchive = -1 }},
+		{"a sealed table with no re-seal hook", "Product.Reseal", func(t *testing.T, c *OfflineConfig) {
+			sealedProduct(t, c)
+			c.Product.Reseal = nil
+		}},
+		{"a re-seal hook of no sealed table", "Product.Reseal", func(t *testing.T, c *OfflineConfig) {
+			sealedProduct(t, c)
+			c.Product.Reseal["app.items"] = noReseal
+		}},
+		{"a re-seal hook of an undeclared table", "Accounts.Reseal", func(_ *testing.T, c *OfflineConfig) {
+			c.Accounts.Reseal = map[string]func(*bolttable.DB) sealed.ResealHook{"acct.keys": noReseal}
+		}},
+		{"a durable namespace in IncludeClearable", "Product.IncludeClearable", func(_ *testing.T, c *OfflineConfig) {
+			c.Product.IncludeClearable = []string{"app"}
+		}},
+		{"an unknown namespace in IncludeClearable", "Product.IncludeClearable", func(_ *testing.T, c *OfflineConfig) {
+			c.Product.IncludeClearable = []string{"other"}
+		}},
+		{"a namespace named twice in IncludeClearable", "Product.IncludeClearable", func(_ *testing.T, c *OfflineConfig) {
+			c.Product.IncludeClearable = []string{"cache", "cache"}
+		}},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := recordOps(t)
+			c := validConfig(t)
+			tc.change(t, &c)
+			o, err := OpenOffline(t.Context(), c)
+			if err == nil {
+				_ = o.Close()
+				t.Fatal("OpenOffline admitted the configuration")
+			}
+			if !errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("error %v does not match ErrMisuse", err)
+			}
+			if !strings.Contains(err.Error(), tc.field) {
+				t.Errorf("error %q does not name %s", err, tc.field)
+			}
+			if calls := lockCalls(rec); len(calls) != 0 {
+				t.Errorf("a refused configuration took leases: %v", calls)
+			}
+			for _, dir := range []string{filepath.Dir(c.Accounts.Path), filepath.Dir(c.Product.Path)} {
+				if dir == "." {
+					continue
+				}
+				if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("a refused configuration left %s (stat: %v)", dir, err)
+				}
+			}
+		})
+	}
+
+	t.Run("one error names every refused field", func(t *testing.T) {
+		c := validConfig(t)
+		c.Accounts.HoldsUser = nil
+		c.KeyFile = "rel"
+		c.App = ""
+		c.MaxArchive = -1
+		_, err := OpenOffline(t.Context(), c)
+		if err == nil {
+			t.Fatal("OpenOffline admitted the configuration")
+		}
+		for _, field := range []string{"Accounts.HoldsUser", "KeyFile", "App", "MaxArchive"} {
+			if !strings.Contains(err.Error(), field) {
+				t.Errorf("error %q does not name %s", err, field)
+			}
+		}
+	})
+
+	t.Run("an empty or malformed Producer is admitted", func(t *testing.T) {
+		for _, producer := range []string{"", "not-a-setup-mark"} {
+			c := validConfig(t)
+			c.Producer = producer
+			openOffline(t, c)
+		}
+	})
+
+	t.Run("a clearable namespace in IncludeClearable is admitted", func(t *testing.T) {
+		c := validConfig(t)
+		c.Product.IncludeClearable = []string{"cache"}
+		openOffline(t, c)
+	})
+
+	t.Run("the parts' missing parent directories are made at 0700", func(t *testing.T) {
+		c := validConfig(t)
+		openOffline(t, c)
+		for _, dir := range []string{filepath.Dir(c.Accounts.Path), filepath.Dir(c.Product.Path)} {
+			fi, err := os.Lstat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+				t.Errorf("%s: mode %v, want a 0700 directory", dir, fi.Mode())
+			}
+		}
+	})
+
+	t.Run("KeyFile is nil with no sealed table", func(t *testing.T) {
+		c := validConfig(t)
+		createKey(t, c.KeyFile)
+		o := openOffline(t, c)
+		if kf := o.KeyFile(); kf != nil {
+			t.Errorf("KeyFile() = %v, want nil", kf)
+		}
+	})
+
+	t.Run("KeyFile answers the open key file until Close", func(t *testing.T) {
+		c := validConfig(t)
+		sealedProduct(t, &c)
+		c.LongestTTL = time.Hour
+		createKey(t, c.KeyFile)
+		o := openOffline(t, c)
+		kf := o.KeyFile()
+		if kf == nil {
+			t.Fatal("KeyFile() = nil with a sealed table")
+		}
+		if kf.LongestTTL() != time.Hour {
+			t.Errorf("KeyFile().LongestTTL() = %v, want the configured %v", kf.LongestTTL(), time.Hour)
+		}
+		if _, err := kf.Sealer().Seal("test", []byte("payload"), time.Minute); err != nil {
+			t.Errorf("a Seal within LongestTTL: %v", err)
+		}
+		if _, err := kf.Sealer().Seal("test", []byte("payload"), 2*time.Hour); !errors.Is(err, sealed.ErrLongTTL) {
+			t.Errorf("a Seal over LongestTTL answered %v, want sealed.ErrLongTTL", err)
+		}
+		if err := o.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := kf.Sealer().Seal("test", []byte("payload"), time.Minute); err == nil {
+			t.Error("the key file still seals after Close")
+		}
+	})
+}
+
+func TestDuplicateSealedNameRefused(t *testing.T) {
+	rec := recordOps(t)
+	c := validConfig(t)
+	sealedProduct(t, &c)
+	c.Accounts.Schema = testSchema(t, "accounts", table{ns: "acct", name: "users"}, table{ns: "app", name: "secrets", sealed: true})
+	c.Accounts.Reseal = map[string]func(*bolttable.DB) sealed.ResealHook{"app.secrets": noReseal}
+	o, err := OpenOffline(t.Context(), c)
+	if err == nil {
+		_ = o.Close()
+		t.Fatal("OpenOffline admitted one sealed table name in both parts")
+	}
+	if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "app.secrets") {
+		t.Errorf("error %v: want ErrMisuse naming app.secrets", err)
+	}
+	if calls := lockCalls(rec); len(calls) != 0 {
+		t.Errorf("the refusal took leases: %v", calls)
+	}
+}
+
+func TestOpenOfflineLeases(t *testing.T) {
+	t.Run("both parts' leases, in part order, held until Close", func(t *testing.T) {
+		rec := recordOps(t)
+		c := validConfig(t)
+		o := openOffline(t, c)
+		want := []string{"tryLock " + c.Accounts.Path, "tryLock " + c.Product.Path}
+		if got := lockCalls(rec); !slices.Equal(got, want) {
+			t.Errorf("leases taken %v, want %v", got, want)
+		}
+		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
+			if !holdsLease(t, p) {
+				t.Errorf("%s: lease not held while the Offline is open", p)
+			}
+		}
+		if err := o.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Close(); err != nil {
+			t.Errorf("a second Close: %v", err)
+		}
+		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
+			if holdsLease(t, p) {
+				t.Errorf("%s: lease still held after Close", p)
+			}
+		}
+	})
+
+	t.Run("a held part lease refuses naming its path, releasing the other", func(t *testing.T) {
+		c := validConfig(t)
+		privateDir(t, filepath.Dir(c.Product.Path))
+		held, err := bolttable.TryLockPath(c.Product.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Release() })
+		_, err = OpenOffline(t.Context(), c)
+		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), c.Product.Path) {
+			t.Fatalf("error %v: want ErrLocked naming %s", err, c.Product.Path)
+		}
+		if holdsLease(t, c.Accounts.Path) {
+			t.Error("the accounts lease is still held after the refusal")
+		}
+	})
+
+	t.Run("a held key file refuses within keyFileWait naming its lock path", func(t *testing.T) {
+		saved := keyFileWait
+		keyFileWait = 100 * time.Millisecond
+		t.Cleanup(func() { keyFileWait = saved })
+		c := validConfig(t)
+		createKey(t, c.KeyFile)
+		holder, err := sealed.OpenKeyFile(t.Context(), c.KeyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Close() })
+		start := time.Now()
+		_, err = OpenOffline(t.Context(), c)
+		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), c.KeyFile+".lock") {
+			t.Fatalf("error %v: want ErrLocked naming %s.lock", err, c.KeyFile)
+		}
+		if waited := time.Since(start); waited > keyFileWait+time.Second {
+			t.Errorf("waited %v for a held key file, want about %v", waited, keyFileWait)
+		}
+		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
+			if holdsLease(t, p) {
+				t.Errorf("%s: lease still held after the refusal", p)
+			}
+		}
+	})
+}

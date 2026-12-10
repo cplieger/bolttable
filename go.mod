@@ -9,3 +9,8 @@ require (
 	go.etcd.io/bbolt v1.5.1
 	golang.org/x/sys v0.51.0
 )
+
+require (
+	github.com/cplieger/go/masked v1.1.0-dev.1 // indirect
+	github.com/cplieger/go/sealed/v2 v2.0.0-dev.1 // indirect
+)

@@ -45,6 +45,8 @@ var packageImports = map[string][]string{
 	"./internal/nosync":    nil,
 	"./internal/ownedfile": nil,
 	"./internal/pathfree":  nil,
+	"./snapshot":           nil,
+	"./storecmd":           nil,
 }
 
 // coreLinks are the module's packages a program importing just the core may

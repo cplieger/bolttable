@@ -453,6 +453,26 @@ func (e *ConflictError) Error() string
 func (*ConflictError) Is(target error) bool
     Is reports whether target is ErrConflict.
 
+type ContractError struct {
+	Tables      []TableDifference // every changed table, sorted by namespace and table ID
+	StoredBuild string            // the library bucket's build record
+	// Has unexported fields.
+}
+    ContractError refuses an open whose build does not meet the stored contract
+    of a kept table. errors.Is(err, ErrNewerBuild) holds; class newer. It is not
+    a write fence: it never matches ErrWriteFenced.
+
+func (e *ContractError) Error() string
+    Error names each table by its ID with its reasons, and StoredBuild. It never
+    formats the cause, which a caller reads through errors.As.
+
+func (*ContractError) Is(target error) bool
+    Is reports whether target is ErrNewerBuild.
+
+func (e *ContractError) Unwrap() error
+    Unwrap returns the *CallbackError of the first FindingCallback finding,
+    and nil for every other refusal.
+
 type Copy struct {
 	Taken      time.Time // the copy file's modification time, UTC; shown to operators only
 	Path       string    // the copy's path, for OpenReadOnly
@@ -617,6 +637,37 @@ func (*FileError) Is(target error) bool
 
 func (e *FileError) Unwrap() error
     Unwrap returns Err.
+
+type Finding struct {
+	Reason FindingReason
+	// Declaration in SchemaGolden's form: "unique index by_email (revision a)",
+	// `member "meta".{}."hold"`, "section expiry",
+	// "value codec bolttable.json (revision 3+j1)".
+	Declaration string
+	// Keys holds up to 8 keyed fingerprints of rows that show the finding,
+	// for decode-pass findings; empty otherwise.
+	Keys []string
+}
+    Finding is one difference, with the declaration it names. It is built from
+    the stored descriptor's and the build's declarations only.
+
+type FindingReason string
+    FindingReason names one way the build fails the stored contract.
+
+const (
+	FindingFeature          FindingReason = "feature"           // an unknown feature section is scoped to the table or its namespace
+	FindingDescriptorFormat FindingReason = "descriptor-format" // the stored descriptor format is unknown to this build
+	FindingCodec            FindingReason = "codec"             // a stored key or value codec the build neither uses nor converts from
+	FindingMemberKind       FindingReason = "member-kind"       // a member changed kind under the same value codec revision
+	FindingDescriptor       FindingReason = "descriptor"        // the decode pass found a stored member a rewrite would not keep, or a decode error
+	FindingConstraint       FindingReason = "constraint"        // a stored constraint the build lacks or declares differently
+	FindingReserved         FindingReason = "reserved"          // the build redeclares a reserved identity, member or table ID, or a prefix other than its table's stored one or one a stored table holds
+	FindingClearBlocked     FindingReason = "clear-blocked"     // a clear the table needs cannot run over its whole closure
+	FindingCallback         FindingReason = "callback"          // a declared function failed in the open's staging or plan pass
+	FindingPendingReset     FindingReason = "pending-reset"     // a Retire names a table with unacknowledged clears
+	FindingSealed           FindingReason = "sealed"            // the build drops Sealed from a table that holds a row no conversion rewrites at this open
+)
+    The reasons a Finding gives.
 
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
@@ -1034,6 +1085,14 @@ func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
     Put writes v at k, replacing a stored row (an upsert), with every derived
     effect of the table in the same transaction. A byte-identical row is
     skipped: nothing is written and no subject is recorded.
+
+type TableDifference struct {
+	Namespace string    // namespace ID
+	Table     string    // table ID
+	Name      string    // the table's name in this build, or its stored name for a table the build does not declare
+	Findings  []Finding // at least one, sorted by Reason, then Declaration
+}
+    TableDifference is one table the build differs on.
 
 type TableInfo struct {
 	ID         string // its declaration ID

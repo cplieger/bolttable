@@ -33,12 +33,6 @@ func init() {
 			},
 			absent: []string{"reserved, reserved"},
 		},
-		typedRow{
-			name:  "ContractError over a callback",
-			err:   bolttable.ContractErrorWithCause(twoTables[:1], "v1", &bolttable.CallbackError{Kind: bolttable.CallbackConvert, Name: "app.items.to_b", Err: errors.New("function text")}),
-			match: bolttable.ErrNewerBuild, class: bolttable.ClassNewer, outcome: refused,
-			parts: []string{"app.items"}, absent: []string{"function text", "app.items.to_b"},
-		},
 	)
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"contract refusal over a callback over ErrCommitUnknown", fixed(bolttable.ContractErrorWithCause(twoTables, "v1", commitUnknownCallback)), bolttable.ClassNewer},
@@ -68,8 +62,11 @@ func TestContractErrorUnwrap(t *testing.T) {
 	if got, ok := errors.AsType[*bolttable.CallbackError](withCause); !ok || got != cb {
 		t.Errorf("errors.As = %v, %v, want the callback's *CallbackError", got, ok)
 	}
-	if errors.Is(withCause, bolttable.ErrWriteFenced) || !errors.Is(withCause, bolttable.ErrCallback) {
-		t.Error("a callback refusal matches ErrWriteFenced or misses ErrCallback")
+	if errors.Is(withCause, bolttable.ErrWriteFenced) || !errors.Is(withCause, bolttable.ErrCallback) || !errors.Is(withCause, bolttable.ErrNewerBuild) {
+		t.Error("a callback refusal matches ErrWriteFenced, or misses ErrCallback or ErrNewerBuild")
+	}
+	if msg := withCause.Error(); strings.Contains(msg, "app.items.to_b") || !strings.Contains(msg, "app.items (") {
+		t.Errorf("%q formats the cause or omits the table", msg)
 	}
 }
 

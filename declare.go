@@ -40,13 +40,18 @@ func (t *Table[K, V]) table() *tableDef {
 
 // tableDef is a table's declaration, shared by every open of its schema.
 type tableDef struct {
-	ns         *Namespace
-	id         string
-	name       string
-	clearGroup string
-	prefix     byte
-	silent     bool
-	sealed     bool
+	ns            *Namespace
+	id            string
+	name          string
+	clearGroup    string
+	keyFormat     string
+	keyRevision   string // as the codec reports it
+	valueFormat   string
+	valueRevision string // as the codec reports it
+	desc          Descriptor
+	prefix        byte
+	silent        bool
+	sealed        bool
 }
 
 func (d *tableDef) info() TableInfo {
@@ -82,6 +87,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	}
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
+		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
 	}
 	s := ns.schema
 	s.tables = append(s.tables, d)

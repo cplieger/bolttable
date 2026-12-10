@@ -409,6 +409,28 @@ func (e *PanicError) Error() string
     Value.
 
 
+==> github.com/cplieger/bolttable/v2/bolttabletest
+package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
+
+Package bolttabletest holds test helpers for programs built on bolttable.
+
+FUNCTIONS
+
+func SkipPublicationSyncs() (restore func())
+    SkipPublicationSyncs makes every directory sync bolttable issues for a
+    publication in this process a no-op until restore is called: a new name's
+    link, a replaced name's rename and the private directory's creation then
+    reach no directory sync, so a power loss can take the name back. It is
+    the crash suite's red control and never belongs in a program that serves a
+    store.
+
+
+==> github.com/cplieger/bolttable/v2/internal/crashload
+Command crashload is bolttable's crash-image suite: "crashload suite -work
+<dir>" runs the workload on a logged ext4 device and checks an image replayed to
+every log entry; "crashload run" is the workload and "crashload check" the check
+of one image.
+
 ==> github.com/cplieger/bolttable/v2/internal/ownedfile
 package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"
 
@@ -464,6 +486,21 @@ func (*Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
     Unwrap returns Err.
+
+
+==> github.com/cplieger/bolttable/v2/internal/seam
+package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
+
+Package seam holds the setters through which bolttabletest reaches the core's
+unexported test faults. The core assigns each one when it is initialised;
+nothing else assigns them.
+
+VARIABLES
+
+var SetPublishFault func(skip bool)
+    SetPublishFault is assigned by the core: while skip is true, every directory
+    sync of a publication is a no-op, the crash suite's red control, which must
+    then find a lost name.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

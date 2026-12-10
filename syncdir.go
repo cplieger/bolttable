@@ -4,7 +4,9 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sync/atomic"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"github.com/cplieger/go/filesafe"
 )
 
@@ -29,4 +31,20 @@ func syncAnswer(dir string, durable bool, err error) error {
 		return &FileError{Path: dir, Check: FileSync, Err: err}
 	}
 	return nil
+}
+
+// skipPublicationSyncs is the crash suite's red control, set only through
+// internal/seam.
+var skipPublicationSyncs atomic.Bool
+
+func init() { seam.SetPublishFault = skipPublicationSyncs.Store }
+
+// publicationSync syncs root's own entries for a publication: a new name,
+// a replaced name or the private directory's creation. The red control
+// skips it.
+func publicationSync(root *os.Root, l *slog.Logger) error {
+	if skipPublicationSyncs.Load() {
+		return nil
+	}
+	return syncDir(root, ".", l)
 }

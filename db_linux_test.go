@@ -436,25 +436,26 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		readOnly bool
-		open     func(t *testing.T, path string) (closeIt func())
+		// open answers the writable DB, nil for a read-only open.
+		open func(t *testing.T, path string) (db *bolttable.DB, closeIt func())
 	}{
-		{"Create", false, func(t *testing.T, path string) func() {
+		{"Create", false, func(t *testing.T, path string) (*bolttable.DB, func()) {
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return func() { closeDB(t, db) }
+			return db, func() { closeDB(t, db) }
 		}},
-		{"Open", false, func(t *testing.T, path string) func() {
+		{"Open", false, func(t *testing.T, path string) (*bolttable.DB, func()) {
 			db := openStore(t, path)
-			return func() { closeDB(t, db) }
+			return db, func() { closeDB(t, db) }
 		}},
-		{"OpenReadOnly", true, func(t *testing.T, path string) func() {
+		{"OpenReadOnly", true, func(t *testing.T, path string) (*bolttable.DB, func()) {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			return func() {
+			return nil, func() {
 				if err := db.Close(closeContext(t)); err != nil {
 					t.Error(err)
 				}
@@ -469,7 +470,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			opts := recordEngineOptions(t)
 			rec, logger := newRecorder()
 			t.Cleanup(bolttable.SetDefaultLogger(logger))
-			closeIt := c.open(t, path)
+			db, closeIt := c.open(t, path)
 			if len(*opts) != 1 {
 				t.Fatalf("%d engine opens, want 1", len(*opts))
 			}
@@ -496,6 +497,12 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			}
 			if reopened != 1 {
 				t.Errorf("%d bolttable.engine.file_reopened lines, want 1", reopened)
+			}
+			if db != nil {
+				before := servedID(t, db)
+				if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }); err != nil || servedID(t, db) != before+1 {
+					t.Errorf("an Update after the open = %v, want the store still committing", err)
+				}
 			}
 			closeIt()
 		})

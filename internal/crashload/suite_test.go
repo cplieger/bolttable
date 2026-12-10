@@ -60,11 +60,11 @@ func leftovers(ctx context.Context, work, prefix string) ([]string, error) {
 
 // fakeHost models the kernel state the suite changes: loop devices over
 // files, device-mapper targets and mounts, stacked as the kernel stacks
-// them, with every path resolved as the kernel reports it. Removing a log-writes target
-// writes its log to the log device's file, holding one data write and
-// every mark the suite sent to that target and the kernel's end mark, as
-// the kernel's target does at its removal; cutLog leaves the end mark out,
-// as a log device that filled does.
+// them, with every path resolved as the kernel reports it. Removing a
+// log-writes target writes its log to the log device's file, holding one
+// data write and every mark the suite sent to that target and the
+// kernel's end mark, as the kernel's target does at its removal; cutLog
+// leaves the end mark out, as a log device that filled does.
 type fakeHost struct {
 	mu      sync.Mutex
 	nextDev int

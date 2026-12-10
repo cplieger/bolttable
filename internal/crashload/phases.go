@@ -33,8 +33,9 @@ type image struct {
 	marks []string // the marks logged before the point, in order
 }
 
-// phaseTable is v2.0.0-dev.1's required phases, in the order the workload runs them; a phase whose run is
-// nil is missing from the tree, which fails the suite.
+// phaseTable is v2.0.0-dev.1's required phases, in the order the
+// workload runs them; a phase whose run is nil is missing from the tree,
+// which fails the suite.
 var phaseTable = []*phase{
 	{name: "directory-create"},
 	{name: "new-store"},

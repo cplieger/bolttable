@@ -574,7 +574,7 @@ func TestGoldenBytes(t *testing.T) {
 		`asc time 62135596800s+0ns`:       "30 80 00 00 0E 77 91 F7 00 00 00 00 00",
 	} {
 		if got := lines[label]; got != want {
-			t.Errorf("%s encodes as %q, want %q (section 1.12's layout)", label, got, want)
+			t.Errorf("%s encodes as %q, want %q (the documented key layout)", label, got, want)
 		}
 	}
 	got := b.String()

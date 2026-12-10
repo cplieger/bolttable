@@ -255,6 +255,10 @@ func TestSealOnceAnswersTheFirstResult(t *testing.T) {
 	wantMisuse(t, "Namespace after a failed Seal", err, "sealed")
 }
 
+// sealRefusalOpen, when a platform's opens are built, runs an open over a
+// schema that does not seal.
+var sealRefusalOpen func(t *testing.T, s *bolttable.Schema)
+
 func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 	t.Run("group holds a kept table", func(t *testing.T) {
 		s := mustSchema(t, "app")
@@ -263,6 +267,9 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 		mustTable(t, cache, 1, "pages", bolttable.TableOptions{ID: "app.cache.pages", ClearGroup: "app.scan"})
 		mustTable(t, kept, 2, "users", bolttable.TableOptions{ID: "app.kept.users", ClearGroup: "app.scan"})
 		wantMisuse(t, "Seal", s.Seal(), `"app.kept.users"`, `"app.scan"`)
+		if sealRefusalOpen != nil {
+			sealRefusalOpen(t, s)
+		}
 	})
 	t.Run("group is not an ID", func(t *testing.T) {
 		for _, group := range []string{"App", "a..b", "bolttable", strings.Repeat("g", 129)} {

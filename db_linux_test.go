@@ -1,0 +1,798 @@
+package bolttable_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime/pprof"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/cplieger/bolttable/v2"
+	gofilesafe "github.com/cplieger/go/filesafe"
+	"go.etcd.io/bbolt"
+)
+
+func init() {
+	childActions["flock"] = func(path string) error {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return err
+		}
+		holdUntilStdinCloses()
+		return nil
+	}
+	noEngineErrorCases = append(noEngineErrorCases,
+		noEngineErrorCase{"closed DB", func(t *testing.T) error {
+			db := openStore(t, newStore(t))
+			closeDB(t, db)
+			return db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
+		}},
+		noEngineErrorCase{"ended transaction", func(t *testing.T) error {
+			db := openStore(t, newStore(t))
+			var kept *bolttable.ReadTx
+			if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { kept = r; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			_, err := kept.Declarations()
+			if !errors.Is(err, bolttable.ErrTxDone) {
+				t.Errorf("a ReadTx after its View: %v, want ErrTxDone", err)
+			}
+			return err
+		}},
+		noEngineErrorCase{"invalid file", func(t *testing.T) error {
+			path := filepath.Join(t.TempDir(), "x.db")
+			b := validPages().bytes()
+			b[16+56]++
+			b[craftPageSize+16+56]++
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+			closeIfOpen(t, db)
+			if !errors.Is(err, bolttable.ErrInvalidFile) {
+				t.Errorf("Open of an invalid file: %v, want ErrInvalidFile", err)
+			}
+			return err
+		}},
+	)
+	outageClassCases = append(outageClassCases,
+		outageClassCase{"ErrInternal from a second OpenFile call", func(t *testing.T) error {
+			opts := recordEngineOptions(t)
+			path := newStore(t)
+			db := openStore(t, path)
+			defer closeDB(t, db)
+			_, err := (*opts)[len(*opts)-1].OpenFile(path, os.O_RDWR, 0o600)
+			if !errors.Is(err, bolttable.ErrInternal) {
+				t.Errorf("a second OpenFile call: %v, want ErrInternal", err)
+			}
+			return err
+		}, unreadable},
+	)
+}
+
+// newStore creates a store under storeSchema in a fresh directory and
+// answers its path, closed.
+func newStore(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "x.db")
+	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	return path
+}
+
+// openStore opens path under storeSchema and closes it when the test ends.
+func openStore(t *testing.T, path string) *bolttable.DB {
+	t.Helper()
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	return db
+}
+
+func closeDB(t *testing.T, db *bolttable.DB) {
+	t.Helper()
+	if err := db.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordEngineOptions records the options of every engine open until the
+// test ends.
+func recordEngineOptions(t *testing.T) *[]bbolt.Options {
+	t.Helper()
+	var got []bbolt.Options
+	t.Cleanup(bolttable.SetEngineOptionsRecorder(func(o bbolt.Options) { got = append(got, o) }))
+	return &got
+}
+
+// failAt makes the open step named step answer err until the test ends.
+func failAt(t *testing.T, step string, err error) {
+	t.Helper()
+	t.Cleanup(bolttable.SetOpenStepHook(func(s string) error {
+		if s == step {
+			return err
+		}
+		return nil
+	}))
+}
+
+// descriptorsOn counts this process's descriptors open on path.
+func descriptorsOn(t *testing.T, path string) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && target == path {
+			n++
+		}
+	}
+	return n
+}
+
+// engineGoroutines answers the stacks of every goroutine running engine
+// or library code outside a test function.
+func engineGoroutines(t *testing.T) []string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&b, 2); err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for g := range strings.SplitSeq(b.String(), "\n\n") {
+		if strings.Contains(g, "go.etcd.io/bbolt") || strings.Contains(g, "bolttable/v2.(") {
+			found = append(found, g)
+		}
+	}
+	return found
+}
+
+func TestOpenNeverCreates(t *testing.T) {
+	t.Run("a missing data file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		fileErr(t, err, bolttable.FileData, path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("err = %v, want fs.ErrNotExist", err)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Open made a data file: %v", err)
+		}
+	})
+	t.Run("a zero-length data file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("err = %v, want ErrInvalidFile", err)
+		}
+		if c, ok := bolttable.OutageClass(err); !ok || c != damaged {
+			t.Errorf("OutageClass = %q, %v, want damaged", c, ok)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
+			t.Errorf("the zero-length file is now %v (%v)", fi, err)
+		}
+	})
+	t.Run("Create makes the store and Open opens it", func(t *testing.T) {
+		openStore(t, newStore(t))
+	})
+	t.Run("Create over an existing data file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		if err := os.WriteFile(path, []byte("rows"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		closeIfOpen(t, db)
+		fileErr(t, err, bolttable.FileData, path)
+		if !errors.Is(err, fs.ErrExist) {
+			t.Errorf("err = %v, want fs.ErrExist", err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "rows" {
+			t.Errorf("the data file holds %q (%v)", b, err)
+		}
+	})
+}
+
+func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		edit  func(*bolttable.Options)
+		field string
+	}{
+		{"empty Build", func(o *bolttable.Options) { o.Build = "" }, "Build"},
+		{"empty Name", func(o *bolttable.Options) { o.Name = "" }, "Name"},
+		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
+	} {
+		for _, call := range []struct {
+			name string
+			open func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error)
+		}{
+			{"Open", bolttable.Open},
+			{"Create", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
+				return bolttable.Create(ctx, path, s, o, nil)
+			}},
+		} {
+			t.Run(c.name+" "+call.name, func(t *testing.T) {
+				dir := t.TempDir()
+				o := storeOptions()
+				c.edit(&o)
+				db, err := call.open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
+				closeIfOpen(t, db)
+				wantMisuse(t, call.name, err, c.field)
+				if errors.Is(err, bolttable.ErrFileRefused) {
+					t.Errorf("%v also matches ErrFileRefused", err)
+				}
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Errorf("the refused open left %v", entries)
+				}
+			})
+		}
+	}
+}
+
+func TestOptionsAreCopiedOnAccept(t *testing.T) {
+	exempt := []string{"Logger", "Lock"}
+	ot := reflect.TypeFor[bolttable.Options]()
+	for i := range ot.NumField() {
+		f := ot.Field(i)
+		k := f.Type.Kind()
+		shared := k == reflect.Slice || k == reflect.Map || (k == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct)
+		if shared && !slices.Contains(exempt, f.Name) && !slices.Contains(bolttable.CopiedOptionFields, f.Name) {
+			t.Errorf("Options.%s shares its value with the caller and the copier does not cover it", f.Name)
+		}
+	}
+	for _, name := range bolttable.CopiedOptionFields {
+		if _, ok := ot.FieldByName(name); !ok {
+			t.Errorf("the copier covers Options.%s, which does not exist", name)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "x.db")
+	o := storeOptions()
+	db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Name, o.Build = "changed", "changed"
+	closeDB(t, db)
+	err = db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
+	if ce, ok := errors.AsType[*bolttable.ClosedError](err); !ok || ce.Store != "app" {
+		t.Errorf("View after Close: %v, want a *ClosedError naming the store as opened", err)
+	}
+	if got := storedBuild(t, path); got != "test-1" {
+		t.Errorf("the build record holds %q, want the Build Create was given", got)
+	}
+}
+
+// storedBuild reads the build record of the closed store at path.
+func storedBuild(t *testing.T, path string) string {
+	t.Helper()
+	var build string
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		build = string(tx.Bucket(bolttable.LibraryBucket).Get([]byte("build")))
+		return nil
+	})
+	return build
+}
+
+// readEngine reads the closed store at path through the engine directly.
+func readEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
+	t.Helper()
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.Close() }()
+	if err := e.View(fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeEngine changes the closed store at path through the engine directly.
+func writeEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
+	t.Helper()
+	e, err := bbolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.Close() }()
+	if err := e.Update(fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// openSteps are the steps of each entry point, in order, by the names the
+// open-step hook sees.
+var openSteps = []struct {
+	name   string
+	steps  []string
+	open   func(t *testing.T, path string) error
+	exists bool
+}{
+	{"Open", []string{"lease", "private-dir", "data-file", "pages", "clean-up", "parent-sync", "engine", "library"},
+		func(t *testing.T, path string) error {
+			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+			closeIfOpen(t, db)
+			return err
+		}, true},
+	{"Create", []string{"lease", "private-dir", "data-file", "clean-up", "work-file", "engine", "birth", "link", "unlink", "library"},
+		func(t *testing.T, path string) error {
+			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+			closeIfOpen(t, db)
+			return err
+		}, false},
+	{"OpenReadOnly", []string{"data-file", "pages", "engine", "library"},
+		func(t *testing.T, path string) error {
+			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+			if db != nil {
+				t.Error("the call answered a ReadDB")
+				_ = db.Close(closeContext(t))
+			}
+			return err
+		}, true},
+}
+
+func TestFailedOpenClosesEverything(t *testing.T) {
+	for _, e := range openSteps {
+		for _, step := range e.steps {
+			t.Run(e.name+" after "+step, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "x.db")
+				if e.exists {
+					path = newStore(t)
+				}
+				injected := errors.New("injected at " + step)
+				failAt(t, step, injected)
+				if err := e.open(t, path); !errors.Is(err, injected) {
+					t.Fatalf("err = %v, want the injected error", err)
+				}
+				if n := descriptorsOn(t, path); n != 0 {
+					t.Errorf("%d descriptors stay open on the data file", n)
+				}
+				if g := engineGoroutines(t); len(g) != 0 {
+					t.Errorf("library goroutines still run:\n%s", strings.Join(g, "\n\n"))
+				}
+				l, err := bolttable.TryLockPath(path)
+				if err != nil {
+					t.Fatalf("the lease is still held: %v", err)
+				}
+				if err := l.Release(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+// wantFixedOptions fails unless o is the fixed engine options.
+func wantFixedOptions(t *testing.T, what string, o bbolt.Options, readOnly bool) {
+	t.Helper()
+	if o.NoSync || o.NoGrowSync || o.NoFreelistSync || !o.PreLoadFreelist || o.FreelistType != bbolt.FreelistMapType ||
+		o.InitialMmapSize != 1<<30 || o.Timeout != time.Nanosecond || o.OpenFile == nil || o.MaxSize != 0 || o.Mlock ||
+		o.PageSize != 0 || o.ReadOnly != readOnly || o.Logger != nil || o.MmapFlags != 0 || o.NoStatistics {
+		t.Errorf("%s: engine options %s, want the fixed options with ReadOnly %v", what, o.String(), readOnly)
+	}
+}
+
+func TestEngineOptionsAreDurable(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		readOnly bool
+		open     func(t *testing.T, path string) (closeIt func())
+	}{
+		{"Create", false, func(t *testing.T, path string) func() {
+			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() { closeDB(t, db) }
+		}},
+		{"Open", false, func(t *testing.T, path string) func() {
+			db := openStore(t, path)
+			return func() { closeDB(t, db) }
+		}},
+		{"OpenReadOnly", true, func(t *testing.T, path string) func() {
+			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := db.Close(closeContext(t)); err != nil {
+					t.Error(err)
+				}
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.db")
+			if c.name != "Create" {
+				path = newStore(t)
+			}
+			opts := recordEngineOptions(t)
+			rec, logger := newRecorder()
+			t.Cleanup(bolttable.SetDefaultLogger(logger))
+			closeIt := c.open(t, path)
+			if len(*opts) != 1 {
+				t.Fatalf("%d engine opens, want 1", len(*opts))
+			}
+			o := (*opts)[0]
+			wantFixedOptions(t, c.name, o, c.readOnly)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, err := o.OpenFile(path, os.O_RDWR|os.O_TRUNC, 0o600); err == nil || f != nil {
+				t.Errorf("a second OpenFile call answered %v, %v; want an error and no file", f, err)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the second OpenFile call changed the data file (%v)", err)
+			}
+			if n := descriptorsOn(t, path); n != 1 {
+				t.Errorf("%d descriptors on the data file after the second call, want the engine's one", n)
+			}
+			reopened := 0
+			for _, r := range rec.all() {
+				if r.Message == "bolttable.engine.file_reopened" {
+					reopened++
+				}
+			}
+			if reopened != 1 {
+				t.Errorf("%d bolttable.engine.file_reopened lines, want 1", reopened)
+			}
+			closeIt()
+		})
+	}
+}
+
+func TestOpenLeavesNeighbourStores(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.db")
+	neighbours := []string{path + ".compact-tmp", path + ".copy-tmp"}
+	for _, p := range append([]string{path}, neighbours...) {
+		db, err := bolttable.Create(t.Context(), p, storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+	}
+	if err := os.WriteFile(filepath.Join(dir, gofilesafe.TempName()), []byte("temp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	closeDB(t, openStore(t, path))
+	after := snapshot(t, dir)
+	for name, v := range before {
+		if name == "x.db" || name == "x.db.lock" || name == ".x.db.bolttable" || strings.HasPrefix(name, ".x.db.bolttable/") {
+			continue
+		}
+		if after[name] != v {
+			t.Errorf("%s changed", name)
+		}
+	}
+	for _, p := range neighbours {
+		closeDB(t, openStore(t, p))
+	}
+}
+
+func TestValidationHoldsTheDataFileLock(t *testing.T) {
+	t.Run("a foreign engine lock", func(t *testing.T) {
+		path := newStore(t)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		startChild(t, "flock", path)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("err = %v, want ErrLocked", err)
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Errorf("the data file changed (%v)", err)
+		}
+	})
+	t.Run("the engine gets the validated descriptor", func(t *testing.T) {
+		path := newStore(t)
+		var validated, handed []*os.File
+		t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
+			switch event {
+			case "validated":
+				validated = append(validated, f)
+			case "handed":
+				handed = append(handed, f)
+			}
+		}))
+		openStore(t, path)
+		if len(validated) != 1 || len(handed) != 1 || validated[0] != handed[0] {
+			t.Errorf("validated %v, handed %v; want one descriptor, the same", validated, handed)
+		}
+	})
+}
+
+func TestInvalidFileUntouched(t *testing.T) {
+	for _, c := range pageCheckCases {
+		if c.passes {
+			continue
+		}
+		for _, e := range openSteps {
+			if !e.exists {
+				continue
+			}
+			t.Run(c.name+" "+e.name, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "x.db")
+				b := c.bytes()
+				if err := os.WriteFile(path, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				work := filepath.Join(dir, ".x.db.bolttable", "work")
+				if e.name == "Open" {
+					if err := os.MkdirAll(work, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(work, "kept"), []byte("w"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				refusedNaming(t, e.open(t, path), c.check)
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, b) {
+					t.Errorf("the data file changed (%v)", err)
+				}
+				if e.name == "Open" {
+					if _, err := os.Stat(filepath.Join(work, "kept")); err != nil {
+						t.Errorf("a refused file's open emptied work/: %v", err)
+					}
+				}
+			})
+		}
+	}
+	t.Run("a multi-level engine file passes the walk", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		writeEngine(t, path, manyLevels)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrFormat) || errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("err = %v, want the walk passed and the missing layout's ErrFormat", err)
+		}
+	})
+}
+
+func TestDescriptorClosedOnce(t *testing.T) {
+	t.Run("a clean close", func(t *testing.T) {
+		path := newStore(t)
+		closeDB(t, openStore(t, path))
+		if n := descriptorsOn(t, path); n != 0 {
+			t.Errorf("%d descriptors after Close", n)
+		}
+		closeDB(t, openStore(t, path))
+	})
+	t.Run("a failed engine close", func(t *testing.T) {
+		path := newStore(t)
+		db := openStore(t, path)
+		cause := errors.New("engine close failed")
+		restore := bolttable.SetEngineClose(func(close func() error) error {
+			_ = close()
+			return cause
+		})
+		err := db.Close(closeContext(t))
+		restore()
+		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, cause) {
+			t.Errorf("Close = %v, want ErrCloseFailed with the cause", err)
+		}
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Errorf("a second Close = %v, want nil", err)
+		}
+		closeDB(t, openStore(t, path))
+	})
+	t.Run("a failed engine open", func(t *testing.T) {
+		path := newStore(t)
+		var ours int
+		t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++ }))
+		cause := errors.New("engine open failed")
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			return nil, cause
+		}))
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, cause) {
+			t.Errorf("err = %v, want the engine's", err)
+		}
+		if ours != 0 {
+			t.Errorf("the open closed the engine's descriptor %d more times", ours)
+		}
+		if n := descriptorsOn(t, path); n != 0 {
+			t.Errorf("%d descriptors after the failed open", n)
+		}
+	})
+}
+
+func TestOpenReadOnlyCreatesNothing(t *testing.T) {
+	t.Run("a store with no lock file or private directory", func(t *testing.T) {
+		path := newStore(t)
+		dir := filepath.Dir(path)
+		if err := os.Remove(path + ".lock"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(dir, ".x.db.bolttable")); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, dir)
+		s := storeSchema(t)
+		db, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := s.Declarations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			got, err := r.Declarations()
+			if err == nil && !slices.Equal(got, want) {
+				err = fmt.Errorf("Declarations = %v, want %v", got, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		sameTree(t, dir, before)
+	})
+	t.Run("an absent data file", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "x.db")
+		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if db != nil {
+			t.Fatal("answered a ReadDB")
+		}
+		fileErr(t, err, bolttable.FileData, path)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("err = %v, want fs.ErrNotExist", err)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("OpenReadOnly created %v", entries)
+		}
+	})
+	t.Run("a writer's engine lock", func(t *testing.T) {
+		path := newStore(t)
+		startChild(t, "flock", path)
+		start := time.Now()
+		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if db != nil {
+			t.Fatal("answered a ReadDB")
+		}
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("err = %v, want ErrLocked", err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("answered after %v, want at once", d)
+		}
+	})
+	t.Run("a writable open beside a reader", func(t *testing.T) {
+		path := newStore(t)
+		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close(closeContext(t)) }()
+		o := storeOptions()
+		o.LockWait = 5 * time.Second
+		start := time.Now()
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("err = %v, want ErrLocked", err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("answered after %v, want at once", d)
+		}
+	})
+}
+
+func TestCloseWaitsForCallsInFlight(t *testing.T) {
+	db := openStore(t, newStore(t))
+	entered, release := make(chan struct{}), make(chan struct{})
+	viewDone := make(chan error, 1)
+	go func() {
+		viewDone <- db.View(context.Background(), func(*bolttable.ReadTx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := db.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Close while a View runs = %v, want context.DeadlineExceeded", err)
+	}
+	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }); err != nil {
+		t.Errorf("a View after the expired Close: %v, want the handle still serving", err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(closeContext(t)) }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned %v while a View runs", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-viewDone; err != nil {
+		t.Error(err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(closeContext(t)); err != nil {
+		t.Errorf("a second Close = %v, want nil", err)
+	}
+	err := db.View(t.Context(), func(*bolttable.ReadTx) error {
+		t.Error("View ran after Close")
+		return nil
+	})
+	ce, ok := errors.AsType[*bolttable.ClosedError](err)
+	if !ok || ce.Store != "app" || ce.Class != unreadable {
+		t.Errorf("View after Close = %v, want a *ClosedError{app, unreadable}", err)
+	}
+}
+
+func TestDrainNeedsDeadline(t *testing.T) {
+	db := openStore(t, newStore(t))
+	if err := db.Close(context.Background()); !errors.Is(err, bolttable.ErrMisuse) {
+		t.Errorf("Close with no deadline = %v, want ErrMisuse", err)
+	}
+	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }); err != nil {
+		t.Errorf("a View after the refused Close: %v", err)
+	}
+}
+
+func TestViewAnswersAtOnce(t *testing.T) {
+	db := openStore(t, newStore(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := db.View(ctx, func(*bolttable.ReadTx) error {
+		t.Error("View ran with its context done")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("View with a done context = %v, want context.Canceled", err)
+	}
+	appErr := errors.New("app")
+	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return appErr }); err != appErr {
+		t.Errorf("View = %v, want fn's error as is", err)
+	}
+	if err := db.View(t.Context(), nil); !errors.Is(err, bolttable.ErrMisuse) {
+		t.Errorf("View of a nil fn = %v, want ErrMisuse", err)
+	}
+}

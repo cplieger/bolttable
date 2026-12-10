@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -116,6 +117,101 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		}
 	})
 
+	t.Run("every writable opener", func(t *testing.T) {
+		path := newStore(t)
+		l, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range openSteps[:2] {
+			if err := e.open(t, path); !errors.Is(err, bolttable.ErrLocked) {
+				t.Errorf("%s beside a Lock = %v, want ErrLocked", e.name, err)
+			}
+		}
+		if err := l.Release(); err != nil {
+			t.Fatal(err)
+		}
+		openStore(t, path)
+		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("TryLockPath beside an open DB = %v, want ErrLocked", err)
+		}
+	})
+
+	t.Run("a child's lease", func(t *testing.T) {
+		path := newStore(t)
+		startChild(t, "lock", path)
+		for _, e := range openSteps[:2] {
+			if err := e.open(t, path); !errors.Is(err, bolttable.ErrLocked) {
+				t.Errorf("%s beside a child's lease = %v, want ErrLocked", e.name, err)
+			}
+		}
+	})
+
+	t.Run("an adopted Lock", func(t *testing.T) {
+		path := newStore(t)
+		l, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := storeOptions()
+		o.Lock = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Release(); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("Release while a DB runs under the Lock = %v, want ErrMisuse", err)
+		}
+		if second, err := bolttable.Open(t.Context(), path, storeSchema(t), o); !errors.Is(err, bolttable.ErrLocked) {
+			closeIfOpen(t, second)
+			t.Errorf("a second Open under the Lock = %v, want ErrLocked", err)
+		}
+		closeDB(t, db)
+		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("TryLockPath after the DB closed = %v, want the Lock still held", err)
+		}
+		if err := l.Release(); err != nil {
+			t.Fatalf("Release after the DB closed = %v", err)
+		}
+		other, err := bolttable.TryLockPath(filepath.Join(filepath.Dir(path), "y.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = other.Release() }()
+		for _, c := range []struct {
+			name string
+			lock *bolttable.Lock
+		}{{"a Lock of another path", other}, {"a released Lock", l}} {
+			o.Lock = c.lock
+			db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+			closeIfOpen(t, db)
+			if !errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("%s = %v, want ErrMisuse", c.name, err)
+			}
+		}
+	})
+
+	t.Run("a read-only open holds only the engine lock", func(t *testing.T) {
+		path := newStore(t)
+		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close(closeContext(t)) }()
+		l, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatalf("TryLockPath beside a reader = %v", err)
+		}
+		defer func() { _ = l.Release() }()
+		o := storeOptions()
+		o.Lock = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("Open under the Lock beside a reader = %v, want ErrLocked", err)
+		}
+	})
+
 	t.Run("LockPath takes a free lease", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		l, err := bolttable.LockPath(t.Context(), path)
@@ -205,6 +301,22 @@ func misuseTouchingNothing(t *testing.T, dir, path string) {
 	if !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("LockPath(%q) err = %v, want ErrMisuse", path, err)
 	}
+	for _, e := range openSteps[:2] {
+		if err := e.open(t, path); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("%s(%q) err = %v, want ErrMisuse", e.name, path, err)
+		}
+	}
+	sameTree(t, dir, before)
+}
+
+// readOnlyMisuse requires OpenReadOnly of path to answer ErrMisuse and leave
+// dir as it was.
+func readOnlyMisuse(t *testing.T, dir, path string) {
+	t.Helper()
+	before := snapshot(t, dir)
+	if err := openSteps[2].open(t, path); !errors.Is(err, bolttable.ErrMisuse) {
+		t.Errorf("OpenReadOnly(%q) err = %v, want ErrMisuse", path, err)
+	}
 	sameTree(t, dir, before)
 }
 
@@ -221,7 +333,12 @@ func TestReservedNamesFoldCase(t *testing.T) {
 		filepath.Join(dir, "x.db.lock"),
 		filepath.Join(dir, "x.db.Lock"),
 	} {
-		t.Run(filepath.Base(path), func(t *testing.T) { misuseTouchingNothing(t, dir, path) })
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			misuseTouchingNothing(t, dir, path)
+			if strings.HasPrefix(filepath.Base(path), "x.db.") {
+				readOnlyMisuse(t, dir, path)
+			}
+		})
 	}
 	t.Run("a name that only looks reserved", func(t *testing.T) {
 		for _, name := range []string{".bolttable", "x.bolttable", "x.locks", "lock"} {
@@ -233,7 +350,10 @@ func TestReservedNamesFoldCase(t *testing.T) {
 func TestPathRules(t *testing.T) {
 	dir := t.TempDir()
 	for _, path := range []string{"", dir + "/", filepath.Join(dir, "x.db") + "/", dir + "/.", dir + "/..", filepath.Join(dir, "x.db.lock")} {
-		t.Run("refuses "+path, func(t *testing.T) { misuseTouchingNothing(t, dir, path) })
+		t.Run("refuses "+path, func(t *testing.T) {
+			misuseTouchingNothing(t, dir, path)
+			readOnlyMisuse(t, dir, path)
+		})
 	}
 
 	t.Run("a relative path is made absolute at the call", func(t *testing.T) {
@@ -268,8 +388,36 @@ func TestPathRules(t *testing.T) {
 				t.Errorf("err = %v, want fs.ErrNotExist", err)
 			}
 		}
+		for _, e := range openSteps {
+			err := e.open(t, path)
+			check, at := bolttable.FileLock, path+".lock"
+			if e.name == "OpenReadOnly" {
+				check, at = bolttable.FileData, path
+			}
+			fileErr(t, err, check, at)
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s err = %v, want fs.ErrNotExist", e.name, err)
+			}
+		}
 		if _, err := os.Lstat(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the parent was created: %v", err)
+		}
+	})
+
+	t.Run("a relative path opens the file of the call's directory", func(t *testing.T) {
+		here, elsewhere := t.TempDir(), t.TempDir()
+		t.Chdir(here)
+		db, err := bolttable.Create(t.Context(), "rel.db", storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(elsewhere)
+		closeDB(t, db)
+		if _, err := os.Lstat(filepath.Join(here, "rel.db")); err != nil {
+			t.Errorf("no data file in the directory of the call: %v", err)
+		}
+		if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+			t.Errorf("the later working directory holds %v", entries)
 		}
 	})
 }
@@ -286,6 +434,23 @@ func TestStoreInsidePrivateDirRefused(t *testing.T) {
 	for _, p := range []string{filepath.Join(private, "copies", "old-1"), filepath.Join(private, "work", "y")} {
 		t.Run(filepath.Base(p), func(t *testing.T) { misuseTouchingNothing(t, dir, p) })
 	}
+	t.Run("OpenReadOnly reads a copy", func(t *testing.T) {
+		src := newStore(t)
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pd.Copies.WriteFile("old-2", b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := bolttable.OpenReadOnly(t.Context(), filepath.Join(private, "copies", "old-2"), storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestDataFileOwnerOnly(t *testing.T) {
@@ -349,6 +514,22 @@ func TestDataFileOwnerOnly(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, c.want)
 			}
 			sameTree(t, dir, before)
+			for _, e := range []struct {
+				name string
+				open func(t *testing.T, path string) error
+			}{{openSteps[0].name, openSteps[0].open}, {openSteps[2].name, openSteps[2].open}} {
+				done := make(chan error, 1)
+				go func() { done <- e.open(t, path) }()
+				select {
+				case err = <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s did not return within 5 s", e.name)
+				}
+				fileErr(t, err, bolttable.FileData, path)
+				if after := snapshot(t, dir); after["x.db"] != before["x.db"] {
+					t.Errorf("%s changed the data path: %q, was %q", e.name, after["x.db"], before["x.db"])
+				}
+			}
 		})
 	}
 

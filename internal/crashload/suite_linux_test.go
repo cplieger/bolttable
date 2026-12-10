@@ -278,6 +278,11 @@ func errorLines(out string) []string {
 
 func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
 	asChild(t, "")
+	var missing []*phase
+	for _, p := range phaseTable {
+		missing = append(missing, &phase{name: p.name})
+	}
+	withPhases(t, missing...)
 	f := newFakeHost(t)
 	rc, out := runSuite(t, t.Context(), privateDir(t))
 	if rc == 0 {

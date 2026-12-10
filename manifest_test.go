@@ -175,6 +175,12 @@ func threeNamespaces(t *testing.T, reversed bool) *bolttable.Schema {
 	return s
 }
 
+// declarationsAgreeArms are TestDeclarationsAgree's arms over a file the
+// schema s created, each given s's own declarations. A unit that adds a
+// reader of a file's digests appends its arm from its own test file's init
+// function.
+var declarationsAgreeArms []func(t *testing.T, s *bolttable.Schema, want []bolttable.DeclarationDigest)
+
 func TestDeclarationsAgree(t *testing.T) {
 	s := threeNamespaces(t, false)
 	decls, err := s.Declarations()
@@ -191,6 +197,9 @@ func TestDeclarationsAgree(t *testing.T) {
 		if d := decls[i]; d.Namespace != id || !d.Declared || d.Digest != sha256.Sum256(head) {
 			t.Errorf("Declarations()[%d] = %+v, want %s declared with the digest of its items 1 to 3", i, d, id)
 		}
+	}
+	for _, arm := range declarationsAgreeArms {
+		arm(t, s, decls)
 	}
 	for _, d := range decls {
 		text := bolttable.FormatDigest(d.Digest)

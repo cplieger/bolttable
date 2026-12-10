@@ -95,93 +95,104 @@ func TestWalkChecksPageIdentity(t *testing.T) {
 	}
 }
 
+// validPages is a small valid file: a freelist listing page 7, a root
+// leaf and a one-page overflow span at 4.
+func validPages() *craft {
+	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 8}
+	c.freelistPage(2, 0, 7)
+	c.leaf(3, 0, elem{key: []byte("a"), value: []byte("1")}, elem{key: []byte("big"), value: []byte("x")})
+	c.leaf(4, 1)
+	return c
+}
+
+// pageCheckCase is one file the page checks judge: check names the
+// refusal of a file that does not pass.
+type pageCheckCase struct {
+	name   string
+	bytes  func() []byte
+	check  string
+	passes bool
+}
+
+// pageCheckCases runs through the checks alone here and through every
+// open in TestInvalidFileUntouched.
+var pageCheckCases = []pageCheckCase{
+	{"a valid file", func() []byte { return validPages().bytes() }, "", true},
+	{"an empty file", func() []byte { return nil }, "meta check", false},
+	{"a file of zeros", func() []byte { return make([]byte, 4*craftPageSize) }, "meta check", false},
+	{"both meta checksums broken", func() []byte {
+		b := validPages().bytes()
+		b[16+56]++
+		b[craftPageSize+16+56]++
+		return b
+	}, "meta check", false},
+	{"the chosen meta broken falls back to the other", func() []byte {
+		b := validPages().bytes()
+		b[craftPageSize+16+56]++
+		return b
+	}, "", true},
+	{"meta pages a big-endian host wrote", func() []byte {
+		c := validPages()
+		c.swap = true
+		return c.bytes()
+	}, "meta check", false},
+	{"truncated", func() []byte {
+		b := validPages().bytes()
+		return b[:len(b)-craftPageSize]
+	}, "file length", false},
+	{"a freelist listing a page twice", func() []byte {
+		c := validPages()
+		c.freelistPage(2, 0, 7, 6, 7)
+		return c.bytes()
+	}, "freelist check", false},
+	{"a freelist listing a meta page", func() []byte {
+		c := validPages()
+		c.freelistPage(2, 0, 1)
+		return c.bytes()
+	}, "freelist check", false},
+	{"a freelist listing a page past the high-water mark", func() []byte {
+		c := validPages()
+		c.freelistPage(2, 0, 8)
+		return c.bytes()
+	}, "freelist check", false},
+	{"a freelist listing a reachable leaf page", func() []byte {
+		c := validPages()
+		c.freelistPage(2, 0, 3)
+		return c.bytes()
+	}, "freelist overlaps reachable page", false},
+	{"a freelist listing a member of an overflow span", func() []byte {
+		c := validPages()
+		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(4)})
+		c.freelistPage(2, 0, 5)
+		return c.bytes()
+	}, "freelist overlaps reachable page", false},
+	{"a freelist listing a page of its own overflow span", func() []byte {
+		c := validPages()
+		c.pgid = 9
+		delete(c.pages, 3)
+		c.freelistPage(2, 1, 3)
+		c.leaf(4, 0, elem{key: []byte("a"), value: []byte("1")})
+		c.root = 4
+		return c.bytes()
+	}, "freelist check", false},
+	{"a freelist page with another page's flags", func() []byte {
+		c := validPages()
+		c.leaf(2, 0)
+		return c.bytes()
+	}, "freelist check", false},
+	{"a page size below the meta", func() []byte {
+		b := validPages().bytes()
+		for _, at := range []int{0, craftPageSize} {
+			m := b[at+16:]
+			le.PutUint32(m[8:], 32)
+			rechecksum(m)
+		}
+		return b
+	}, "meta check", false},
+}
+
 func TestPageChecks(t *testing.T) {
-	valid := func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 8}
-		c.freelistPage(2, 0, 7)
-		c.leaf(3, 0, elem{key: []byte("a"), value: []byte("1")}, elem{key: []byte("big"), value: []byte("x")})
-		c.leaf(4, 1)
-		return c
-	}
-	for _, c := range []struct {
-		name   string
-		bytes  func() []byte
-		check  string
-		passes bool
-	}{
-		{"a valid file", func() []byte { return valid().bytes() }, "", true},
-		{"an empty file", func() []byte { return nil }, "meta check", false},
-		{"a file of zeros", func() []byte { return make([]byte, 4*craftPageSize) }, "meta check", false},
-		{"both meta checksums broken", func() []byte {
-			b := valid().bytes()
-			b[16+56]++
-			b[craftPageSize+16+56]++
-			return b
-		}, "meta check", false},
-		{"the chosen meta broken falls back to the other", func() []byte {
-			b := valid().bytes()
-			b[craftPageSize+16+56]++
-			return b
-		}, "", true},
-		{"meta pages a big-endian host wrote", func() []byte {
-			c := valid()
-			c.swap = true
-			return c.bytes()
-		}, "meta check", false},
-		{"truncated", func() []byte {
-			b := valid().bytes()
-			return b[:len(b)-craftPageSize]
-		}, "file length", false},
-		{"a freelist listing a page twice", func() []byte {
-			c := valid()
-			c.freelistPage(2, 0, 7, 6, 7)
-			return c.bytes()
-		}, "freelist check", false},
-		{"a freelist listing a meta page", func() []byte {
-			c := valid()
-			c.freelistPage(2, 0, 1)
-			return c.bytes()
-		}, "freelist check", false},
-		{"a freelist listing a page past the high-water mark", func() []byte {
-			c := valid()
-			c.freelistPage(2, 0, 8)
-			return c.bytes()
-		}, "freelist check", false},
-		{"a freelist listing a reachable leaf page", func() []byte {
-			c := valid()
-			c.freelistPage(2, 0, 3)
-			return c.bytes()
-		}, "freelist overlaps reachable page", false},
-		{"a freelist listing a member of an overflow span", func() []byte {
-			c := valid()
-			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(4)})
-			c.freelistPage(2, 0, 5)
-			return c.bytes()
-		}, "freelist overlaps reachable page", false},
-		{"a freelist listing a page of its own overflow span", func() []byte {
-			c := valid()
-			c.pgid = 9
-			delete(c.pages, 3)
-			c.freelistPage(2, 1, 3)
-			c.leaf(4, 0, elem{key: []byte("a"), value: []byte("1")})
-			c.root = 4
-			return c.bytes()
-		}, "freelist check", false},
-		{"a freelist page with another page's flags", func() []byte {
-			c := valid()
-			c.leaf(2, 0)
-			return c.bytes()
-		}, "freelist check", false},
-		{"a page size below the meta", func() []byte {
-			b := valid().bytes()
-			for _, at := range []int{0, craftPageSize} {
-				m := b[at+16:]
-				le.PutUint32(m[8:], 32)
-				rechecksum(m)
-			}
-			return b
-		}, "meta check", false},
-	} {
+	for _, c := range pageCheckCases {
 		t.Run(c.name, func(t *testing.T) {
 			err := checkFile(t, c.bytes())
 			if c.passes {

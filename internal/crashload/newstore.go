@@ -153,9 +153,13 @@ func opensWhole(path string) error {
 	return err
 }
 
+// privateDirTop are the names a private directory's top may hold besides
+// filesafe temporaries.
+var privateDirTop = []string{"work", "copies", "install.mark"}
+
 // checkStorePublished: from its creation's mark on, the data name stands,
-// and the private directory's top holds only work/, copies/ and filesafe
-// temporaries.
+// and the private directory's top holds only work/, copies/, an install's
+// install.mark and filesafe temporaries.
 func checkStorePublished(img image) error {
 	if slices.Contains(img.marks, markCreateOK) {
 		if _, err := os.Lstat(storePath(img.dir)); err != nil {
@@ -170,7 +174,7 @@ func checkStorePublished(img image) error {
 		return err
 	}
 	for _, e := range entries {
-		if n := e.Name(); n != "work" && n != "copies" && !filesafe.IsPackageTemp(n) {
+		if n := e.Name(); !slices.Contains(privateDirTop, n) && !filesafe.IsPackageTemp(n) {
 			return fmt.Errorf("the private directory holds %q", n)
 		}
 	}

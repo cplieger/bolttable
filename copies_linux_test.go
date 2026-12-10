@@ -660,6 +660,38 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Errorf("copies/ holds %v", n)
 		}
 	})
+	t.Run("the copy engine's open out of space", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		reads := 0
+		t.Cleanup(bolttable.SetFreeSpace(func(string) (int64, error) {
+			reads++
+			if reads == 1 {
+				return 1 << 40, nil
+			}
+			return 7, nil
+		}))
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			if o.ReadOnly {
+				return bbolt.Open(path, mode, o)
+			}
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			return nil, syscall.EDQUOT
+		}))
+		_, err := l.TakeCopy(t.Context(), gen)
+		var se *bolttable.SpaceError
+		if !errors.As(err, &se) || !errors.Is(err, syscall.EDQUOT) || se.Free != 7 || se.Op != "install" {
+			t.Errorf("TakeCopy = %v, want a *SpaceError wrapping EDQUOT with Free read again", err)
+		}
+		wantEmptyWork(t, path)
+		if n := names(t, copiesOf(path)); len(n) != 0 {
+			t.Errorf("copies/ holds %v", n)
+		}
+	})
 	t.Run("another write failure names the temporary", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)

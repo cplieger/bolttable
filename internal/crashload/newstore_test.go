@@ -102,6 +102,12 @@ func TestNewStoreOraclesRefuseLostState(t *testing.T) {
 			}
 			return before(img, "file create ok")
 		}, "new-store"},
+		{"an install mark at the private directory's top", func(t *testing.T, img image) image {
+			if err := os.WriteFile(filepath.Join(img.dir, ".crash.db.bolttable", "install.mark"), []byte("record"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return img
+		}, ""},
 		{"another name at the private directory's top", func(t *testing.T, img image) image {
 			if err := os.WriteFile(filepath.Join(img.dir, ".crash.db.bolttable", "notes"), nil, 0o600); err != nil {
 				t.Fatal(err)

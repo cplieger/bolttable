@@ -30,7 +30,8 @@ var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 // copyStore is the copy routine (3.9 steps 2, 3 and 5) over src, a
 // read-only open: it checks work's free space for the copy, walks one
 // read of src into a pending file in work through an engine of its own,
-// and commits it to a fresh work/<kind>-<n> name, which it answers. op
+// ends the read once the walk has written its last key, and commits the
+// file to a fresh work/<kind>-<n> name, which it answers. op
 // names the operation in a *SpaceError. Every failure discards the
 // pending file.
 func copyStore(ctx context.Context, src *bbolt.DB, work *os.Root, kind, op string, lg *slog.Logger) (string, error) {
@@ -56,7 +57,9 @@ func copyStore(ctx context.Context, src *bbolt.DB, work *os.Root, kind, op strin
 		return "", fmt.Errorf("bolttable: create the copy in %s: %w", work.Name(), err)
 	}
 	defer func() { _ = pf.Cleanup() }()
-	if err := writeCopy(ctx, read, pf.File, lg); err != nil {
+	err = writeCopy(ctx, read, pf.File, lg)
+	_ = read.Rollback()
+	if err != nil {
 		if se, ok := errors.AsType[*SpaceError](err); ok {
 			se.Op, se.Dir, se.Need = op, work.Name(), need
 			if se.Free, err = freeSpace(work.Name()); err != nil {
@@ -93,9 +96,9 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 
 // writeCopy opens an engine on a duplicate of dst's descriptor with the
 // fixed options and writes every bucket, key, value and bucket sequence
-// read reaches into it in key order, leaving out the left-out keys. A
-// write that answers ENOSPC or EDQUOT is a *SpaceError for the caller to
-// complete.
+// read reaches into it in key order, leaving out the left-out keys. An
+// open or write that answers ENOSPC or EDQUOT is a *SpaceError for the
+// caller to complete.
 func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
 	fd, err := unix.Dup(int(dst.Fd()))
 	if err != nil {
@@ -103,7 +106,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	}
 	e, err := startEngine(os.NewFile(uintptr(fd), dst.Name()), dst.Name(), false, lg)
 	if err != nil {
-		return err
+		return spaceError(err)
 	}
 	w := &copyWriter{ctx: ctx, dst: e}
 	defer func() {
@@ -116,6 +119,12 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	if err == nil {
 		err = w.commit()
 	}
+	return spaceError(err)
+}
+
+// spaceError answers err as a *SpaceError when it is ENOSPC or EDQUOT,
+// else err; the caller fills in the rest of the *SpaceError.
+func spaceError(err error) error {
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 		return &SpaceError{Err: err}
 	}

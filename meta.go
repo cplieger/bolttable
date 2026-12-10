@@ -19,16 +19,16 @@ func (h *handle) metaCheck(attempted int) commitOutcome {
 	if !ok {
 		return commitUnknown
 	}
-	return classifyMeta(served, attempted-1, attempted)
+	return classifyMeta(served, attempted)
 }
 
 // classifyMeta compares the ID the engine serves after a failed Commit
-// with the predecessor's and the attempted one, by equality only: the
-// predecessor's places the failure before the meta write, so nothing of
-// the transaction is visible; the attempted ID means the meta reached the
-// file, and any other ID cannot be placed.
-func classifyMeta(served, predecessor, attempted int) commitOutcome {
-	if served == predecessor && served != attempted {
+// with the predecessor's, attempted-1 under the one writer, by equality
+// only: the predecessor's places the failure before the meta write, so
+// nothing of the transaction is visible; the attempted ID means the meta
+// reached the file, and any other ID cannot be placed.
+func classifyMeta(served, attempted int) commitOutcome {
+	if served == attempted-1 {
 		return commitKnown
 	}
 	return commitUnknown

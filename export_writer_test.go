@@ -95,6 +95,6 @@ func CallsInFlight(db *DB) int {
 
 // CommitKnown is the meta check's classifier: true when the ID the engine
 // serves after a failed Commit places the failure before the meta write.
-func CommitKnown(served, predecessor, attempted int) bool {
-	return classifyMeta(served, predecessor, attempted) == commitKnown
+func CommitKnown(served, attempted int) bool {
+	return classifyMeta(served, attempted) == commitKnown
 }

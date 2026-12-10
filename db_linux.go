@@ -195,14 +195,14 @@ func (op *opening) create(b *birth) error {
 		return err
 	}
 	name := freshWorkName("new")
-	linked, built := false, false
+	linked := false
 	defer func() {
-		if !built && !linked {
+		if !linked {
 			_ = op.priv.work.Remove(name)
 		}
 	}()
-	linked, err := op.build(b, name)
-	built = err == nil
+	var err error
+	linked, err = op.build(b, name)
 	return err
 }
 

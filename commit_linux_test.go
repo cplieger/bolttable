@@ -169,7 +169,7 @@ func TestMetaCheckClassifies(t *testing.T) {
 		{"zero", 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := bolttable.CommitKnown(c.served, top-1, top); got != c.known {
+			if got := bolttable.CommitKnown(c.served, top); got != c.known {
 				t.Errorf("served %d after attempting %d: known %v, want %v", c.served, top, got, c.known)
 			}
 		})

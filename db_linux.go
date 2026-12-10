@@ -37,8 +37,9 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 		return nil, err
 	}
 	op := &opening{ctx: ctx, schema: s, opts: o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name)}
+	opened := false
 	defer func() {
-		if err != nil {
+		if err != nil || !opened {
 			op.unwind()
 		}
 	}()
@@ -70,7 +71,8 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 	if err != nil {
 		return nil, err
 	}
-	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned}, nil
+	opened = true
+	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter()}, nil
 }
 
 // unwind closes what a failed open holds, in reverse order: the engine,
@@ -193,10 +195,14 @@ func (op *opening) create(b *birth) error {
 		return err
 	}
 	name := freshWorkName("new")
-	linked, err := op.build(b, name)
-	if err != nil && !linked {
-		_ = op.priv.work.Remove(name)
-	}
+	linked := false
+	defer func() {
+		if !linked {
+			_ = op.priv.work.Remove(name)
+		}
+	}()
+	var err error
+	linked, err = op.build(b, name)
 	return err
 }
 

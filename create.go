@@ -40,7 +40,7 @@ func (b *birth) write(tx *bbolt.Tx) error {
 	if b.init == nil {
 		return nil
 	}
-	t := newTx(tx, b.schema)
+	t := newTx(&physical{tx: tx}, b.schema)
 	defer t.read.end()
 	return runInit(b.init, t)
 }

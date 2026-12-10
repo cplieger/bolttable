@@ -68,6 +68,21 @@ var (
 // storedManifests decodes every manifest the file stores, by namespace
 // ID.
 func storedManifests(tx *bbolt.Tx) ([]*manifest, error) {
+	entries, err := manifestEntries(tx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeManifests(entries)
+}
+
+// entry is one key and value read from a bucket, copied; value is nil for
+// a nested bucket.
+type entry struct{ key, value []byte }
+
+// manifestEntries copies every entry of the manifest bucket. It makes
+// only engine calls and copies, so guardRead reads any panic in it as the
+// file's.
+func manifestEntries(tx *bbolt.Tx) ([]entry, error) {
 	lib := tx.Bucket(libraryBucket)
 	if lib == nil {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
@@ -76,13 +91,21 @@ func storedManifests(tx *bbolt.Tx) ([]*manifest, error) {
 	if mb == nil {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptManifest}
 	}
-	var out []*manifest
+	var out []entry
 	c := mb.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if v == nil {
-			return nil, &CorruptError{Namespace: string(k), What: CorruptManifest}
+		out = append(out, entry{bytes.Clone(k), bytes.Clone(v)})
+	}
+	return out, nil
+}
+
+func decodeManifests(entries []entry) ([]*manifest, error) {
+	out := make([]*manifest, 0, len(entries))
+	for _, e := range entries {
+		if e.value == nil {
+			return nil, &CorruptError{Namespace: string(e.key), What: CorruptManifest}
 		}
-		m, err := decodeManifest(string(k), v)
+		m, err := decodeManifest(string(e.key), e.value)
 		if err != nil {
 			return nil, err
 		}

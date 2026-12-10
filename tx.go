@@ -3,6 +3,8 @@ package bolttable
 import (
 	"cmp"
 	"crypto/sha256"
+	"fmt"
+	"runtime/debug"
 	"slices"
 	"sync/atomic"
 
@@ -13,6 +15,7 @@ import (
 // passed to runs; afterwards every method that returns an error answers
 // ErrTxDone, and Read answers the value it answered before.
 type Tx struct {
+	phys *physical
 	read ReadTx
 }
 
@@ -27,8 +30,8 @@ type ReadTx struct {
 	done   *atomic.Bool // shared with the Tx it belongs to
 }
 
-func newTx(tx *bbolt.Tx, s *Schema) *Tx {
-	return &Tx{read: ReadTx{tx: tx, schema: s, done: new(atomic.Bool)}}
+func newTx(p *physical, s *Schema) *Tx {
+	return &Tx{phys: p, read: ReadTx{tx: p.tx, schema: s, done: new(atomic.Bool)}}
 }
 
 func newReadTx(tx *bbolt.Tx, s *Schema) *ReadTx {
@@ -46,7 +49,11 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 	if r.done.Load() {
 		return nil, ErrTxDone
 	}
-	manifests, err := storedManifests(r.tx)
+	entries, err := guardRead(func() ([]entry, error) { return manifestEntries(r.tx) })
+	if err != nil {
+		return nil, err
+	}
+	manifests, err := decodeManifests(entries)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +64,24 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 	}
 	slices.SortFunc(out, func(a, b DeclarationDigest) int { return cmp.Compare(a.Namespace, b.Namespace) })
 	return out, nil
+}
+
+// guardRead runs read, which makes only engine calls and copies, and
+// answers ErrInvalidFile for a panic or memory fault in it: the engine
+// panics on a page it cannot read, such as one of no valid type.
+func guardRead[T any](read func() (T, error)) (v T, err error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			what := "the engine panicked reading a page"
+			if isFault(p) {
+				what = "a memory fault reading a page"
+			}
+			var zero T
+			v, err = zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
+		}
+	}()
+	return read()
 }
 
 // declares reports whether s declares the namespace id.

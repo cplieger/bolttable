@@ -67,7 +67,8 @@ func sealForOpen(s *Schema) error {
 // DB is one open of a bolttable file. Its methods are safe for concurrent
 // use.
 type DB struct {
-	lock *Lock
+	lock   *Lock
+	writer writer
 	handle
 	ownLock bool // the open took the lease, so its close releases it
 }
@@ -146,6 +147,14 @@ func (h *handle) admit() bool {
 	return true
 }
 
+// hold registers a call in flight that serves admitted calls, a group's
+// runner, which admission never refuses.
+func (h *handle) hold() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.inFlight++
+}
+
 func (h *handle) leave() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -167,7 +176,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
 		return closedError(h.name)
 	}
 	defer h.leave()
-	tx, err := h.engine.Begin(false)
+	tx, err := h.begin(false)
 	if err != nil {
 		return engineFault("begin a read transaction", err)
 	}
@@ -220,6 +229,20 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	}
 	release()
 	return h.closeErr
+}
+
+// beginHook, nil outside tests, answers an error in place of every engine
+// transaction begin while it returns one.
+var beginHook func() error
+
+// begin begins an engine transaction.
+func (h *handle) begin(writable bool) (*bbolt.Tx, error) {
+	if beginHook != nil {
+		if err := beginHook(); err != nil {
+			return nil, err
+		}
+	}
+	return h.engine.Begin(writable)
 }
 
 // engineClose closes an engine; tests replace it.

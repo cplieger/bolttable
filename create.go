@@ -76,8 +76,8 @@ func (b *birth) records(tx *bbolt.Tx) error {
 }
 
 // libraryRecords writes the layout, the schema name, the build and the
-// file-wide generation counter, written as zero and raised to 1 for the
-// tables the birth creates, so no stored table has generation zero.
+// file-wide generation counter, written at 1, the generation of every
+// table the birth creates, so no stored table has generation zero.
 func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	for _, r := range []struct{ key, value []byte }{
 		{layoutKeyName, binary.BigEndian.AppendUint32(nil, servedLayout)},

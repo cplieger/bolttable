@@ -51,7 +51,7 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 			return
 		}
 		if cerr := op.priv.close(); err == nil && cerr != nil {
-			err = &FileError{Path: joinRoot(op.lock.anchor, privateDirName(op.base)), Check: FilePrivateDir, Err: cerr}
+			db, err = nil, &FileError{Path: joinRoot(op.lock.anchor, privateDirName(op.base)), Check: FilePrivateDir, Err: cerr}
 		}
 	}()
 	err = op.privateDir()

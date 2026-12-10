@@ -43,8 +43,7 @@ type ReadOptions struct {
 // accepted validates o and answers the copy the open keeps: invalid
 // options answer an error wrapping ErrMisuse that names the field. Options
 // holds no slice, map or pointer-to-struct beyond the Logger and Lock
-// handles, so the value copy is deep; a field that shares memory with the
-// caller is deep-copied here.
+// handles, so the value copy is deep.
 func (o *Options) accepted() (Options, error) {
 	switch {
 	case o.Name == "":

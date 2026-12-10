@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/nosync"
 	gofilesafe "github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 )
@@ -507,6 +508,38 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			closeIt()
 		})
 	}
+}
+
+// TestNoSyncSwitchTurnsEngineSyncsOff pins internal/nosync's switch, the
+// crash suite's red control: while it is on, every engine open has bbolt's
+// NoSync on and the other options fixed; once it is off again, an open
+// has the fixed options.
+func TestNoSyncSwitchTurnsEngineSyncsOff(t *testing.T) {
+	path := newStore(t)
+	opts := recordEngineOptions(t)
+	nosync.Set(true)
+	t.Cleanup(func() { nosync.Set(false) })
+	closeDB(t, openStore(t, path))
+	ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ro.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	nosync.Set(false)
+	closeDB(t, openStore(t, path))
+	if len(*opts) != 3 {
+		t.Fatalf("%d engine opens, want 3", len(*opts))
+	}
+	for n, o := range (*opts)[:2] {
+		if !o.NoSync {
+			t.Errorf("open %d with the switch on has NoSync off", n+1)
+		}
+		o.NoSync = false
+		wantFixedOptions(t, fmt.Sprintf("open %d with the switch on", n+1), o, n == 1)
+	}
+	wantFixedOptions(t, "an open with the switch off", (*opts)[2], false)
 }
 
 func TestOpenLeavesNeighbourStores(t *testing.T) {

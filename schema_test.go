@@ -118,6 +118,35 @@ func TestDeclarationIDRules(t *testing.T) {
 		mustTable(t, other, 2, "tasks", bolttable.TableOptions{ID: "app.other.tasks"})
 		mustTable(t, ns, 3, "a.b", bolttable.TableOptions{ID: "app.x_y-z"})
 	})
+	t.Run("index", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		tb := mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
+		other := mustTable(t, ns, 2, "jobs", bolttable.TableOptions{ID: "app.work.jobs"})
+		entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+		o := bolttable.IndexOptions{Revision: "1"}
+		for _, name := range badIDs {
+			_, err := bolttable.DefineIndex(tb, name, o, entries)
+			wantMisuse(t, "index name "+name, err, `"`+name+`"`, `"app.work.tasks"`)
+		}
+		if _, err := bolttable.DefineIndex(tb, "by_n", o, entries); err != nil {
+			t.Fatal(err)
+		}
+		_, err := bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{Unique: true, Revision: "2"}, entries)
+		wantMisuse(t, "duplicate index name", err, `"by_n"`, `"app.work.tasks"`)
+		if _, err := bolttable.DefineIndex(other, "by_n", o, entries); err != nil {
+			t.Errorf("an index name another table's index holds: %v", err)
+		}
+		_, err = bolttable.DefineIndex(tb, "by_m", o, nil)
+		wantMisuse(t, "nil entries function", err, `"by_m"`, `"app.work.tasks"`)
+		_, err = bolttable.DefineIndex(nil, "by_m", o, entries)
+		wantMisuse(t, "nil table", err, `"by_m"`)
+		if err := s.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = bolttable.DefineIndex(tb, "by_m", o, entries)
+		wantMisuse(t, "index after Seal", err, `"by_m"`, `"app.work.tasks"`)
+	})
 	t.Run("missing parts", func(t *testing.T) {
 		s := mustSchema(t, "app")
 		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})

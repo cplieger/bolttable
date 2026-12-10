@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,6 +59,8 @@ var (
 	badFormats   = []string{"", "Upper", strings.Repeat("a", 129), "a b", "a+b", "bolttable.x", "bolttable."}
 	badRevisions = []string{"a+b", "a b", "é", strings.Repeat("r", 65), "a/b"}
 	goodRevision = strings.Repeat("Az09._-", 10)[:64]
+	// pasteRevision finds the fresh revision a refusal carries.
+	pasteRevision = regexp.MustCompile(`Revision: "([A-Za-z0-9._-]{1,64})"`)
 )
 
 func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
@@ -84,6 +88,28 @@ func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
 		if err := defineValue(t, appValue{format: strings.Repeat("f", 128), revision: r}); err != nil {
 			t.Errorf("app value revision %q: %v", r, err)
 		}
+	}
+	tb := mustTable(t, codecNamespace(t), 1, "tasks", bolttable.TableOptions{ID: "app.tasks"})
+	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+	var suggested []string
+	for range 2 {
+		_, err := bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{}, entries)
+		wantMisuse(t, "index with an empty Revision", err, `"app.tasks"`, `"by_n"`)
+		m := pasteRevision.FindStringSubmatch(fmt.Sprint(err))
+		if m == nil {
+			t.Fatalf("%v carries no revision to paste", err)
+		}
+		suggested = append(suggested, m[1])
+	}
+	if suggested[0] == suggested[1] {
+		t.Errorf("two refusals suggested the same revision %q", suggested[0])
+	}
+	if _, err := bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{Revision: suggested[0]}, entries); err != nil {
+		t.Errorf("the suggested revision %q: %v", suggested[0], err)
+	}
+	for _, r := range badRevisions {
+		_, err := bolttable.DefineIndex(tb, "by_r", bolttable.IndexOptions{Revision: r}, entries)
+		wantMisuse(t, "index revision "+r, err, `"app.tasks"`, `"`+r+`"`)
 	}
 	wantMisuse(t, "OrderedKey without appendKey", defineKey(t, bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.key"},
 		nil, func(r *ordkey.Reader) (uint64, error) { return r.ReadUint64() })), `"app.tasks"`)

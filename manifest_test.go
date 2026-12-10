@@ -384,3 +384,55 @@ func (zeroDescriptor) Schema() bolttable.Descriptor { return bolttable.Descripto
 func TestDefineTableRefusesZeroDescriptor(t *testing.T) {
 	wantMisuse(t, "a zero Descriptor", defineValue(t, zeroDescriptor{appValue{format: "dev.app.row"}}), `"app.tasks"`, "zero Descriptor")
 }
+
+// indexIdentity is one derived structure of a core table entry: its kind
+// byte, then its table ID, name and revision.
+func indexIdentity(kind byte, table, name, revision string) []byte {
+	return ld(cat([]byte{kind}, lds(table), lds(name), lds(revision)))
+}
+
+func TestCodecIdentityIsRecorded(t *testing.T) {
+	s := mustSchema(t, "app")
+	ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.c", Clearable: true})
+	tb, err := bolttable.DefineTable(ns, 5, "pages", bolttable.Uint64Key{}, opaqueRow{appValue{format: "dev.app.v", revision: "r1"}}, bolttable.TableOptions{ID: "app.c.pages"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+	for _, d := range []struct {
+		name, revision string
+		unique         bool
+	}{{"zeta", "z1", false}, {"alpha", "a1", true}, {"beta", "b1", false}, {"aaa", "u2", true}} {
+		if _, err := bolttable.DefineIndex(tb, d.name, bolttable.IndexOptions{Unique: d.unique, Revision: d.revision}, entries); err != nil {
+			t.Fatal(err)
+		}
+	}
+	derived := cat(uv(4),
+		indexIdentity('i', "app.c.pages", "beta", "b1"), indexIdentity('i', "app.c.pages", "zeta", "z1"),
+		indexIdentity('u', "app.c.pages", "aaa", "u2"), indexIdentity('u', "app.c.pages", "alpha", "a1"))
+	table := cat(lds("app.c.pages"), ld([]byte{5}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"),
+		lds(""), derived, uv(0), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+	want := pagesManifest(table)
+	got := bolttable.EncodeManifest(s, "app.c", nil)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("manifest\n%x\nwant\n%x", got, want)
+	}
+	if back, err := bolttable.ReencodeManifest("app.c", got); err != nil || !bytes.Equal(back, got) {
+		t.Errorf("re-encoding gave %x, %v; want the stored bytes", back, err)
+	}
+	swapped := cat(uv(2), indexIdentity('u', "app.c.pages", "a", "1"), indexIdentity('i', "app.c.pages", "b", "1"))
+	repeated := cat(uv(2), indexIdentity('i', "app.c.pages", "a", "1"), indexIdentity('i', "app.c.pages", "a", "1"))
+	unknown := cat(uv(1), indexIdentity('x', "app.c.pages", "a", "1"))
+	otherTable := cat(uv(1), indexIdentity('i', "app.c.other", "a", "1"))
+	for name, d := range map[string][]byte{"out of order": swapped, "repeated": repeated, "an unknown kind": unknown, "another table's": otherTable} {
+		wantCorruptManifest(t, "derived structures "+name, "app.c", pagesManifest(bytes.Replace(table, derived, d, 1)))
+	}
+}
+
+// pagesManifest is the manifest of namespace app.c holding the one table
+// entry for app.c.pages.
+func pagesManifest(table []byte) []byte {
+	core := section("core", entry("", namespaceEntry(1)), entry("app.c.pages", table))
+	b, _ := manifestBytes("app.c", [][]byte{core}, cat(lds("cache"), uv(1), record("app.c.pages", "pages", 0, 0, 0)))
+	return b
+}

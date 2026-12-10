@@ -227,11 +227,14 @@ func (f *fakeHost) state() []string {
 	return s
 }
 
-// privateDir answers a new directory only this user can reach, as the
-// suite requires of its working directory.
+// privateDir answers a new directory only this user can reach, with its
+// symlinks resolved as the suite resolves its working directory.
 func privateDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

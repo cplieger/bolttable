@@ -65,22 +65,71 @@ func record(id, name string, silent, sealed byte, generation uint64) []byte {
 }
 
 // manifestSchema declares one clearable namespace of three tables, in the
-// order given.
+// order given: pages removes a unique index, a cascade and an expiry, and
+// keys, a JSON table, drops one member under its value codec revision and
+// one under another revision, which records nothing.
 func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.c", Clearable: true})
 	tables := []func(){
-		func() { defineOpaque(t, ns, 5, "pages", "app.c.pages", bolttable.TableOptions{}, "r1") },
+		func() {
+			pages := defineOpaque(t, ns, 5, "pages", "app.c.pages", bolttable.TableOptions{}, "r1")
+			for _, r := range []bolttable.Removal{
+				{Kind: bolttable.RemoveExpiry, Name: "ttl", Revision: "1"},
+				{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "1"},
+				{Kind: bolttable.RemoveIndex, Name: "by_slug", Revision: "a"},
+			} {
+				if err := pages.Remove(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
 		func() {
 			defineOpaque(t, ns, 6, "feeds", "app.c.feeds", bolttable.TableOptions{ClearGroup: "app.scan", Silent: true}, "")
 		},
-		func() { defineOpaque(t, ns, 7, "keys", "app.c.keys", bolttable.TableOptions{Sealed: true}, "r2") },
+		func() {
+			v := bolttable.JSON[keyRow](bolttable.JSONOptions{Revision: "r2", Dropped: []bolttable.Dropped{
+				{Path: bolttable.Member("old"), Revision: "r1+j1"},
+				{Path: bolttable.Member("hold"), Revision: "r2+j1"},
+			}})
+			if _, err := bolttable.DefineTable(ns, 7, "keys", bolttable.Uint64Key{}, v, bolttable.TableOptions{ID: "app.c.keys", Sealed: true}); err != nil {
+				t.Fatal(err)
+			}
+		},
 	}
 	for _, i := range order {
 		tables[i]()
 	}
 	return s
+}
+
+// keyRow is manifestSchema's keys value type.
+type keyRow struct {
+	Name string `json:"name"`
+}
+
+// keyRowDescriptor is keyRow's d1 bytes: the root object, then "name", a
+// string.
+func keyRowDescriptor() []byte {
+	return cat(uv(2), lds(""), lds("object"), []byte{0}, uv(0), lds(""), []byte{0, 0},
+		ld(cat(uv(5), []byte("nname"))), lds("string"), []byte{0}, uv(0), lds(""), []byte{0, 0})
+}
+
+// removalRecord is a removal's reservation record, with a cascade's parent
+// table ID when parent is not empty.
+func removalRecord(kind byte, name, revision, parent string) []byte {
+	b := cat([]byte{'t', kind}, lds(name), lds(revision))
+	if parent != "" {
+		b = append(b, lds(parent)...)
+	}
+	return ld(b)
+}
+
+// dropRecord is a drop's reservation record: its path as typed segments,
+// then its revision.
+func dropRecord(segs []byte, revision string) []byte {
+	return ld(cat([]byte{'m'}, ld(segs), lds(revision)))
 }
 
 // opaqueRow is an app value codec of revision revision whose descriptor
@@ -91,13 +140,15 @@ func (opaqueRow) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.v"))
 }
 
-func defineOpaque(t *testing.T, ns *bolttable.Namespace, prefix byte, name, id string, o bolttable.TableOptions, revision string) {
+func defineOpaque(t *testing.T, ns *bolttable.Namespace, prefix byte, name, id string, o bolttable.TableOptions, revision string) *bolttable.Table[uint64, row] {
 	t.Helper()
 	o.ID = id
 	v := opaqueRow{appValue{format: "dev.app.v", revision: revision}}
-	if _, err := bolttable.DefineTable(ns, prefix, name, bolttable.Uint64Key{}, v, o); err != nil {
+	tb, err := bolttable.DefineTable(ns, prefix, name, bolttable.Uint64Key{}, v, o)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return tb
 }
 
 // wantManifest is manifestSchema's manifest, built by the helpers above.
@@ -108,11 +159,15 @@ func wantManifest(generations ...uint64) ([]byte, [32]byte) {
 		}
 		return 0
 	}
+	keys := cat(lds("app.c.keys"), ld([]byte{7}), lds("bolttable.uint64"), lds("1"), lds("bolttable.json"), lds("r2+j1"), lds(""),
+		uv(0), uv(1), dropRecord(cat(uv(5), []byte("nhold")), "r2+j1"), []byte{1}, ld(keyRowDescriptor()))
+	pages := cat(lds("app.c.pages"), ld([]byte{5}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"), lds(""),
+		uv(0), uv(2), removalRecord(1, "by_slug", "a", ""), removalRecord(3, "ttl", "1", ""), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
 	core := section("core",
-		entry("", namespaceEntry(1)),
+		entry("", cat([]byte{1}, uv(0), uv(1), removalRecord(2, "owns", "1", "app.c.pages"))),
 		entry("app.c.feeds", tableEntry("app.c.feeds", 6, "", "app.scan", "dev.app.v")),
-		entry("app.c.keys", tableEntry("app.c.keys", 7, "r2", "", "dev.app.v")),
-		entry("app.c.pages", tableEntry("app.c.pages", 5, "r1", "", "dev.app.v")),
+		entry("app.c.keys", keys),
+		entry("app.c.pages", pages),
 	)
 	item4 := cat(lds("cache"), uv(3),
 		record("app.c.feeds", "feeds", 1, 0, g(0)), record("app.c.keys", "keys", 0, 1, g(1)), record("app.c.pages", "pages", 0, 0, g(2)))
@@ -361,6 +416,52 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 		wantCorruptManifest(t, c.name, "app.n", c.b)
 	}
 	wantCorruptManifest(t, "keyed under another namespace ID", "app.other", good)
+
+	index, expiry := removalRecord(1, "u", "a", ""), removalRecord(3, "ttl", "1", "")
+	cascade := removalRecord(2, "owns", "1", "app.n.t")
+	hold := dropRecord(cat(uv(5), []byte("nhold")), "r")
+	for _, c := range []struct {
+		name      string
+		namespace [][]byte
+		table     [][]byte
+	}{
+		{"table reservations out of order", nil, [][]byte{expiry, index}},
+		{"a table reservation repeated", nil, [][]byte{index, index}},
+		{"a drop after a removal", nil, [][]byte{index, hold}},
+		{"a reservation of record kind x", nil, [][]byte{ld([]byte("x"))}},
+		{"an empty reservation record", nil, [][]byte{ld(nil)}},
+		{"a removal kind of 0", nil, [][]byte{removalRecord(0, "u", "a", "")}},
+		{"a removal kind of 4", nil, [][]byte{removalRecord(4, "u", "a", "")}},
+		{"a cascade reservation in a table entry", nil, [][]byte{cascade}},
+		{"a removal with a trailing field", nil, [][]byte{removalRecord(1, "u", "a", "app.n.t")}},
+		{"a removal without its revision", nil, [][]byte{ld(cat([]byte{'t', 1}, lds("u")))}},
+		{"a drop at the root", nil, [][]byte{dropRecord(nil, "r")}},
+		{"a drop path that does not split", nil, [][]byte{dropRecord([]byte{5, 'n'}, "r")}},
+		{"a drop path with a cycle segment", nil, [][]byte{dropRecord(cat(uv(2), []byte{'c', 1}), "r")}},
+		{"a drop path with an element payload", nil, [][]byte{dropRecord(cat(uv(2), []byte("ex")), "r")}},
+		{"a drop without its revision", nil, [][]byte{ld(cat([]byte{'m'}, ld(cat(uv(5), []byte("nhold")))))}},
+		{"an index reservation in the namespace entry", [][]byte{index}, nil},
+		{"a cascade reservation without its parent", [][]byte{removalRecord(2, "owns", "1", "")}, nil},
+		{"a drop in the namespace entry", [][]byte{hold}, nil},
+		{"namespace reservations repeated", [][]byte{cascade, cascade}, nil},
+	} {
+		wantCorruptManifest(t, c.name, "app.n", reservedManifest(c.namespace, c.table))
+	}
+	wellFormed := reservedManifest([][]byte{cascade, removalRecord(2, "owns", "2", "app.n.t")},
+		[][]byte{dropRecord(cat(uv(5), []byte("nhold"), uv(1), []byte("e")), "r"), index, expiry})
+	if got, err := bolttable.ReencodeManifest("app.n", wellFormed); err != nil || !bytes.Equal(got, wellFormed) {
+		t.Errorf("a manifest with every reservation record kind re-encoded to %x, %v; want the stored bytes %x", got, err, wellFormed)
+	}
+}
+
+// reservedManifest is an app.n manifest of one table, app.n.t, whose
+// namespace-scoped entry and table entry hold the reservation records
+// given, as stored.
+func reservedManifest(namespace, table [][]byte) []byte {
+	ns := cat([]byte{0}, uv(0), uv(len(namespace)), bytes.Join(namespace, nil))
+	tb := cat(lds("app.n.t"), ld([]byte{1}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(""), lds(""),
+		uv(0), uv(len(table)), bytes.Join(table, nil), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+	return storedManifest([][]byte{section("core", entry("", ns), entry("app.n.t", tb))}, "app.n.t")
 }
 
 func TestUnknownManifestHeaderIsFormat(t *testing.T) {

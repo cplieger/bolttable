@@ -30,7 +30,9 @@ func (*Lock) install(string) error { return errUnsupportedPlatform }
 
 func (*Lock) markInstall([]byte) error { return errUnsupportedPlatform }
 
-func (*Lock) installMark() ([]byte, bool, error) { return nil, false, errUnsupportedPlatform }
+func (*Lock) installMark() (record []byte, ok bool, err error) {
+	return nil, false, errUnsupportedPlatform
+}
 
 func (*Lock) clearInstall() error { return errUnsupportedPlatform }
 

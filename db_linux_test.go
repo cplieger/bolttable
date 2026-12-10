@@ -361,7 +361,7 @@ var openSteps = []struct {
 }{
 	{
 		"Open",
-		[]string{"lease", "private-dir", "data-file", "pages", "clean-up", "parent-sync", "engine", "library"},
+		[]string{"lease", "private-dir", "data-file", "pages", "clean-up", "parent-sync", "durable-meta", "engine", "library"},
 		func(t *testing.T, path string) error {
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)

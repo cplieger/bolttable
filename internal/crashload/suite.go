@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // The device and the run: the data device holds the filesystem the
@@ -165,7 +167,7 @@ func suite(ctx context.Context, work string, out io.Writer) int {
 		abs, err = filepath.EvalSymlinks(abs)
 	}
 	if err == nil {
-		err = checkPrivateWork(abs)
+		err = filesafe.CheckPrivateDir(abs)
 	}
 	if err != nil {
 		s.fail("the working directory: %v", err)

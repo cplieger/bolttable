@@ -752,8 +752,6 @@ func (Uint64Key) Revision() string
 package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
 
 Package bolttabletest holds test helpers for programs built on bolttable.
-
-Package bolttabletest holds test helpers for programs built on bolttable.
 The golden helpers pin what a declaration stores, so a change of stored bytes
 fails its own pull request, not a lookup in production.
 

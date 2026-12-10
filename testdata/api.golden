@@ -596,6 +596,20 @@ func (d Descriptor) String() string
     "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
     holds its path alone. The zero Descriptor answers "".
 
+type Dropped struct {
+	// Path is the member's typed path, which SchemaGolden prints:
+	// bolttable.Member("meta").Member("hold") for "meta"."hold". Its
+	// names match the stored member exactly, so Member("hold") never
+	// covers "Hold".
+	Path Path
+	// Revision is the table's value codec revision the member is dropped
+	// under, as the codec reports it ("3+j1" for JSONOptions.Revision
+	// "3"); the drop applies and reserves only while the table's value
+	// codec revision equals it.
+	Revision string
+}
+    Dropped declares a JSON member removed for good from a table's values.
+
 type Entry struct {
 	Key, Value []byte
 }
@@ -706,6 +720,13 @@ type JSONOptions struct {
 	// Revision is this value joined to "j1", the library's revision of its
 	// JSON encoding: "a" reports "a+j1". Empty is a valid first revision.
 	Revision string
+	// Dropped lists the members removed for good from the table's values.
+	// DefineTable answers ErrMisuse for the root Path, an empty name
+	// segment or Revision, a repeated Dropped, and, under the codec's own
+	// Revision, a path the type declares (names folded as encoding/json
+	// folds them) or one whose prefix is neither an object, slice or map of
+	// the type nor another Dropped of that revision.
+	Dropped []Dropped
 }
     JSONOptions configures JSON.
 
@@ -974,6 +995,28 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error)
     with Declared set from the open's schema. A damaged manifest answers its
     *CorruptError.
 
+type Removal struct {
+	// Name is the removed declaration's name.
+	Name string
+	// Revision is the removed declaration's revision as stored. Kind,
+	// Name and Revision are the whole binding.
+	Revision string
+	Kind     RemovalKind
+}
+    Removal is a tombstone: it removes one stored constraint of a table for
+    good, and records a reservation that refuses the open of any build declaring
+    the removed constraint again.
+
+type RemovalKind uint8
+    RemovalKind names what a Removal removes.
+
+const (
+	RemoveIndex   RemovalKind = iota + 1 // a unique index; a non-unique one needs no removal
+	RemoveCascade                        // a cascade whose parent is this table
+	RemoveExpiry                         // an expiry declaration (part 4)
+)
+    The kinds of Removal.
+
 type Schema struct {
 	// Has unexported fields.
 }
@@ -998,11 +1041,11 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
 func (s *Schema) Seal() error
     Seal runs Open's sealing checks once and seals s, so a later declaration
     answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is not a
-    declaration ID or holds a durable namespace's table, a cascade on a cycle
-    or from a clearable namespace's table into a durable one's, and a Schema not
-    made by NewSchema. It is idempotent: a later call answers the first call's
-    result, a failing seal included. Open calls it, so a schema sealed early
-    opens as one Open seals.
+    declaration ID or holds a durable namespace's table, a cascade on a cycle or
+    from a clearable namespace's table into a durable one's, a Removal declared
+    twice on one table, and a Schema not made by NewSchema. It is idempotent:
+    a later call answers the first call's result, a failing seal included.
+    Open calls it, so a schema sealed early opens as one Open seals.
 
 func (s *Schema) Table(t TableRef) (TableInfo, bool)
     Table answers t's description and true when t is declared in s, and false
@@ -1085,6 +1128,13 @@ func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
     Put writes v at k, replacing a stored row (an upsert), with every derived
     effect of the table in the same transaction. A byte-identical row is
     skipped: nothing is written and no subject is recorded.
+
+func (t *Table[K, V]) Remove(r Removal) error
+    Remove declares a tombstone on t, before its schema is sealed. It answers
+    ErrMisuse for a Kind outside RemovalKind's constants, a Name outside
+    the declaration ID rules, or a Revision that is empty or outside the
+    declared-revision rules; the seal answers ErrMisuse for one Removal declared
+    twice.
 
 type TableDifference struct {
 	Namespace string    // namespace ID

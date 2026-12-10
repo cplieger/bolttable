@@ -18,13 +18,14 @@ const manifestHeader = "btm2\x01"
 // ID and its feature sections enter the declaration digest; the trailing
 // name and table records do not.
 type manifest struct {
-	namespace string
-	name      string
-	tables    []tableEntry  // the core section's table entries, by table ID
-	records   []tableRecord // trailing records, one per table entry, by table ID
-	others    []section     // the sections this build does not know, as stored
-	cascades  [][]byte      // the identities of the cascades whose parent is in the namespace, sorted
-	clearable bool
+	namespace           string
+	name                string
+	tables              []tableEntry  // the core section's table entries, by table ID
+	records             []tableRecord // trailing records, one per table entry, by table ID
+	others              []section     // the sections this build does not know, as stored
+	cascades            [][]byte      // the identities of the cascades whose parent is in the namespace, sorted
+	cascadeReservations [][]byte      // the namespace-scoped entry's records, sorted
+	clearable           bool
 }
 
 // tableEntry is a table's identity in the core section.
@@ -37,6 +38,7 @@ type tableEntry struct {
 	clearGroup    string
 	desc          []byte
 	derived       []derivedID // by kind byte, then name
+	reservations  [][]byte    // records, sorted
 	descFormat    byte
 	prefix        byte
 }
@@ -98,16 +100,19 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 			m.cascades = append(m.cascades, cs.identity())
 		}
 		slices.SortFunc(derived, compareDerived)
+		reservations, cascades := d.reservations()
+		m.cascadeReservations = append(m.cascadeReservations, cascades...)
 		m.tables = append(m.tables, tableEntry{
 			id: d.id, prefix: d.prefix, keyFormat: d.keyFormat, keyRevision: d.keyRevision,
 			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup,
-			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: derived,
+			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: derived, reservations: reservations,
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
 	}
 	slices.SortFunc(m.cascades, bytes.Compare)
 	slices.SortFunc(m.tables, func(a, b tableEntry) int { return strings.Compare(a.id, b.id) })
 	slices.SortFunc(m.records, func(a, b tableRecord) int { return strings.Compare(a.id, b.id) })
+	slices.SortFunc(m.cascadeReservations, bytes.Compare)
 	return m
 }
 
@@ -135,14 +140,14 @@ func (m *manifest) encode() (b []byte, digestEnd int) {
 }
 
 // coreBody frames the namespace-scoped entry (the kind, the cascades and
-// no cascade reservation) and each table's entry.
+// the cascade reservations) and each table's entry.
 func (m *manifest) coreBody() []byte {
 	ns := appendCount([]byte{boolByte(m.clearable)}, len(m.cascades))
 	for _, id := range m.cascades {
 		ns = appendBytes(ns, id)
 	}
 	entries := make([]scopedEntry, 0, 1+len(m.tables))
-	entries = append(entries, scopedEntry{scope: "", body: appendCount(ns, 0)})
+	entries = append(entries, scopedEntry{scope: "", body: appendRecords(ns, m.cascadeReservations)})
 	for i := range m.tables {
 		t := &m.tables[i]
 		var b []byte
@@ -153,7 +158,7 @@ func (m *manifest) coreBody() []byte {
 		for _, id := range t.derived {
 			b = appendBytes(b, id.encode(t.id))
 		}
-		b = appendCount(b, 0) // reservations
+		b = appendRecords(b, t.reservations)
 		b = append(b, t.descFormat)
 		entries = append(entries, scopedEntry{scope: t.id, body: appendBytes(b, t.desc)})
 	}
@@ -229,7 +234,7 @@ func (m *manifest) readCore(body []byte) bool {
 		}
 		m.cascades = append(m.cascades, id)
 	}
-	if ns.count() != 0 || !ns.end() {
+	if m.cascadeReservations, ok = readReservations(&ns, true); !ok || !ns.end() {
 		return false
 	}
 	tables := map[string]bool{}
@@ -279,10 +284,11 @@ func readTableEntry(e scopedEntry) (tableEntry, bool) {
 		}
 		t.derived = append(t.derived, id)
 	}
-	reservations := r.count()
+	var ok bool
+	t.reservations, ok = readReservations(&r, false)
 	t.descFormat = r.byte1()
 	t.desc = r.bytes()
-	if !r.end() || len(prefix) != 1 || reservations != 0 || t.id != e.scope {
+	if !ok || !r.end() || len(prefix) != 1 || t.id != e.scope {
 		return t, false
 	}
 	t.prefix = prefix[0]

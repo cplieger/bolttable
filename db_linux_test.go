@@ -760,6 +760,47 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 			t.Errorf("answered after %v, want at once", d)
 		}
 	})
+	t.Run("a reader across an Install", func(t *testing.T) {
+		path := newStore(t)
+		rawPut(t, path, "old", "live")
+		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close(closeContext(t)) }()
+		l := holdLock(t, path)
+		if err := l.Install(stageStore(t, l, "new")); err != nil {
+			t.Fatal(err)
+		}
+		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error {
+			if _, ok := bolttable.TxGet(tx, []byte("old")); !ok {
+				return errors.New("the reader lost the old file's row")
+			}
+			if _, ok := bolttable.TxGet(tx, []byte("new")); ok {
+				return errors.New("the reader sees the installed file's row")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		o := storeOptions()
+		o.Lock = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatalf("a writable Open under the Lock beside the reader: %v", err)
+		}
+		err = db.View(t.Context(), func(tx *bolttable.ReadTx) error {
+			if v, ok := bolttable.TxGet(tx, []byte("new")); !ok || string(v) != "staged" {
+				return errors.New("the writable open does not read the installed file")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		closeDB(t, db)
+	})
 }
 
 func TestCloseWaitsForCallsInFlight(t *testing.T) {

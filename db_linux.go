@@ -128,6 +128,9 @@ func (op *opening) privateDir() error {
 		return err
 	}
 	op.priv = p
+	if err := p.markStands(); err != nil {
+		return err
+	}
 	return step(op.ctx, "private-dir")
 }
 

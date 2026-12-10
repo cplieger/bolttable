@@ -1,0 +1,287 @@
+package bolttable
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"syscall"
+
+	"github.com/cplieger/go/filesafe"
+	"go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
+)
+
+// copyCommitBytes bounds the keys and values one commit of a copy writes;
+// a larger value commits alone.
+const copyCommitBytes = 16 << 20
+
+// copyCommitHook, when set by a test, answers an error in place of the
+// n-th commit of a copy's engine, from 1.
+var copyCommitHook func(n int) error
+
+// The library bucket's keys of an upgrade or a clear in progress, which
+// no copy holds.
+var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
+
+// copyStore is the copy routine (3.9 steps 2, 3 and 5) over src, a
+// read-only open: it checks work's free space for the copy, walks one
+// read of src into a pending file in work through an engine of its own,
+// ends the read once the walk has written its last key, and commits the
+// file to a fresh work/<kind>-<n> name, which it answers. op
+// names the operation in a *SpaceError. Every failure discards the
+// pending file.
+func copyStore(ctx context.Context, src *bbolt.DB, work *os.Root, kind, op string, lg *slog.Logger) (string, error) {
+	read, err := src.Begin(false)
+	if err != nil {
+		return "", engineFault("begin the copy's read", err)
+	}
+	defer func() { _ = read.Rollback() }()
+	need, err := guardRead(func() (int64, error) { return copyEstimate(src, read), nil })
+	if err != nil {
+		return "", err
+	}
+	free, err := freeSpace(work.Name())
+	if err != nil {
+		return "", err
+	}
+	if free < need {
+		return "", &SpaceError{Op: op, Dir: work.Name(), Need: need, Free: free}
+	}
+	name := freshWorkName(kind)
+	pf, err := filesafe.NewPendingFileInRoot(ctx, work, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
+	if err != nil {
+		return "", fmt.Errorf("bolttable: create the copy in %s: %w", work.Name(), err)
+	}
+	defer func() { _ = pf.Cleanup() }()
+	err = writeCopy(ctx, read, pf.File, lg)
+	_ = read.Rollback()
+	if err != nil {
+		if se, ok := errors.AsType[*SpaceError](err); ok {
+			se.Op, se.Dir, se.Need = op, work.Name(), need
+			if se.Free, err = freeSpace(work.Name()); err != nil {
+				se.Free = 0
+			}
+			return "", se
+		}
+		return "", fmt.Errorf("bolttable: the copy %s: %w", pf.Name(), err)
+	}
+	if _, err := pf.Commit(ctx); err != nil {
+		return "", fmt.Errorf("bolttable: commit the copy %s: %w", pf.Name(), err)
+	}
+	return name, nil
+}
+
+// copyEstimate is the copy's need: read's in-use pages, less those of
+// the library bucket's left-out buckets, times the page size, plus the
+// engine's growth step. Over a 1 GiB mapping, bbolt v1.5.1 grows a file
+// to the size a commit needs plus AllocSize (db.go grow and growSize).
+func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
+	ps := int64(src.Info().PageSize)
+	st := src.Stats()
+	pages := read.Size()/ps - int64(st.FreePageN) - int64(st.PendingPageN)
+	if lib := read.Bucket(libraryBucket); lib != nil {
+		for _, k := range leftOut {
+			if b := lib.Bucket(k); b != nil {
+				s := b.Stats()
+				pages -= int64(s.BranchPageN + s.BranchOverflowN + s.LeafPageN + s.LeafOverflowN)
+			}
+		}
+	}
+	return max(pages, 0)*ps + int64(src.AllocSize)
+}
+
+// writeCopy opens an engine on a duplicate of dst's descriptor with the
+// fixed options and writes every bucket, key, value and bucket sequence
+// read reaches into it in key order, leaving out the left-out keys. An
+// open or write that answers ENOSPC or EDQUOT is a *SpaceError for the
+// caller to complete.
+func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
+	fd, err := unix.Dup(int(dst.Fd()))
+	if err != nil {
+		return err
+	}
+	e, err := startEngine(os.NewFile(uintptr(fd), dst.Name()), dst.Name(), false, lg)
+	if err != nil {
+		return spaceError(err)
+	}
+	w := &copyWriter{ctx: ctx, dst: e}
+	defer func() {
+		w.rollback()
+		if cerr := engineClose(e.Close); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
+	if err == nil {
+		err = w.commit()
+	}
+	return spaceError(err)
+}
+
+// spaceError answers err as a *SpaceError when it is ENOSPC or EDQUOT,
+// else err; the caller fills in the rest of the *SpaceError.
+func spaceError(err error) error {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return &SpaceError{Err: err}
+	}
+	return err
+}
+
+// copyWriter writes a copy in transactions of at most copyCommitBytes.
+type copyWriter struct {
+	ctx     context.Context
+	dst     *bbolt.DB
+	tx      *bbolt.Tx
+	commits int
+	pending int
+}
+
+// walk copies every top-level bucket of read.
+func (w *copyWriter) walk(read *bbolt.Tx) error {
+	c := read.Cursor()
+	var prev []byte
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		if err := keyAbove(prev, k); err != nil {
+			return err
+		}
+		prev = k
+		b := read.Bucket(k)
+		if b == nil {
+			return fmt.Errorf("%w: a top-level key is no bucket", ErrInvalidFile)
+		}
+		if err := w.bucket(nil, k, b, bytes.Equal(k, libraryBucket)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// bucket creates the bucket name with src's sequence below path and
+// copies src's keys into it; library is set for the library bucket.
+func (w *copyWriter) bucket(path [][]byte, name []byte, src *bbolt.Bucket, library bool) error {
+	if err := w.create(path, name, src.Sequence()); err != nil {
+		return err
+	}
+	path = append(slices.Clip(path), name)
+	c := src.Cursor()
+	var prev []byte
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		err := keyAbove(prev, k)
+		prev = k
+		switch {
+		case err != nil:
+		case library && isLeftOut(k):
+		case v == nil:
+			err = w.bucket(path, k, src.Bucket(k), false)
+		default:
+			err = w.put(path, k, v)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// create creates the bucket name with sequence seq below path.
+func (w *copyWriter) create(path [][]byte, name []byte, seq uint64) error {
+	if err := w.room(len(name)); err != nil {
+		return err
+	}
+	var b *bbolt.Bucket
+	var err error
+	if parent := w.at(path); parent == nil {
+		b, err = w.tx.CreateBucket(name)
+	} else {
+		b, err = parent.CreateBucket(name)
+	}
+	if err != nil {
+		return err
+	}
+	return b.SetSequence(seq)
+}
+
+func (w *copyWriter) put(path [][]byte, k, v []byte) error {
+	if err := w.room(len(k) + len(v)); err != nil {
+		return err
+	}
+	return w.at(path).Put(k, v)
+}
+
+// room commits the open transaction when n more bytes would take it past
+// copyCommitBytes, and makes sure one is open.
+func (w *copyWriter) room(n int) error {
+	if w.tx != nil && w.pending > 0 && w.pending+n > copyCommitBytes {
+		if err := w.commit(); err != nil {
+			return err
+		}
+	}
+	if w.tx == nil {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+		tx, err := w.dst.Begin(true)
+		if err != nil {
+			return err
+		}
+		w.tx = tx
+	}
+	w.pending += n
+	return nil
+}
+
+// at answers the bucket at path in the open transaction, filled whole
+// since every key arrives in order; nil for the top level.
+func (w *copyWriter) at(path [][]byte) *bbolt.Bucket {
+	var b *bbolt.Bucket
+	for i, name := range path {
+		if i == 0 {
+			b = w.tx.Bucket(name)
+		} else {
+			b = b.Bucket(name)
+		}
+		b.FillPercent = 1.0
+	}
+	return b
+}
+
+// commit commits the open transaction, if any.
+func (w *copyWriter) commit() error {
+	if w.tx == nil {
+		return nil
+	}
+	tx := w.tx
+	w.tx, w.pending = nil, 0
+	w.commits++
+	if copyCommitHook != nil {
+		if err := copyCommitHook(w.commits); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (w *copyWriter) rollback() {
+	if w.tx != nil {
+		_ = w.tx.Rollback()
+		w.tx = nil
+	}
+}
+
+// keyAbove refuses k when it is not above prev, so a damaged page never
+// folds two stored keys into one Put.
+func keyAbove(prev, k []byte) error {
+	if prev != nil && bytes.Compare(k, prev) <= 0 {
+		return fmt.Errorf("%w: key order", ErrInvalidFile)
+	}
+	return nil
+}
+
+func isLeftOut(k []byte) bool {
+	return slices.ContainsFunc(leftOut, func(l []byte) bool { return bytes.Equal(k, l) })
+}

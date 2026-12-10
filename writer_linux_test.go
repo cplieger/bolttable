@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -299,11 +300,13 @@ func TestBatchGroupBounds(t *testing.T) {
 	t.Run("a group filled as its timer fires has one runner", func(t *testing.T) {
 		const delay = time.Millisecond
 		t.Cleanup(bolttable.SetBatchBounds(2, delay))
-		var runners atomic.Int64
+		var runners, begins atomic.Int64
 		t.Cleanup(bolttable.SetRunnerHook(func() { runners.Add(1) }))
+		t.Cleanup(bolttable.SetTxIDRecorder(func(int) { begins.Add(1) }))
 		db := openStore(t, newStore(t))
 		for i := range 1000 {
 			runners.Store(0)
+			begins.Store(0)
 			var mu sync.Mutex
 			ids, runs := map[int]bool{}, 0
 			fn := func(tx *bolttable.Tx) error {
@@ -319,8 +322,9 @@ func TestBatchGroupBounds(t *testing.T) {
 			if err := errors.Join(answer(t, a, "the first call"), answer(t, b, "the second call")); err != nil {
 				t.Fatal(err)
 			}
-			if n := runners.Load(); runs != 2 || int(n) != len(ids) {
-				t.Fatalf("iteration %d: %d runs, %d runners for %d transactions; want 2 runs and one runner per transaction", i, runs, n, len(ids))
+			if n, begun := runners.Load(), begins.Load(); runs != 2 || int(n) != len(ids) || begun != n {
+				t.Fatalf("iteration %d: %d runs, %d runners, %d engine transactions begun, %d IDs; want 2 runs and one transaction per runner",
+					i, runs, n, begun, len(ids))
 			}
 		}
 	})
@@ -346,40 +350,114 @@ func runGroup(t *testing.T, db *bolttable.DB, n int) []int {
 	return ids
 }
 
-// countCommits counts the engine Commit calls until the test ends.
-func countCommits(t *testing.T) *atomic.Int64 {
+// syncSeam is the sync-counting seam: the engine Commit calls, how many
+// returned nil, and how many grew the data file. Under the options
+// TestEngineOptionsAreDurable pins (NoSync, NoGrowSync and NoFreelistSync
+// false), bbolt v1.5.1 syncs a fixed number of times per Commit: the data
+// and freelist pages and the meta page through fdatasync (bolt_linux.go:9,
+// called from tx.go:568 and tx.go:615), and the new length once per
+// growth (db.go:1248). So Commit calls and growths count the syncs.
+type syncSeam struct {
+	mu                         sync.Mutex
+	commits, returned, growths int
+}
+
+func (s *syncSeam) counts() (commits, returned, growths int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commits, s.returned, s.growths
+}
+
+// countSyncs installs the seam over path's data file until the test ends.
+func countSyncs(t *testing.T, path string) *syncSeam {
 	t.Helper()
-	var n atomic.Int64
+	s := &syncSeam{}
+	length := func() int64 {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Error(err)
+			return 0
+		}
+		return fi.Size()
+	}
 	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
-		n.Add(1)
-		return commit()
+		before := length()
+		err := commit()
+		grew := length() != before
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.commits++
+		if err == nil {
+			s.returned++
+		}
+		if grew {
+			s.growths++
+		}
+		return err
 	}))
-	return &n
+	return s
 }
 
 func TestBatchGroupSharesOneTransaction(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-	commits := countCommits(t)
-	db := openStore(t, newStore(t))
-	ids := runGroup(t, db, 3)
-	if ids[0] != ids[1] || ids[1] != ids[2] {
-		t.Errorf("members report transaction IDs %v, want one", ids)
+	path := newStore(t)
+	syncs := countSyncs(t, path)
+	db := openStore(t, path)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := commits.Load(); n != 1 {
-		t.Errorf("%d engine Commit calls for the group, want 1", n)
-	}
-	for _, k := range []string{"a", "b", "c"} {
-		if !stored(t, db, k) {
-			t.Errorf("member key %s not stored", k)
-		}
+	// bbolt grows the file in 16 MiB steps, so only a value past the
+	// file's length is sure to grow it.
+	for _, c := range []struct {
+		name   string
+		value  int
+		growth int
+	}{{"in place", 1, 0}, {"growing the file", int(fi.Size()), 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			commits, _, growths := syncs.counts()
+			ids := make([]int, 3)
+			var fns []func(*bolttable.Tx) error
+			for i := range 3 {
+				fns = append(fns, func(tx *bolttable.Tx) error {
+					ids[i] = bolttable.TxID(tx)
+					return bolttable.TxPut(tx, []byte(c.name+string(rune('a'+i))), make([]byte, c.value))
+				})
+			}
+			for _, ch := range joinInOrder(t, db, nil, fns...) {
+				if err := answer(t, ch, "a member"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ids[0] != ids[1] || ids[1] != ids[2] {
+				t.Errorf("members report transaction IDs %v, want one", ids)
+			}
+			n, returned, g := syncs.counts()
+			if n-commits != 1 || returned != n {
+				t.Errorf("%d engine Commit calls for the group (%d returned nil of %d), want 1", n-commits, returned, n)
+			}
+			if g-growths != c.growth {
+				t.Errorf("%d growths for the group, want %d", g-growths, c.growth)
+			}
+			for i := range 3 {
+				if !stored(t, db, c.name+string(rune('a'+i))) {
+					t.Errorf("member %d's key not stored", i)
+				}
+			}
+		})
 	}
 }
 
 func TestUnchangedWriteCommitsNothing(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-	commits := countCommits(t)
-	db := openStore(t, newStore(t))
+	path := newStore(t)
+	syncs := countSyncs(t, path)
+	db := openStore(t, path)
 	before := servedID(t, db)
+	length, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Update(t.Context(), func(*bolttable.Tx) error { return nil }); err != nil {
 		t.Errorf("an Update that wrote nothing = %v, want nil", err)
 	}
@@ -388,8 +466,13 @@ func TestUnchangedWriteCommitsNothing(t *testing.T) {
 			t.Errorf("member %d of a group that wrote nothing = %v, want nil", i, err)
 		}
 	}
-	if n, id := commits.Load(), servedID(t, db); n != 0 || id != before {
-		t.Errorf("%d engine Commit calls and transaction ID %d, want none and %d", n, id, before)
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _ := syncs.counts(); n != 0 || servedID(t, db) != before || after.Size() != length.Size() {
+		t.Errorf("%d engine Commit calls, transaction ID %d, length %d; want none, %d and %d",
+			n, servedID(t, db), after.Size(), before, length.Size())
 	}
 	got := joinInOrder(t, db, nil, noWrite, func(tx *bolttable.Tx) error { return put(tx, "x") }, noWrite)
 	for i, ch := range got {
@@ -397,8 +480,8 @@ func TestUnchangedWriteCommitsNothing(t *testing.T) {
 			t.Errorf("member %d = %v, want nil", i, err)
 		}
 	}
-	if n, id := commits.Load(), servedID(t, db); n != 1 || id != before+1 {
-		t.Errorf("a group with one write: %d engine Commit calls and transaction ID %d, want 1 and %d", n, id, before+1)
+	if n, _, _ := syncs.counts(); n != 1 || servedID(t, db) != before+1 {
+		t.Errorf("a group with one write: %d engine Commit calls and transaction ID %d, want 1 and %d", n, servedID(t, db), before+1)
 	}
 }
 

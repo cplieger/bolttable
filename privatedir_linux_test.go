@@ -361,6 +361,7 @@ func TestDataFileLinkedOnce(t *testing.T) {
 		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 2 {
 			t.Fatalf("after the crash the data file has %d links (%v), want 2", st.Nlink, err)
 		}
+		waitForDeadHolder(t, path)
 		wantBirthRecords(t, path)
 		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 1 {
 			t.Errorf("after the next open the data file has %d links (%v), want 1", st.Nlink, err)
@@ -387,6 +388,31 @@ func TestDataFileLinkedOnce(t *testing.T) {
 	}
 	if b, err := os.ReadFile(data); err != nil || string(b) != "rows" {
 		t.Errorf("the data file holds %q (%v)", b, err)
+	}
+}
+
+// waitForDeadHolder waits, up to 10 s, until no process holds the engine
+// lock on path. A killed process's lock goes when its file's last
+// reference does, and its mapping holds one until every other reader of
+// its address space (a /proc reader) lets go, which can outlast its exit.
+func waitForDeadHolder(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the killed child's engine lock is still held after 10 s: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

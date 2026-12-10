@@ -3,6 +3,8 @@ package bolttable_test
 import (
 	"errors"
 	"testing"
+
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // noEngineErrorCase is one arm of TestNoEngineErrorInAnyChain: run drives
@@ -29,4 +31,15 @@ func TestNoEngineErrorInAnyChain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// engineSentinels is every sentinel of go.etcd.io/bbolt/errors.
+var engineSentinels = []error{
+	bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
+	bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
+	bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
+	bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
+	bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
+	bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
+	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
 }

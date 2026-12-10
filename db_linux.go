@@ -1,0 +1,356 @@
+package bolttable
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/cplieger/go/filesafe"
+	"go.etcd.io/bbolt"
+)
+
+// opening is one open's state while its file steps run: what it holds,
+// released in reverse order when a step fails.
+type opening struct {
+	ctx    context.Context
+	schema *Schema
+	logger *slog.Logger
+	lock   *Lock
+	priv   *privateDir
+	file   *os.File // the data or work file until the engine takes it
+	engine *bbolt.DB
+	abs    string
+	base   string
+	opts   Options
+	owned  bool
+}
+
+// openStore runs the open's file steps (1.18 F1 to F6, and N1 to N5 for
+// Create's new store), then the planning read, for Open and Create alike.
+func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth) (db *DB, err error) {
+	abs, err := storePath(path, true)
+	if err != nil {
+		return nil, err
+	}
+	op := &opening{ctx: ctx, schema: s, opts: o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name)}
+	defer func() {
+		if err != nil {
+			op.unwind()
+		}
+	}()
+	err = op.lease()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if op.priv == nil {
+			return
+		}
+		if cerr := op.priv.close(); err == nil && cerr != nil {
+			err = &FileError{Path: joinRoot(op.lock.anchor, privateDirName(op.base)), Check: FilePrivateDir, Err: cerr}
+		}
+	}()
+	err = op.privateDir()
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		err = op.create(b)
+	} else {
+		err = op.existing()
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = op.planningRead()
+	if err != nil {
+		return nil, err
+	}
+	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned}, nil
+}
+
+// unwind closes what a failed open holds, in reverse order: the engine,
+// which closes the descriptor it took, or the descriptor; the lease.
+func (op *opening) unwind() {
+	switch {
+	case op.engine != nil:
+		_ = engineClose(op.engine.Close)
+	case op.file != nil:
+		closeDescriptor(op.file)
+	}
+	if op.lock == nil {
+		return
+	}
+	op.lock.unadopt()
+	if op.owned {
+		_ = op.lock.Release()
+	}
+}
+
+// lease is F1: the lease taken through the anchor, or Options.Lock
+// adopted.
+func (op *opening) lease() error {
+	if l := op.opts.Lock; l != nil {
+		if err := l.adopt(op.abs); err != nil {
+			return err
+		}
+		op.lock = l
+		return step(op.ctx, "lease")
+	}
+	ctx, wait := op.ctx, op.opts.LockWait > 0
+	if wait {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(op.ctx, op.opts.LockWait)
+		defer cancel()
+	}
+	l, err := lockPath(ctx, op.abs, wait)
+	if err != nil {
+		return err
+	}
+	if err := l.adopt(op.abs); err != nil {
+		_ = l.Release()
+		return err
+	}
+	op.lock, op.owned = l, true
+	return step(op.ctx, "lease")
+}
+
+// privateDir is F2.
+func (op *opening) privateDir() error {
+	p, err := openPrivateDir(op.lock.anchor, op.base, op.logger)
+	if err != nil {
+		return err
+	}
+	op.priv = p
+	return step(op.ctx, "private-dir")
+}
+
+// existing runs F3, F6's page validation and layout read, F4, F5 and the
+// engine open on an existing data file.
+func (op *opening) existing() error {
+	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR)
+	if err != nil {
+		return err
+	}
+	op.file = f
+	if err := lockData(f, op.abs, true); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "data-file"); err != nil {
+		return err
+	}
+	if err := validate(f, op.abs); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "pages"); err != nil {
+		return err
+	}
+	if err := op.priv.clean(op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "clean-up"); err != nil {
+		return err
+	}
+	if err := syncDir(op.lock.anchor, ".", op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "parent-sync"); err != nil {
+		return err
+	}
+	return op.startEngine(f)
+}
+
+func (op *opening) startEngine(f *os.File) error {
+	e, err := startEngine(f, op.abs, false, op.logger)
+	op.file = nil
+	if err != nil {
+		return err
+	}
+	op.engine = e
+	return step(op.ctx, "engine")
+}
+
+// create runs F3's absence check, F4 under the lease alone, and N1 to N5:
+// the store is built in work/ and linked whole.
+func (op *opening) create(b *birth) error {
+	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY); err == nil {
+		closeDescriptor(f)
+		return &FileError{Path: op.abs, Check: FileData, Err: fs.ErrExist}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := step(op.ctx, "data-file"); err != nil {
+		return err
+	}
+	if err := op.priv.clean(op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "clean-up"); err != nil {
+		return err
+	}
+	name := freshWorkName("new")
+	linked, err := op.build(b, name)
+	if err != nil && !linked {
+		_ = op.priv.work.Remove(name)
+	}
+	return err
+}
+
+// build is N1 to N5 for the work/ file name; linked reports whether the
+// link was attempted, after which the work/ name is left for the next
+// writable open's clean-up.
+func (op *opening) build(b *birth, name string) (linked bool, err error) {
+	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+	}
+	op.file = f
+	if _, err := filesafe.EnforceMode(f, 0o600); err != nil {
+		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+	}
+	if err := lockData(f, joinRoot(op.priv.work, name), true); err != nil {
+		return false, err
+	}
+	if err := step(op.ctx, "work-file"); err != nil {
+		return false, err
+	}
+	if err := op.startEngine(f); err != nil {
+		return false, err
+	}
+	if err := op.birth(b); err != nil {
+		return false, err
+	}
+	if err := step(op.ctx, "birth"); err != nil {
+		return false, err
+	}
+	from := filepath.Join(privateDirName(op.base), workDir, name)
+	if err := linkNew(op.lock.anchor, from, op.base, op.lock.anchor, op.logger); err != nil {
+		return true, err
+	}
+	if err := step(op.ctx, "link"); err != nil {
+		return true, err
+	}
+	if err := unlinkWork(op.lock.anchor, from, op.priv.work); err != nil {
+		return true, err
+	}
+	return true, step(op.ctx, "unlink")
+}
+
+// birth is N3, one engine commit before any writer exists.
+func (op *opening) birth(b *birth) error {
+	tx, err := op.engine.Begin(true)
+	if err != nil {
+		return engineFault("begin the birth transaction", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := b.write(tx); err != nil {
+		return err
+	}
+	committed = true
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%w: the birth commit: %v", ErrCommit, err)
+	}
+	return nil
+}
+
+// planningRead is section 1.4 step 6 as far as this tag reads it: the
+// library bucket and every manifest, in one read transaction.
+func (op *opening) planningRead() error {
+	if err := readLibrary(op.engine, op.schema); err != nil {
+		return err
+	}
+	return step(op.ctx, "library")
+}
+
+func readLibrary(e *bbolt.DB, s *Schema) error {
+	tx, err := e.Begin(false)
+	if err != nil {
+		return engineFault("begin the planning read", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return checkLibrary(tx, s)
+}
+
+// validate is F6's page validation and layout read through the locked
+// descriptor f, before anything is removed or rewritten.
+func validate(f *os.File, path string) error {
+	if descriptorHook != nil {
+		descriptorHook("validated", f)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return &FileError{Path: path, Check: FileData, Err: err}
+	}
+	c, err := checkPages(f, fi.Size())
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, path)
+	}
+	layout, ok, err := c.layout()
+	if err != nil {
+		return err
+	}
+	return checkLayout(layout, ok)
+}
+
+// openReadOnly applies the path rules, opens the anchor and runs F3 and
+// F6 with a read-only descriptor under the shared engine lock.
+func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
+	abs, err := storePath(path, false)
+	if err != nil {
+		return nil, err
+	}
+	anchor, err := os.OpenRoot(filepath.Dir(abs))
+	if err != nil {
+		return nil, &FileError{Path: abs, Check: FileData, Err: err}
+	}
+	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY)
+	_ = anchor.Close()
+	if err != nil {
+		return nil, err
+	}
+	logger := openLogger(o.Logger, "")
+	if cerr := checkReadOnly(ctx, f, abs); cerr != nil {
+		closeDescriptor(f)
+		return nil, cerr
+	}
+	e, err := startEngine(f, abs, true, logger)
+	if err != nil {
+		return nil, err
+	}
+	err = step(ctx, "engine")
+	if err == nil {
+		err = readLibrary(e, s)
+	}
+	if err == nil {
+		err = step(ctx, "library")
+	}
+	if err != nil {
+		_ = engineClose(e.Close)
+		return nil, err
+	}
+	return &ReadDB{handle: newHandle(e, s, "")}, nil
+}
+
+// checkReadOnly takes the shared engine lock on f and validates its pages
+// and layout.
+func checkReadOnly(ctx context.Context, f *os.File, abs string) error {
+	if err := lockData(f, abs, false); err != nil {
+		return err
+	}
+	if err := step(ctx, "data-file"); err != nil {
+		return err
+	}
+	if err := validate(f, abs); err != nil {
+		return err
+	}
+	return step(ctx, "pages")
+}

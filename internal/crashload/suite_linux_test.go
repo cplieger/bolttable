@@ -277,7 +277,7 @@ func errorLines(out string) []string {
 }
 
 func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
-	asChild(t, "")
+	asChild(t, "exit=0")
 	var missing []*phase
 	for _, p := range phaseTable {
 		missing = append(missing, &phase{name: p.name})

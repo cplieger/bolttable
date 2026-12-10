@@ -13,3 +13,11 @@ import (
 var errUnsupportedPlatform = fmt.Errorf("bolttable: stores open on Linux only: %w", errors.ErrUnsupported)
 
 func lockPath(context.Context, string, bool) (*Lock, error) { return nil, errUnsupportedPlatform }
+
+func openStore(context.Context, string, *Schema, Options, *birth) (*DB, error) {
+	return nil, errUnsupportedPlatform
+}
+
+func openReadOnly(context.Context, string, *Schema, ReadOptions) (*ReadDB, error) {
+	return nil, errUnsupportedPlatform
+}

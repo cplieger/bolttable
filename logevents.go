@@ -15,6 +15,7 @@ type logEvent int
 const (
 	eventEntryLeft logEvent = iota
 	eventWorkSyncFailed
+	eventEngineFileReopened
 	eventCount
 )
 
@@ -29,8 +30,9 @@ type logEventRow struct {
 // logEvents is every event's row; an event with no row has an empty name,
 // which the test refuses.
 var logEvents = [eventCount]logEventRow{
-	eventEntryLeft:      {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{"code"}},
-	eventWorkSyncFailed: {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
+	eventEntryLeft:          {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{"code"}},
+	eventWorkSyncFailed:     {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
+	eventEngineFileReopened: {name: "bolttable.engine.file_reopened", level: slog.LevelError},
 }
 
 // log writes the event with one value per field, in the table's order.

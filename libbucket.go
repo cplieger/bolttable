@@ -1,15 +1,19 @@
 package bolttable
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strconv"
+
+	"go.etcd.io/bbolt"
 )
 
 // servedLayout is the one value of the file-wide layout marker this build
 // writes and serves; a tag that adds file-wide state no manifest guards
-// serves a higher one.
-const servedLayout uint32 = 2
+// serves a higher one. Tests set it to play another tag.
+var servedLayout uint32 = 2
 
 // LayoutError is every open's answer for a file whose layout key is above
 // the layout this build serves. errors.Is(err, ErrNewerBuild) holds; class
@@ -36,7 +40,7 @@ func checkLayout(value []byte, ok bool) error {
 		return fmt.Errorf("%w: no layout record", ErrFormat)
 	}
 	if len(value) != 4 {
-		return &CorruptError{Namespace: "bolttable", What: CorruptRecord}
+		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	switch stored := binary.BigEndian.Uint32(value); {
 	case stored < servedLayout:
@@ -45,4 +49,97 @@ func checkLayout(value []byte, ok bool) error {
 		return &LayoutError{Stored: stored, Served: servedLayout}
 	}
 	return nil
+}
+
+// The library bucket's records part 2 adds (2.3); files.go names the
+// fingerprint key and the layout.
+// libraryName is the library's namespace in a *CorruptError of its own
+// records.
+const libraryName = "bolttable"
+
+var (
+	schemaKeyName     = []byte("schema")
+	buildKeyName      = []byte("build")
+	generationKeyName = []byte("generation")
+	manifestBucket    = []byte("manifest")
+	rowsBucket        = []byte("r")
+)
+
+// storedManifests decodes every manifest the file stores, by namespace
+// ID.
+func storedManifests(tx *bbolt.Tx) ([]*manifest, error) {
+	lib := tx.Bucket(libraryBucket)
+	if lib == nil {
+		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+	}
+	mb := lib.Bucket(manifestBucket)
+	if mb == nil {
+		return nil, &CorruptError{Namespace: libraryName, What: CorruptManifest}
+	}
+	var out []*manifest
+	c := mb.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if v == nil {
+			return nil, &CorruptError{Namespace: string(k), What: CorruptManifest}
+		}
+		m, err := decodeManifest(string(k), v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// checkLibrary is the open's planning read of the library bucket: the
+// schema name (ErrFormat for another), the fixed-width records
+// (CorruptRecord) and every manifest, cross-checked against the buckets
+// (CorruptManifest naming the namespace and table). It writes nothing.
+func checkLibrary(tx *bbolt.Tx, s *Schema) error {
+	lib := tx.Bucket(libraryBucket)
+	if lib == nil {
+		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+	}
+	if name := lib.Get(schemaKeyName); string(name) != s.name {
+		return fmt.Errorf("%w: the file's schema is %q, this build's %q", ErrFormat, name, s.name)
+	}
+	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 {
+		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+	}
+	manifests, err := storedManifests(tx)
+	if err != nil {
+		return err
+	}
+	recorded := map[string]*manifest{}
+	for _, m := range manifests {
+		recorded[m.namespace] = m
+		if err := crossCheck(tx.Bucket([]byte(m.namespace)), m); err != nil {
+			return err
+		}
+	}
+	return tx.ForEach(func(name []byte, _ *bbolt.Bucket) error {
+		if _, ok := recorded[string(name)]; !ok && !bytes.Equal(name, libraryBucket) {
+			return &CorruptError{Namespace: string(name), What: CorruptManifest}
+		}
+		return nil
+	})
+}
+
+// crossCheck requires ns, the namespace bucket of m, to hold a bucket for
+// each table m records and nothing else.
+func crossCheck(ns *bbolt.Bucket, m *manifest) error {
+	if ns == nil {
+		return &CorruptError{Namespace: m.namespace, What: CorruptManifest}
+	}
+	for i := range m.tables {
+		if id := m.tables[i].id; ns.Bucket([]byte(id)) == nil {
+			return &CorruptError{Namespace: m.namespace, Table: id, What: CorruptManifest}
+		}
+	}
+	return ns.ForEach(func(k, _ []byte) error {
+		if !slices.ContainsFunc(m.tables, func(t tableEntry) bool { return t.id == string(k) }) {
+			return &CorruptError{Namespace: m.namespace, Table: string(k), What: CorruptManifest}
+		}
+		return nil
+	})
 }

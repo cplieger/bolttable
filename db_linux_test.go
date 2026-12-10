@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,6 +71,7 @@ func init() {
 	)
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"ErrInternal from a second OpenFile call", func(t *testing.T) error {
+			t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
 			opts := recordEngineOptions(t)
 			path := newStore(t)
 			db := openStore(t, path)
@@ -134,8 +136,33 @@ func failAt(t *testing.T, step string, err error) {
 	}))
 }
 
-// descriptorsOn counts this process's descriptors open on path.
+// descriptorsOn counts this process's descriptors open on the file at
+// path, under whichever name it was opened.
 func descriptorsOn(t *testing.T, path string) int {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if fi, err := os.Stat(filepath.Join("/proc/self/fd", e.Name())); err == nil && os.SameFile(fi, want) {
+			n++
+		}
+	}
+	return n
+}
+
+// descriptorsUnder counts this process's descriptors open on a name under
+// dir, deleted names included.
+func descriptorsUnder(t *testing.T, dir string) int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
@@ -143,7 +170,7 @@ func descriptorsOn(t *testing.T, path string) int {
 	}
 	n := 0
 	for _, e := range entries {
-		if target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && target == path {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && strings.HasPrefix(target, dir+"/") {
 			n++
 		}
 	}
@@ -257,8 +284,7 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 func TestOptionsAreCopiedOnAccept(t *testing.T) {
 	exempt := []string{"Logger", "Lock"}
 	ot := reflect.TypeFor[bolttable.Options]()
-	for i := range ot.NumField() {
-		f := ot.Field(i)
+	for f := range ot.Fields() {
 		k := f.Type.Kind()
 		shared := k == reflect.Slice || k == reflect.Map || (k == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct)
 		if shared && !slices.Contains(exempt, f.Name) && !slices.Contains(bolttable.CopiedOptionFields, f.Name) {
@@ -333,19 +359,27 @@ var openSteps = []struct {
 	open   func(t *testing.T, path string) error
 	exists bool
 }{
-	{"Open", []string{"lease", "private-dir", "data-file", "pages", "clean-up", "parent-sync", "engine", "library"},
+	{
+		"Open",
+		[]string{"lease", "private-dir", "data-file", "pages", "clean-up", "parent-sync", "engine", "library"},
 		func(t *testing.T, path string) error {
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)
 			return err
-		}, true},
-	{"Create", []string{"lease", "private-dir", "data-file", "clean-up", "work-file", "engine", "birth", "link", "unlink", "library"},
+		}, true,
+	},
+	{
+		"Create",
+		[]string{"lease", "private-dir", "data-file", "clean-up", "work-file", "engine", "birth", "link", "unlink", "library"},
 		func(t *testing.T, path string) error {
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 			closeIfOpen(t, db)
 			return err
-		}, false},
-	{"OpenReadOnly", []string{"data-file", "pages", "engine", "library"},
+		}, false,
+	},
+	{
+		"OpenReadOnly",
+		[]string{"data-file", "pages", "engine", "library"},
 		func(t *testing.T, path string) error {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 			if db != nil {
@@ -353,7 +387,8 @@ var openSteps = []struct {
 				_ = db.Close(closeContext(t))
 			}
 			return err
-		}, true},
+		}, true,
+	},
 }
 
 func TestFailedOpenClosesEverything(t *testing.T) {
@@ -369,8 +404,8 @@ func TestFailedOpenClosesEverything(t *testing.T) {
 				if err := e.open(t, path); !errors.Is(err, injected) {
 					t.Fatalf("err = %v, want the injected error", err)
 				}
-				if n := descriptorsOn(t, path); n != 0 {
-					t.Errorf("%d descriptors stay open on the data file", n)
+				if n := descriptorsUnder(t, filepath.Dir(path)); n != 0 {
+					t.Errorf("%d descriptors stay open in the store's directory", n)
 				}
 				if g := engineGoroutines(t); len(g) != 0 {
 					t.Errorf("library goroutines still run:\n%s", strings.Join(g, "\n\n"))

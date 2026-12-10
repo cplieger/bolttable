@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func init() {
@@ -35,17 +34,6 @@ func init() {
 
 // foreign is what a child process writes at a name bolttable publishes.
 const foreign = "a file another actor created"
-
-// engineSentinels is every sentinel of go.etcd.io/bbolt/errors.
-var engineSentinels = []error{
-	bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
-	bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
-	bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
-	bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
-	bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
-	bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
-	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
-}
 
 // tryLock holds path's lease until the test ends.
 func tryLock(t *testing.T, path string) {

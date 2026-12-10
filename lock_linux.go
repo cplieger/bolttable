@@ -9,6 +9,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2/internal/ownedfile"
 	"github.com/cplieger/go/filesafe"
+	"golang.org/x/sys/unix"
 )
 
 // lockPath applies the path rules, opens the parent directory as the
@@ -65,4 +66,22 @@ func openDataFile(dir *os.Root, name string, flag int) (*os.File, error) {
 		return nil, &FileError{Path: joinRoot(dir, name), Check: FileData, Err: err}
 	}
 	return f, nil
+}
+
+// lockData takes the data file's engine lock on f without waiting,
+// exclusive for a writable open and shared for a read-only one; a lock
+// another descriptor holds answers ErrLocked naming path.
+func lockData(f *os.File, path string, exclusive bool) error {
+	how := unix.LOCK_SH
+	if exclusive {
+		how = unix.LOCK_EX
+	}
+	err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, unix.EWOULDBLOCK):
+		return fmt.Errorf("%w: %s: the data file's engine lock is held", ErrLocked, path)
+	}
+	return &FileError{Path: path, Check: FileData, Err: err}
 }

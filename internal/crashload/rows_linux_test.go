@@ -72,7 +72,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)
@@ -99,7 +99,7 @@ func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	if len(tail) != 50 || slices.ContainsFunc(tail, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the rows-and-indexes phase ran %v without -sync, want 50 single operations", tail)
 	}
-	cascades := operationSteps(t, img.marks[slices.Index(img.marks, "open-6")+1:], 456)
+	cascades := operationSteps(t, between(t, img.marks, "open-6", "open-7"), 456)
 	if len(cascades) != 30 || slices.ContainsFunc(cascades, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the counters-and-cascades phase ran %v, want 30 single operations", cascades)
 	}
@@ -227,7 +227,7 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(len(storedRows(485))); total != want {
+	if want := int64(len(storedRows(515))); total != want {
 		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
 	}
 	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)

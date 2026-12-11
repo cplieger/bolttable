@@ -88,7 +88,8 @@ func missingPhases() []string {
 
 // redControl is a run whose images the check must fail on some point,
 // proving the suite detects what it controls; apply sets its fault in the
-// workload's process. The suite runs each before the real workload.
+// workload's process. The suite runs each before the real workload and
+// stops its replay at the first failing image.
 type redControl struct {
 	apply func() (restore func())
 	flag  string

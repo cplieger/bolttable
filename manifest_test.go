@@ -436,3 +436,99 @@ func pagesManifest(table []byte) []byte {
 	b, _ := manifestBytes("app.c", [][]byte{core}, cat(lds("cache"), uv(1), record("app.c.pages", "pages", 0, 0, 0)))
 	return b
 }
+
+// cascadeIdentity is one cascade of a namespace-scoped entry: its name,
+// parent and child table IDs, backing index (empty for a prefix cascade),
+// owner kind byte and revision.
+func cascadeIdentity(name, parent, child string, backing []byte, owner byte, revision string) []byte {
+	return ld(cat(lds(name), lds(parent), lds(child), ld(backing), []byte{owner}, lds(revision)))
+}
+
+func TestCounterAndCascadeIdentitiesAreRecorded(t *testing.T) {
+	s := mustSchema(t, "app")
+	ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.c", Clearable: true})
+	other := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.k"})
+	table := func(ns *bolttable.Namespace, prefix byte, name, id string) *bolttable.Table[uint64, row] {
+		tb, err := bolttable.DefineTable(ns, prefix, name, bolttable.Uint64Key{}, opaqueRow{appValue{format: "dev.app.v", revision: "r1"}}, bolttable.TableOptions{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tb
+	}
+	pages, keys, feeds := table(ns, 5, "pages", "app.c.pages"), table(ns, 6, "keys", "app.c.keys"), table(ns, 7, "feeds", "app.c.feeds")
+	users := table(other, 8, "users", "app.k.users")
+	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+	weight := func(uint64, *row) (int64, error) { return 0, nil }
+	if _, err := bolttable.DefineCounter(pages, "hits", bolttable.CounterOptions{Revision: "h1"}, weight); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bolttable.DefineCounter(pages, "bytes", bolttable.CounterOptions{Revision: "b1"}, weight); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bolttable.DefineIndex(pages, "by_x", bolttable.IndexOptions{Unique: true, Revision: "u1"}, entries); err != nil {
+		t.Fatal(err)
+	}
+	via, err := bolttable.DefineIndex(feeds, "by_page", bolttable.IndexOptions{Revision: "i1"}, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := func(k uint64) []byte { return u64(k) }
+	ownerKey := func(k uint64) (uint64, bool, error) { return k, true, nil }
+	owner := func(k uint64, _ *row) (uint64, bool, error) { return k, true, nil }
+	_, err = bolttable.DefineCascadePrefix(pages, keys, "page_keys", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c1", OwnerKey: ownerKey})
+	mustCascade(t, err)
+	_, err = bolttable.DefineCascadeIndex(pages, via, "page_feeds", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c2", Owner: owner})
+	mustCascade(t, err)
+	_, err = bolttable.DefineCascadePrefix(users, pages, "user_pages", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c3"})
+	mustCascade(t, err)
+
+	cascades := [][]byte{
+		cascadeIdentity("page_keys", "app.c.pages", "app.c.keys", nil, 2, "c1"),
+		cascadeIdentity("page_feeds", "app.c.pages", "app.c.feeds", cat(lds("app.c.feeds"), lds("by_page"), lds("i1")), 1, "c2"),
+	}
+	slices.SortFunc(cascades, bytes.Compare)
+	nsEntry := cat([]byte{1}, uv(2), cascades[0], cascades[1], uv(0))
+	plain := func(id string, prefix byte, derived []byte) []byte {
+		return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"),
+			lds(""), derived, uv(0), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+	}
+	pagesDerived := cat(uv(3), indexIdentity('c', "app.c.pages", "bytes", "b1"), indexIdentity('c', "app.c.pages", "hits", "h1"),
+		indexIdentity('u', "app.c.pages", "by_x", "u1"))
+	build := func(nsEntry, pagesDerived []byte) []byte {
+		core := section("core", entry("", nsEntry),
+			entry("app.c.feeds", plain("app.c.feeds", 7, cat(uv(1), indexIdentity('i', "app.c.feeds", "by_page", "i1")))),
+			entry("app.c.keys", plain("app.c.keys", 6, uv(0))),
+			entry("app.c.pages", plain("app.c.pages", 5, pagesDerived)))
+		b, _ := manifestBytes("app.c", [][]byte{core}, cat(lds("cache"), uv(3),
+			record("app.c.feeds", "feeds", 0, 0, 0), record("app.c.keys", "keys", 0, 0, 0), record("app.c.pages", "pages", 0, 0, 0)))
+		return b
+	}
+	want := build(nsEntry, pagesDerived)
+	got := bolttable.EncodeManifest(s, "app.c", nil)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("manifest\n%x\nwant\n%x", got, want)
+	}
+	if back, err := bolttable.ReencodeManifest("app.c", got); err != nil || !bytes.Equal(back, got) {
+		t.Errorf("re-encoding gave %x, %v; want the stored bytes", back, err)
+	}
+	kept := bolttable.EncodeManifest(s, "app.k", nil)
+	if !bytes.Contains(kept, cascadeIdentity("user_pages", "app.k.users", "app.c.pages", nil, 0, "c3")) {
+		t.Errorf("app.k's manifest %x does not hold user_pages, whose parent it holds", kept)
+	}
+	nsWith := func(ids ...[]byte) []byte {
+		return cat([]byte{1}, uv(len(ids)), bytes.Join(ids, nil), uv(0))
+	}
+	for name, ns := range map[string][]byte{
+		"cascades out of order": nsWith(cascades[1], cascades[0]),
+		"a repeated cascade":    nsWith(cascades[0], cascades[0]),
+		"an owner kind of 3":    nsWith(cascadeIdentity("a", "app.c.pages", "app.c.keys", nil, 3, "1")),
+		"a parent outside the namespace": nsWith(cascadeIdentity("a", "app.k.users", "app.c.keys", nil, 0, "1")),
+		"a backing index of another table": nsWith(cascadeIdentity("a", "app.c.pages", "app.c.keys",
+			cat(lds("app.c.feeds"), lds("by_page"), lds("i1")), 0, "1")),
+		"a cascade with trailing bytes": nsWith(ld(cat(lds("a"), lds("app.c.pages"), lds("app.c.keys"), ld(nil), []byte{0}, lds("1"), []byte{0}))),
+	} {
+		wantCorruptManifest(t, name, "app.c", build(ns, pagesDerived))
+	}
+	swapped := cat(uv(2), indexIdentity('u', "app.c.pages", "by_x", "u1"), indexIdentity('c', "app.c.pages", "hits", "h1"))
+	wantCorruptManifest(t, "a counter after a unique index", "app.c", build(nsEntry, swapped))
+}

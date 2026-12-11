@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math/big"
 	"slices"
 
 	"go.etcd.io/bbolt"
@@ -46,6 +47,64 @@ func CheckStructure(r *ReadTx) error {
 				return err
 			}
 		}
+		if err := checkCounters(tb, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkCounters checks that d's counters bucket holds exactly one 8-byte
+// total per counter, each the exact sum of its weights over d's rows, and
+// no counters bucket when d declares no counter.
+func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
+	cb := tb.Bucket(countersBucket)
+	if len(d.counters) == 0 {
+		if cb != nil {
+			return fmt.Errorf("table %s declares no counter and holds a counters bucket", d.id)
+		}
+		return nil
+	}
+	if cb == nil {
+		return fmt.Errorf("table %s has no counters bucket", d.id)
+	}
+	want := map[string]*big.Int{}
+	for _, c := range d.counters {
+		want[c.name] = new(big.Int)
+	}
+	err := tb.Bucket(rowsBucket).ForEach(func(k, v []byte) error {
+		key, err := d.parse(bytes.Clone(k))
+		if err != nil {
+			return err
+		}
+		val, err := d.decode(bytes.Clone(v))
+		if err != nil {
+			return err
+		}
+		for _, c := range d.counters {
+			w, err := c.fn(key, val)
+			if err != nil {
+				return err
+			}
+			want[c.name].Add(want[c.name], big.NewInt(w))
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("table %s counters: %w", d.id, err)
+	}
+	got := map[string]*big.Int{}
+	if err := cb.ForEach(func(k, v []byte) error {
+		if len(v) != 8 {
+			return fmt.Errorf("table %s: total %q of %d bytes", d.id, k, len(v))
+		}
+		got[string(k)] = big.NewInt(int64(binary.BigEndian.Uint64(v))) //nolint:gosec // G115: a total is an int64's two's complement bits
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !maps.EqualFunc(got, want, func(a, b *big.Int) bool { return a.Cmp(b) == 0 }) {
+		return fmt.Errorf("table %s holds totals %v, its rows give %v", d.id, got, want)
 	}
 	return nil
 }

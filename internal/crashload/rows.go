@@ -17,7 +17,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// The row phases (1.19 phases 2 to 4): commits and growth through Update
+// The row phases: commits and growth through Update
 // and Batch, a clean close and a writable reopen, and real ENOSPC failures
 // before the meta write. One oracle, stage two's recovery, checks every
 // image of the three, since it reads the whole store.
@@ -322,7 +322,7 @@ func unfill(path, dir string) error {
 	return err
 }
 
-// checkRecovery is stage two of the check (1.19 checks 8 and 9): a
+// checkRecovery is the check's recovery stage: a
 // writable Open of a copy of the image's store succeeds, and so does a
 // second one after it closed. The image itself is never written.
 func checkRecovery(img image) error {

@@ -30,8 +30,8 @@ type opening struct {
 	owned  bool
 }
 
-// openStore runs the open's file steps (1.18 F1 to F6, and N1 to N5 for
-// Create's new store), then the planning read, for Open and Create alike.
+// openStore runs the open's file steps, with the new store's steps for
+// Create, then the planning read, for Open and Create alike.
 func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth) (db *DB, err error) {
 	abs, err := storePath(path, true)
 	if err != nil {
@@ -324,7 +324,7 @@ func (op *opening) birth(b *birth) error {
 	return nil
 }
 
-// planningRead is section 1.4 step 6 as far as this tag reads it: the
+// planningRead is the open's planning step as far as this tag runs it: the
 // library bucket and every manifest, in one read transaction.
 func (op *opening) planningRead() error {
 	if err := readLibrary(op.engine, op.schema); err != nil {

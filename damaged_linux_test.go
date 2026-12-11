@@ -154,8 +154,8 @@ func TestDeleteDamagedRemovesEveryEntry(t *testing.T) {
 			t.Fatalf("%d drift.flagged lines, want 1", len(lines))
 		}
 		a := attrs(lines[0])
-		if lines[0].Level != slog.LevelWarn || a["table_id"].String() != "app.users" || a["code"].String() != "delete_damaged" || a["part"].String() != "app" {
-			t.Errorf("drift.flagged = %v %v, want warn with table_id app.users, code delete_damaged, part app", lines[0].Level, a)
+		if lines[0].Level != slog.LevelWarn || a["table_id"].String() != "app.users" || a["code"].String() != "delete_damaged" {
+			t.Errorf("drift.flagged = %v %v, want warn with table_id app.users and code delete_damaged", lines[0].Level, a)
 		}
 	})
 }

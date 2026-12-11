@@ -7,7 +7,7 @@ import (
 
 // DriftFlagged reports whether c's drift flag is set in r's snapshot.
 func DriftFlagged[K, V any](r *ReadTx, c *Counter[K, V]) bool {
-	return false
+	return c.def.flagged(tableBucket(r.tx, c.def.table).Bucket(countersBucket))
 }
 
 // StoredTotal answers the 8-byte total stored for c, whatever its flag.
@@ -16,7 +16,7 @@ func StoredTotal[K, V any](r *ReadTx, c *Counter[K, V]) (int64, bool) {
 	if len(v) != 8 {
 		return 0, false
 	}
-	return int64(binary.BigEndian.Uint64(v)), true //nolint:gosec // G115: a total's two's complement bits
+	return int64(binary.BigEndian.Uint64(v)), true
 }
 
 // CheckIndexes is CheckStructure's index half: each index bucket of every

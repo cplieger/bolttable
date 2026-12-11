@@ -17,6 +17,7 @@ const (
 	eventEntryLeft
 	eventWorkSyncFailed
 	eventEngineFileReopened
+	eventDriftFlagged
 	eventCount
 )
 
@@ -35,6 +36,7 @@ var logEvents = [eventCount]logEventRow{
 	eventEntryLeft:          {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{"code"}},
 	eventWorkSyncFailed:     {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
 	eventEngineFileReopened: {name: "bolttable.engine.file_reopened", level: slog.LevelError},
+	eventDriftFlagged:       {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", "code"}},
 }
 
 // log writes the event with one value per field, in the table's order.

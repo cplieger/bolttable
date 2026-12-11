@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 )
 
 // countersBucket is a table's counters bucket: one key per counter name,
-// its 8-byte big-endian total.
+// its 8-byte big-endian total, and c:<name>, the counter's drift flag.
 var countersBucket = []byte("c")
 
 // CounterOptions configures a counter.
@@ -89,9 +90,13 @@ func persistedRevision(revision, options string) string {
 	return ""
 }
 
-// Total returns the counter's total in r's snapshot. A stored total that
-// is missing or not 8 bytes answers a *CorruptError CorruptTotal naming
-// the counter, and a missing counters bucket one with CorruptMissing.
+// Total returns the counter's total in r's snapshot. While the counter's
+// drift flag is set, it sums the weights of the table's rows instead of
+// reading the stored total, and answers a row's *CorruptError, a weight's
+// *CallbackError or ErrCounterRange rather than a partial sum. A stored
+// total read that is missing or not 8 bytes answers a *CorruptError
+// CorruptTotal naming the counter, and a missing counters bucket one with
+// CorruptMissing.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if r == nil || r.done.Load() {
 		return 0, ErrTxDone
@@ -112,8 +117,59 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 		if tb == nil {
 			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
 		}
-		return d.stored(tb.Bucket(countersBucket))
+		cb := tb.Bucket(countersBucket)
+		if d.flagged(cb) {
+			return d.sumRows(r, tb)
+		}
+		return d.stored(cb)
 	})
+}
+
+// flagKey is the counter's drift flag in its table's counters bucket,
+// empty-valued and present only while set. A counter name holds no ':',
+// so it never equals a total's key.
+func (c *counterDef) flagKey() []byte { return []byte("c:" + c.name) }
+
+// flagged reports whether c's drift flag is set in its counters bucket cb.
+func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
+	if cb == nil {
+		return false
+	}
+	_, ok := seekExact(cb, c.flagKey())
+	return ok
+}
+
+// sumRows answers the exact sum of c's weights over the rows of its
+// table's bucket tb, each key parsed and value decoded afresh.
+func (c *counterDef) sumRows(r *ReadTx, tb *bbolt.Bucket) (int64, error) {
+	d := c.table
+	rows := tb.Bucket(rowsBucket)
+	if rows == nil {
+		return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	}
+	var sum wide
+	cur := rows.Cursor()
+	for k, v := cur.First(); k != nil; k, v = cur.Next() {
+		fp := func() string { return r.fingerprint(k) }
+		key, err := d.parse(bytes.Clone(k))
+		if err != nil {
+			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
+		}
+		val, err := d.decode(bytes.Clone(v))
+		if err != nil {
+			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowValue}
+		}
+		w, err := c.weightOf(key, val, fp)
+		if err != nil {
+			return 0, err
+		}
+		sum.add(w)
+	}
+	total, ok := sum.total(0)
+	if !ok {
+		return 0, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+	}
+	return total, nil
 }
 
 func (c *Counter[K, V]) name() string {

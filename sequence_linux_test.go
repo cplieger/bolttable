@@ -330,6 +330,7 @@ type appUint64 struct{ bolttable.Uint64Key }
 func (appUint64) Format() string                        { return "dev.app.uint64" }
 func (appUint64) Revision() string                      { return "1" }
 func (appUint64) AppendKey(dst []byte, k uint64) []byte { return binary.BigEndian.AppendUint64(dst, k) }
+
 func (appUint64) ParseKey(b []byte) (uint64, error) {
 	if len(b) != 8 {
 		return 0, errors.New("not 8 bytes")

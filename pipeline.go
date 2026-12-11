@@ -456,7 +456,8 @@ type totalWrite struct {
 }
 
 // totals answers each changed counter's new total: its stored total, read
-// once, plus every delta of ops summed exactly, range-checked once.
+// once, plus every delta of ops summed exactly, range-checked once. A
+// counter whose drift flag is set keeps no stored total, so it gets none.
 func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	sums := map[*counterDef]*wide{}
 	var order []*counterDef
@@ -475,10 +476,11 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	var out []totalWrite
 	for _, c := range order {
 		a := sums[c]
-		if a.zero() {
+		cb := tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket)
+		if a.zero() || c.flagged(cb) {
 			continue
 		}
-		stored, err := c.stored(tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket))
+		stored, err := c.stored(cb)
 		if err != nil {
 			return nil, err
 		}

@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"slices"
 
 	"go.etcd.io/bbolt"
 )
 
 // physical is one engine write transaction and what it keeps across the
-// runs it holds: the count of engine writes they made.
+// runs it holds: the count of engine writes they made and the drift flags
+// they wrote.
 type physical struct {
-	tx     *bbolt.Tx
-	writes int
-	ended  bool
+	tx      *bbolt.Tx
+	flagged []driftFlag // the tables whose drift flags this transaction wrote, each once
+	writes  int
+	ended   bool
 }
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
@@ -66,6 +69,30 @@ func (h *handle) commit(p *physical) error {
 		return commitFailure(ErrCommit, cause, true)
 	}
 	return commitFailure(ErrCommitUnknown, cause, false)
+}
+
+// commit is the commit step under the writer, then one drift.flagged line
+// per table whose flags the commit made durable; a failed or unknown
+// commit logs none.
+func (db *DB) commit(p *physical) error {
+	if err := db.handle.commit(p); err != nil {
+		return err
+	}
+	for _, f := range p.flagged {
+		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
+	}
+	return nil
+}
+
+// driftFlag is one table's drift-flag write: its ID and the cause's word.
+type driftFlag struct{ table, code string }
+
+// flag records that this transaction wrote table's drift flags for code,
+// once per table.
+func (p *physical) flag(table, code string) {
+	if !slices.ContainsFunc(p.flagged, func(f driftFlag) bool { return f.table == table }) {
+		p.flagged = append(p.flagged, driftFlag{table: table, code: code})
+	}
 }
 
 // commitEngine calls the engine's Commit, recovering a panic inside it:

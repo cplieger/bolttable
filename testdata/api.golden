@@ -230,6 +230,16 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
     its dynamic type is one of the library's codec types, so a type embedding
     one is an app codec.
 
+func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options, table string) (deleted int, err error)
+    DeleteUnparsableRows deletes every row of table ("namespace.table") whose
+    key its codec cannot parse and answers how many: storecmd's store repair
+    --delete-unparsable, run with the app stopped. It opens and closes path as
+    Open does, under o.Lock, which must back no open (else ErrLocked; no Lock
+    or an undeclared table is ErrMisuse). One transaction deletes the rows,
+    rebuilds the indexes and recounts the counters, a sum outside int64 keeping
+    its drift flag; cascade children stay. An undecodable row, or a unique key
+    two kept rows produce, answers its *CorruptError, writing nothing.
+
 func FormatDigest(d [32]byte) string
     FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
     digits.
@@ -529,7 +539,10 @@ type Counter[K, V any] struct {
     Counter is a declared counter of a table whose keys are K and values V.
 
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error)
-    Total returns the counter's total in r's snapshot. A stored total that
+    Total returns the counter's total in r's snapshot. While the counter's drift
+    flag is set, it sums the weights of the table's rows instead of reading the
+    stored total, and answers a row's *CorruptError, a weight's *CallbackError
+    or ErrCounterRange rather than a partial sum. A stored total read that
     is missing or not 8 bytes answers a *CorruptError CorruptTotal naming the
     counter, and a missing counters bucket one with CorruptMissing.
 
@@ -1202,6 +1215,16 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
     included. A stored row that does not decode answers its *CorruptError,
     and so does a cascade's child row that does not decode or a via entry that
     names no row producing it, with nothing deleted.
+
+func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error)
+    DeleteDamaged deletes the row at k only when its stored value does not
+    decode in tx, and reports whether it deleted one; a row that decodes,
+    or no row, answers (false, nil) and writes nothing. k is Table.Key of the
+    reporting *CorruptError's Subject. The row goes with every index entry
+    naming it (one that does not split stays) and its cascades, a child that
+    does not decode answering its *CorruptError with nothing written; every
+    counter of the table gets its drift flag, since the row's weights cannot be
+    computed, and the commit logs bolttable.drift.flagged.
 
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
     Get returns the row at k. found is false, with a nil error, only when no row

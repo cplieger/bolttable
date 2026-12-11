@@ -37,7 +37,9 @@ func TestEveryEntryPointChecksMarkers(t *testing.T) {
 				return commit()
 			})
 			committed := make(chan error, 1)
-			go func() { committed <- update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) }) }()
+			go func() {
+				committed <- update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) })
+			}()
 			<-held
 			restore()
 			returnsWithin(t, c.name+" inside a View", func() {

@@ -78,7 +78,7 @@ func stampRecord(t *testing.T, db *bolttable.DB) ([]byte, bool) {
 func wantRecord(t *testing.T, db *bolttable.DB, want time.Time) {
 	t.Helper()
 	b, ok := stampRecord(t, db)
-	if !ok || len(b) != 8 || int64(binary.BigEndian.Uint64(b)) != want.UnixMilli() { //nolint:gosec // the record is two's complement
+	if !ok || len(b) != 8 || int64(binary.BigEndian.Uint64(b)) != want.UnixMilli() {
 		t.Errorf("stamp record = %x (present %v), want the 8-byte big-endian %d", b, ok, want.UnixMilli())
 	}
 }
@@ -90,7 +90,7 @@ func putRecord(t *testing.T, db *bolttable.DB, b []byte) {
 	}
 }
 
-func recordOf(ms int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(ms)) } //nolint:gosec // two's complement
+func recordOf(ms int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(ms)) }
 
 // reopen closes db and opens path again under schema s with o.
 func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o bolttable.Options) *bolttable.DB {
@@ -138,7 +138,7 @@ func TestStampHeadBoundsCommittedStamps(t *testing.T) {
 			t.Errorf("StampHead on a fresh file = %v, %v, %v; want zero, false, nil", head, ok, err)
 		}
 	})
-	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a test's reproducible schedule
+	rng := rand.New(rand.NewPCG(1, 2))
 	now := stampBase
 	var key uint64
 	stampRow := func(tx *bolttable.Tx, at time.Time) error {

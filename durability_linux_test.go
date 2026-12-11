@@ -333,7 +333,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		l := holdLock(t, path)
 		name := stageStore(t, l, "new")
 		failAfter(t, filepath.Dir(path), func() bool { return !exists(name)() })
-		wantSyncErr(t, l.Install(name), filepath.Dir(path))
+		wantSyncErr(t, l.Install(filepath.Base(name)), filepath.Dir(path))
 		readsKey(t, path, "new", "staged")
 	})
 }

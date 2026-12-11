@@ -310,7 +310,7 @@ func TestLockInstall(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		name := stageStore(t, l, "new")
-		if err := l.Install(name); err != nil {
+		if err := l.Install(filepath.Base(name)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
@@ -321,19 +321,66 @@ func TestLockInstall(t *testing.T) {
 	t.Run("refused names rename nothing", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
-		stageStore(t, l, "new")
+		staged := stageStore(t, l, "new")
 		plant(t, workOf(path), "notes")
+		dir, err := l.WorkFile("restore")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, filepath.Dir(path))
+		for _, name := range []string{staged, "notes", filepath.Join(workOf(path), "notes"), "y.db", "../" + filepath.Base(staged), filepath.Base(dir), ""} {
+			if err := l.Install(name); !errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("Install(%q) = %v, want ErrMisuse", name, err)
+			}
+		}
+		sameTree(t, filepath.Dir(path), before)
+	})
+	t.Run("a name work/ does not hold", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		stageStore(t, l, "new")
 		missing, err := l.WorkFile("restore")
 		if err != nil {
 			t.Fatal(err)
 		}
 		before := snapshot(t, filepath.Dir(path))
-		for _, name := range []string{filepath.Join(workOf(path), "notes"), missing, filepath.Join(filepath.Dir(path), "y.db"), filepath.Base(missing)} {
-			if err := l.Install(name); !errors.Is(err, bolttable.ErrMisuse) {
-				t.Errorf("Install(%s) = %v, want ErrMisuse", name, err)
-			}
+		err = l.Install(filepath.Base(missing))
+		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("Install of a missing name = %v, want fs.ErrNotExist and no ErrMisuse", err)
 		}
 		sameTree(t, filepath.Dir(path), before)
+	})
+	t.Run("Staged lists the names work/ holds", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		if got, err := l.Staged(); err != nil || len(got) != 0 {
+			t.Errorf("Staged of an empty work/ = %v, %v, want none", got, err)
+		}
+		a := filepath.Base(stageStore(t, l, "a"))
+		b := filepath.Base(stageStore(t, l, "b"))
+		plant(t, workOf(path), "notes")
+		dir, err := l.WorkFile("restore")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{a, b}
+		slices.Sort(want)
+		got, err := l.Staged()
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("Staged = %v, %v, want %v", got, err, want)
+		}
+		if err := l.Install(a); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := l.Staged(); err != nil || !slices.Equal(got, []string{b}) {
+			t.Errorf("Staged after Install = %v, %v, want [%s]", got, err, b)
+		}
 	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
 		path := newStore(t)
@@ -346,7 +393,7 @@ func TestLockInstall(t *testing.T) {
 		}
 		staged := stageStore(t, l, "new")
 		before := snapshot(t, filepath.Dir(path))
-		if err := l.Install(staged); !errors.Is(err, bolttable.ErrMisuse) {
+		if err := l.Install(filepath.Base(staged)); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Install under an open DB = %v, want ErrMisuse", err)
 		}
 		sameTree(t, filepath.Dir(path), before)
@@ -359,11 +406,14 @@ func TestLockInstall(t *testing.T) {
 		if err := l.Release(); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Install(name); !errors.Is(err, bolttable.ErrMisuse) {
+		if err := l.Install(filepath.Base(name)); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Install after Release = %v, want ErrMisuse", err)
 		}
 		if _, err := l.WorkFile("restore"); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("WorkFile after Release = %v, want ErrMisuse", err)
+		}
+		if _, err := l.Staged(); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("Staged after Release = %v, want ErrMisuse", err)
 		}
 	})
 }
@@ -383,7 +433,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 				after = append(after, dir)
 			}
 		}
-		if err := l.Install(name); err != nil {
+		if err := l.Install(filepath.Base(name)); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(after, []string{filepath.Dir(path), workOf(path)}) {
@@ -400,7 +450,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 				syncs.fail[dir] = syscall.EIO
 			}
 		}
-		err := l.Install(name)
+		err := l.Install(filepath.Base(name))
 		fileErr(t, err, bolttable.FileSync, filepath.Dir(path))
 		if !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want EIO", err)
@@ -415,7 +465,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 		syncs.fail[workOf(path)] = syscall.EIO
 		rec, logger := newRecorder()
 		t.Cleanup(bolttable.SetDefaultLogger(logger))
-		if err := l.Install(name); err != nil {
+		if err := l.Install(filepath.Base(name)); err != nil {
 			t.Fatal(err)
 		}
 		r := rec.all()

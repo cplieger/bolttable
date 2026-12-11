@@ -802,7 +802,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		}
 		defer func() { _ = r.Close(closeContext(t)) }()
 		l := holdLock(t, path)
-		if err := l.Install(stageStore(t, l, "new")); err != nil {
+		if err := l.Install(filepath.Base(stageStore(t, l, "new"))); err != nil {
 			t.Fatal(err)
 		}
 		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error {

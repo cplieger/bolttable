@@ -250,6 +250,9 @@ func TestPoisoningMatrix(t *testing.T) {
 					if !errors.Is(answer, fault) {
 						t.Errorf("answer = %v, want it to match the fault %v", answer, fault)
 					}
+					if own == nil && answer != fault { //nolint:errorlint // a function that returned nil gets the fault itself
+						t.Errorf("answer = %v, want the fault itself", answer)
+					}
 					if own != nil && !errors.Is(answer, own) {
 						t.Errorf("answer = %v, want it to match the function's own error", answer)
 					}

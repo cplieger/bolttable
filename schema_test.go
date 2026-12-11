@@ -147,6 +147,86 @@ func TestDeclarationIDRules(t *testing.T) {
 		_, err = bolttable.DefineIndex(tb, "by_m", o, entries)
 		wantMisuse(t, "index after Seal", err, `"by_m"`, `"app.work.tasks"`)
 	})
+	t.Run("counter", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		tb := mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
+		other := mustTable(t, ns, 2, "jobs", bolttable.TableOptions{ID: "app.work.jobs"})
+		weight := func(uint64, *row) (int64, error) { return 1, nil }
+		o := bolttable.CounterOptions{Revision: "1"}
+		for _, name := range append(slices.Clone(badIDs), "g:x") {
+			_, err := bolttable.DefineCounter(tb, name, o, weight)
+			wantMisuse(t, "counter name "+name, err, `"`+name+`"`, `"app.work.tasks"`)
+		}
+		if _, err := bolttable.DefineCounter(tb, "count", o, weight); err != nil {
+			t.Fatal(err)
+		}
+		_, err := bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{Revision: "2"}, weight)
+		wantMisuse(t, "duplicate counter name", err, `"count"`, `"app.work.tasks"`)
+		if _, err := bolttable.DefineCounter(other, "count", o, weight); err != nil {
+			t.Errorf("a counter name another table's counter holds: %v", err)
+		}
+		if _, err := bolttable.DefineIndex(tb, "count", bolttable.IndexOptions{Revision: "1"}, func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }); err != nil {
+			t.Errorf("an index named as a counter of its table: %v", err)
+		}
+		_, err = bolttable.DefineCounter(tb, "total", o, nil)
+		wantMisuse(t, "nil weight function", err, `"total"`, `"app.work.tasks"`)
+		_, err = bolttable.DefineCounter(nil, "total", o, weight)
+		wantMisuse(t, "nil table", err, `"total"`)
+		if err := s.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = bolttable.DefineCounter(tb, "total", o, weight)
+		wantMisuse(t, "counter after Seal", err, `"total"`, `"app.work.tasks"`)
+	})
+	t.Run("cascade", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		other := mustNamespace(t, s, "other", bolttable.NamespaceOptions{ID: "app.other"})
+		tasks := mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
+		steps := mustTable(t, ns, 2, "steps", bolttable.TableOptions{ID: "app.work.steps"})
+		notes := mustTable(t, other, 3, "notes", bolttable.TableOptions{ID: "app.other.notes"})
+		entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+		byTask := defineIndex(t, steps, "by_task", false, entries)
+		uniqueIx := defineIndex(t, steps, "by_slug", true, entries)
+		prefix := func(k uint64) []byte { return u64(k) }
+		owner := func(uint64, *row) (uint64, bool, error) { return 0, false, nil }
+		ownerKey := func(uint64) (uint64, bool, error) { return 0, false, nil }
+		o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
+		for _, name := range badIDs {
+			_, err := bolttable.DefineCascadePrefix(tasks, steps, name, prefix, o)
+			wantMisuse(t, "cascade name "+name, err, `"`+name+`"`, `"app.work.tasks"`)
+		}
+		if _, err := bolttable.DefineCascadePrefix(tasks, steps, "steps", prefix, o); err != nil {
+			t.Fatal(err)
+		}
+		_, err := bolttable.DefineCascadeIndex(tasks, byTask, "steps", prefix, o)
+		wantMisuse(t, "a cascade name taken in the parent's namespace", err, `"steps"`, `"app.work.tasks"`)
+		if _, err := bolttable.DefineCascadePrefix(notes, steps, "steps", prefix, o); err != nil {
+			t.Errorf("a cascade name another namespace's cascade holds: %v", err)
+		}
+		both := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1", Owner: owner, OwnerKey: ownerKey}
+		_, err = bolttable.DefineCascadePrefix(tasks, steps, "both", prefix, both)
+		wantMisuse(t, "both Owner and OwnerKey", err, `"both"`, "Owner", "OwnerKey")
+		_, err = bolttable.DefineCascadeIndex(tasks, uniqueIx, "unique", prefix, o)
+		wantMisuse(t, "a unique via index", err, `"unique"`, "by_slug")
+		_, err = bolttable.DefineCascadePrefix(tasks, steps, "noprefix", nil, o)
+		wantMisuse(t, "nil prefix", err, `"noprefix"`)
+		_, err = bolttable.DefineCascadePrefix((*bolttable.Table[uint64, row])(nil), steps, "noparent", prefix, o)
+		wantMisuse(t, "nil parent", err, `"noparent"`)
+		_, err = bolttable.DefineCascadePrefix(tasks, (*bolttable.Table[uint64, row])(nil), "nochild", prefix, o)
+		wantMisuse(t, "nil child", err, `"nochild"`)
+		_, err = bolttable.DefineCascadeIndex(tasks, (*bolttable.Index[uint64, row])(nil), "novia", prefix, o)
+		wantMisuse(t, "nil via index", err, `"novia"`)
+		foreign := mustTable(t, mustNamespace(t, mustSchema(t, "app"), "work", bolttable.NamespaceOptions{ID: "app.work"}), 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
+		_, err = bolttable.DefineCascadePrefix(foreign, steps, "foreign", prefix, o)
+		wantMisuse(t, "tables of two schemas", err, `"foreign"`)
+		if err := s.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = bolttable.DefineCascadePrefix(tasks, steps, "late", prefix, o)
+		wantMisuse(t, "cascade after Seal", err, `"late"`, `"app.work.tasks"`)
+	})
 	t.Run("missing parts", func(t *testing.T) {
 		s := mustSchema(t, "app")
 		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
@@ -314,6 +394,76 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 		mustTable(t, kept, 1, "a", bolttable.TableOptions{ID: "app.kept.a", ClearGroup: "app.g"})
 		mustTable(t, kept, 2, "b", bolttable.TableOptions{ID: "app.kept.b", ClearGroup: "Bad"})
 		wantMisuse(t, "Seal", s.Seal(), `"app.kept.a"`, `"app.kept.b"`)
+	})
+	prefix := func(k uint64) []byte { return u64(k) }
+	o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
+	t.Run("cascade from a clearable table into a kept one", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		kept := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
+		cache := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
+		pages := mustTable(t, cache, 1, "pages", bolttable.TableOptions{ID: "app.cache.pages"})
+		users := mustTable(t, kept, 2, "users", bolttable.TableOptions{ID: "app.kept.users"})
+		feeds := mustTable(t, cache, 3, "feeds", bolttable.TableOptions{ID: "app.cache.feeds"})
+		_, err := bolttable.DefineCascadePrefix(pages, users, "owned", prefix, o)
+		mustCascade(t, err)
+		_, err = bolttable.DefineCascadePrefix(users, feeds, "cached", prefix, o)
+		mustCascade(t, err)
+		err = s.Seal()
+		wantMisuse(t, "Seal", err, `"owned"`, `"app.cache.pages"`, `"app.kept.users"`)
+		if strings.Contains(err.Error(), `"cached"`) {
+			t.Errorf("%v names the kept-to-clearable cascade, which seals", err)
+		}
+		if sealRefusalOpen != nil {
+			sealRefusalOpen(t, s)
+		}
+	})
+	t.Run("a cycle of three cascades", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		a := mustTable(t, ns, 1, "a", bolttable.TableOptions{ID: "app.work.a"})
+		b := mustTable(t, ns, 2, "b", bolttable.TableOptions{ID: "app.work.b"})
+		c := mustTable(t, ns, 3, "c", bolttable.TableOptions{ID: "app.work.c"})
+		d := mustTable(t, ns, 4, "d", bolttable.TableOptions{ID: "app.work.d"})
+		for _, e := range []struct {
+			from, to *bolttable.Table[uint64, row]
+			name     string
+		}{{a, b, "ab"}, {b, c, "bc"}, {c, a, "ca"}, {c, d, "cd"}} {
+			_, err := bolttable.DefineCascadePrefix(e.from, e.to, e.name, prefix, o)
+			mustCascade(t, err)
+		}
+		err := s.Seal()
+		wantMisuse(t, "Seal", err, `"ab"`, `"bc"`, `"ca"`)
+		if strings.Contains(err.Error(), `"cd"`) {
+			t.Errorf("%v names cd, which is on no cycle", err)
+		}
+		if sealRefusalOpen != nil {
+			sealRefusalOpen(t, s)
+		}
+	})
+	t.Run("a cascade into its own table", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		a := mustTable(t, ns, 1, "a", bolttable.TableOptions{ID: "app.work.a"})
+		_, err := bolttable.DefineCascadePrefix(a, a, "self", prefix, o)
+		mustCascade(t, err)
+		wantMisuse(t, "Seal", s.Seal(), `"self"`, `"app.work.a"`)
+	})
+	t.Run("a diamond of cascades seals", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
+		a := mustTable(t, ns, 1, "a", bolttable.TableOptions{ID: "app.work.a"})
+		b := mustTable(t, ns, 2, "b", bolttable.TableOptions{ID: "app.work.b"})
+		c := mustTable(t, ns, 3, "c", bolttable.TableOptions{ID: "app.work.c"})
+		for _, e := range []struct {
+			from, to *bolttable.Table[uint64, row]
+			name     string
+		}{{a, b, "ab"}, {a, c, "ac"}, {b, c, "bc"}} {
+			_, err := bolttable.DefineCascadePrefix(e.from, e.to, e.name, prefix, o)
+			mustCascade(t, err)
+		}
+		if err := s.Seal(); err != nil {
+			t.Errorf("Seal: %v", err)
+		}
 	})
 	t.Run("a group across two clearable namespaces seals", func(t *testing.T) {
 		s := mustSchema(t, "app")

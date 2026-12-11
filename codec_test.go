@@ -89,7 +89,8 @@ func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
 			t.Errorf("app value revision %q: %v", r, err)
 		}
 	}
-	tb := mustTable(t, codecNamespace(t), 1, "tasks", bolttable.TableOptions{ID: "app.tasks"})
+	ns := codecNamespace(t)
+	tb := mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.tasks"})
 	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
 	var suggested []string
 	for range 2 {
@@ -110,6 +111,27 @@ func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
 	for _, r := range badRevisions {
 		_, err := bolttable.DefineIndex(tb, "by_r", bolttable.IndexOptions{Revision: r}, entries)
 		wantMisuse(t, "index revision "+r, err, `"app.tasks"`, `"`+r+`"`)
+	}
+	weight := func(uint64, *row) (int64, error) { return 1, nil }
+	_, err := bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{}, weight)
+	wantMisuse(t, "counter with an empty Revision", err, `"app.tasks"`, `"count"`)
+	if pasteRevision.FindStringSubmatch(fmt.Sprint(err)) == nil {
+		t.Errorf("%v carries no revision to paste", err)
+	}
+	for _, r := range badRevisions {
+		_, err := bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{Revision: r}, weight)
+		wantMisuse(t, "counter revision "+r, err, `"app.tasks"`, `"`+r+`"`)
+	}
+	children := mustTable(t, ns, 2, "subtasks", bolttable.TableOptions{ID: "app.subtasks"})
+	prefix := func(uint64) []byte { return nil }
+	_, err = bolttable.DefineCascadePrefix(tb, children, "subtasks", prefix, bolttable.CascadeOptions[uint64, uint64, row]{})
+	wantMisuse(t, "cascade with an empty Revision", err, `"app.tasks"`, `"subtasks"`)
+	if pasteRevision.FindStringSubmatch(fmt.Sprint(err)) == nil {
+		t.Errorf("%v carries no revision to paste", err)
+	}
+	for _, r := range badRevisions {
+		_, err := bolttable.DefineCascadePrefix(tb, children, "subtasks", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: r})
+		wantMisuse(t, "cascade revision "+r, err, `"app.tasks"`, `"`+r+`"`)
 	}
 	wantMisuse(t, "OrderedKey without appendKey", defineKey(t, bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.key"},
 		nil, func(r *ordkey.Reader) (uint64, error) { return r.ReadUint64() })), `"app.tasks"`)

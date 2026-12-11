@@ -69,7 +69,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)
@@ -92,9 +92,13 @@ func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	if got := between(t, img.marks, "open-4", "file copy start"); len(got) != 0 {
 		t.Errorf("the meta phase wrote the marks %q between its open and the copy", got)
 	}
-	tail := operationSteps(t, img.marks[slices.Index(img.marks, "open-5")+1:], 406)
+	tail := operationSteps(t, between(t, img.marks, "open-5", "open-6"), 406)
 	if len(tail) != 50 || slices.ContainsFunc(tail, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the rows-and-indexes phase ran %v without -sync, want 50 single operations", tail)
+	}
+	cascades := operationSteps(t, img.marks[slices.Index(img.marks, "open-6")+1:], 456)
+	if len(cascades) != 30 || slices.ContainsFunc(cascades, func(s []uint64) bool { return len(s) != 1 }) {
+		t.Errorf("the counters-and-cascades phase ran %v, want 30 single operations", cascades)
 	}
 	if _, err := os.Lstat(filepath.Join(img.dir, "filler")); err == nil {
 		t.Error("the run without -sync left a filler")
@@ -204,5 +208,85 @@ func TestMarkOpenCountsTheOpens(t *testing.T) {
 	}
 	if out.String() != want.String() {
 		t.Errorf("marks %q, want %q", out.String(), want.String())
+	}
+}
+
+func TestCounterOracleReadsTheTotal(t *testing.T) {
+	counters := phaseNamed(t, "counters-and-cascades").oracle
+	img := runWorkload(t)
+	if err := counters.check(img); err != nil {
+		t.Fatalf("the whole workload's image fails the counter check: %v", err)
+	}
+	if err := counters.check(image{dir: t.TempDir()}); err != nil {
+		t.Errorf("an image with no data file fails the counter check: %v", err)
+	}
+	total, err := storedCount(img.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(storedRows(485))); total != want {
+		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
+	}
+	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(make([]byte, 8<<10), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := counters.check(img); err == nil {
+		t.Error("a store with both meta pages zeroed passes the counter check")
+	}
+}
+
+// storedRows answers the operations of 1 to last whose row the deletion
+// schedule leaves, every operation's Update deleting as deletes says.
+func storedRows(last uint64) []uint64 {
+	gone := map[uint64]bool{}
+	for i := uint64(1); i <= last; i++ {
+		if d := deletes(i, !inGroup(i)); d != 0 {
+			gone[d] = true
+		}
+	}
+	var out []uint64
+	for i := uint64(1); i <= last; i++ {
+		if !gone[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// inGroup reports whether operation i ran in one of the commit phase's
+// Batch groups: calls are numbered from 1, every twentieth a group of
+// eight operations.
+func inGroup(i uint64) bool {
+	op := uint64(0)
+	for call := 1; call <= commitCalls; call++ {
+		n := uint64(1)
+		if call%groupEvery == 0 {
+			n = groupSize
+		}
+		if i <= op+n {
+			return n == groupSize
+		}
+		op += n
+	}
+	return false
+}
+
+func TestPartsAreTwoChildrenPerOperation(t *testing.T) {
+	keys := partKeys(7)
+	if len(keys) != 2 || bytes.Equal(keys[0], keys[1]) {
+		t.Fatalf("partKeys(7) = %x, want two keys", keys)
+	}
+	row := binary.BigEndian.AppendUint64(nil, 7)
+	for _, k := range keys {
+		if !bytes.HasPrefix(k, row) || len(k) == len(row) {
+			t.Errorf("part key %x does not extend its operation's row key %x", k, row)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
@@ -22,6 +23,7 @@ type manifest struct {
 	tables    []tableEntry  // the core section's table entries, by table ID
 	records   []tableRecord // trailing records, one per table entry, by table ID
 	others    []section     // the sections this build does not know, as stored
+	cascades  [][]byte      // the identities of the cascades whose parent is in the namespace, sorted
 	clearable bool
 }
 
@@ -40,7 +42,8 @@ type tableEntry struct {
 }
 
 // derivedID is a derived structure's identity in its table's entry: its
-// kind byte ('i' a non-unique index, 'u' a unique one), name and revision.
+// kind byte ('c' a counter, 'i' a non-unique index, 'u' a unique one),
+// name and revision.
 type derivedID struct {
 	name     string
 	revision string
@@ -64,7 +67,7 @@ func readDerived(b []byte, table string) (derivedID, bool) {
 	id := derivedID{kind: r.byte1()}
 	owner := r.str()
 	id.name, id.revision = r.str(), r.str()
-	return id, r.end() && owner == table && (id.kind == 'i' || id.kind == 'u')
+	return id, r.end() && owner == table && (id.kind == 'c' || id.kind == 'i' || id.kind == 'u')
 }
 
 // tableRecord is a table's fields outside the digest.
@@ -84,9 +87,15 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		if d.ns != ns {
 			continue
 		}
-		derived := make([]derivedID, 0, len(d.indexes))
+		derived := make([]derivedID, 0, len(d.indexes)+len(d.counters))
 		for _, ix := range d.indexes {
 			derived = append(derived, derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision})
+		}
+		for _, c := range d.counters {
+			derived = append(derived, derivedID{kind: 'c', name: c.name, revision: c.revision})
+		}
+		for _, cs := range d.cascades {
+			m.cascades = append(m.cascades, cs.identity())
 		}
 		slices.SortFunc(derived, compareDerived)
 		m.tables = append(m.tables, tableEntry{
@@ -96,6 +105,7 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
 	}
+	slices.SortFunc(m.cascades, bytes.Compare)
 	slices.SortFunc(m.tables, func(a, b tableEntry) int { return strings.Compare(a.id, b.id) })
 	slices.SortFunc(m.records, func(a, b tableRecord) int { return strings.Compare(a.id, b.id) })
 	return m
@@ -124,11 +134,15 @@ func (m *manifest) encode() (b []byte, digestEnd int) {
 	return b, digestEnd
 }
 
-// coreBody frames the namespace-scoped entry (the kind, then no cascade
-// and no cascade reservation) and each table's entry.
+// coreBody frames the namespace-scoped entry (the kind, the cascades and
+// no cascade reservation) and each table's entry.
 func (m *manifest) coreBody() []byte {
+	ns := appendCount([]byte{boolByte(m.clearable)}, len(m.cascades))
+	for _, id := range m.cascades {
+		ns = appendBytes(ns, id)
+	}
 	entries := make([]scopedEntry, 0, 1+len(m.tables))
-	entries = append(entries, scopedEntry{scope: "", body: []byte{boolByte(m.clearable), 0, 0}})
+	entries = append(entries, scopedEntry{scope: "", body: appendCount(ns, 0)})
 	for i := range m.tables {
 		t := &m.tables[i]
 		var b []byte
@@ -208,18 +222,47 @@ func (m *manifest) readCore(body []byte) bool {
 	}
 	ns := byteReader{b: entries[0].body}
 	m.clearable = ns.flag()
-	cascades, cascadeReservations := ns.count(), ns.count()
-	if cascades != 0 || cascadeReservations != 0 || !ns.end() {
+	for i := range ns.count() {
+		id := ns.bytes()
+		if i > 0 && bytes.Compare(m.cascades[i-1], id) >= 0 {
+			return false
+		}
+		m.cascades = append(m.cascades, id)
+	}
+	if ns.count() != 0 || !ns.end() {
 		return false
 	}
+	tables := map[string]bool{}
 	for _, e := range entries[1:] {
 		t, ok := readTableEntry(e)
 		if !ok {
 			return false
 		}
 		m.tables = append(m.tables, t)
+		tables[t.id] = true
 	}
-	return true
+	return !slices.ContainsFunc(m.cascades, func(id []byte) bool { return !cascadeIdentityReads(id, tables) })
+}
+
+// cascadeIdentityReads reports whether id splits as a cascade identity
+// whose parent is one of the namespace's tables: its name, parent and
+// child table IDs, a backing index that is empty or the child's, a known
+// owner kind and its revision.
+func cascadeIdentityReads(id []byte, tables map[string]bool) bool {
+	r := byteReader{b: id}
+	_, parent, child := r.str(), r.str(), r.str()
+	backing := r.bytes()
+	owner := r.byte1()
+	_ = r.str()
+	if !r.end() || !tables[parent] || owner > ownerKey {
+		return false
+	}
+	if len(backing) == 0 {
+		return true
+	}
+	b := byteReader{b: backing}
+	ixTable, ixName, _ := b.str(), b.str(), b.str()
+	return b.end() && ixTable == child && ixName != ""
 }
 
 // readTableEntry reads one table's entry of the core section, scoped to

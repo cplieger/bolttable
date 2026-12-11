@@ -231,6 +231,7 @@ func (emptyCodec) Schema() bolttable.Descriptor {
 func TestEmptyEncodingIsARow(t *testing.T) {
 	var tb *bolttable.Table[uint64, user]
 	var ix *bolttable.Index[uint64, user]
+	var rows *bolttable.Counter[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
 		tb, err = bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"})
@@ -240,6 +241,7 @@ func TestEmptyEncodingIsARow(t *testing.T) {
 		ix = defineIndex(t, tb, "by_name", false, func(_ uint64, v *user) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte("n:" + v.Name)}}, nil
 		})
+		rows = defineCounter(t, tb, "rows", func(uint64, *user) (int64, error) { return 1, nil })
 	})
 	var steps []string
 	err := update(t, db, func(tx *bolttable.Tx) error {
@@ -281,6 +283,7 @@ func TestEmptyEncodingIsARow(t *testing.T) {
 		t.Error("row 1 is stored after its Delete")
 	}
 	wantEntries(t, "by_name", indexStored(t, db, ix), tagEntry("n:", 2))
+	wantTotal(t, "rows", db, rows, 1)
 	wantClean(t, db)
 }
 
@@ -345,6 +348,13 @@ func TestUnchangedDerivedEffectsWriteNothing(t *testing.T) {
 	if want := []string{"r", bolttable.IndexBucketName(f.byEmail)}; !slices.Equal(*writes, want) {
 		t.Errorf("an update changing one projection wrote buckets %q, want %q", *writes, want)
 	}
+	*writes = nil
+	mustPut(t, f, 1, user{Email: "a@x", Name: "a2", Tags: []string{"t1", "t9"}, Meta: map[string]string{"k": "v"}})
+	if want := []string{"r", bolttable.IndexBucketName(f.byTag), bolttable.CounterBucketName}; !slices.Equal(*writes, want) {
+		t.Errorf("an update changing one weight wrote buckets %q, want %q", *writes, want)
+	}
+	wantTotal(t, "count", f.db, f.count, 1)
+	wantTotal(t, "tags", f.db, f.tags, 2)
 	wantClean(t, f.db)
 }
 
@@ -529,9 +539,15 @@ func plantRow(t *testing.T, db *bolttable.DB, tb bolttable.TableRef, key, value 
 
 func wantCorrupt(t *testing.T, what string, err error, kind bolttable.CorruptWhat, index, fp string) {
 	t.Helper()
+	wantCorruptIn(t, what, err, "users", kind, index, fp)
+}
+
+// wantCorruptIn is wantCorrupt for a *CorruptError of table app.<table>.
+func wantCorruptIn(t *testing.T, what string, err error, table string, kind bolttable.CorruptWhat, index, fp string) {
+	t.Helper()
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
-	if !ok || ce.What != kind || ce.Namespace != "app" || ce.Table != "users" || ce.Index != index || ce.Key != fp {
-		t.Errorf("%s = %#v, want a *CorruptError %q naming app.users index %q and key %s", what, err, kind, index, fp)
+	if !ok || ce.What != kind || ce.Namespace != "app" || ce.Table != table || ce.Index != index || ce.Key != fp {
+		t.Errorf("%s = %#v, want a *CorruptError %q naming app.%s index %q and key %s", what, err, kind, table, index, fp)
 	}
 	if errors.Is(err, bolttable.ErrConflict) {
 		t.Errorf("%s = %v matches ErrConflict", what, err)
@@ -764,12 +780,14 @@ func ownership(t *testing.T, kc bolttable.KeyCodec[uint64], vc bolttable.Codec[u
 	t.Helper()
 	var tb *bolttable.Table[uint64, user]
 	var ix *bolttable.Index[uint64, user]
+	var names *bolttable.Counter[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
 		if tb, err = bolttable.DefineTable(ns, 'c', "codecs", kc, vc, bolttable.TableOptions{ID: "app.codecs"}); err != nil {
 			t.Fatal(err)
 		}
 		ix = defineIndex(t, tb, "by_email", true, emailEntries)
+		names = defineCounter(t, tb, "names", func(_ uint64, v *user) (int64, error) { return int64(len(v.Name)), nil })
 	})
 	if err := update(t, db, func(tx *bolttable.Tx) error {
 		for _, k := range []uint64{1, 2} {
@@ -790,6 +808,7 @@ func ownership(t *testing.T, kc bolttable.KeyCodec[uint64], vc bolttable.Codec[u
 		}
 	}
 	wantEntries(t, "by_email", indexStored(t, db, ix), uniqueEntry("a@x", 1, "a"), uniqueEntry("b@x", 2, "b"))
+	wantTotal(t, "names", db, names, 2)
 	wantClean(t, db)
 }
 
@@ -933,6 +952,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 	var byTime *bolttable.Table[time.Time, located]
 	var secret, name, hour *bolttable.Index[string, located]
 	var whenIx *bolttable.Index[time.Time, located]
+	var secretW *bolttable.Counter[string, located]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
 		lower := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.lower"},
@@ -953,6 +973,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 		hour = defineIndex(t, byName, "by_hour", false, func(_ string, v *located) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte(v.When.Format("15 MST"))}}, nil
 		})
+		secretW = defineCounter(t, byName, "secret", func(_ string, v *located) (int64, error) { return int64(len(v.Secret)), nil })
 		whenIx = defineIndex(t, byTime, "by_zone", false, func(k time.Time, _ *located) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte(k.Location().String())}}, nil
 		})
@@ -972,6 +993,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 	mustPutIn(t, db, byName, "MiXed", v)
 	mustPutIn(t, db, byTime, when, v)
 	wantClean(t, db)
+	wantTotal(t, "a weight from a field the codec does not store", db, secretW, 0)
 	for _, c := range []struct {
 		ix   *bolttable.Index[string, located]
 		name string
@@ -999,6 +1021,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 			t.Errorf("an index holds %q after the Delete", got)
 		}
 	}
+	wantTotal(t, "secret after the Delete", db, secretW, 0)
 	wantClean(t, db)
 
 	var refusing *bolttable.Table[uint64, user]
@@ -1055,16 +1078,7 @@ func indexDiagnostics(t *testing.T) ([]error, []string) {
 }
 
 // markedStore is newFixture under o.
-func markedStore(t *testing.T, o bolttable.Options) *fixture {
-	t.Helper()
-	f := &fixture{}
-	f.db, f.path = createWith(t, o, func(ns *bolttable.Namespace) {
-		f.users = usersTable(t, ns)
-		f.byEmail = defineIndex(t, f.users, "by_email", true, emailEntries)
-		f.byTag = defineIndex(t, f.users, "by_tag", false, tagEntries)
-	})
-	return f
-}
+func markedStore(t *testing.T, o bolttable.Options) *fixture { return fixtureWith(t, o) }
 
 func putOverMarkedRow(t *testing.T, marker string, logger *slog.Logger) error {
 	o := storeOptions()

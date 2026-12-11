@@ -286,7 +286,7 @@ func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
 	seedUsers(t, f)
 	plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
 	fp := fingerprintIn(t, f.db, u64(2))
-	_, err := mustDeleteErr(t, f, 2)
+	err := deleteErr(t, f, 2)
 	wantCorrupt(t, "Delete", err, bolttable.CorruptRowValue, "", fp)
 	if deleted, err := deleteDamaged(t, f.db, f.users, 2); err != nil || !deleted {
 		t.Fatalf("DeleteDamaged of the damaged row = %v, %v, want true, nil", deleted, err)
@@ -323,14 +323,14 @@ func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
 	wantIndexesClean(t, f.db)
 }
 
-func mustDeleteErr(t *testing.T, f *fixture, k uint64) (bool, error) {
+// deleteErr answers the error of a plain Delete of key k in its own
+// Update.
+func deleteErr(t *testing.T, f *fixture, k uint64) error {
 	t.Helper()
-	var deleted bool
-	err := update(t, f.db, func(tx *bolttable.Tx) (err error) {
-		deleted, err = f.users.Delete(tx, k)
+	return update(t, f.db, func(tx *bolttable.Tx) error {
+		_, err := f.users.Delete(tx, k)
 		return err
 	})
-	return deleted, err
 }
 
 func TestDeleteOfUndecodableRowIsCorrupt(t *testing.T) {
@@ -339,7 +339,7 @@ func TestDeleteOfUndecodableRowIsCorrupt(t *testing.T) {
 	plantRow(t, f.db, f.users, u64(1), []byte("{not json"))
 	fp := fingerprintIn(t, f.db, u64(1))
 	entries := indexStored(t, f.db, f.byTag)
-	_, err := mustDeleteErr(t, f, 1)
+	err := deleteErr(t, f, 1)
 	wantCorrupt(t, "Delete", err, bolttable.CorruptRowValue, "", fp)
 	if _, ok := storedRow(t, f.db, f.users, u64(1)); !ok {
 		t.Error("a plain Delete removed the undecodable row")

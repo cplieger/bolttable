@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/cplieger/bolttable/v2"
 )
 
 // runWorkload runs every built phase in a fresh directory, as the
@@ -22,7 +25,7 @@ func runWorkload(t *testing.T) image {
 	if err := runPhases(w); err != nil {
 		t.Fatal(err)
 	}
-	return image{dir: w.dir, marks: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")}
+	return image{dir: w.dir, seed: w.seed, marks: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")}
 }
 
 // between answers the marks after from and before to.
@@ -288,5 +291,128 @@ func TestPartsAreTwoChildrenPerOperation(t *testing.T) {
 		if !bytes.HasPrefix(k, row) || len(k) == len(row) {
 			t.Errorf("part key %x does not extend its operation's row key %x", k, row)
 		}
+	}
+}
+
+// damage changes the image's store through a writable open of the
+// workload's schema, as no workload operation would.
+func damage(t *testing.T, img image, fn func(tx *bolttable.Tx, tb *tables) error) {
+	t.Helper()
+	w := &workload{out: &bytes.Buffer{}, dir: img.dir}
+	s, err := w.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closing(s, s.db.Update(context.Background(), func(tx *bolttable.Tx) error { return fn(tx, s.t) })); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withMarks answers img with marks changed by fn.
+func withMarks(img image, fn func(marks []string) []string) image {
+	img.marks = fn(slices.Clone(img.marks))
+	return img
+}
+
+func TestRowsOracleJudgesPresenceAndWholeness(t *testing.T) {
+	rows := phaseNamed(t, "rows-and-indexes").oracle
+	if err := rows.check(image{dir: t.TempDir(), seed: 1}); err != nil {
+		t.Errorf("an image with no data file fails the rows check: %v", err)
+	}
+	const last = 485
+	for _, c := range []struct {
+		change func(t *testing.T, img image) image
+		want   string // a part of the failure; empty for a pass
+		name   string
+	}{
+		{name: "the whole workload", change: func(_ *testing.T, img image) image { return img }},
+		{name: "an unanswered last operation absent", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
+			return withMarks(img, func(m []string) []string { return m[:slices.Index(m, fmt.Sprintf("ack-%d", last))] })
+		}},
+		{name: "an acknowledged operation absent", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
+			return img
+		}},
+		{name: "a failed operation present", want: fmt.Sprintf("operation %d", last), change: func(_ *testing.T, img image) image {
+			return withMarks(img, func(m []string) []string {
+				m[slices.Index(m, fmt.Sprintf("ack-%d", last))] = fmt.Sprintf("failed-%d", last)
+				return m
+			})
+		}},
+		{name: "an operation with no start mark present", want: fmt.Sprintf("operation %d", last), change: func(_ *testing.T, img image) image {
+			return withMarks(img, func(m []string) []string { return m[:slices.Index(m, fmt.Sprintf("start-%d", last))] })
+		}},
+		{name: "an earlier operation unanswered", want: "unanswered", change: func(_ *testing.T, img image) image {
+			return withMarks(img, func(m []string) []string {
+				return slices.DeleteFunc(m, func(s string) bool { return s == fmt.Sprintf("ack-%d", last-1) })
+			})
+		}},
+		{name: "a row without one of its parts", want: "part", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.parts.Delete(tx, partKeys(last)[1]); return err })
+			return img
+		}},
+		{name: "a row with another payload", want: "payload", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				p := payload(2, last, payloadSize(last))
+				return tb.rows.Put(tx, last, &p)
+			})
+			return img
+		}},
+		{name: "a deleted row's part left", want: "part", change: func(t *testing.T, img image) image {
+			gone := uint64(0)
+			for i := uint64(last); i > 5 && gone == 0; i-- {
+				gone = deletes(i, !inGroup(i))
+			}
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				part := payload(1, gone, payloadSize(gone))[:tagSize]
+				return tb.parts.Put(tx, partKeys(gone)[0], &part)
+			})
+			return img
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := c.change(t, runWorkload(t))
+			err := rows.check(img)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("the image fails: %v", err)
+			case c.want != "" && err == nil:
+				t.Error("the image passes")
+			case c.want != "" && !strings.Contains(err.Error(), c.want):
+				t.Errorf("the failure %q does not name %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestRecoveryOracleKeepsThePresentOperations(t *testing.T) {
+	recovery := phaseNamed(t, "commit").oracle
+	img := runWorkload(t)
+	if err := recovery.check(img); err != nil {
+		t.Fatalf("the whole workload fails recovery: %v", err)
+	}
+	if err := recovery.check(withMarks(img, func(m []string) []string {
+		return slices.DeleteFunc(m, func(s string) bool { return s == "ack-485" })
+	})); err != nil {
+		t.Errorf("an unanswered last operation fails recovery: %v", err)
+	}
+}
+
+func TestCheckVerbTakesTheSeed(t *testing.T) {
+	img := runWorkload(t)
+	marks := filepath.Join(t.TempDir(), "marks")
+	if err := os.WriteFile(marks, []byte(strings.Join(img.marks, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if rc := realMain([]string{"check", "-dir", img.dir, "-marks", marks}, nil, &bytes.Buffer{}, &stderr); rc != 2 {
+		t.Errorf("check with no -seed = %d, want 2", rc)
+	}
+	if rc := realMain([]string{"check", "-dir", img.dir, "-marks", marks, "-seed", "1"}, nil, &bytes.Buffer{}, &stderr); rc != 0 {
+		t.Errorf("check -seed 1 = %d: %s", rc, stderr.String())
+	}
+	if rc := realMain([]string{"check", "-dir", img.dir, "-marks", marks, "-seed", "2"}, nil, &bytes.Buffer{}, &stderr); rc != 1 {
+		t.Errorf("check under another seed = %d, want 1", rc)
 	}
 }

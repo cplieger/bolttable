@@ -29,3 +29,8 @@ jobs:
     permissions:
       contents: read
     uses: cplieger/ci/.github/workflows/crash-suite.yaml@9687a741cf0959aa0a403d2652d0a35ac2f76aca # v3.51.0
+    with:
+      # A hang detector, not a budget: a full run replays every log entry
+      # of two seeds and the red controls, up to 20,000 entries a seed, and
+      # each phase a release adds lengthens it.
+      timeout-minutes: 300

@@ -51,7 +51,7 @@ func checkLayout(value []byte, ok bool) error {
 	return nil
 }
 
-// The library bucket's records part 2 adds (2.3); files.go names the
+// The library bucket's records beyond the layout; files.go names the
 // fingerprint key and the layout.
 // libraryName is the library's namespace in a *CorruptError of its own
 // records.

@@ -483,6 +483,23 @@ func TestUnchangedWriteCommitsNothing(t *testing.T) {
 	if n, _, _ := syncs.counts(); n != 1 || servedID(t, db) != before+1 {
 		t.Errorf("a group with one write: %d engine Commit calls and transaction ID %d, want 1 and %d", n, servedID(t, db), before+1)
 	}
+	f := newFixture(t)
+	row := user{Email: "a@x", Name: "a"}
+	mustPut(t, f, 1, row)
+	fsyncs := countSyncs(t, f.path)
+	idBefore := servedID(t, f.db)
+	same := func(tx *bolttable.Tx) error { r := row; return f.users.Put(tx, 1, &r) }
+	if err := f.db.Update(t.Context(), same); err != nil {
+		t.Errorf("an Update of a byte-identical Put = %v, want nil", err)
+	}
+	for i, ch := range joinInOrder(t, f.db, nil, same, same, same) {
+		if err := answer(t, ch, "a member"); err != nil {
+			t.Errorf("member %d of a group of byte-identical Puts = %v, want nil", i, err)
+		}
+	}
+	if n, _, _ := fsyncs.counts(); n != 0 || servedID(t, f.db) != idBefore {
+		t.Errorf("byte-identical Puts: %d engine Commit calls and transaction ID %d, want none and %d", n, servedID(t, f.db), idBefore)
+	}
 }
 
 func noWrite(*bolttable.Tx) error { return nil }

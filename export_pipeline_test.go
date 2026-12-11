@@ -1,0 +1,167 @@
+package bolttable
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"maps"
+	"slices"
+
+	"go.etcd.io/bbolt"
+)
+
+// UniqueEntryValue is a unique entry's stored value: the row key framed
+// by its uvarint length, then the projection.
+func UniqueEntryValue(rowKey, projection []byte) []byte {
+	return append(append(binary.AppendUvarint(nil, uint64(len(rowKey))), rowKey...), projection...)
+}
+
+// NonUniqueEntryKey is a non-unique entry's stored key: the index key
+// with each 0x00 written 0x00 0xFF, then 0x00 0x01, then the row key.
+func NonUniqueEntryKey(indexKey, rowKey []byte) []byte {
+	var b []byte
+	for _, c := range indexKey {
+		if c == 0 {
+			b = append(b, 0, 0xFF)
+		} else {
+			b = append(b, c)
+		}
+	}
+	return append(append(b, 0, 1), rowKey...)
+}
+
+// CheckStructure is the structural oracle over r's snapshot: every table
+// of the open's schema has its rows bucket and each index its bucket, and
+// each index bucket holds exactly the entries the table's rows produce,
+// each row's key parsed and value decoded afresh, in the layout
+// UniqueEntryValue and NonUniqueEntryKey state.
+func CheckStructure(r *ReadTx) error {
+	for _, d := range r.schema.tables {
+		tb := tableBucket(r.tx, d)
+		if tb == nil || tb.Bucket(rowsBucket) == nil {
+			return fmt.Errorf("table %s has no rows bucket", d.id)
+		}
+		for _, ix := range d.indexes {
+			if err := checkIndex(tb, d, ix); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
+	ib := tb.Bucket(ix.bucket)
+	if ib == nil {
+		return fmt.Errorf("index %s has no bucket", ix.name)
+	}
+	want := map[string]string{}
+	err := tb.Bucket(rowsBucket).ForEach(func(k, v []byte) error {
+		key, err := d.parse(bytes.Clone(k))
+		if err != nil {
+			return err
+		}
+		val, err := d.decode(bytes.Clone(v))
+		if err != nil {
+			return err
+		}
+		entries, err := ix.fn(key, val)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			sk, sv := string(e.Key), string(UniqueEntryValue(k, e.Value))
+			if !ix.unique {
+				sk, sv = string(NonUniqueEntryKey(e.Key, k)), string(e.Value)
+			}
+			if prev, ok := want[sk]; ok && prev != sv {
+				return fmt.Errorf("index %s: rows give key %x two values", ix.name, sk)
+			}
+			want[sk] = sv
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("index %s: %w", ix.name, err)
+	}
+	got := map[string]string{}
+	_ = ib.ForEach(func(k, v []byte) error {
+		got[string(k)] = string(v)
+		return nil
+	})
+	if !maps.Equal(got, want) {
+		return fmt.Errorf("index %s holds %d entries %x, its rows produce %d: %x",
+			ix.name, len(got), slices.Sorted(maps.Keys(got)), len(want), slices.Sorted(maps.Keys(want)))
+	}
+	return nil
+}
+
+// StoredEntry is one stored index entry as the file holds it.
+type StoredEntry struct{ Key, Value []byte }
+
+// StoredRow answers the bytes stored at the encoded key in t's rows
+// bucket, copied, and whether a row is stored there.
+func StoredRow(r *ReadTx, t TableRef, key []byte) ([]byte, bool) {
+	k, v := tableBucket(r.tx, t.table()).Bucket(rowsBucket).Cursor().Seek(key)
+	if !bytes.Equal(k, key) || k == nil {
+		return nil, false
+	}
+	return append([]byte{}, v...), true
+}
+
+// IndexStored answers every entry of ix's bucket in bucket order.
+func IndexStored[K, V any](r *ReadTx, ix *Index[K, V]) []StoredEntry {
+	var out []StoredEntry
+	c := tableBucket(r.tx, ix.def.table).Bucket(ix.def.bucket).Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		out = append(out, StoredEntry{bytes.Clone(k), bytes.Clone(v)})
+	}
+	return out
+}
+
+// PutIndexEntry writes a raw entry into ix's bucket.
+func PutIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key, value []byte) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Put(key, value)
+}
+
+// DeleteIndexEntry removes a raw entry from ix's bucket.
+func DeleteIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key []byte) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Delete(key)
+}
+
+// PutRawRow writes value at the encoded key in t's rows bucket.
+func PutRawRow(tx *Tx, t TableRef, key, value []byte) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, value)
+}
+
+// DeleteTableBucket removes the bucket name ("r", or an index's
+// IndexBucketName) from t's table bucket.
+func DeleteTableBucket(tx *Tx, t TableRef, name string) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, t.table()).DeleteBucket([]byte(name))
+}
+
+// IndexBucketName answers the name of ix's bucket in its table's bucket.
+func IndexBucketName[K, V any](ix *Index[K, V]) string { return string(ix.def.bucket) }
+
+// Fingerprint answers key's fingerprint in r's file.
+func Fingerprint(r *ReadTx, key []byte) string { return r.fingerprint(key) }
+
+// SetBucketWriteRecorder calls f with the bucket name of every write the
+// pipeline makes: "r" for a row, an index's bucket name for an entry.
+func SetBucketWriteRecorder(f func(bucket string)) (restore func()) {
+	prev := bucketWriteHook
+	bucketWriteHook = f
+	return func() { bucketWriteHook = prev }
+}
+
+// SetCodecCopyRecorder calls f with "key" or "value" each time the
+// pipeline copies an app encoder's result.
+func SetCodecCopyRecorder(f func(which string)) (restore func()) {
+	prev := codecCopyHook
+	codecCopyHook = f
+	return func() { codecCopyHook = prev }
+}

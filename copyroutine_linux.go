@@ -27,7 +27,7 @@ var copyCommitHook func(n int) error
 // no copy holds.
 var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 
-// copyStore is the copy routine (3.9 steps 2, 3 and 5) over src, a
+// copyStore is the copy routine over src, a
 // read-only open: it checks work's free space for the copy, walks one
 // read of src into a pending file in work through an engine of its own,
 // ends the read once the walk has written its last key, and commits the

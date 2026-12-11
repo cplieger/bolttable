@@ -1,0 +1,413 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+
+	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/go/filesafe"
+)
+
+// The row phases: commits and growth through Update
+// and Batch, a clean close and a writable reopen, and real ENOSPC failures
+// before the meta write. One oracle, the recovery check, checks every
+// image of the three, since it reads the whole store.
+func init() {
+	register("commit", runCommits, checkFunc(checkRecovery))
+	register("meta", runCloseReopen, nil)
+	register("rows-and-indexes", runSpaceFailures, nil)
+}
+
+// The commit phase's calls; every groupEvery-th is a group of groupSize
+// concurrent Batch calls, each its own operation.
+const (
+	commitCalls = 300
+	groupEvery  = 20
+	groupSize   = 8
+)
+
+// The rows-and-indexes phase: 1 MiB operations until failuresWanted
+// answer ErrCommit, at most failureTries of them, then tailOps more.
+const (
+	failuresWanted = 5
+	failureTries   = 200
+	tailOps        = 50
+	fillChunk      = 1 << 20
+)
+
+// tagSize is the payload's leading operation number, its by_tag key.
+const tagSize = 8
+
+// payloadSize is operation i's payload size: 16 bytes, 3 KiB and 40 KiB
+// (overflow pages) in turn, and 1 MiB every fiftieth operation.
+func payloadSize(i uint64) int {
+	if i%50 == 0 {
+		return 1 << 20
+	}
+	return [...]int{16, 3 << 10, 40 << 10}[(i-1)%3]
+}
+
+// payload is operation i's row value: i, then bytes drawn from the seed
+// and i, so a size cuts one fixed sequence.
+func payload(seed int64, i uint64, size int) []byte {
+	p := make([]byte, size)
+	binary.BigEndian.PutUint64(p, i)
+	r := rand.New(rand.NewPCG(uint64(seed), i)) //nolint:gosec // a fixture's reproducible bytes, no secret
+	for k := tagSize; k < size; k += 8 {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], r.Uint64())
+		copy(p[k:], b[:])
+	}
+	return p
+}
+
+// deletes is the row operation i deletes, 0 for none: an Update whose i is
+// a multiple of seven deletes row i - 5, and a Batch member nothing, so no
+// deletion shares a group with its target.
+func deletes(i uint64, update bool) uint64 {
+	if !update || i%7 != 0 || i <= 5 {
+		return 0
+	}
+	return i - 5
+}
+
+// outcome is an operation's answer as its mark records it.
+type outcome int
+
+const (
+	acked outcome = iota
+	failed
+	unknown
+)
+
+// store is the workload's writable open with its table rows.
+type store struct {
+	db   *bolttable.DB
+	rows *rowsTable
+}
+
+// open opens the store for writing and writes its open mark.
+func (w *workload) open() (*store, error) {
+	s, rows, err := declare()
+	if err != nil {
+		return nil, err
+	}
+	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, storeOptions())
+	if err != nil {
+		return nil, err
+	}
+	if err := w.markOpen(); err != nil {
+		_ = closeStore(db)
+		return nil, err
+	}
+	return &store{db: db, rows: rows}, nil
+}
+
+// write is operation i's transaction: row i with its payload, which the
+// pipeline indexes, and the scheduled deletion.
+func (w *workload) write(rows *rowsTable, i uint64, size int, update bool) func(*bolttable.Tx) error {
+	p := payload(w.seed, i, size)
+	gone := deletes(i, update)
+	return func(tx *bolttable.Tx) error {
+		if err := rows.Put(tx, i, &p); err != nil {
+			return err
+		}
+		if gone != 0 {
+			_, err := rows.Delete(tx, gone)
+			return err
+		}
+		return nil
+	}
+}
+
+// answer writes operation i's answer mark: ack for nil, unknown for
+// ErrCommitUnknown and failed for ErrCommit. Any other answer is a
+// workload defect.
+func (w *workload) answer(i uint64, err error) (outcome, error) {
+	o, mark := acked, "ack"
+	switch {
+	case err == nil:
+	case errors.Is(err, bolttable.ErrCommitUnknown):
+		o, mark = unknown, "unknown"
+	case errors.Is(err, bolttable.ErrCommit):
+		o, mark = failed, "failed"
+	default:
+		return o, fmt.Errorf("operation %d: %w", i, err)
+	}
+	return o, w.mark(fmt.Sprintf("%s-%d", mark, i))
+}
+
+// update runs the next operation as one Update of size bytes.
+func (w *workload) update(s *store, size int) (outcome, error) {
+	w.ops++
+	i := w.ops
+	if err := w.mark(fmt.Sprintf("start-%d", i)); err != nil {
+		return acked, err
+	}
+	return w.answer(i, s.db.Update(context.Background(), w.write(s.rows, i, size, true)))
+}
+
+// group runs the next groupSize operations as concurrent Batch calls and
+// marks their answers once every call answered.
+func (w *workload) group(s *store) error {
+	first := w.ops + 1
+	for range groupSize {
+		w.ops++
+		if err := w.mark(fmt.Sprintf("start-%d", w.ops)); err != nil {
+			return err
+		}
+	}
+	errs := make([]error, groupSize)
+	var wg sync.WaitGroup
+	for k := range errs {
+		i := first + uint64(k)
+		wg.Go(func() { errs[k] = s.db.Batch(context.Background(), w.write(s.rows, i, payloadSize(i), false)) })
+	}
+	wg.Wait()
+	for k, callErr := range errs {
+		if err := mustAck(w.answer(first+uint64(k), callErr)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mustAck is a workload defect for an operation no fault should fail.
+func mustAck(o outcome, err error) error {
+	if err == nil && o != acked {
+		err = errors.New("an operation with no fault answered a failed commit")
+	}
+	return err
+}
+
+// closing closes s and keeps the first error.
+func closing(s *store, err error) error {
+	if cerr := closeStore(s.db); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// runCommits is the commit phase: 300 calls whose scheduled deletions free
+// pages later commits reuse, every twentieth a group of Batch calls.
+func runCommits(w *workload) error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	for call := 1; call <= commitCalls && err == nil; call++ {
+		if call%groupEvery == 0 {
+			err = w.group(s)
+		} else {
+			err = mustAck(w.update(s, payloadSize(w.ops+1)))
+		}
+	}
+	return closing(s, err)
+}
+
+// runCloseReopen is the meta phase's writable reopen after the commit
+// phase's clean close; it closes again, since the install's phases take the
+// lease.
+func runCloseReopen(w *workload) error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	return closing(s, nil)
+}
+
+// runSpaceFailures is the rows-and-indexes phase: with -sync, on the
+// suite's small device, the filler takes the free space and 1 MiB
+// operations fail before their meta write; then 50 operations on the same
+// open reuse the pages the failures gave back. Without -sync the directory
+// may be the host's own filesystem, so the fill and its failures are not
+// run.
+func runSpaceFailures(w *workload) error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	if w.sync {
+		if s, err = w.failForSpace(s); err != nil {
+			return err
+		}
+	}
+	for range tailOps {
+		if err = mustAck(w.update(s, payloadSize(w.ops+1))); err != nil {
+			break
+		}
+	}
+	return closing(s, err)
+}
+
+// failForSpace fills the directory and runs 1 MiB operations until five
+// answer ErrCommit, then frees the space. An ErrCommitUnknown answer
+// frees it at once and reopens, so the phase goes on on a new open; it
+// answers the open the phase goes on with, closed on an error.
+func (w *workload) failForSpace(s *store) (*store, error) {
+	filler := filepath.Join(w.dir, "filler")
+	if err := fill(filler); err != nil {
+		return nil, closing(s, err)
+	}
+	fails := 0
+	for n := 0; n < failureTries && fails < failuresWanted; n++ {
+		o, err := w.update(s, 1<<20)
+		if err != nil {
+			return nil, closing(s, err)
+		}
+		switch o {
+		case failed:
+			fails++
+		case unknown:
+			if err := closing(s, unfill(filler, w.dir)); err != nil {
+				return nil, err
+			}
+			return w.open()
+		}
+	}
+	err := unfill(filler, w.dir)
+	if err == nil && fails == 0 {
+		err = fmt.Errorf("%d operations of 1 MiB on a full filesystem met no ErrCommit", failureTries)
+	}
+	if err != nil {
+		return nil, closing(s, err)
+	}
+	return s, nil
+}
+
+// fill writes path in 1 MiB chunks until the filesystem answers ENOSPC.
+func fill(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	chunk := make([]byte, fillChunk)
+	for err == nil {
+		_, err = f.Write(chunk)
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		err = nil
+	}
+	if cerr := f.Close(); err == nil && !errors.Is(cerr, syscall.ENOSPC) {
+		err = cerr
+	}
+	return err
+}
+
+// unfill deletes the filler and syncs dir, so the space is free on disk
+// before the next commit.
+func unfill(path, dir string) error {
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	_, err := filesafe.SyncDir(dir)
+	return err
+}
+
+// checkRecovery checks that a writable Open of a copy of the image's
+// store succeeds, and so does a second one after it closed. The image itself is never written.
+func checkRecovery(img image) error {
+	if _, err := os.Lstat(storePath(img.dir)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "crashload-recovery-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	if err := copyStoreSet(img.dir, tmp); err != nil {
+		return fmt.Errorf("copy the image's store: %w", err)
+	}
+	for _, which := range []string{"the recovery", "a second"} {
+		w := &workload{out: io.Discard, dir: tmp}
+		s, err := w.open()
+		if err != nil {
+			return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
+		}
+		if err := closing(s, nil); err != nil {
+			return fmt.Errorf("%s writable open's close: %w", which, err)
+		}
+	}
+	return nil
+}
+
+// copyStoreSet copies the store's set from src to dst with its modes: the
+// data file, the lock file when present and the private directory's tree.
+func copyStoreSet(src, dst string) error {
+	if err := copyFile(storePath(src), storePath(dst)); err != nil {
+		return err
+	}
+	lock := storePath(src) + ".lock"
+	if err := copyFile(lock, storePath(dst)+".lock"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	priv := privateDirOf(src)
+	if _, err := os.Lstat(priv); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return filepath.WalkDir(priv, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		return copyEntry(path, filepath.Join(dst, rel), d)
+	})
+}
+
+// copyEntry copies the private directory's entry d at path to the new
+// name to, a directory with its mode or a regular file.
+func copyEntry(path, to string, d fs.DirEntry) error {
+	switch {
+	case d.IsDir():
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if err := os.Mkdir(to, fi.Mode().Perm()); err != nil {
+			return err
+		}
+		return os.Chmod(to, fi.Mode().Perm())
+	case d.Type().IsRegular():
+		return copyFile(path, to)
+	}
+	return fmt.Errorf("%s is no directory or regular file", path)
+}
+
+// copyFile copies the regular file src to the new name dst with its mode.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(dst, fi.Mode().Perm())
+	}
+	return err
+}

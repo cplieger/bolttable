@@ -309,6 +309,69 @@ func TestSuiteReportsMissingPhasesAndUndetectedRedControls(t *testing.T) {
 	}
 }
 
+// withRedControl replaces the red controls with one whose fault the
+// scripted workload ignores, so its images fail only where a test plants
+// a failing check.
+func withRedControl(t *testing.T) string {
+	t.Helper()
+	const flag = "red-test"
+	prev := redControls
+	redControls = []redControl{{flag: flag, apply: func() func() { return func() {} }}}
+	t.Cleanup(func() { redControls = prev })
+	return flag
+}
+
+func TestSuiteStopsARedControlAtItsFirstFailingImage(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	flag := withRedControl(t)
+	prev := failStep
+	failStep = "check"
+	t.Cleanup(func() { failStep = prev })
+	f := newFakeHost(t)
+	rc, out := runSuite(t, t.Context(), privateDir(t))
+	if rc != 0 {
+		t.Fatalf("rc %d, want 0 with the control detected: %s", rc, out)
+	}
+	first := fmt.Sprintf("::notice title=crashload suite::red control -%s failed first at seed=%d entry=0/5 mark=\"\"\n", flag, seeds[0])
+	if !strings.Contains(out, first) {
+		t.Errorf("output lacks %q:\n%s", first, out)
+	}
+	// The fake's log holds five entries. The control's run stops at its
+	// failing point 0; seed 1's own run then replays points 0 to 5.
+	if n := strings.Count(out, fmt.Sprintf("point seed=%d entry=", seeds[0])); n != 1+6 {
+		t.Errorf("seed %d replayed %d points, want 1 for the control and 6 for its run:\n%s", seeds[0], n, out)
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestSuiteFailsARedControlThatPassesEveryImage(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	flag := withRedControl(t)
+	f := newFakeHost(t)
+	rc, out := runSuite(t, t.Context(), privateDir(t))
+	if rc == 0 {
+		t.Errorf("the suite passed with red control -%s undetected", flag)
+	}
+	want := "::error title=crashload suite::red control -" + flag + " passed every image"
+	if errs := errorLines(out); len(errs) != 1 || errs[0] != want {
+		t.Errorf("errors %q, want only %q", errs, want)
+	}
+	// An undetected control replays every point: twice seed 1's six.
+	if n := strings.Count(out, fmt.Sprintf("point seed=%d entry=", seeds[0])); n != 2*6 {
+		t.Errorf("seed %d replayed %d points, want 12:\n%s", seeds[0], n, out)
+	}
+	if strings.Contains(out, "failed first") {
+		t.Errorf("an undetected control reported a failing image:\n%s", out)
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the suite left %v", s)
+	}
+}
+
 func TestSuiteReplaysEveryEntry(t *testing.T) {
 	asChild(t, "open-1;fault-arm 2048+8 4096+16;start-0;fault-clear;remount;ack-0")
 	withAllPhases(t)

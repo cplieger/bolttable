@@ -177,6 +177,17 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
     as a *CallbackError of kind CallbackCreate, each linking nothing. A failure
     after the link leaves a complete store for Open.
 
+func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
+	entries func(k K, v *V) ([]Entry, error),
+) (*Index[K, V], error)
+    DefineIndex declares an index whose entries are computed from each row.
+    entries may return no entry (the row is not indexed) or several. name
+    follows the ID character rules and is unique among t's indexes. It answers
+    ErrMisuse, naming the index and the rule, for a nil table or function,
+    a name outside the rules or taken, a Revision outside the declared-revision
+    rules, an empty Revision (the message carries a fresh random one to paste),
+    or a sealed schema.
+
 func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	k KeyCodec[K], v Codec[V], o TableOptions,
 ) (*Table[K, V], error)
@@ -499,6 +510,14 @@ func (d Descriptor) String() string
     "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
     holds its path alone. The zero Descriptor answers "".
 
+type Entry struct {
+	Key, Value []byte
+}
+    Entry is one index entry a row produces: Key is the index key, Value the
+    projection a lookup or scan returns without reading the row. The library
+    copies both before it calls any declared function again, so a function may
+    reuse its buffers.
+
 type FileCheck string
     FileCheck names what a *FileError refused. Its only values are the File
     constants of this package.
@@ -537,6 +556,17 @@ type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
     it called ended its goroutine through runtime.Goexit, which recover cannot
     see. Compare with pe.Value == bolttable.Goexit{}.
+
+type Index[K, V any] struct {
+	// Has unexported fields.
+}
+    Index is a declared index of a table whose keys are K and values V.
+
+type IndexOptions struct {
+	Unique   bool   // each index key names at most one row
+	Revision string // never empty; changes whenever entries changes what it returns for a stored row
+}
+    IndexOptions configures an index.
 
 type Int64Key struct{}
     Int64Key encodes an int64 as one ordkey int64 component. Format
@@ -917,6 +947,25 @@ type Table[K, V any] struct {
 }
     Table is a declared table whose keys are K and values V.
 
+func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error)
+    Canonical returns k and v in the form a write of them stores and every
+    derived effect reads: it encodes both with t's codecs and decodes each into
+    a fresh value, as a write does (the fast path of Uint64Key, StringKey,
+    Int64Key and BytesKey included). It writes nothing, takes no transaction,
+    and answers a write's encoding refusals and its parse or decode refusal as
+    Put would.
+
+func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
+    Delete removes the row at k with its derived entries. deleted is false,
+    with a nil error, when no row is stored at k, a key that can hold no row
+    (empty or over the table's key limit) included. A stored row that does not
+    decode answers its *CorruptError.
+
+func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
+    Put writes v at k, replacing a stored row (an upsert), with every derived
+    effect of the table in the same transaction. A byte-identical row is
+    skipped: nothing is written and no subject is recorded.
+
 type TableInfo struct {
 	ID         string // its declaration ID
 	Name       string
@@ -1052,6 +1101,20 @@ Command crashload is bolttable's crash-image suite: "crashload suite -work
 <dir>" runs the workload on a logged ext4 device and checks an image replayed to
 every log entry; "crashload run" is the workload and "crashload check" the check
 of one image.
+
+==> github.com/cplieger/bolttable/v2/internal/nosync
+package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"
+
+Package nosync holds the switch that turns off the syncs of every engine
+open the core makes. The core assigns Set when it is initialised; only
+internal/crashload's red mode calls it.
+
+VARIABLES
+
+var Set func(on bool)
+    Set is assigned by the core: while on is true, every engine open has bbolt's
+    NoSync on, so the crash suite must find a lost acknowledged commit.
+
 
 ==> github.com/cplieger/bolttable/v2/internal/ownedfile
 package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"

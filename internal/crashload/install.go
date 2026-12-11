@@ -12,7 +12,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The install's phases (1.19, 5.6: copies and replace): storecmd's copy
+// The install's phases, copies and replace: storecmd's copy
 // of the live file before an install, then the rename of a staged store
 // over the data path.
 func init() {

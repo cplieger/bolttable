@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -30,31 +31,58 @@ func (payloadCodec) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("crashload.payload"))
 }
 
-// workloadSchema is the store's schema: rows and log in the durable
-// namespace crash, scratch in the clearable namespace scratch.
+// rowsTable is the workload's table rows.
+type rowsTable = bolttable.Table[uint64, []byte]
+
+// workloadSchema is the store's schema: rows with its unique index by_tag
+// and log in the durable namespace crash, scratch in the clearable
+// namespace scratch.
 func workloadSchema() (*bolttable.Schema, error) {
+	s, _, err := declare()
+	return s, err
+}
+
+// declare builds the store's schema and answers it with its table rows.
+func declare() (*bolttable.Schema, *rowsTable, error) {
 	s, err := bolttable.NewSchema("crashload")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	crash, err := s.Namespace("crash", bolttable.NamespaceOptions{ID: "crash"})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scratch, err := s.Namespace("scratch", bolttable.NamespaceOptions{ID: "scratch", Clearable: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var rows *rowsTable
 	for _, t := range []struct {
 		ns       *bolttable.Namespace
 		name, id string
 		prefix   byte
 	}{{crash, "rows", "crash.rows", 'r'}, {crash, "log", "crash.log", 'l'}, {scratch, "scratch", "scratch.scratch", 's'}} {
-		if _, err := bolttable.DefineTable(t.ns, t.prefix, t.name, bolttable.Uint64Key{}, payloadCodec{}, bolttable.TableOptions{ID: t.id}); err != nil {
-			return nil, err
+		tbl, err := bolttable.DefineTable(t.ns, t.prefix, t.name, bolttable.Uint64Key{}, payloadCodec{}, bolttable.TableOptions{ID: t.id})
+		if err != nil {
+			return nil, nil, err
+		}
+		if t.name == "rows" {
+			rows = tbl
 		}
 	}
-	return s, nil
+	if _, err := bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
+		return nil, nil, err
+	}
+	return s, rows, nil
+}
+
+// tagOf is a row's by_tag entry: its payload's first eight bytes, the
+// operation that wrote it, so no two rows share a tag.
+func tagOf(_ uint64, p *[]byte) ([]bolttable.Entry, error) {
+	if len(*p) < tagSize {
+		return nil, fmt.Errorf("a payload of %d bytes holds no tag", len(*p))
+	}
+	return []bolttable.Entry{{Key: (*p)[:tagSize]}}, nil
 }
 
 func storeOptions() bolttable.Options { return bolttable.Options{Name: "crash", Build: "crashload"} }

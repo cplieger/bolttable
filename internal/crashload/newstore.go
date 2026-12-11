@@ -13,7 +13,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// The new store's phases (1.19 phase 1, the creation): the first writable
+// The new store's phases, its creation: the first writable
 // open, which creates the private directory; Create, which builds the
 // store in work/ and links it whole; and the first reopen of the linked
 // name.
@@ -35,8 +35,8 @@ const (
 )
 
 // runDirectoryCreate is an app's first start: its Open of the absent
-// store creates the private directory (F2) and answers fs.ErrNotExist
-// (F3), the answer the mark follows.
+// store creates the private directory and answers fs.ErrNotExist for the
+// missing data file, the answer the mark follows.
 func runDirectoryCreate(w *workload) error {
 	s, err := workloadSchema()
 	if err != nil {
@@ -70,7 +70,7 @@ func runCreate(w *workload) error {
 	if err != nil {
 		return err
 	}
-	if err := w.mark("open-1"); err != nil {
+	if err := w.markOpen(); err != nil {
 		_ = closeStore(db)
 		return err
 	}
@@ -90,7 +90,7 @@ func runReopen(w *workload) error {
 	if err != nil {
 		return err
 	}
-	if err := w.mark("open-2"); err != nil {
+	if err := w.markOpen(); err != nil {
 		_ = closeStore(db)
 		return err
 	}

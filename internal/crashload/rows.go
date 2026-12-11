@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ import (
 func init() {
 	register("commit", runCommits, checkFunc(checkRecovery))
 	register("meta", runCloseReopen, nil)
-	register("rows-and-indexes", runSpaceFailures, nil)
+	register("rows-and-indexes", runSpaceFailures, checkFunc(checkRows))
 	register("counters-and-cascades", runCascades, checkFunc(checkCount))
 }
 
@@ -37,7 +38,27 @@ const (
 	commitCalls = 300
 	groupEvery  = 20
 	groupSize   = 8
+	// commitOps is the commit phase's operation count.
+	commitOps = commitCalls + commitCalls/groupEvery*(groupSize-1)
+	// groupStride is the operations from one group's first to the next's.
+	groupStride = groupEvery - 1 + groupSize
 )
+
+// grouped reports whether operation i is a member of a commit phase's
+// Batch group: group k (from 1) is operations 27k-7 to 27k.
+func grouped(i uint64) bool {
+	return i >= groupEvery && i <= commitOps && (i+groupSize-1)%groupStride < groupSize
+}
+
+// groupOf answers the operations of the step i belongs to: its group, or
+// i alone.
+func groupOf(i uint64) (first, last uint64) {
+	if !grouped(i) {
+		return i, i
+	}
+	first = i - (i+groupSize-1)%groupStride
+	return first, first + groupSize - 1
+}
 
 // The rows-and-indexes phase: 1 MiB operations until failuresWanted
 // answer ErrCommit, at most failureTries of them, then tailOps more.
@@ -46,6 +67,7 @@ const (
 	failureTries   = 200
 	tailOps        = 50
 	fillChunk      = 1 << 20
+	failSize       = 1 << 20 // a failing operation's payload size
 )
 
 // tagSize is the payload's leading operation number, its by_tag key.
@@ -209,14 +231,15 @@ func closing(s *store, err error) error {
 }
 
 // runCommits is the commit phase: 300 calls whose scheduled deletions free
-// pages later commits reuse, every twentieth a group of Batch calls.
+// pages later commits reuse, every twentieth a group of Batch calls, as
+// inGroup places them.
 func runCommits(w *workload) error {
 	s, err := w.open()
 	if err != nil {
 		return err
 	}
-	for call := 1; call <= commitCalls && err == nil; call++ {
-		if call%groupEvery == 0 {
+	for w.ops < commitOps && err == nil {
+		if grouped(w.ops + 1) {
 			err = w.group(s)
 		} else {
 			err = mustAck(w.update(s, payloadSize(w.ops+1)))
@@ -271,7 +294,7 @@ func (w *workload) failForSpace(s *store) (*store, error) {
 	}
 	fails := 0
 	for n := 0; n < failureTries && fails < failuresWanted; n++ {
-		o, err := w.update(s, 1<<20)
+		o, err := w.update(s, failSize)
 		if err != nil {
 			return nil, closing(s, err)
 		}
@@ -325,13 +348,18 @@ func unfill(path, dir string) error {
 }
 
 // checkRecovery checks that a writable Open of a copy of the image's
-// store succeeds, and so does a second one after it closed. The image itself is never written.
+// store succeeds, that the copy then holds the same present operations
+// and count total as the image read as found, and that a second open
+// succeeds after it closed. The image itself is never written. An image
+// whose read-back fails is the rows check's failure, so recovery then
+// checks the opens alone.
 func checkRecovery(img image) error {
 	if _, err := os.Lstat(storePath(img.dir)); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
+	found, foundErr := readBack(img)
 	tmp, err := os.MkdirTemp("", "crashload-recovery-")
 	if err != nil {
 		return err
@@ -348,6 +376,16 @@ func checkRecovery(img image) error {
 		}
 		if err := closing(s, nil); err != nil {
 			return fmt.Errorf("%s writable open's close: %w", which, err)
+		}
+		if which != "the recovery" || foundErr != nil {
+			continue
+		}
+		recovered, err := readBack(image{dir: tmp, marks: img.marks, seed: img.seed})
+		switch {
+		case err != nil:
+			return fmt.Errorf("the recovered copy: %w", err)
+		case !maps.Equal(recovered.rows, found.rows) || recovered.total != found.total:
+			return fmt.Errorf("recovery holds %d operations and a total of %d, the image %d and %d", len(recovered.rows), recovered.total, len(found.rows), found.total)
 		}
 	}
 	return nil

@@ -281,6 +281,18 @@ func inGroup(i uint64) bool {
 	return false
 }
 
+func TestGroupedIsTheCommitPhasesSchedule(t *testing.T) {
+	for i := uint64(1); i <= commitOps+50; i++ {
+		if grouped(i) != inGroup(i) {
+			t.Errorf("grouped(%d) = %v, want %v", i, grouped(i), inGroup(i))
+		}
+		first, last := groupOf(i)
+		if grouped(i) && (last-first+1 != groupSize || !grouped(first) || !grouped(last) || grouped(first-1) || grouped(last+1)) {
+			t.Errorf("groupOf(%d) = %d..%d, want its group of %d", i, first, last, groupSize)
+		}
+	}
+}
+
 func TestPartsAreTwoChildrenPerOperation(t *testing.T) {
 	keys := partKeys(7)
 	if len(keys) != 2 || bytes.Equal(keys[0], keys[1]) {

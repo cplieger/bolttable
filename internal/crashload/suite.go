@@ -576,7 +576,7 @@ func (s *suiteRun) checkPoint(seed int64, red string, p int, wl *writeLog, img *
 	if len(marks) > 0 {
 		last = marks[len(marks)-1]
 	}
-	stepOK, checkErr := s.point(img, marks, mnt)
+	stepOK, checkErr := s.point(seed, img, marks, mnt)
 	switch {
 	case !stepOK:
 		return false, false
@@ -606,9 +606,10 @@ func (s *suiteRun) marksOf(names []string) ([]string, error) {
 	return marks, nil
 }
 
-// point mounts a disposable copy of img and runs the check on it. stepOK
-// is false when a step failed; checkErr is the check's failure.
-func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
+// point mounts a disposable copy of img and runs the check on it under
+// the run's seed. stepOK is false when a step failed; checkErr is the
+// check's failure.
+func (s *suiteRun) point(seed int64, img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
 	depth := len(s.teardowns)
 	defer s.unwindTo(depth)
 	copyPath, marksPath := s.file("point.img"), s.file("marks")
@@ -639,7 +640,7 @@ func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool,
 	if err := s.seam("check"); err != nil {
 		return true, err
 	}
-	out, err := exec.CommandContext(s.ctx, selfPath, "check", "-dir", mnt, "-marks", marksPath).CombinedOutput()
+	out, err := exec.CommandContext(s.ctx, selfPath, "check", "-dir", mnt, "-marks", marksPath, "-seed", strconv.FormatInt(seed, 10)).CombinedOutput()
 	if s.ctx.Err() != nil {
 		s.fail("interrupted during check: %v", s.ctx.Err())
 		return false, nil

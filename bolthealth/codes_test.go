@@ -126,22 +126,27 @@ func TestConditionCodes(t *testing.T) {
 		}{
 			{health.LevelProblem, true, "", []fact{{"in_use_bytes", number, false, nil}, {"max_bytes", number, false, nil}}},
 			{health.LevelWarning, false, "", []fact{
-				{"accounts_free_bytes", number, true, nil}, {"product_free_bytes", number, true, nil},
-				{"accounts_need_bytes", number, true, nil}, {"product_need_bytes", number, true, nil},
-				{"export_free_bytes", number, true, nil}, {"export_need_bytes", number, true, nil},
+				{"accounts_free_bytes", number, true, nil},
+				{"product_free_bytes", number, true, nil},
+				{"accounts_need_bytes", number, true, nil},
+				{"product_need_bytes", number, true, nil},
+				{"export_free_bytes", number, true, nil},
+				{"export_need_bytes", number, true, nil},
 			}},
 			{health.LevelProblem, false, "", []fact{
 				{"accounts_findings_count", number, true, nil}, {"product_findings_count", number, true, nil},
 			}},
 			{health.LevelWarning, false, "", []fact{
-				{"result", text, true, []string{"failed", "skipped"}}, {"class", text, true, nil},
-				{"ended_at", instant, true, nil}, {"last_export_at", instant, true, nil},
+				{"result", text, true, []string{"failed", "skipped"}},
+				{"class", text, true, nil},
+				{"ended_at", instant, true, nil},
+				{"last_export_at", instant, true, nil},
 			}},
 			{health.LevelWarning, false, "", []fact{
 				{"class", text, false, []string{"export_dir_missing", "export_dir_unmarked"}},
 			}},
 			{health.LevelWarning, false, "check", []fact{{"mode", text, true, nil}}},
-			{health.LevelProblem, true, "store", []fact{{"class", text, true, (bolttable.Class("")).Values()}}},
+			{health.LevelProblem, true, "store", []fact{{"class", text, true, bolttable.Class("").Values()}}},
 		}
 		codes := Codes()
 		if len(codes) != len(want) {
@@ -167,7 +172,7 @@ func TestConditionCodes(t *testing.T) {
 		if !ok {
 			t.Fatal("store_unavailable declares no class fact")
 		}
-		if want := (bolttable.Class("")).Values(); !slices.Equal(got, want) {
+		if want := bolttable.Class("").Values(); !slices.Equal(got, want) {
 			t.Errorf("store_unavailable's class Values = %q, want bolttable.Class.Values() %q", got, want)
 		}
 	})

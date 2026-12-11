@@ -146,13 +146,17 @@ func (w *workload) open() (*store, error) {
 }
 
 // write is operation i's transaction: row i with its payload, which the
-// pipeline indexes and counts, its two parts, and the scheduled deletion,
-// which cascades to the deleted row's parts.
+// pipeline indexes and counts, its two parts, its log row, and the
+// scheduled deletion, which cascades to the deleted row's parts.
 func (w *workload) write(t *tables, i uint64, size int, update bool) func(*bolttable.Tx) error {
 	p := payload(w.seed, i, size)
 	gone := deletes(i, update)
+	entry := logRow(i, w.opens)
 	return func(tx *bolttable.Tx) error {
 		if err := t.rows.Put(tx, i, &p); err != nil {
+			return err
+		}
+		if err := putLog(tx, t, &entry); err != nil {
 			return err
 		}
 		for _, k := range partKeys(i) {

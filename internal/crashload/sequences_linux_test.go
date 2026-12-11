@@ -10,31 +10,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// storedSequences answers the sequences of rows and log in the store in
-// dir, opened read-only.
-func storedSequences(t *testing.T, dir string) (rows, log uint64) {
-	t.Helper()
-	s, tb, err := declare()
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := bolttable.OpenReadOnly(t.Context(), storePath(dir), s, bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = closeReadDB(db) }()
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
-		if rows, err = tb.rows.Sequence(r); err != nil {
-			return err
-		}
-		log, err = tb.log.Sequence(r)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return rows, log
-}
-
 func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 	img := runWorkload(t)
 	open := slices.Index(img.marks, "open-7")
@@ -45,7 +20,10 @@ func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 	if len(steps) != 30 || slices.ContainsFunc(steps, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the sequences phase ran %v, want 30 single operations", steps)
 	}
-	rows, log := storedSequences(t, img.dir)
+	rows, log, err := storedSequences(img.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if rows != 515 {
 		t.Errorf("rows' sequence is %d, want 515, its highest explicit key", rows)
 	}

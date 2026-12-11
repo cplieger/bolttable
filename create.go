@@ -23,9 +23,9 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	return openStore(ctx, path, s, o, &birth{schema: s, build: o.Build, init: init})
 }
 
-// birth is a new store's birth transaction (N3): the library bucket and
-// the records part 2 adds at creation, every declared namespace's
-// manifest and buckets, then init's rows.
+// birth is a new store's birth transaction: the library bucket and its
+// records, every declared namespace's manifest and buckets, then init's
+// rows.
 type birth struct {
 	schema *Schema
 	init   func(*Tx) error

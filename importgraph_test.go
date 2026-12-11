@@ -434,8 +434,8 @@ func goFile(pkg string, paths ...string) string {
 	return b.String()
 }
 
-// TestCoreLinkGateFindsViolations runs import rule 1's predicate over
-// packages a program importing the core may and may not link.
+// TestCoreLinkGateFindsViolations runs forbiddenCoreLink over packages a
+// program importing the core may and may not link.
 func TestCoreLinkGateFindsViolations(t *testing.T) {
 	in := func(p, module string) listedPackage {
 		return listedPackage{ImportPath: p, Module: &struct{ Path string }{module}}

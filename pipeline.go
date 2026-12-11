@@ -14,7 +14,7 @@ const (
 	keyParse  keyPath = iota // ParseKey of the owned encoded key
 	keyFast                  // the caller's k: Uint64Key, StringKey and Int64Key parse their encoding to an equal key
 	keyBytes                 // BytesKey: the owned encoded key is k
-	keyCopied                // an encoder app code writes into (an app codec, OrderedKey): ParseKey, after stage 2 copies its result
+	keyCopied                // an encoder app code writes into (an app codec, OrderedKey): ParseKey, after encoding copies its result
 )
 
 func keyPathOf[K any](k KeyCodec[K]) keyPath {
@@ -30,14 +30,14 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 }
 
 // libraryValueCodec reports whether v is a library codec no app encoder
-// writes into, whose result stage 2 does not copy.
+// writes into, whose result encoding does not copy.
 func libraryValueCodec[V any](v Codec[V]) bool {
 	_, ok := any(v).(jsonCodec[V])
 	return ok
 }
 
 // Test seams, nil outside tests: bucketWriteHook sees the bucket of every
-// pipeline write ("r" or an index's), and codecCopyHook each copy stage 2
+// pipeline write ("r" or an index's), and codecCopyHook each copy encoding
 // makes of an app encoder's result ("key" or "value").
 var (
 	bucketWriteHook func(bucket string)
@@ -113,7 +113,7 @@ func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic //
 	return kk, vv, nil
 }
 
-// admit is stage 1: a live transaction of this open's schema, a value
+// admit admits the write: a live transaction of this open's schema, a value
 // when the write takes one, and every bucket the table records.
 func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 	switch {
@@ -148,7 +148,7 @@ func tableBucket(tx *bbolt.Tx, d *tableDef) *bbolt.Bucket {
 // qualified is the table's name in library-built text.
 func (d *tableDef) qualified() string { return qualified(d.ns.name, d.name) }
 
-// encodeKey is stage 2 for a key: the codec's encoding in memory the
+// encodeKey encodes a key: the codec's encoding in memory the
 // write owns, refused when empty or over the engine's key limit.
 func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	d := t.def
@@ -166,7 +166,7 @@ func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	return key, nil
 }
 
-// encodeValue is stage 2 for a value. An Append error over the caller's
+// encodeValue encodes a value. An Append error over the caller's
 // own value is wrapped as is; a zero-length encoding is a non-nil empty
 // value.
 func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
@@ -253,7 +253,7 @@ type entryWrite struct {
 	del        bool
 }
 
-// uniqueCheck is a unique index key the new row adds, which stage 7 reads
+// uniqueCheck is a unique index key the new row adds, which check reads
 // before any write.
 type uniqueCheck struct {
 	ix  *indexDef
@@ -278,7 +278,8 @@ func (r *ReadTx) fingerprint(key []byte) string {
 	return k.of(key)
 }
 
-// run is stages 3 to 8.
+// run reads the stored row, decodes it, skips a write that changes
+// nothing, then plans, checks and applies the write.
 func (w *rowWrite) run() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
@@ -308,7 +309,7 @@ func (w *rowWrite) run() error {
 	return w.apply()
 }
 
-// plan is stage 6: every index's old and new entries through the
+// plan derives every index's old and new entries through the
 // canonical entry path, diffed.
 func (w *rowWrite) plan(oldValue any) error {
 	d := w.d
@@ -364,7 +365,7 @@ func (ix *indexDef) call(k, v any) (entries []Entry, err error) {
 // exact. A unique key is read first: only an entry naming this row is
 // removed or rewritten; one naming another row, or one that does not
 // split, is that row's claim and is kept, and a key the new row holds
-// whose entry is not this row's is checked at stage 7.
+// whose entry is not this row's is checked by check.
 func (w *rowWrite) diff(ix *indexDef, before, after []Entry) {
 	old := make(map[string][]byte, len(before))
 	for _, e := range before {
@@ -413,8 +414,8 @@ func seekExact(b *bbolt.Bucket, key []byte) ([]byte, bool) {
 	return append([]byte{}, v...), true
 }
 
-// check is stage 7: each unique key the new row adds whose entry names
-// another row gets the holder check, which tells a conflict from damage.
+// check gives each unique key the new row adds whose entry names
+// another row the holder check, which tells a conflict from damage.
 func (w *rowWrite) check() error {
 	for _, c := range w.checks {
 		v, ok := seekExact(w.tb.Bucket(c.ix.bucket), c.key)
@@ -468,7 +469,7 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	return corrupt(CorruptIndexStale, c.ix.name)
 }
 
-// apply is stage 8: the row, then each index's planned writes. An engine
+// apply writes the row, then each index's planned writes. An engine
 // error here is a fault the library's checks prevent.
 func (w *rowWrite) apply() error {
 	rows := w.tb.Bucket(rowsBucket)

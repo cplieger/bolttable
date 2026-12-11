@@ -25,8 +25,8 @@ const installMark = "install.mark"
 var workFileName = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{16}$`)
 
 // private runs fn under the Lock's mutex, while the lease is held, over
-// the path's private directory, created or proven by F2's rules. The
-// mutex keeps Release and an adopting open out until fn returns.
+// the path's private directory, created or proven as a writable open
+// does. The mutex keeps Release and an adopting open out until fn returns.
 func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -164,7 +164,8 @@ func (l *Lock) clearWork() error {
 	return l.private(func(p *privateDir, lg *slog.Logger) error { return p.clean(lg) })
 }
 
-// markStands is F2's install-mark refusal of a writable open.
+// markStands refuses a writable open while the install mark
+// (Lock.MarkInstall) stands.
 func (p *privateDir) markStands() error {
 	path := joinRoot(p.root, installMark)
 	_, err := p.root.Lstat(installMark)
@@ -214,7 +215,8 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 }
 
 // openSource is the copy's read-only open of the live file through the
-// anchor: F3 and F6's page validation and layout read, then the engine.
+// anchor: the data file's checks, its page validation and layout read,
+// then the engine.
 // A Lock carries no Schema, so no planning read runs.
 func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logger) (*bbolt.DB, error) {
 	f, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY)
@@ -282,8 +284,9 @@ func copyNames(dir *os.Root) ([]copyName, error) {
 	return out, nil
 }
 
-// listCopies reads livePath's copies/ through roots F2's checks prove,
-// creating nothing; no private directory or copies/ answers none.
+// listCopies reads livePath's copies/ through roots the private directory's
+// checks prove, creating nothing; no private directory or copies/ answers
+// none.
 func listCopies(livePath string) ([]Copy, error) {
 	abs, err := storePath(livePath, false)
 	if err != nil {

@@ -35,8 +35,8 @@ const (
 )
 
 // runDirectoryCreate is an app's first start: its Open of the absent
-// store creates the private directory (F2) and answers fs.ErrNotExist
-// (F3), the answer the mark follows.
+// store creates the private directory and answers fs.ErrNotExist for the
+// missing data file, the answer the mark follows.
 func runDirectoryCreate(w *workload) error {
 	s, err := workloadSchema()
 	if err != nil {

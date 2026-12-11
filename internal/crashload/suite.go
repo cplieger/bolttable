@@ -20,9 +20,9 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// The device and the run: the data device holds the filesystem the
-// workload fills to ENOSPC in phase 4, and the log device every write of a
-// run, both sparse files.
+// The device and the run: the data device holds the filesystem the workload
+// fills to ENOSPC in the rows-and-indexes phase, and the log device every
+// write of a run, both sparse files.
 const (
 	dataSize      = 256 << 20
 	logSize       = 4 << 30

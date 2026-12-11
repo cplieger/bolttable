@@ -197,8 +197,8 @@ func closing(s *store, err error) error {
 	return err
 }
 
-// runCommits is phase 2: 300 calls whose scheduled deletions free pages
-// later commits reuse, every twentieth a group of Batch calls.
+// runCommits is the commit phase: 300 calls whose scheduled deletions free
+// pages later commits reuse, every twentieth a group of Batch calls.
 func runCommits(w *workload) error {
 	s, err := w.open()
 	if err != nil {
@@ -214,8 +214,9 @@ func runCommits(w *workload) error {
 	return closing(s, err)
 }
 
-// runCloseReopen is phase 3's writable reopen after the commit phase's
-// clean close; it closes again, since the install's phases take the lease.
+// runCloseReopen is the meta phase's writable reopen after the commit
+// phase's clean close; it closes again, since the install's phases take the
+// lease.
 func runCloseReopen(w *workload) error {
 	s, err := w.open()
 	if err != nil {
@@ -224,11 +225,12 @@ func runCloseReopen(w *workload) error {
 	return closing(s, nil)
 }
 
-// runSpaceFailures is phase 4: with -sync, on the suite's small device,
-// the filler takes the free space and 1 MiB operations fail before their
-// meta write; then 50 operations on the same open reuse the pages the
-// failures gave back. Without -sync the directory may be the host's own
-// filesystem, so the fill and its failures are not run.
+// runSpaceFailures is the rows-and-indexes phase: with -sync, on the
+// suite's small device, the filler takes the free space and 1 MiB
+// operations fail before their meta write; then 50 operations on the same
+// open reuse the pages the failures gave back. Without -sync the directory
+// may be the host's own filesystem, so the fill and its failures are not
+// run.
 func runSpaceFailures(w *workload) error {
 	s, err := w.open()
 	if err != nil {

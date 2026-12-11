@@ -255,7 +255,7 @@ type counterDelta struct {
 	before, after int64
 }
 
-// uniqueCheck is a unique index key the new row adds, which stage 7 reads
+// uniqueCheck is a unique index key the new row adds, which check reads
 // before any write.
 type uniqueCheck struct {
 	ix  *indexDef
@@ -280,8 +280,9 @@ func (r *ReadTx) fingerprint(key []byte) string {
 	return k.of(key)
 }
 
-// run is stages 3 to 8; a delete plans its cascade closure whole before
-// the first write.
+// run reads the stored row, decodes it and skips a write that changes
+// nothing; a delete plans its cascade closure whole before the first
+// write.
 func (w *rowWrite) run() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
@@ -305,7 +306,8 @@ func (w *rowWrite) run() error {
 	return w.write(oldValue)
 }
 
-// write is stages 6 to 8 of a call that changes the file.
+// write plans, checks and applies a call that changes the file: its
+// rows, their index entries and the counters' totals.
 func (w *rowWrite) write(oldValue any) error {
 	ck, cv, err := w.canonicalRow()
 	if err != nil {
@@ -327,8 +329,8 @@ func (w *rowWrite) write(oldValue any) error {
 	return w.writeTotals(totals)
 }
 
-// planned is stages 6 and 7's index checks: the call's plan, with a
-// delete's whole cascade closure, answering every row it writes.
+// planned is the call's plan, with a delete's whole cascade closure, and
+// its unique-key checks, answering every row it writes.
 func (w *rowWrite) planned(ck, oldValue, cv any) ([]*rowWrite, error) {
 	if err := w.plan(ck, oldValue, cv); err != nil {
 		return nil, err
@@ -387,7 +389,7 @@ func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
 	return ops, nil
 }
 
-// plan is stage 6 for one row whose canonical key is ck: every index's
+// plan derives, for one row whose canonical key is ck, every index's
 // old and new entries through the canonical entry path, diffed, and every
 // counter's old and new weights.
 func (w *rowWrite) plan(ck, oldValue, cv any) error {
@@ -424,14 +426,14 @@ func sides[T any](w *rowWrite, oldValue, cv any, f func(v any) (T, error)) (befo
 	return before, after, err
 }
 
-// totalWrite is one counter's new total, which stage 8 writes once.
+// totalWrite is one counter's new total, which writeTotals writes once.
 type totalWrite struct {
 	c     *counterDef
 	total int64
 }
 
-// totals is stage 7 for counters: each counter's stored total, read once,
-// plus every delta of ops summed exactly, range-checked once.
+// totals answers each changed counter's new total: its stored total, read
+// once, plus every delta of ops summed exactly, range-checked once.
 func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	sums := map[*counterDef]*wide{}
 	var order []*counterDef
@@ -466,7 +468,7 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	return out, nil
 }
 
-// writeTotals is stage 8 for counters: each changed total once.
+// writeTotals writes each changed counter total once.
 func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	if w.delete && skipDeleteTotals > 0 {
 		skipDeleteTotals--

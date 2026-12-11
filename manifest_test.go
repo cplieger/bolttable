@@ -437,11 +437,11 @@ func pagesManifest(table []byte) []byte {
 	return b
 }
 
-// cascadeIdentity is one cascade of a namespace-scoped entry: its name,
-// parent and child table IDs, backing index (empty for a prefix cascade),
-// owner kind byte and revision.
+// cascadeIdentity is one cascade's identity bytes: its name, parent and
+// child table IDs, backing index (empty for a prefix cascade), owner kind
+// byte and revision. A namespace-scoped entry holds each length-delimited.
 func cascadeIdentity(name, parent, child string, backing []byte, owner byte, revision string) []byte {
-	return ld(cat(lds(name), lds(parent), lds(child), ld(backing), []byte{owner}, lds(revision)))
+	return cat(lds(name), lds(parent), lds(child), ld(backing), []byte{owner}, lds(revision))
 }
 
 func TestCounterAndCascadeIdentitiesAreRecorded(t *testing.T) {
@@ -487,7 +487,7 @@ func TestCounterAndCascadeIdentitiesAreRecorded(t *testing.T) {
 		cascadeIdentity("page_feeds", "app.c.pages", "app.c.feeds", cat(lds("app.c.feeds"), lds("by_page"), lds("i1")), 1, "c2"),
 	}
 	slices.SortFunc(cascades, bytes.Compare)
-	nsEntry := cat([]byte{1}, uv(2), cascades[0], cascades[1], uv(0))
+	nsEntry := cat([]byte{1}, uv(2), ld(cascades[0]), ld(cascades[1]), uv(0))
 	plain := func(id string, prefix byte, derived []byte) []byte {
 		return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"),
 			lds(""), derived, uv(0), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
@@ -512,20 +512,24 @@ func TestCounterAndCascadeIdentitiesAreRecorded(t *testing.T) {
 		t.Errorf("re-encoding gave %x, %v; want the stored bytes", back, err)
 	}
 	kept := bolttable.EncodeManifest(s, "app.k", nil)
-	if !bytes.Contains(kept, cascadeIdentity("user_pages", "app.k.users", "app.c.pages", nil, 0, "c3")) {
+	if !bytes.Contains(kept, ld(cascadeIdentity("user_pages", "app.k.users", "app.c.pages", nil, 0, "c3"))) {
 		t.Errorf("app.k's manifest %x does not hold user_pages, whose parent it holds", kept)
 	}
 	nsWith := func(ids ...[]byte) []byte {
-		return cat([]byte{1}, uv(len(ids)), bytes.Join(ids, nil), uv(0))
+		b := cat([]byte{1}, uv(len(ids)))
+		for _, id := range ids {
+			b = cat(b, ld(id))
+		}
+		return cat(b, uv(0))
 	}
 	for name, ns := range map[string][]byte{
-		"cascades out of order": nsWith(cascades[1], cascades[0]),
-		"a repeated cascade":    nsWith(cascades[0], cascades[0]),
-		"an owner kind of 3":    nsWith(cascadeIdentity("a", "app.c.pages", "app.c.keys", nil, 3, "1")),
+		"cascades out of order":          nsWith(cascades[1], cascades[0]),
+		"a repeated cascade":             nsWith(cascades[0], cascades[0]),
+		"an owner kind of 3":             nsWith(cascadeIdentity("a", "app.c.pages", "app.c.keys", nil, 3, "1")),
 		"a parent outside the namespace": nsWith(cascadeIdentity("a", "app.k.users", "app.c.keys", nil, 0, "1")),
 		"a backing index of another table": nsWith(cascadeIdentity("a", "app.c.pages", "app.c.keys",
 			cat(lds("app.c.feeds"), lds("by_page"), lds("i1")), 0, "1")),
-		"a cascade with trailing bytes": nsWith(ld(cat(lds("a"), lds("app.c.pages"), lds("app.c.keys"), ld(nil), []byte{0}, lds("1"), []byte{0}))),
+		"a cascade with trailing bytes": nsWith(cat(cascadeIdentity("a", "app.c.pages", "app.c.keys", nil, 0, "1"), []byte{0})),
 	} {
 		wantCorruptManifest(t, name, "app.c", build(ns, pagesDerived))
 	}

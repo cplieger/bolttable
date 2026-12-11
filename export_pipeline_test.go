@@ -98,7 +98,7 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		if len(v) != 8 {
 			return fmt.Errorf("table %s: total %q of %d bytes", d.id, k, len(v))
 		}
-		got[string(k)] = big.NewInt(int64(binary.BigEndian.Uint64(v))) //nolint:gosec // G115: a total is an int64's two's complement bits
+		got[string(k)] = big.NewInt(int64(binary.BigEndian.Uint64(v)))
 		return nil
 	}); err != nil {
 		return err

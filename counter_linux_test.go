@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/bolttabletest"
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
 
@@ -88,17 +93,6 @@ func wantTotal[K, V any](t *testing.T, what string, db *bolttable.DB, c *bolttab
 	t.Helper()
 	if got := total(t, db, c); got != want {
 		t.Errorf("%s: total %d, want %d", what, got, want)
-	}
-}
-
-func cascadeOptions[PK, CK, CV any]() bolttable.CascadeOptions[PK, CK, CV] {
-	return bolttable.CascadeOptions[PK, CK, CV]{Revision: "1"}
-}
-
-func mustCascade(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -451,15 +445,6 @@ func TestCascadeDamageFoundBeforeAnyWrite(t *testing.T) {
 	})
 }
 
-// wantCorruptIn is wantCorrupt for a *CorruptError of table.
-func wantCorruptIn(t *testing.T, what string, err error, table string, kind bolttable.CorruptWhat, index, fp string) {
-	t.Helper()
-	wantCorrupt(t, what, err, kind, index, fp)
-	if ce, ok := errors.AsType[*bolttable.CorruptError](err); ok && (ce.Table != table || ce.Namespace != "app") {
-		t.Errorf("%s: the *CorruptError names %s.%s, want app.%s", what, ce.Namespace, ce.Table, table)
-	}
-}
-
 func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -486,9 +471,6 @@ func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 				err = b.deleteUser(t, 1)
 			}
 			wantCorruptIn(t, c.label+" hit", err, "comments", c.what, "by_post", fingerprintIn(t, b.db, u64(c.row)))
-			if errors.Is(err, bolttable.ErrConflict) {
-				t.Errorf("%v matches ErrConflict", err)
-			}
 			if _, ok := storedRow(t, b.db, b.comments, u64(13)); !ok {
 				t.Error("the other post's comment was deleted")
 			}
@@ -549,7 +531,7 @@ func TestTotalAnswersDamage(t *testing.T) {
 		if _, err := sum.Total(done); !errors.Is(err, bolttable.ErrTxDone) {
 			t.Errorf("Total after the View: %v, want ErrTxDone", err)
 		}
-		other, _ := setup(t)
+		other, _, _ := setup(t)
 		var err error
 		view(t, other, func(r *bolttable.ReadTx) { _, err = sum.Total(r) })
 		wantMisuse(t, "Total in another schema's open", err, "app.weights.sum")
@@ -580,4 +562,63 @@ func cascadeIntoMarkedChild(t *testing.T, marker string, logger *slog.Logger) er
 	f := markedStore(t, o)
 	plantRow(t, f.db, f.notes, noteKey(1, "m"), []byte(`{"name":`+marker))
 	return update(t, f.db, func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err })
+}
+
+// failures is a testing.TB that records failures instead of failing the
+// test; Fatal and FailNow end the helper's goroutine.
+type failures struct {
+	testing.TB
+	mu   sync.Mutex
+	text []string
+}
+
+func (*failures) Helper()                     {}
+func (*failures) Log(...any)                  {}
+func (*failures) Logf(string, ...any)         {}
+func (f *failures) Error(a ...any)            { f.note(fmt.Sprint(a...)) }
+func (f *failures) Errorf(s string, a ...any) { f.note(fmt.Sprintf(s, a...)) }
+func (f *failures) Fatal(a ...any)            { f.note(fmt.Sprint(a...)); runtime.Goexit() }
+func (f *failures) Fatalf(s string, a ...any) { f.note(fmt.Sprintf(s, a...)); runtime.Goexit() }
+func (f *failures) FailNow()                  { f.note("FailNow"); runtime.Goexit() }
+func (f *failures) note(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.text = append(f.text, s)
+}
+
+// recordFailures runs fn against a failures on its own goroutine.
+func recordFailures(t *testing.T, fn func(tb testing.TB)) []string {
+	t.Helper()
+	f := &failures{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn(f)
+	}()
+	<-done
+	return f.text
+}
+
+func TestGoldenCounterFindsAWrongTotal(t *testing.T) {
+	var tb *bolttable.Table[uint64, weighted]
+	var sum *bolttable.Counter[uint64, weighted]
+	createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+		tb = weightedTable(t, ns, 'w', "weights", bolttable.Uint64Key{})
+		sum = defineCounter(t, tb, "sum", weightOf[uint64])
+	})
+	path := filepath.Join(t.TempDir(), "counter.json")
+	cases := []bolttabletest.IndexCase[uint64, weighted]{{Name: "a", Key: 1, Value: weighted{W: 3}}, {Name: "b", Key: 2, Value: weighted{W: 5}}}
+	t.Setenv("UPDATE_GOLDEN", "1")
+	if got := recordFailures(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, sum, path, cases) }); len(got) != 0 {
+		t.Fatalf("the first write failed: %q", got)
+	}
+	t.Setenv("UPDATE_GOLDEN", "")
+	restore := bolttable.SkipDeleteTotals(1)
+	got := recordFailures(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, sum, path, cases) })
+	restore()
+	if !slices.ContainsFunc(got, func(s string) bool {
+		return strings.Contains(s, `case "a"`) && strings.Contains(s, "lowered the total by 0")
+	}) {
+		t.Errorf("a delete that left the stored total wrong gave %q, want a failure naming case a's total", got)
+	}
 }

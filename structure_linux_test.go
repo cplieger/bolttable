@@ -1,7 +1,6 @@
 package bolttable_test
 
 import (
-	"encoding/binary"
 	"path/filepath"
 	"testing"
 
@@ -57,15 +56,6 @@ func usersTable(t *testing.T, ns *bolttable.Namespace) *bolttable.Table[uint64, 
 		t.Fatal(err)
 	}
 	return tb
-}
-
-func defineIndex[K, V any](t *testing.T, tb *bolttable.Table[K, V], name string, unique bool, fn func(K, *V) ([]bolttable.Entry, error)) *bolttable.Index[K, V] {
-	t.Helper()
-	ix, err := bolttable.DefineIndex(tb, name, bolttable.IndexOptions{Unique: unique, Revision: "1"}, fn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ix
 }
 
 // createWith creates a store of schema app whose namespace app the define
@@ -126,8 +116,6 @@ func wantClean(t *testing.T, db *bolttable.DB) {
 		}
 	})
 }
-
-func u64(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
 
 // writePath is one arm of TestEveryWritePathKeepsStructureClean: run
 // makes one kind of write on a seeded fixture. A unit that adds a write

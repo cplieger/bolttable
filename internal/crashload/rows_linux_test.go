@@ -224,7 +224,7 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(len(storedRows(486))); total != want {
+	if want := int64(len(storedRows(485))); total != want {
 		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
 	}
 	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)

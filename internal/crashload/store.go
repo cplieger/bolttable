@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -34,16 +35,25 @@ func (payloadCodec) Schema() bolttable.Descriptor {
 // rowsTable is the workload's table rows.
 type rowsTable = bolttable.Table[uint64, []byte]
 
-// workloadSchema is the store's schema: rows with its unique index by_tag
-// and log in the durable namespace crash, scratch in the clearable
-// namespace scratch.
+// tables are the workload's tables and counter an operation writes: rows,
+// its cascade child parts, and rows' counter count.
+type tables struct {
+	rows  *rowsTable
+	parts *bolttable.Table[[]byte, []byte]
+	count *bolttable.Counter[uint64, []byte]
+}
+
+// workloadSchema is the store's schema: rows with its unique index by_tag,
+// its counter count and its cascade child parts, and log, in the durable
+// namespace crash; scratch in the clearable namespace scratch.
 func workloadSchema() (*bolttable.Schema, error) {
 	s, _, err := declare()
 	return s, err
 }
 
-// declare builds the store's schema and answers it with its table rows.
-func declare() (*bolttable.Schema, *rowsTable, error) {
+// declare builds the store's schema and answers it with the tables an
+// operation writes.
+func declare() (*bolttable.Schema, *tables, error) {
 	s, err := bolttable.NewSchema("crashload")
 	if err != nil {
 		return nil, nil, err
@@ -62,18 +72,47 @@ func declare() (*bolttable.Schema, *rowsTable, error) {
 		name, id string
 		prefix   byte
 	}{{crash, "rows", "crash.rows", 'r'}, {crash, "log", "crash.log", 'l'}, {scratch, "scratch", "scratch.scratch", 's'}} {
-		tbl, err := bolttable.DefineTable(t.ns, t.prefix, t.name, bolttable.Uint64Key{}, payloadCodec{}, bolttable.TableOptions{ID: t.id})
-		if err != nil {
-			return nil, nil, err
+		tbl, derr := bolttable.DefineTable(t.ns, t.prefix, t.name, bolttable.Uint64Key{}, payloadCodec{}, bolttable.TableOptions{ID: t.id})
+		if derr != nil {
+			return nil, nil, derr
 		}
 		if t.name == "rows" {
 			rows = tbl
 		}
 	}
-	if _, err := bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
+	if _, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
 		return nil, nil, err
 	}
-	return s, rows, nil
+	t := &tables{rows: rows}
+	if t.count, err = bolttable.DefineCounter(rows, "count", bolttable.CounterOptions{Revision: "1"}, oneRow); err != nil {
+		return nil, nil, err
+	}
+	if t.parts, err = bolttable.DefineTable(crash, 'p', "parts", bolttable.BytesKey{}, payloadCodec{}, bolttable.TableOptions{ID: "crash.parts"}); err != nil {
+		return nil, nil, err
+	}
+	if _, err = bolttable.DefineCascadePrefix(rows, t.parts, "parts", rowKey, bolttable.CascadeOptions[uint64, []byte, []byte]{Revision: "1", OwnerKey: partOwner}); err != nil {
+		return nil, nil, err
+	}
+	return s, t, nil
+}
+
+// oneRow is count's weight: each row counts one.
+func oneRow(uint64, *[]byte) (int64, error) { return 1, nil }
+
+// rowKey is row i's encoded key, the prefix of its parts' keys.
+func rowKey(i uint64) []byte { return binary.BigEndian.AppendUint64(nil, i) }
+
+// partOwner names a part's row from the part key's first eight bytes.
+func partOwner(k []byte) (row uint64, ok bool, err error) {
+	if len(k) < 8 {
+		return 0, false, fmt.Errorf("a part key of %d bytes names no row", len(k))
+	}
+	return binary.BigEndian.Uint64(k), true, nil
+}
+
+// partKeys are operation i's two parts: its row key, then one byte.
+func partKeys(i uint64) [][]byte {
+	return [][]byte{append(rowKey(i), 'a'), append(rowKey(i), 'b')}
 }
 
 // tagOf is a row's by_tag entry: its payload's first eight bytes, the

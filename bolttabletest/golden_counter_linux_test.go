@@ -1,18 +1,19 @@
 package bolttabletest_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
-	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
 type weighted struct {
@@ -62,8 +63,10 @@ func TestGoldenCounterFailsOnChangedWeight(t *testing.T) {
 	t.Setenv("UPDATE_GOLDEN", "1")
 	wantPass(t, "the first write", record(t, run(plain)))
 	text := string(readFile(t, path))
-	for _, want := range []string{`"kind": "counter"`, `"name": "app.items.weight"`, `"revision": "1"`,
-		`"weight": "-4"`, `"weight": "0"`, `"key": "0000000000000001"`} {
+	for _, want := range []string{
+		`"kind": "counter"`, `"name": "app.items.weight"`, `"revision": "1"`,
+		`"weight": "-4"`, `"weight": "0"`, `"key": "0000000000000001"`,
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the file does not hold %s:\n%s", want, text)
 		}
@@ -96,11 +99,6 @@ func TestGoldenCounterFailsOnChangedWeight(t *testing.T) {
 		t.Errorf("the rewritten file does not record revision 2 and weight 7:\n%s", text)
 	}
 
-	t.Run("a stored total a delete leaves wrong", func(t *testing.T) {
-		seam.SkipDeleteTotals(1)
-		t.Cleanup(func() { seam.SkipDeleteTotals(0) })
-		wantFail(t, "a skipped total write", record(t, run(revised)), "total")
-	})
 	t.Run("a file of another counter", func(t *testing.T) {
 		other := filepath.Join(t.TempDir(), "other.json")
 		t.Setenv("UPDATE_GOLDEN", "1")
@@ -176,7 +174,7 @@ func newOwnerFixture(t *testing.T, viaIndex bool, by, revision string, shift uin
 	if f.posts, err = bolttable.DefineTable(ns, 'p', "posts", bolttable.BytesKey{}, bolttable.JSON[child](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.posts"}); err != nil {
 		t.Fatal(err)
 	}
-	named := func(owner uint64, n uint64, none bool) (uint64, bool, error) {
+	named := func(owner, n uint64, none bool) (uint64, bool, error) {
 		if none {
 			return 0, false, nil
 		}
@@ -188,7 +186,9 @@ func newOwnerFixture(t *testing.T, viaIndex bool, by, revision string, shift uin
 	o := bolttable.CascadeOptions[uint64, []byte, child]{Revision: revision}
 	switch by {
 	case "Owner":
-		o.Owner = func(k []byte, v *child) (uint64, bool, error) { return named(v.Owner, binary.BigEndian.Uint64(k[8:]), v.None) }
+		o.Owner = func(k []byte, v *child) (uint64, bool, error) {
+			return named(v.Owner, binary.BigEndian.Uint64(k[8:]), v.None)
+		}
 	case "OwnerKey":
 		o.OwnerKey = func(k []byte) (uint64, bool, error) {
 			owner := binary.BigEndian.Uint64(k)
@@ -272,4 +272,62 @@ func TestGoldenOwnerFailsOnChangedOwner(t *testing.T) {
 			bolttabletest.GoldenOwner(tb, f.users, f.posts, f.cascade, filepath.Join(t.TempDir(), "none.json"), ownerCases(false))
 		}), "app.posts", "Owner")
 	})
+}
+
+func TestGoldenDeclarationFilesAreOrderedAndReadBack(t *testing.T) {
+	t.Setenv("UPDATE_GOLDEN", "1")
+	reversed := func(cs []bolttabletest.IndexCase[uint64, weighted]) []bolttabletest.IndexCase[uint64, weighted] {
+		out := slices.Clone(cs)
+		slices.Reverse(out)
+		return out
+	}
+	c := counterFixture(t, "1", nil)
+	var files [][]byte
+	for _, cases := range [][]bolttabletest.IndexCase[uint64, weighted]{counterCases, reversed(counterCases)} {
+		path := filepath.Join(t.TempDir(), "counter.json")
+		wantPass(t, "a counter write", record(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, c, path, cases) }))
+		files = append(files, readFile(t, path))
+	}
+	if !bytes.Equal(files[0], files[1]) {
+		t.Errorf("two GoldenCounter runs over shuffled cases wrote different files:\n%s\n%s", files[0], files[1])
+	}
+	f := newOwnerFixture(t, false, "Owner", "1", 0)
+	owners := ownerCases(true)
+	files = nil
+	for _, cases := range [][]bolttabletest.IndexCase[[]byte, child]{owners, {owners[3], owners[1], owners[0], owners[2]}} {
+		path := filepath.Join(t.TempDir(), "owner.json")
+		wantPass(t, "an owner write", record(t, func(tb testing.TB) {
+			bolttabletest.GoldenOwner(tb, f.users, f.posts, f.cascade, path, cases)
+		}))
+		files = append(files, readFile(t, path))
+	}
+	if !bytes.Equal(files[0], files[1]) {
+		t.Errorf("two GoldenOwner runs over shuffled cases wrote different files:\n%s\n%s", files[0], files[1])
+	}
+
+	path := filepath.Join(t.TempDir(), "counter.json")
+	wantPass(t, "a counter write", record(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, c, path, counterCases) }))
+	t.Setenv("UPDATE_GOLDEN", "")
+	text := string(readFile(t, path))
+	for _, bad := range []struct{ name, edit, want string }{
+		{"an unknown member", `"version": 1,`, `"version": 1, "extra": 1,`},
+		{"data after the object", "}\n", "}\n{}\n"},
+		{"a weight that is a JSON number", `"weight": "3"`, `"weight": 3`},
+		{"a weight that is not decimal", `"weight": "3"`, `"weight": "03"`},
+		{"another kind", `"kind": "counter"`, `"kind": "owner"`},
+	} {
+		broken := filepath.Join(t.TempDir(), "broken.json")
+		edited := strings.Replace(text, bad.edit, bad.want, 1)
+		if edited == text {
+			t.Fatalf("%s: the edit did not apply", bad.name)
+		}
+		if err := os.WriteFile(broken, []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantFail(t, bad.name, record(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, c, broken, counterCases) }), regenerate)
+	}
+	wantFail(t, "two cases of one key", record(t, func(tb testing.TB) {
+		bolttabletest.GoldenCounter(tb, c, filepath.Join(t.TempDir(), "dup.json"), append(slices.Clone(counterCases),
+			bolttabletest.IndexCase[uint64, weighted]{Name: "again", Key: 1}))
+	}), `"a"`, `"again"`)
 }

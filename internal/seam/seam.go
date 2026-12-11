@@ -11,11 +11,13 @@ var SetPublishFault func(skip bool)
 
 // Declaration is a declared function's identity as the golden helpers
 // read it. Schema is the *bolttable.Schema declaring it, Table the
-// *bolttable.Table it writes through (a cascade's child), and Key encodes
-// a key of that table under its key codec.
+// *bolttable.Table it writes through (a cascade's child), Parent a
+// cascade's parent table (nil for a counter), and Key encodes a key of
+// Table under its key codec.
 type Declaration struct {
 	Schema   any
 	Table    any
+	Parent   any
 	Key      func(k any) []byte
 	Name     string // the qualified name
 	Revision string
@@ -43,7 +45,3 @@ var CascadeOwner func(c, k, v any) (parent []byte, declared bool, err error)
 // of the cascade deletes for the encoded parent key, planned by the write
 // pipeline's own walk.
 var CascadeChildren func(r, c any, parent []byte) ([][]byte, error)
-
-// SkipDeleteTotals is assigned by the core: the next n row deletes write
-// no counter total, a fault the counter golden helper must find.
-var SkipDeleteTotals func(n int)

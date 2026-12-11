@@ -103,14 +103,28 @@ func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 		if t.ns != ns {
 			continue
 		}
-		tb, err := createBucket(nsb, []byte(t.id))
-		if err != nil {
+		if err := tableBuckets(nsb, t); err != nil {
 			return err
 		}
-		for _, name := range t.bucketNames() {
-			if _, err := createBucket(tb, name); err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+// tableBuckets creates t's bucket in nsb with every bucket t records and a
+// zero total per counter.
+func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
+	tb, err := createBucket(nsb, []byte(t.id))
+	if err != nil {
+		return err
+	}
+	for _, name := range t.bucketNames() {
+		if _, err := createBucket(tb, name); err != nil {
+			return err
+		}
+	}
+	for _, c := range t.counters {
+		if err := tb.Bucket(countersBucket).Put([]byte(c.name), make([]byte, 8)); err != nil {
+			return engineFault("write a counter total", err)
 		}
 	}
 	return nil

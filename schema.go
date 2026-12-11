@@ -166,12 +166,12 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 }
 
 // Seal runs Open's sealing checks once and seals s, so a later declaration
-// answers ErrMisuse. A ClearGroup that is not a valid declaration ID, or
-// that holds a table of a durable namespace, answers ErrMisuse naming the
-// tables; a Schema not made by NewSchema answers ErrMisuse. It is
-// idempotent: a later call answers the first call's result, a failing seal
-// included. Open calls it, so a schema sealed early opens as one Open
-// seals.
+// answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is
+// not a declaration ID or holds a durable namespace's table, a cascade on
+// a cycle or from a clearable namespace's table into a durable one's, and
+// a Schema not made by NewSchema. It is idempotent: a later call answers
+// the first call's result, a failing seal included. Open calls it, so a
+// schema sealed early opens as one Open seals.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)
@@ -189,6 +189,7 @@ func (s *Schema) Seal() error {
 				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group holds only tables of clearable namespaces", d.id, d.clearGroup))
 			}
 		}
+		refusals = append(refusals, s.cascadeRefusals()...)
 		if len(refusals) > 0 {
 			s.sealErr = fmt.Errorf("%w: schema %q does not seal: %s", ErrMisuse, s.name, strings.Join(refusals, "; "))
 		}

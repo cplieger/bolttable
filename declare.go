@@ -52,7 +52,10 @@ type tableDef struct {
 	valueCodec    any                       // the Codec[V]
 	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
 	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
+	appendKey     func(any) []byte          // the key codec's AppendKey of a K
 	indexes       []*indexDef
+	counters      []*counterDef
+	cascades      []*cascadeDef // the cascades whose parent this table is
 	desc          Descriptor
 	keyPath       keyPath
 	prefix        byte
@@ -96,7 +99,8 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
 		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v),
-		parse: func(b []byte) (any, error) { return k.ParseKey(b) },
+		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },
+		appendKey: func(key any) []byte { kk, _ := key.(K); return k.AppendKey(nil, kk) },
 		decode: func(b []byte) (any, error) {
 			val := new(V)
 			return val, v.Decode(b, val)

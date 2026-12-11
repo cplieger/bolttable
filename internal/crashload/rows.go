@@ -25,7 +25,11 @@ func init() {
 	register("commit", runCommits, checkFunc(checkRecovery))
 	register("meta", runCloseReopen, nil)
 	register("rows-and-indexes", runSpaceFailures, nil)
+	register("counters-and-cascades", runCascades, checkFunc(checkCount))
 }
+
+// cascadeOps is the counters-and-cascades phase's operation count.
+const cascadeOps = 30
 
 // The commit phase's calls; every groupEvery-th is a group of groupSize
 // concurrent Batch calls, each its own operation.
@@ -89,15 +93,15 @@ const (
 	unknown
 )
 
-// store is the workload's writable open with its table rows.
+// store is the workload's writable open with the tables it writes.
 type store struct {
-	db   *bolttable.DB
-	rows *rowsTable
+	db *bolttable.DB
+	t  *tables
 }
 
 // open opens the store for writing and writes its open mark.
 func (w *workload) open() (*store, error) {
-	s, rows, err := declare()
+	s, t, err := declare()
 	if err != nil {
 		return nil, err
 	}
@@ -109,20 +113,27 @@ func (w *workload) open() (*store, error) {
 		_ = closeStore(db)
 		return nil, err
 	}
-	return &store{db: db, rows: rows}, nil
+	return &store{db: db, t: t}, nil
 }
 
 // write is operation i's transaction: row i with its payload, which the
-// pipeline indexes, and the scheduled deletion.
-func (w *workload) write(rows *rowsTable, i uint64, size int, update bool) func(*bolttable.Tx) error {
+// pipeline indexes and counts, its two parts, and the scheduled deletion,
+// which cascades to the deleted row's parts.
+func (w *workload) write(t *tables, i uint64, size int, update bool) func(*bolttable.Tx) error {
 	p := payload(w.seed, i, size)
 	gone := deletes(i, update)
 	return func(tx *bolttable.Tx) error {
-		if err := rows.Put(tx, i, &p); err != nil {
+		if err := t.rows.Put(tx, i, &p); err != nil {
 			return err
 		}
+		for _, k := range partKeys(i) {
+			part := p[:tagSize]
+			if err := t.parts.Put(tx, k, &part); err != nil {
+				return err
+			}
+		}
 		if gone != 0 {
-			_, err := rows.Delete(tx, gone)
+			_, err := t.rows.Delete(tx, gone)
 			return err
 		}
 		return nil
@@ -153,7 +164,7 @@ func (w *workload) update(s *store, size int) (outcome, error) {
 	if err := w.mark(fmt.Sprintf("start-%d", i)); err != nil {
 		return acked, err
 	}
-	return w.answer(i, s.db.Update(context.Background(), w.write(s.rows, i, size, true)))
+	return w.answer(i, s.db.Update(context.Background(), w.write(s.t, i, size, true)))
 }
 
 // group runs the next groupSize operations as concurrent Batch calls and
@@ -170,7 +181,7 @@ func (w *workload) group(s *store) error {
 	var wg sync.WaitGroup
 	for k := range errs {
 		i := first + uint64(k)
-		wg.Go(func() { errs[k] = s.db.Batch(context.Background(), w.write(s.rows, i, payloadSize(i), false)) })
+		wg.Go(func() { errs[k] = s.db.Batch(context.Background(), w.write(s.t, i, payloadSize(i), false)) })
 	}
 	wg.Wait()
 	for k, callErr := range errs {
@@ -409,4 +420,57 @@ func copyFile(src, dst string) error {
 		err = os.Chmod(dst, fi.Mode().Perm())
 	}
 	return err
+}
+
+// runCascades is the counters-and-cascades phase: on a new open, 30
+// operations, each counting its row in count, whose scheduled deletions
+// cascade to the deleted rows' parts and lower count in the same commit.
+func runCascades(w *workload) error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	for range cascadeOps {
+		if err = mustAck(w.update(s, payloadSize(w.ops+1))); err != nil {
+			break
+		}
+	}
+	return closing(s, err)
+}
+
+// checkCount is the counter arm of the check's read-only open: the store
+// opens read-only and count answers its stored total. That the total
+// equals the rows present is the read-back check's, with the row reads.
+func checkCount(img image) error {
+	if _, err := os.Lstat(storePath(img.dir)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := storedCount(img.dir)
+	return err
+}
+
+// storedCount answers count's total in the store in dir, opened read-only.
+func storedCount(dir string) (int64, error) {
+	s, t, err := declare()
+	if err != nil {
+		return 0, err
+	}
+	db, err := bolttable.OpenReadOnly(context.Background(), storePath(dir), s, bolttable.ReadOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("the store does not open read-only: %w", err)
+	}
+	var n int64
+	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
+		n, err = t.count.Total(r)
+		return err
+	})
+	if cerr := closeReadDB(db); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return 0, fmt.Errorf("count's total: %w", err)
+	}
+	return n, nil
 }

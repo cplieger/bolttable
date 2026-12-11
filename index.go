@@ -3,7 +3,6 @@ package bolttable
 import (
 	"bytes"
 	"cmp"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -44,15 +43,35 @@ type indexDef struct {
 // qualified is the index's name in library-built text.
 func (ix *indexDef) qualified() string { return qualified(ix.table.ns.name, ix.table.name, ix.name) }
 
-// bucketNames answers the buckets d's table bucket holds: its rows and
-// each index's.
+// bucketNames answers the buckets d's table bucket holds: its rows, each
+// index's, and its counters bucket when it declares a counter.
 func (d *tableDef) bucketNames() [][]byte {
-	names := make([][]byte, 0, 1+len(d.indexes))
+	names := make([][]byte, 0, 2+len(d.indexes))
 	names = append(names, rowsBucket)
 	for _, ix := range d.indexes {
 		names = append(names, ix.bucket)
 	}
+	if len(d.counters) > 0 {
+		names = append(names, countersBucket)
+	}
 	return names
+}
+
+// requireBuckets answers a *CorruptError CorruptMissing naming the first
+// bucket d records that its table bucket tb lacks, tb included.
+func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
+	if tb == nil || tb.Bucket(rowsBucket) == nil {
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	}
+	for _, ix := range d.indexes {
+		if tb.Bucket(ix.bucket) == nil {
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptMissing}
+		}
+	}
+	if len(d.counters) > 0 && tb.Bucket(countersBucket) == nil {
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: d.counters[0].name, What: CorruptMissing}
+	}
+	return nil
 }
 
 // kind is the index's identity kind byte in the manifest.
@@ -102,13 +121,8 @@ func (d *tableDef) checkIndex(name, revision string, nilFn bool) string {
 		return "a name " + idChars
 	case slices.ContainsFunc(d.indexes, func(ix *indexDef) bool { return ix.name == name }):
 		return "the name is taken by another index of the table"
-	case revision == "":
-		return fmt.Sprintf("a persisted callback's revision is never empty; declare a new one, such as IndexOptions{Revision: %q}", rand.Text()[:16])
 	}
-	if r := checkRevision(revision); r != "" {
-		return fmt.Sprintf("revision %q: %s", revision, r)
-	}
-	return ""
+	return persistedRevision(revision, "IndexOptions")
 }
 
 // errTwoProjections is the canonical entry path's refusal of one index
@@ -155,14 +169,45 @@ func (ix *indexDef) storedKey(key, rowKey []byte) []byte {
 	if ix.unique {
 		return key
 	}
-	b := make([]byte, 0, len(key)+2+len(rowKey))
+	b := escapeKey(make([]byte, 0, len(key)+2+len(rowKey)), key)
+	return append(append(b, 0, 1), rowKey...)
+}
+
+// escapeKey appends key with each 0x00 written 0x00 0xFF. It keeps
+// prefixes: escapeKey(p) starts escapeKey(k) exactly when p starts k.
+func escapeKey(dst, key []byte) []byte {
 	for _, c := range key {
-		b = append(b, c)
+		dst = append(dst, c)
 		if c == 0 {
-			b = append(b, 0xFF)
+			dst = append(dst, 0xFF)
 		}
 	}
-	return append(append(b, 0, 1), rowKey...)
+	return dst
+}
+
+// splitNonUnique answers a non-unique entry's stored key as its index key
+// and row key, each a copy; ok is false for a key that does not split.
+func splitNonUnique(stored []byte) (indexKey, rowKey []byte, ok bool) {
+	indexKey = []byte{}
+	for i := 0; i < len(stored); i++ {
+		if stored[i] != 0 {
+			indexKey = append(indexKey, stored[i])
+			continue
+		}
+		if i+1 == len(stored) {
+			return nil, nil, false
+		}
+		switch stored[i+1] {
+		case 0xFF:
+			indexKey = append(indexKey, 0)
+			i++
+		case 1:
+			return indexKey, bytes.Clone(stored[i+2:]), true
+		default:
+			return nil, nil, false
+		}
+	}
+	return nil, nil, false
 }
 
 // storedValue is an entry's value: a unique index stores the row key,

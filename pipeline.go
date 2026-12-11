@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 
 	"go.etcd.io/bbolt"
@@ -124,16 +125,7 @@ func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 	case nilValue:
 		return fmt.Errorf("%w: a Put of a nil value (table %s)", ErrMisuse, d.qualified())
 	}
-	tb := tableBucket(tx.read.tx, d)
-	if tb == nil || tb.Bucket(rowsBucket) == nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
-	}
-	for _, ix := range d.indexes {
-		if tb.Bucket(ix.bucket) == nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptMissing}
-		}
-	}
-	return nil
+	return d.requireBuckets(tableBucket(tx.read.tx, d))
 }
 
 // tableBucket answers d's bucket in tx, nil when it is missing.
@@ -240,6 +232,7 @@ type rowWrite struct {
 	old    []byte // the stored row, copied; nil when absent
 	writes []entryWrite
 	checks []uniqueCheck
+	deltas []counterDelta
 	found  bool
 	delete bool
 	hasFP  bool
@@ -251,6 +244,13 @@ type entryWrite struct {
 	ix         *indexDef
 	key, value []byte
 	del        bool
+}
+
+// counterDelta is one row's weight change for a counter: before is its
+// old row's weight, after its new row's, each 0 for a row absent.
+type counterDelta struct {
+	c             *counterDef
+	before, after int64
 }
 
 // uniqueCheck is a unique index key the new row adds, which stage 7 reads
@@ -278,7 +278,8 @@ func (r *ReadTx) fingerprint(key []byte) string {
 	return k.of(key)
 }
 
-// run is stages 3 to 8.
+// run is stages 3 to 8; a delete plans its cascade closure whole before
+// the first write.
 func (w *rowWrite) run() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
@@ -299,42 +300,182 @@ func (w *rowWrite) run() error {
 	if !w.delete && w.found && bytes.Equal(w.old, w.value) {
 		return nil
 	}
-	if err := w.plan(oldValue); err != nil {
-		return err
-	}
-	if err := w.check(); err != nil {
-		return err
-	}
-	return w.apply()
+	return w.write(oldValue)
 }
 
-// plan is stage 6: every index's old and new entries through the
-// canonical entry path, diffed.
-func (w *rowWrite) plan(oldValue any) error {
-	d := w.d
-	var ck, cv any
-	var err error
-	if w.delete {
-		ck, err = d.canonicalKey(w.key, w.k)
-	} else {
-		ck, cv, err = d.canonical(w.key, w.value, w.k)
-	}
+// write is stages 6 to 8 of a call that changes the file.
+func (w *rowWrite) write(oldValue any) error {
+	ck, cv, err := w.canonicalRow()
 	if err != nil {
 		return err
 	}
-	for _, ix := range d.indexes {
-		var before, after []Entry
-		if w.found {
-			if before, err = ix.entriesOf(ck, oldValue, w.key, w.fingerprint); err != nil {
-				return err
+	ops, err := w.planned(ck, oldValue, cv)
+	if err != nil {
+		return err
+	}
+	totals, err := w.totals(ops)
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if err := op.apply(); err != nil {
+			return err
+		}
+	}
+	return w.writeTotals(totals)
+}
+
+// planned is stages 6 and 7's index checks: the call's plan, with a
+// delete's whole cascade closure, answering every row it writes.
+func (w *rowWrite) planned(ck, oldValue, cv any) ([]*rowWrite, error) {
+	if err := w.plan(ck, oldValue, cv); err != nil {
+		return nil, err
+	}
+	ops := []*rowWrite{w}
+	if w.delete {
+		closure, err := w.closure(ck)
+		if err != nil {
+			return nil, err
+		}
+		ops = closure
+	}
+	return ops, w.check()
+}
+
+// canonicalRow is the call's canonical key and, for a Put, value.
+func (w *rowWrite) canonicalRow() (ck, cv any, err error) {
+	if w.delete {
+		ck, err = w.d.canonicalKey(w.key, w.k)
+		return ck, nil, err
+	}
+	return w.d.canonical(w.key, w.value, w.k)
+}
+
+// closure plans every row a delete of w's row cascades to, walked from a
+// work queue: each row is planned once, read and decoded afresh, with its
+// own entries and weights, before any write.
+func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
+	seen := map[*tableDef]map[string]bool{w.d: {string(w.key): true}}
+	mark := func(d *tableDef, key []byte) bool {
+		keys := seen[d]
+		if keys == nil {
+			keys = map[string]bool{}
+			seen[d] = keys
+		}
+		was := keys[string(key)]
+		keys[string(key)] = true
+		return was
+	}
+	ops, keys := []*rowWrite{w}, []any{ck}
+	for i := 0; i < len(ops); i++ {
+		for _, cs := range ops[i].d.cascades {
+			hits, err := cs.children(w.tx.read.tx, w.tx.read.fingerprint, keys[i], mark)
+			if err != nil {
+				return nil, err
+			}
+			for _, h := range hits {
+				child := &rowWrite{tx: w.tx, d: cs.child, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
+				if err := child.plan(h.k, h.v, nil); err != nil {
+					return nil, err
+				}
+				ops, keys = append(ops, child), append(keys, h.k)
 			}
 		}
-		if !w.delete {
-			if after, err = ix.entriesOf(ck, cv, w.key, w.fingerprint); err != nil {
-				return err
-			}
+	}
+	return ops, nil
+}
+
+// plan is stage 6 for one row whose canonical key is ck: every index's
+// old and new entries through the canonical entry path, diffed, and every
+// counter's old and new weights.
+func (w *rowWrite) plan(ck, oldValue, cv any) error {
+	for _, ix := range w.d.indexes {
+		before, after, err := sides(w, oldValue, cv, func(v any) ([]Entry, error) { return ix.entriesOf(ck, v, w.key, w.fingerprint) })
+		if err != nil {
+			return err
 		}
 		w.diff(ix, before, after)
+	}
+	for _, c := range w.d.counters {
+		before, after, err := sides(w, oldValue, cv, func(v any) (int64, error) { return c.weightOf(ck, v, w.fingerprint) })
+		if err != nil {
+			return err
+		}
+		if before != after {
+			w.deltas = append(w.deltas, counterDelta{c: c, before: before, after: after})
+		}
+	}
+	return nil
+}
+
+// sides runs f over the old row when one is stored and over the new one
+// unless the call deletes; each absent side answers T's zero value.
+func sides[T any](w *rowWrite, oldValue, cv any, f func(v any) (T, error)) (before, after T, err error) {
+	if w.found {
+		if before, err = f(oldValue); err != nil {
+			return before, after, err
+		}
+	}
+	if !w.delete {
+		after, err = f(cv)
+	}
+	return before, after, err
+}
+
+// totalWrite is one counter's new total, which stage 8 writes once.
+type totalWrite struct {
+	c     *counterDef
+	total int64
+}
+
+// totals is stage 7 for counters: each counter's stored total, read once,
+// plus every delta of ops summed exactly, range-checked once.
+func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
+	sums := map[*counterDef]*wide{}
+	var order []*counterDef
+	for _, op := range ops {
+		for _, d := range op.deltas {
+			a := sums[d.c]
+			if a == nil {
+				a = &wide{}
+				sums[d.c] = a
+				order = append(order, d.c)
+			}
+			a.add(d.after)
+			a.sub(d.before)
+		}
+	}
+	var out []totalWrite
+	for _, c := range order {
+		a := sums[c]
+		if a.zero() {
+			continue
+		}
+		stored, err := c.stored(tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket))
+		if err != nil {
+			return nil, err
+		}
+		total, ok := a.total(stored)
+		if !ok {
+			return nil, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+		}
+		out = append(out, totalWrite{c: c, total: total})
+	}
+	return out, nil
+}
+
+// writeTotals is stage 8 for counters: each changed total once.
+func (w *rowWrite) writeTotals(totals []totalWrite) error {
+	if w.delete && skipDeleteTotals > 0 {
+		skipDeleteTotals--
+		return nil
+	}
+	for _, t := range totals {
+		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+		w.wrote(countersBucket)
+		if err != nil {
+			return engineFault("write a counter total", err)
+		}
 	}
 	return nil
 }

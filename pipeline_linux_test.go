@@ -540,9 +540,15 @@ func plantRow(t *testing.T, db *bolttable.DB, tb bolttable.TableRef, key, value 
 
 func wantCorrupt(t *testing.T, what string, err error, kind bolttable.CorruptWhat, index, fp string) {
 	t.Helper()
+	wantCorruptIn(t, what, err, "users", kind, index, fp)
+}
+
+// wantCorruptIn is wantCorrupt for a *CorruptError of table app.<table>.
+func wantCorruptIn(t *testing.T, what string, err error, table string, kind bolttable.CorruptWhat, index, fp string) {
+	t.Helper()
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
-	if !ok || ce.What != kind || ce.Namespace != "app" || ce.Table != "users" || ce.Index != index || ce.Key != fp {
-		t.Errorf("%s = %#v, want a *CorruptError %q naming app.users index %q and key %s", what, err, kind, index, fp)
+	if !ok || ce.What != kind || ce.Namespace != "app" || ce.Table != table || ce.Index != index || ce.Key != fp {
+		t.Errorf("%s = %#v, want a *CorruptError %q naming app.%s index %q and key %s", what, err, kind, table, index, fp)
 	}
 	if errors.Is(err, bolttable.ErrConflict) {
 		t.Errorf("%s = %v matches ErrConflict", what, err)

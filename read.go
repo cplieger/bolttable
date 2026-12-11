@@ -1,0 +1,163 @@
+package bolttable
+
+import (
+	"bytes"
+	"fmt"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/cplieger/bolttable/v2/ordkey"
+)
+
+// Range selects stored keys k that start with Prefix, with From <= k when
+// From is not nil and k < To when To is not nil, visited in byte order, or
+// in reverse byte order when Reverse is set. A table compares its encoded
+// keys. An index compares index keys, and a non-unique index visits one
+// index key's rows in row-key order (reversed with Reverse). The zero Range
+// selects every key. A Range that selects nothing (From >= To, or bounds
+// outside Prefix) visits nothing and is no error. A read copies the bounds
+// before it starts.
+//
+// A later scan resumes exactly after a visited key (forward: From set to
+// the key followed by 0x00; reverse: To set to the key) only when each key
+// names one row: a table, a unique index, or a non-unique index whose keys
+// carry something unique per row.
+type Range struct {
+	Prefix  []byte
+	From    []byte
+	To      []byte
+	Reverse bool
+}
+
+// Exact selects exactly key: a table's one row, or every entry of one index
+// key. It copies key.
+func Exact(key []byte) Range {
+	return Range{From: append([]byte{}, key...), To: append(bytes.Clone(key), 0)}
+}
+
+// bounds answers the stored keys rg selects as [lo, hi), each nil for no
+// bound and each a copy; escaped writes them as a non-unique index stores
+// its keys, which keeps their order.
+func (rg *Range) bounds(escaped bool) (lo, hi []byte) {
+	lo, hi = rg.From, rg.To
+	if len(rg.Prefix) > 0 {
+		if lo == nil || bytes.Compare(rg.Prefix, lo) > 0 {
+			lo = rg.Prefix
+		}
+		if end := ordkey.PrefixEnd(rg.Prefix); end != nil && (hi == nil || bytes.Compare(end, hi) < 0) {
+			hi = end
+		}
+	}
+	copied := func(b []byte) []byte {
+		switch {
+		case b == nil:
+			return nil
+		case escaped:
+			return escapeKey(make([]byte, 0, len(b)), b)
+		}
+		return append([]byte{}, b...)
+	}
+	return copied(lo), copied(hi)
+}
+
+// readFaultHook, nil outside tests, runs inside every read's engine
+// access.
+var readFaultHook func()
+
+// engineRead runs read, which makes only engine calls and copies, under
+// guardRead; app code (a codec, a declared function, a scan's fn) runs
+// outside it.
+func engineRead[T any](read func() (T, error)) (T, error) {
+	return guardRead(func() (T, error) {
+		if readFaultHook != nil {
+			readFaultHook()
+		}
+		return read()
+	})
+}
+
+// admitRead admits a read of d: a live transaction of this open's schema.
+// On a read-only open it answers the refusal of a table the open did not
+// admit, and absent for a declared table the file does not hold, which
+// reads as empty.
+func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
+	switch {
+	case r == nil || r.done.Load():
+		return false, ErrTxDone
+	case d == nil || d.ns.schema != r.schema:
+		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
+	case r.refused != nil:
+		return r.refused(d)
+	}
+	return false, nil
+}
+
+// rows answers d's rows bucket, a *CorruptError CorruptMissing naming d
+// when it is missing.
+func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
+	if tb := tableBucket(r.tx, d); tb != nil {
+		if b := tb.Bucket(rowsBucket); b != nil {
+			return b, nil
+		}
+	}
+	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+}
+
+// storedRow is a row read by key: its value, copied, found false when no
+// row is stored, nested for a nested bucket at the key.
+type storedRow struct {
+	value  []byte
+	found  bool
+	nested bool
+}
+
+// row reads the row at key in d's rows bucket.
+func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
+	return engineRead(func() (storedRow, error) {
+		rows, err := r.rows(d)
+		if err != nil {
+			return storedRow{}, err
+		}
+		v, found, nested := rowAt(rows, key)
+		return storedRow{value: v, found: found, nested: nested}, nil
+	})
+}
+
+// rowAt answers the row stored at key in rows, copied, by a cursor's exact
+// match; nested reports a nested bucket at key, which no table holds.
+func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
+	k, v := rows.Cursor().Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		return nil, false, false
+	}
+	if v == nil && rows.Bucket(key) != nil {
+		return nil, true, true
+	}
+	return append([]byte{}, v...), true, false
+}
+
+// Get returns the row at k. found is false, with a nil error, only when no
+// row is stored at k. A stored row that does not decode answers its
+// *CorruptError. v is decoded into a fresh value from a copy of the stored
+// bytes.
+func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
+	d := t.table()
+	absent, err := r.admitRead(d, "Get")
+	if err != nil || absent {
+		return v, false, err
+	}
+	key, err := t.encodeKey(k)
+	if err != nil {
+		return v, false, nil // a key that can hold no row is absent; the key is the caller's input, not stored data
+	}
+	got, err := r.row(d, key)
+	if err != nil || !got.found {
+		return v, false, err
+	}
+	val, err := d.decode(got.value)
+	if err != nil || got.nested {
+		return v, false, d.undecodable(key, r.fingerprint(key))
+	}
+	pv, _ := val.(*V)
+	return *pv, true, nil
+}

@@ -9,9 +9,13 @@ func SetEngineReadFault(f func()) (restore func()) {
 }
 
 // PutNestedBucket creates a nested bucket at the encoded key in t's rows
-// bucket, which no table holds.
+// bucket, in place of any row stored there, which no table holds.
 func PutNestedBucket(tx *Tx, t TableRef, key []byte) error {
 	tx.phys.writes++
-	_, err := tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).CreateBucket(key)
+	rows := tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket)
+	if err := rows.Delete(key); err != nil {
+		return err
+	}
+	_, err := rows.CreateBucket(key)
 	return err
 }

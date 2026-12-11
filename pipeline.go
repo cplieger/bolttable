@@ -286,17 +286,16 @@ func (r *ReadTx) fingerprint(key []byte) string {
 func (w *rowWrite) run() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
-	if k, v := w.tb.Bucket(rowsBucket).Cursor().Seek(w.key); k != nil && bytes.Equal(k, w.key) {
-		w.found, w.old = true, append([]byte{}, v...)
-	}
+	old, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
+	w.found, w.old = found, old
 	if w.delete && !w.found {
 		return nil
 	}
 	var oldValue any
 	if w.found {
 		val, err := d.decode(bytes.Clone(w.old))
-		if err != nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: w.fingerprint(), What: CorruptRowValue}
+		if err != nil || nested {
+			return d.undecodable(w.key, w.fingerprint())
 		}
 		oldValue = val
 	}
@@ -586,31 +585,48 @@ func (w *rowWrite) check() error {
 func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	d := w.d
 	fp := func() string { return w.tx.read.fingerprint(holder) }
-	corrupt := func(what CorruptWhat, index string) error {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: index, Key: fp(), What: what}
+	stored, found, nested := rowAt(w.tb.Bucket(rowsBucket), holder)
+	if _, err := c.ix.holder(holder, stored, found, nested, c.key, fp); err != nil {
+		return err
 	}
-	stored, ok := seekExact(w.tb.Bucket(rowsBucket), holder)
-	if !ok {
-		return corrupt(CorruptIndexDangling, c.ix.name)
+	return &ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()}
+}
+
+// holder judges the row a hit or a unique collision names: stored is the
+// row at rowKey, found false when none is stored. It answers the decoded
+// row when its entries for ix hold indexKey, else the *CorruptError of
+// the entry or the row, or the *CallbackError of ix's function. Index.Row
+// and a write's collision share it, so a read and a write meeting one
+// entry give one answer.
+func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
+	d := ix.table
+	corrupt := func(what CorruptWhat) error {
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: fp(), What: what}
 	}
-	k, err := d.parse(bytes.Clone(holder))
+	if !found {
+		return nil, corrupt(CorruptIndexDangling)
+	}
+	k, err := d.parse(bytes.Clone(rowKey))
 	if err != nil {
-		return corrupt(CorruptIndexRowKey, c.ix.name)
+		return nil, corrupt(CorruptIndexRowKey)
+	}
+	if nested {
+		return nil, d.undecodable(rowKey, fp())
 	}
 	v, err := d.decode(stored)
 	if err != nil {
-		return corrupt(CorruptRowValue, "")
+		return nil, d.undecodable(rowKey, fp())
 	}
-	entries, err := c.ix.entriesOf(k, v, holder, fp)
+	entries, err := ix.entriesOf(k, v, rowKey, fp)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, e := range entries {
-		if bytes.Equal(e.Key, c.key) {
-			return &ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()}
+		if bytes.Equal(e.Key, indexKey) {
+			return v, nil
 		}
 	}
-	return corrupt(CorruptIndexStale, c.ix.name)
+	return nil, corrupt(CorruptIndexStale)
 }
 
 // apply writes the row, then each index's planned writes. An engine

@@ -66,32 +66,32 @@ func init() {
 		corruptProducerCase{name: "Index.Row over a dangling unique entry", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantEntry(t, f, "ghost@x", 9)
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("ghost@x"), RowKey: 9})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("ghost@x"), RowKey: 9})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, u64(9)), What: bolttable.CorruptIndexDangling}, err
 		}},
 		corruptProducerCase{name: "Index.Row over a stale unique entry", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := seeded(t)
 			plantEntry(t, f, "stale@x", 1)
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("stale@x"), RowKey: 1})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("stale@x"), RowKey: 1})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, u64(1)), What: bolttable.CorruptIndexStale}, err
 		}},
 		corruptProducerCase{name: "Index.Row over a unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
 		}},
 		corruptProducerCase{name: "Index.Row over a unique entry whose row key does not parse", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantRawEntry(t, f, f.byEmail, []byte("x@x"), bolttable.UniqueEntryValue([]byte{1, 2, 3}, nil))
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, []byte{1, 2, 3}), What: bolttable.CorruptIndexRowKey}, err
 		}},
 		corruptProducerCase{name: "Index.Row over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantEntry(t, f, "a@x", 1)
 			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 			return undecodable(t, f, 1), err
 		}},
 		corruptProducerCase{name: "Put over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
@@ -99,6 +99,14 @@ func init() {
 			plantRow(t, f.db, f.users, u64(1), []byte("{"))
 			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "a"}) })
 			return undecodable(t, f, 1), err
+		}},
+		corruptProducerCase{name: "Put over a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := seeded(t)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(2)) }); err != nil {
+				t.Fatal(err)
+			}
+			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+			return undecodable(t, f, 2), err
 		}},
 		corruptProducerCase{name: "Delete of an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
@@ -152,7 +160,7 @@ func init() {
 			f := newFixture(t)
 			plantEntry(t, f, "a@x", 1)
 			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, found, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+			_, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 			return readAnswer{found: found, err: err}
 		}},
 		readAbsenceCase{name: "Counter.Total over a corrupt total", run: func(t *testing.T) readAnswer {
@@ -198,7 +206,7 @@ func init() {
 		storedBytesCase{name: "Index.Row of a marked stale entry", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := seeded(t)
 			plantEntry(t, f, marker, 1)
-			_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte(marker), RowKey: 1})
+			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte(marker), RowKey: 1})
 			return err
 		}},
 		storedBytesCase{name: "KeyIn of a marked remainder", run: func(t *testing.T, marker string, _ *slog.Logger) error {
@@ -324,7 +332,7 @@ func scanIndex(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], rg b
 	return hits, err
 }
 
-func row(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], hit bolttable.IndexHit[uint64]) (v user, found bool, err error) {
+func indexRow(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], hit bolttable.IndexHit[uint64]) (v user, found bool, err error) {
 	t.Helper()
 	err = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		v, found, err = ix.Row(r, hit)
@@ -376,11 +384,11 @@ var missingReads = []missingRead{
 		return err
 	}},
 	{name: "Index.Row of a missing index", index: "by_email", bucket: emailBucketOf, read: func(t *testing.T, f *fixture) error {
-		_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+		_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 		return err
 	}},
 	{name: "Index.Row of a missing table", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error {
-		_, _, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+		_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 		return err
 	}},
 	{name: "Put", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error {
@@ -902,7 +910,7 @@ func TestIndexRow(t *testing.T) {
 			ix  *bolttable.Index[uint64, user]
 			key string
 		}{{f.byEmail, "a@x"}, {f.byTag, "t2"}} {
-			v, found, err := row(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: 1})
+			v, found, err := indexRow(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: 1})
 			if err != nil || !found || v.Email != "a@x" {
 				t.Errorf("Row of %s = %+v, %v, %v, want row 1", c.key, v, found, err)
 			}
@@ -926,7 +934,7 @@ func TestIndexRow(t *testing.T) {
 			{f.byTag, bolttable.CorruptIndexDangling, "tz", "by_tag", 9},
 			{f.byTag, bolttable.CorruptIndexStale, "tz", "by_tag", 1},
 		} {
-			_, found, err := row(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: c.row})
+			_, found, err := indexRow(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: c.row})
 			wantCorrupt(t, fmt.Sprintf("Row of %s/%d", c.key, c.row), err, c.what, c.index, fingerprintIn(t, f.db, u64(c.row)))
 			if found {
 				t.Errorf("Row of %s/%d answered found beside its error", c.key, c.row)
@@ -1074,7 +1082,10 @@ func readFaultArms() []readAbsenceCase {
 		}}
 	}
 	return []readAbsenceCase{
-		arm("Get", func(t *testing.T, f *fixture) readAnswer { _, found, err := getUser(t, f, 1); return readAnswer{found: found, err: err} }),
+		arm("Get", func(t *testing.T, f *fixture) readAnswer {
+			_, found, err := getUser(t, f, 1)
+			return readAnswer{found: found, err: err}
+		}),
 		arm("Scan", func(t *testing.T, f *fixture) readAnswer {
 			keys, err := scanUsers(t, f, bolttable.Range{})
 			return readAnswer{visited: len(keys), err: err}
@@ -1088,7 +1099,7 @@ func readFaultArms() []readAbsenceCase {
 			return readAnswer{visited: len(hits), err: err}
 		}),
 		arm("Index.Row", func(t *testing.T, f *fixture) readAnswer {
-			_, found, err := row(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+			_, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 			return readAnswer{found: found, err: err}
 		}),
 		arm("Counter.Total", func(t *testing.T, f *fixture) readAnswer {

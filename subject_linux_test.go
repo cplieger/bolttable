@@ -215,5 +215,3 @@ func TestTableKeyRoundTrip(t *testing.T) {
 		}
 	})
 }
-
-func eq[T comparable](a, b T) bool { return a == b }

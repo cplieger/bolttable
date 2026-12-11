@@ -47,6 +47,7 @@ var packageImports = map[string][]string{
 	"./internal/pathfree":  nil,
 	"./snapshot":           nil,
 	"./storecmd":           nil,
+	"./bolthealth":         nil,
 }
 
 // coreLinks are the module's packages a program importing just the core may

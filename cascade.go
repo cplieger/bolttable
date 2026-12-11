@@ -210,23 +210,40 @@ type childHit struct {
 	key, value []byte
 }
 
-// children is the first level of cs's walk from the parent's canonical key
-// pk: every child row a delete of the parent reaches, read and decoded
-// afresh before any write. seen reports and records each planned row, so
-// a row reached twice is deleted once. A child that does not decode
-// answers its *CorruptError, and so does a via entry that does not split,
-// names no stored row or names one whose entries lack it, naming the via
-// index, so a stale entry never deletes another parent's child.
-func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
+// children is the first level of cs's walk from the parent row at the
+// encoded key parent, whose canonical key is pk: every child row a delete
+// of the parent reaches, read and decoded afresh before any write. seen
+// reports and records each planned row, so a row reached twice is deleted
+// once. A child that does not decode answers its *CorruptError, and so
+// does a via entry that does not split, names no stored row or names one
+// whose entries lack it, naming the via index, so a stale entry never
+// deletes another parent's child.
+func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	tb := tableBucket(tx, d)
 	if err := d.requireBuckets(tb); err != nil {
 		return nil, err
 	}
-	if cs.via == nil {
-		return d.prefixChildren(tb.Bucket(rowsBucket), cs.prefix(pk), fp, seen)
+	p, err := cs.prefixOf(pk, func() string { return fp(parent) })
+	if err != nil {
+		return nil, err
 	}
-	return cs.viaChildren(tb, cs.prefix(pk), fp, seen)
+	if cs.via == nil {
+		return d.prefixChildren(tb.Bucket(rowsBucket), p, fp, seen)
+	}
+	return cs.viaChildren(tb, p, fp, seen)
+}
+
+// prefixOf runs cs's prefix function over the parent's canonical key pk
+// under a recover; a panic answers a *CallbackError of kind prefix keyed
+// by the parent row's fingerprint fp.
+func (cs *cascadeDef) prefixOf(pk any, fp func() string) (p []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			p, err = nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: recoveredPanic(r)}
+		}
+	}()
+	return cs.prefix(pk), nil
 }
 
 // prefixChildren reads every row of d's rows bucket whose key starts with p.
@@ -381,7 +398,7 @@ func (cs *cascadeDef) childKeys(r *ReadTx, parent []byte) ([][]byte, error) {
 		return nil, fmt.Errorf("%w: cascade %s: the parent key does not parse", ErrMisuse, cs.qualified())
 	}
 	seen := map[string]bool{}
-	hits, err := cs.children(r.tx, r.fingerprint, pk, func(_ *tableDef, key []byte) bool {
+	hits, err := cs.children(r.tx, r.fingerprint, parent, pk, func(_ *tableDef, key []byte) bool {
 		was := seen[string(key)]
 		seen[string(key)] = true
 		return was

@@ -373,7 +373,7 @@ func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
 	ops, keys := []*rowWrite{w}, []any{ck}
 	for i := 0; i < len(ops); i++ {
 		for _, cs := range ops[i].d.cascades {
-			hits, err := cs.children(w.tx.read.tx, w.tx.read.fingerprint, keys[i], mark)
+			hits, err := cs.children(w.tx.read.tx, w.tx.read.fingerprint, ops[i].key, keys[i], mark)
 			if err != nil {
 				return nil, err
 			}

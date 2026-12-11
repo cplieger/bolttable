@@ -339,6 +339,7 @@ const (
 	CallbackRetention CallbackKind = "retention" // Retention.Since
 	CallbackExpire    CallbackKind = "expire"    // OnExpire and OnWarn
 	CallbackOwner     CallbackKind = "owner"     // a cascade's Owner or OwnerKey
+	CallbackPrefix    CallbackKind = "prefix"    // a cascade's prefix function
 	CallbackTag       CallbackKind = "tag"       // changefeed's tag function
 	CallbackParents   CallbackKind = "parents"   // changefeed's parents function
 	CallbackCheck     CallbackKind = "check"     // a Schema.DefineCheck function

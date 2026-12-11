@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -392,6 +393,7 @@ func TestSetOpRules(t *testing.T) {
 	cases := []struct {
 		misuse func(tx *bolttable.Tx) error
 		name   string
+		names  string // a word the refusal's text holds
 	}{
 		{name: "a second SetOp", misuse: func(tx *bolttable.Tx) error {
 			if err := tx.SetOp(bolttable.Op{Now: stampBase}); err != nil {
@@ -405,7 +407,7 @@ func TestSetOpRules(t *testing.T) {
 			}
 			return tx.SetOp(bolttable.Op{Now: stampBase})
 		}},
-		{name: "a zero Now", misuse: func(tx *bolttable.Tx) error { return tx.SetOp(bolttable.Op{}) }},
+		{name: "a zero Now", names: "zero Now", misuse: func(tx *bolttable.Tx) error { return tx.SetOp(bolttable.Op{}) }},
 		{name: "a Now below the range", misuse: func(tx *bolttable.Tx) error {
 			return tx.SetOp(bolttable.Op{Now: lower.Add(-time.Nanosecond)})
 		}},
@@ -424,6 +426,9 @@ func TestSetOpRules(t *testing.T) {
 			})
 			if !errors.Is(misuse, bolttable.ErrMisuse) || held != misuse { //nolint:errorlint // Tx.Err is the identical fault
 				t.Errorf("SetOp = %v, Tx.Err = %v; want the ErrMisuse fault", misuse, held)
+			}
+			if misuse != nil && !strings.Contains(misuse.Error(), c.names) {
+				t.Errorf("SetOp = %v, want its text to name %q", misuse, c.names)
 			}
 			if !errors.Is(err, bolttable.ErrMisuse) || servedID(t, f.db) != before {
 				t.Errorf("Update = %v; want ErrMisuse with nothing committed", err)
@@ -503,6 +508,27 @@ func TestStampRecordLayout(t *testing.T) {
 	f := newFixture(t)
 	s := stampOnce(t, f.db, stampBase)
 	wantRecord(t, f.db, s)
+
+	t.Run("a stamp in Create's init", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
+		var born time.Time
+		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), func(tx *bolttable.Tx) error {
+			if err := tx.SetOp(bolttable.Op{Now: stampBase}); err != nil {
+				return err
+			}
+			var err error
+			if born, err = tx.Stamp(); err != nil {
+				return err
+			}
+			return users.Put(tx, 1, &user{Name: "born"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		wantRecord(t, db, born)
+	})
 
 	g, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
 	view(t, db, func(r *bolttable.ReadTx) {

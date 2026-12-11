@@ -47,7 +47,11 @@ func TestNestedTxRefused(t *testing.T) {
 		t.Run("View inside "+name, func(t *testing.T) {
 			returnsWithin(t, "the nested View", func() {
 				if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
-					wantReentrant(t, f.db.View(tx.Context(), viewNothing), "View")
+					err := f.db.View(tx.Context(), viewNothing)
+					wantReentrant(t, err, "View")
+					if err != nil && !strings.Contains(err.Error(), "use tx.Read()") {
+						t.Errorf("View inside a write = %v, want the text to point at tx.Read()", err)
+					}
 					wantReentrant(t, f.db.View(tx.Read().Context(), viewNothing), "View")
 					return f.users.Put(tx, 1, &user{Name: "outer " + name})
 				}); err != nil {

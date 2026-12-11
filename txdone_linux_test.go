@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -95,6 +96,96 @@ func TestTxUseAfterReturn(t *testing.T) {
 // TestTxAccessorsKeepTheirValues is TestTxUseAfterReturn's accessor
 // half: the calls with no error result answer after the end what they
 // answered during the transaction.
+// TestTxEndWaitsForCallsInProgress leaks a Tx to a goroutine whose Put
+// is still inside its counter function when fn returns: the call's answer
+// waits for that Put, and a fault it ends in is the call's answer, with
+// nothing committed.
+func TestTxEndWaitsForCallsInProgress(t *testing.T) {
+	var gate struct {
+		entered, release chan struct{}
+		once             *sync.Once
+		fail             error
+	}
+	s := mustSchema(t, "app")
+	users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
+	defineCounter(t, users, "count", func(_ uint64, v *user) (int64, error) {
+		if v.Name == "leaked" {
+			gate.once.Do(func() { close(gate.entered) })
+			<-gate.release
+			return 1, gate.fail
+		}
+		return 1, nil
+	})
+	path := filepath.Join(t.TempDir(), "x.db")
+	var db *bolttable.DB
+	t.Cleanup(func() {
+		if db != nil {
+			_ = db.Close(closeContext(t))
+		}
+	})
+	calls := []struct {
+		run  func(fn func(*bolttable.Tx) error) error
+		name string
+	}{
+		{name: "Create", run: func(fn func(*bolttable.Tx) error) error {
+			d, err := bolttable.Create(t.Context(), path, s, storeOptions(), fn)
+			db = d
+			return err
+		}},
+		{name: "Update", run: func(fn func(*bolttable.Tx) error) error { return db.Update(t.Context(), fn) }},
+		{name: "Batch", run: func(fn func(*bolttable.Tx) error) error { return db.Batch(t.Context(), fn) }},
+	}
+	key := uint64(0)
+	for _, c := range calls {
+		for _, fail := range []error{errors.New("the leaked Put fails"), nil} {
+			name := c.name + " faulting"
+			if fail == nil {
+				name = c.name + " finishing"
+			}
+			t.Run(name, func(t *testing.T) {
+				if c.name != "Create" && db == nil {
+					t.Fatal("no store to write: the Create arms failed")
+				}
+				key++
+				k := key
+				gate.entered, gate.release, gate.once, gate.fail = make(chan struct{}), make(chan struct{}), new(sync.Once), fail
+				putErr := make(chan error, 2)
+				answered := make(chan error, 1)
+				go func() {
+					answered <- c.run(func(tx *bolttable.Tx) error {
+						go func() { putErr <- users.Put(tx, k, &user{Name: "leaked"}) }()
+						<-gate.entered
+						return nil
+					})
+				}()
+				select {
+				case err := <-answered:
+					close(gate.release)
+					t.Fatalf("%s answered %v while a Put on its Tx was in progress", c.name, err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				close(gate.release)
+				perr, err := <-putErr, <-answered
+				if fail == nil {
+					if perr != nil || err != nil {
+						t.Errorf("leaked Put = %v, %s = %v; want both nil", perr, c.name, err)
+					}
+				} else if !errors.Is(perr, fail) || !errors.Is(err, fail) {
+					t.Errorf("leaked Put = %v, %s = %v; want the Put's fault as both", perr, c.name, err)
+				}
+				if db == nil {
+					return
+				}
+				view(t, db, func(r *bolttable.ReadTx) {
+					if _, ok := bolttable.StoredRow(r, users, u64(k)); ok != (fail == nil) {
+						t.Errorf("row %d stored = %v after %s, want %v", k, ok, name, fail == nil)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	f := newFixture(t)
 	var kept *bolttable.Tx

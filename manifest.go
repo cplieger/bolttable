@@ -14,14 +14,14 @@ import (
 // manifestHeader is "btm2" and the manifest encoding number 1.
 const manifestHeader = "btm2\x01"
 
-// manifest is one namespace's stored contract: items 1 to 3 (the header,
-// the namespace ID and its feature sections) enter the declaration digest;
-// item 4 (its name and table records) does not.
+// manifest is one namespace's stored contract: the header, the namespace
+// ID and its feature sections enter the declaration digest; the trailing
+// name and table records do not.
 type manifest struct {
 	namespace string
 	name      string
 	tables    []tableEntry  // the core section's table entries, by table ID
-	records   []tableRecord // item 4, one per table entry, by table ID
+	records   []tableRecord // trailing records, one per table entry, by table ID
 	others    []section     // the sections this build does not know, as stored
 	cascades  [][]byte      // the identities of the cascades whose parent is in the namespace, sorted
 	clearable bool
@@ -111,8 +111,8 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 	return m
 }
 
-// encode answers the stored bytes and the length of items 1 to 3, which
-// the declaration digest covers.
+// encode answers the stored bytes and the length of the header, the
+// namespace ID and the sections, which the declaration digest covers.
 func (m *manifest) encode() (b []byte, digestEnd int) {
 	sections := append([]section{{name: coreSection, body: m.coreBody()}}, m.others...)
 	slices.SortFunc(sections, func(a, b section) int { return strings.Compare(a.name, b.name) })
@@ -289,7 +289,7 @@ func readTableEntry(e scopedEntry) (tableEntry, bool) {
 	return t, true
 }
 
-// recordsMatch reports whether item 4 holds one record per table entry,
+// recordsMatch reports whether the trailing records hold one per table entry,
 // in table ID order.
 func (m *manifest) recordsMatch() bool {
 	return slices.EqualFunc(m.tables, m.records, func(t tableEntry, r tableRecord) bool { return t.id == r.id })

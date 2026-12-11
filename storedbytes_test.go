@@ -23,7 +23,7 @@ type storedBytesCase struct {
 
 var storedBytesCases []storedBytesCase
 
-// causeFields are rule 3's named fields that may hold stored bytes.
+// causeFields are the named cause fields that may hold stored bytes.
 var causeFields = map[string]bool{
 	"CallbackError.Err": true, "PanicError.Value": true, "PanicError.Stack": true, "CorruptError.Subject": true,
 }

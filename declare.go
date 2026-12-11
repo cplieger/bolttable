@@ -61,7 +61,7 @@ type tableDef struct {
 	prefix        byte
 	silent        bool
 	sealed        bool
-	copyValue     bool // the value codec is an app's: stage 2 copies its result
+	copyValue     bool // the value codec is an app's: encoding copies its result
 }
 
 func (d *tableDef) info() TableInfo {

@@ -53,7 +53,8 @@ func tableEntry(id string, prefix byte, valueRevision, group, layout string) []b
 
 func namespaceEntry(kind byte) []byte { return []byte{kind, 0, 0} }
 
-// manifestBytes is a manifest of the given sections, then item 4.
+// manifestBytes is a manifest of the given sections, then the trailing
+// records item4.
 func manifestBytes(id string, sections [][]byte, item4 []byte) (all []byte, digest [32]byte) {
 	head := cat([]byte("btm2\x01"), lds(id), uv(len(sections)), bytes.Join(sections, nil))
 	return cat(head, item4), sha256.Sum256(head)

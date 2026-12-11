@@ -271,7 +271,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		filepath.Join(private, "notes"):           "unknown",
 	}
 	if !viaOpen {
-		// A standing mark refuses a writable open (F2), so only the
+		// A standing mark refuses a writable open, so only the
 		// clean-up itself runs beside one.
 		kept[filepath.Join(private, "install.mark")] = "mark"
 		kept[filepath.Join(dir, "x.db")] = "rows"

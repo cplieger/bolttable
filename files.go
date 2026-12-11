@@ -205,7 +205,7 @@ func joinRoot(root *os.Root, name string) string {
 	return filepath.Join(root.Name(), name)
 }
 
-// The library bucket and the records part 1 keeps in it.
+// The library bucket and the core's records in it.
 var (
 	libraryBucket = []byte("bolttable")
 	fpKeyName     = []byte("fpkey")

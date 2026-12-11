@@ -94,8 +94,7 @@ func (op *opening) unwind() {
 	}
 }
 
-// lease is F1: the lease taken through the anchor, or Options.Lock
-// adopted.
+// lease takes the lease through the anchor, or adopts Options.Lock.
 func (op *opening) lease() error {
 	if l := op.opts.Lock; l != nil {
 		if err := l.adopt(op.abs); err != nil {
@@ -122,7 +121,9 @@ func (op *opening) lease() error {
 	return step(op.ctx, "lease")
 }
 
-// privateDir is F2.
+// privateDir creates or proves the private directory, work/ and copies/,
+// opens each as a root, and refuses the open while the install
+// mark stands.
 func (op *opening) privateDir() error {
 	p, err := openPrivateDir(op.lock.anchor, op.base, op.logger)
 	if err != nil {
@@ -135,8 +136,9 @@ func (op *opening) privateDir() error {
 	return step(op.ctx, "private-dir")
 }
 
-// existing runs F3, F6's page validation and layout read, F4, F5 and the
-// engine open on an existing data file.
+// existing opens and locks an existing data file, validates its pages
+// and reads its layout, cleans the private directory, syncs the parent,
+// makes the meta pages durable and opens the engine.
 func (op *opening) existing() error {
 	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR)
 	if err != nil {
@@ -232,8 +234,8 @@ func (op *opening) startEngine(f *os.File) error {
 	return step(op.ctx, "engine")
 }
 
-// create runs F3's absence check, F4 under the lease alone, and N1 to N5:
-// the store is built in work/ and linked whole.
+// create checks that no data file exists, cleans the private directory
+// under the lease alone, and builds the store in work/ to link it whole.
 func (op *opening) create(b *birth) error {
 	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY); err == nil {
 		closeDescriptor(f)
@@ -262,9 +264,10 @@ func (op *opening) create(b *birth) error {
 	return err
 }
 
-// build is N1 to N5 for the work/ file name; linked reports whether the
-// link was attempted, after which the work/ name is left for the next
-// writable open's clean-up.
+// build creates, locks and initialises the work/ file name, runs the birth,
+// links the file to the data path and unlinks the work/ name; linked
+// reports whether the link was attempted, after which the work/ name is
+// left for the next writable open's clean-up.
 func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -302,7 +305,8 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	return true, step(op.ctx, "unlink")
 }
 
-// birth is N3, one engine commit before any writer exists.
+// birth runs the birth transaction, one engine commit before any writer
+// exists.
 func (op *opening) birth(b *birth) error {
 	tx, err := op.engine.Begin(true)
 	if err != nil {
@@ -342,7 +346,7 @@ func readLibrary(e *bbolt.DB, s *Schema) error {
 	return checkLibrary(tx, s)
 }
 
-// validate is F6's page validation and layout read through the locked
+// validate is the page validation and layout read through the locked
 // descriptor f, before anything is removed or rewritten.
 func validate(f *os.File, path string) (*checkedPages, error) {
 	if descriptorHook != nil {
@@ -363,8 +367,9 @@ func validate(f *os.File, path string) (*checkedPages, error) {
 	return c, checkLayout(layout, ok)
 }
 
-// openReadOnly applies the path rules, opens the anchor and runs F3 and
-// F6 with a read-only descriptor under the shared engine lock.
+// openReadOnly applies the path rules, opens the anchor, then opens the
+// data file and validates its pages and layout with a read-only
+// descriptor under the shared engine lock.
 func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
 	abs, err := storePath(path, false)
 	if err != nil {

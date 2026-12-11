@@ -19,7 +19,7 @@ import (
 
 // The row phases: commits and growth through Update
 // and Batch, a clean close and a writable reopen, and real ENOSPC failures
-// before the meta write. One oracle, stage two's recovery, checks every
+// before the meta write. One oracle, the recovery check, checks every
 // image of the three, since it reads the whole store.
 func init() {
 	register("commit", runCommits, checkFunc(checkRecovery))
@@ -313,9 +313,8 @@ func unfill(path, dir string) error {
 	return err
 }
 
-// checkRecovery is the check's recovery stage: a
-// writable Open of a copy of the image's store succeeds, and so does a
-// second one after it closed. The image itself is never written.
+// checkRecovery checks that a writable Open of a copy of the image's
+// store succeeds, and so does a second one after it closed. The image itself is never written.
 func checkRecovery(img image) error {
 	if _, err := os.Lstat(storePath(img.dir)); errors.Is(err, fs.ErrNotExist) {
 		return nil

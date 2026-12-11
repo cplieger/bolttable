@@ -2,6 +2,7 @@ package bolttabletest_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2/bolttabletest"
@@ -32,6 +33,11 @@ type cloneSet struct{ Tags []string }
 
 func (s cloneSet) Canonical() cloneSet { return cloneSet{Tags: slices.Clone(s.Tags)} }
 
+// erasedSet's Canonical answers the zero value, merging every meaning.
+type erasedSet struct{ Tags []string }
+
+func (erasedSet) Canonical() erasedSet { return erasedSet{} }
+
 func TestCheckCanonical(t *testing.T) {
 	wantPass(t, "a correct Canonical", record(t, func(tb testing.TB) {
 		bolttabletest.CheckCanonical(tb, [][]sortedSet{
@@ -52,4 +58,14 @@ func TestCheckCanonical(t *testing.T) {
 			{{Tags: []string{"a", "b"}}, {Tags: []string{"b", "a"}}},
 		})
 	}), "case 1 value 1", `{"Tags":["b","a"]}`, `{"Tags":["a","b"]}`)
+	erased := record(t, func(tb testing.TB) {
+		bolttabletest.CheckCanonical(tb, [][]erasedSet{
+			{{Tags: []string{"a"}}},
+			{{Tags: []string{"b"}}},
+		})
+	})
+	wantFail(t, "a Canonical merging two meanings", erased, "case 0", "case 1")
+	if out := erased.output(); strings.Contains(out, "Tags") {
+		t.Errorf("the failure for merged meanings names a value:\n%s", out)
+	}
 }

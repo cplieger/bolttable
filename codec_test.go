@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -284,5 +285,24 @@ func TestJSONCodec(t *testing.T) {
 	}
 	if !errors.Is(defineValue(t, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a+b"})), bolttable.ErrMisuse) {
 		t.Error("a JSON codec whose declared revision holds + was accepted")
+	}
+}
+
+// tagSet is a set held as a slice, so every order of its tags means the
+// same set.
+type tagSet struct {
+	Tags []string `json:"tags"`
+}
+
+func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
+
+var _ bolttable.Canonical[tagSet] = tagSet{}
+
+func TestJSONAppendsANilValueAsNull(t *testing.T) {
+	if b, err := bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil); string(b) != "null" || err != nil {
+		t.Errorf("a Canonical type's Append(nil, nil) = %q, %v; want null and no error", b, err)
+	}
+	if b, err := bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil); string(b) != "null" || err != nil {
+		t.Errorf("a plain type's Append(nil, nil) = %q, %v; want null and no error", b, err)
 	}
 }

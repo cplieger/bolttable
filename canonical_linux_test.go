@@ -8,16 +8,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// tagSet is a set held as a slice, so every order of its tags means the
-// same set.
-type tagSet struct {
-	Tags []string `json:"tags"`
-}
-
-func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
-
-var _ bolttable.Canonical[tagSet] = tagSet{}
-
 // pointerSet declares Canonical on its pointer, which JSON does not detect.
 type pointerSet struct {
 	Tags []string `json:"tags"`
@@ -57,9 +47,10 @@ func TestCanonicalValuesStoreOneEncoding(t *testing.T) {
 	syncs := countSyncs(t, path)
 	before := servedID(t, db)
 	writes := bucketWrites(t)
-	mustPutIn(t, db, sets, 1, second)
+	mustPutIn(t, db, sets, 2, first)
 	if n, _, _ := syncs.counts(); n != 0 || len(*writes) != 0 || servedID(t, db) != before {
-		t.Errorf("a Put of the other form of the stored meaning: %d engine Commit calls, bucket writes %q, transaction ID %d; want none and %d",
+		t.Errorf("a Put of the non-canonical form %q over its stored meaning: %d engine Commit calls, bucket writes %q, transaction ID %d; want none and %d",
+			first.Tags,
 			n, *writes, servedID(t, db), before)
 	}
 

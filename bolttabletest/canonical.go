@@ -13,10 +13,13 @@ import (
 // values of one meaning. For every value, the call leaves the value's
 // own encoding/json bytes as they were before it, and JSON[V] encodes
 // the answer and the answer's Canonical() to the same bytes (idempotent
-// by encoding). Every value of one case encodes to the same bytes.
+// by encoding). Every value of one case encodes to the same bytes, and
+// values of different cases encode to different bytes; that failure names
+// both case indexes and never a value.
 func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V) {
 	t.Helper()
 	c := bolttable.JSON[V](bolttable.JSONOptions{})
+	caseOf := make(map[string]int, len(cases))
 	for i, values := range cases {
 		first, firstJ := []byte(nil), 0
 		for j, v := range values {
@@ -28,6 +31,14 @@ func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V) {
 			case !bytes.Equal(got, first):
 				t.Errorf("case %d value %d: JSON stores %s, and %s for value %d of the same meaning", i, j, got, first, firstJ)
 			}
+		}
+		if first == nil {
+			continue
+		}
+		if k, ok := caseOf[string(first)]; ok {
+			t.Errorf("case %d and case %d encode to the same bytes: Canonical merges two meanings", k, i)
+		} else {
+			caseOf[string(first)] = i
 		}
 	}
 }

@@ -86,7 +86,8 @@ func JSON[V any](o JSONOptions) Codec[V] {
 // receiver's memory, nor a slice, map or pointer the receiver reaches.
 // V implements it with a value receiver; a Canonical declared on *V is
 // not detected. A change to what it returns changes an emitted form, so
-// it takes a new JSONOptions.Revision.
+// it takes a new JSONOptions.Revision. A GoldenValues case of such a V is
+// written in canonical form, since its recorded bytes decode to the case.
 type Canonical[V any] interface {
 	Canonical() V
 }
@@ -106,11 +107,9 @@ func (c jsonCodec[V]) Revision() string   { return c.revision + "+j1" }
 func (c jsonCodec[V]) Schema() Descriptor { return c.desc }
 
 func (c jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
-	if c.canonical {
-		if cv, ok := any(*v).(Canonical[V]); ok {
-			w := cv.Canonical()
-			v = &w
-		}
+	if c.canonical && v != nil {
+		w := any(*v).(Canonical[V]).Canonical() //nolint:errcheck // JSON sets canonical only when V implements Canonical[V]
+		v = &w
 	}
 	b, err := json.Marshal(v)
 	if err != nil {

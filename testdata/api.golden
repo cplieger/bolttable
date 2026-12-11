@@ -512,12 +512,13 @@ type CallbackPanic struct {
 type Canonical[V any] interface {
 	Canonical() V
 }
-    Canonical is a value type with one canonical form per meaning, which JSON[V]
-    encodes. Canonical returns a new value and never mutates the receiver's
-    memory, nor a slice, map or pointer the receiver reaches. V implements
-    it with a value receiver; a Canonical declared on *V is not detected.
-    A change to what it returns changes an emitted form, so it takes a new
-    JSONOptions.Revision.
+    Canonical is a value type with one canonical form per meaning,
+    which JSON[V] encodes. Canonical returns a new value and never mutates
+    the receiver's memory, nor a slice, map or pointer the receiver reaches.
+    V implements it with a value receiver; a Canonical declared on *V is not
+    detected. A change to what it returns changes an emitted form, so it takes
+    a new JSONOptions.Revision. A GoldenValues case of such a V is written in
+    canonical form, since its recorded bytes decode to the case.
 
 type Cascade struct {
 	// Has unexported fields.
@@ -2312,7 +2313,9 @@ func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
     values of one meaning. For every value, the call leaves the value's own
     encoding/json bytes as they were before it, and JSON[V] encodes the answer
     and the answer's Canonical() to the same bytes (idempotent by encoding).
-    Every value of one case encodes to the same bytes.
+    Every value of one case encodes to the same bytes, and values of different
+    cases encode to different bytes; that failure names both case indexes and
+    never a value.
 
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,

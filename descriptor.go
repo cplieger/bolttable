@@ -241,11 +241,18 @@ var fixedLeaves = map[reflect.Type]string{
 
 // describeJSON walks t as encoding/json writes and reads it.
 func describeJSON(t reflect.Type) (Descriptor, error) {
-	w := walker{}
-	if err := w.walk(Path{}, 0, t.String(), t, member{}); err != nil {
+	members, err := jsonMembers(t)
+	if err != nil {
 		return Descriptor{}, err
 	}
-	return newDescriptor(w.members), nil
+	return newDescriptor(members), nil
+}
+
+// jsonMembers answers the members describeJSON encodes.
+func jsonMembers(t reflect.Type) ([]member, error) {
+	w := walker{}
+	err := w.walk(Path{}, 0, t.String(), t, member{})
+	return w.members, err
 }
 
 type walker struct {

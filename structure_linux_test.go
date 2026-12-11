@@ -78,21 +78,26 @@ func newFixture(t *testing.T) *fixture { return fixtureWith(t, storeOptions()) }
 func fixtureWith(t *testing.T, o bolttable.Options) *fixture {
 	t.Helper()
 	f := &fixture{}
-	f.db, f.path = createWith(t, o, func(ns *bolttable.Namespace) {
-		f.users = usersTable(t, ns)
-		f.byEmail = defineIndex(t, f.users, "by_email", true, emailEntries)
-		f.byTag = defineIndex(t, f.users, "by_tag", false, tagEntries)
-		f.count = defineCounter(t, f.users, "count", func(uint64, *user) (int64, error) { return 1, nil })
-		f.tags = defineCounter(t, f.users, "tags", func(_ uint64, v *user) (int64, error) { return int64(len(v.Tags)), nil })
-		var err error
-		if f.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
-			t.Fatal(err)
-		}
-		defineCounter(t, f.notes, "count", func([]byte, *user) (int64, error) { return 1, nil })
-		_, err = bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
-		mustCascade(t, err)
-	})
+	f.db, f.path = createWith(t, o, func(ns *bolttable.Namespace) { declareFixture(t, f, ns) })
 	return f
+}
+
+// declareFixture declares the fixture's tables, indexes, counters and
+// cascade in ns, setting f's fields.
+func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
+	t.Helper()
+	f.users = usersTable(t, ns)
+	f.byEmail = defineIndex(t, f.users, "by_email", true, emailEntries)
+	f.byTag = defineIndex(t, f.users, "by_tag", false, tagEntries)
+	f.count = defineCounter(t, f.users, "count", func(uint64, *user) (int64, error) { return 1, nil })
+	f.tags = defineCounter(t, f.users, "tags", func(_ uint64, v *user) (int64, error) { return int64(len(v.Tags)), nil })
+	var err error
+	if f.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
+		t.Fatal(err)
+	}
+	defineCounter(t, f.notes, "count", func([]byte, *user) (int64, error) { return 1, nil })
+	_, err = bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
+	mustCascade(t, err)
 }
 
 // view runs fn in a View of db, failing the test on View's error.

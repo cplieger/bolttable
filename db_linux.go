@@ -329,21 +329,35 @@ func (op *opening) birth(b *birth) error {
 }
 
 // planningRead is the open's planning step as far as this tag runs it: the
-// library bucket and every manifest, in one read transaction.
+// library bucket, every manifest and the comparison in one read
+// transaction, then the commit point.
 func (op *opening) planningRead() error {
-	if err := readLibrary(op.engine, op.schema); err != nil {
+	var p *plan
+	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
+		manifests, err := checkLibrary(tx, op.schema)
+		if err == nil {
+			p, err = compare(tx, op.schema, manifests)
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
-	return step(op.ctx, "library")
+	if err := step(op.ctx, "library"); err != nil {
+		return err
+	}
+	h := newHandle(op.engine, op.schema, op.opts.Name)
+	return commitPoint(&h, p, op.opts.Build)
 }
 
-func readLibrary(e *bbolt.DB, s *Schema) error {
+// readLibrary runs read in one read transaction of e.
+func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 	tx, err := e.Begin(false)
 	if err != nil {
 		return engineFault("begin the planning read", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return checkLibrary(tx, s)
+	return read(tx)
 }
 
 // validate is the page validation and layout read through the locked
@@ -395,7 +409,10 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	}
 	err = step(ctx, "engine")
 	if err == nil {
-		err = readLibrary(e, s)
+		err = readLibrary(e, func(tx *bbolt.Tx) error {
+			_, cerr := checkLibrary(tx, s)
+			return cerr
+		})
 	}
 	if err == nil {
 		err = step(ctx, "library")

@@ -1154,9 +1154,8 @@ func fingerprintWriteArm(t *testing.T) {
 	}
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
-	reopened := &fixture{users: usersTable(t, ns), path: a.path}
-	reopened.byEmail = defineIndex(t, reopened.users, "by_email", true, emailEntries)
-	reopened.byTag = defineIndex(t, reopened.users, "by_tag", false, tagEntries)
+	reopened := &fixture{path: a.path}
+	declareFixture(t, reopened, ns)
 	db, err := bolttable.Open(t.Context(), a.path, s, storeOptions())
 	if err != nil {
 		t.Fatal(err)

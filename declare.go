@@ -56,6 +56,8 @@ type tableDef struct {
 	indexes       []*indexDef
 	counters      []*counterDef
 	cascades      []*cascadeDef // the cascades whose parent this table is
+	removals      []Removal
+	dropped       []Dropped // the value codec's, every revision
 	desc          Descriptor
 	keyPath       keyPath
 	prefix        byte
@@ -105,6 +107,9 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 			val := new(V)
 			return val, v.Decode(b, val)
 		},
+	}
+	if c, ok := any(v).(jsonCodec[V]); ok {
+		d.dropped = c.dropped
 	}
 	s := ns.schema
 	s.tables = append(s.tables, d)

@@ -1,0 +1,638 @@
+package bolttable
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/binary"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.etcd.io/bbolt"
+)
+
+// knownFormats are the descriptor formats this build reads, each with its
+// superseded mark: a superseded format's equal answer cannot be trusted,
+// so its tables run the decode pass.
+var knownFormats = map[byte]bool{descriptorD1: false}
+
+// The steps the dev tag lacks; an open whose plan needs one refuses with
+// ErrUpgradeBlocked naming it.
+const (
+	stepClear           = "the clear"
+	stepClearConstraint = stepClear + " (" + string(FindingConstraint) + ")"
+	stepDecodePass      = "the decode pass"
+	stepRebuild         = "the rebuild"
+	stepUniqueBuild     = "the unique-index build"
+	stepRemoval         = "the constraint removal"
+)
+
+// storedTable is a table entry of a stored manifest with its record.
+type storedTable struct {
+	m     *manifest
+	entry *tableEntry
+	rec   *tableRecord
+}
+
+// plan is what the comparison leaves the commit point: each declared
+// namespace's manifest when it differs from the stored one, and the
+// tables and namespaces to create at generation.
+type plan struct {
+	manifests     map[string][]byte
+	created       []*tableDef
+	newNamespaces []*Namespace
+	generation    uint64 // the raised file generation; 0 when nothing is created
+}
+
+func (p *plan) empty() bool { return len(p.manifests) == 0 && len(p.created) == 0 }
+
+// comparison is one open's run of the rules over the planning read.
+type comparison struct {
+	tx      *bbolt.Tx
+	s       *Schema
+	ns      map[string]*manifest
+	tables  map[string]storedTable
+	diffs   map[[2]string]*Difference // by namespace and table ID
+	blocked []string
+}
+
+// compare decides the open's plan from the stored manifests and s, in tx,
+// writing nothing: a *ContractError naming every finding, ErrUpgradeBlocked
+// for a step the tag lacks, a *CorruptError for a stored descriptor that
+// does not split, or the plan.
+func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
+	c := &comparison{tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, diffs: map[[2]string]*Difference{}}
+	for _, m := range stored {
+		c.ns[m.namespace] = m
+		for i := range m.tables {
+			c.tables[m.tables[i].id] = storedTable{m: m, entry: &m.tables[i], rec: &m.records[i]}
+		}
+	}
+	for _, ns := range s.namespaces {
+		c.compareNamespace(ns)
+	}
+	var created []*tableDef
+	for _, d := range s.tables {
+		st, ok := c.tables[d.id]
+		switch {
+		case ok && st.m.namespace == d.ns.id:
+			if err := c.compareTable(d, st); err != nil {
+				return nil, err
+			}
+		case ok:
+			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, st.m.namespace))
+		case c.ns[d.id] != nil:
+			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, d.id))
+		default:
+			c.newTable(d)
+			created = append(created, d)
+		}
+	}
+	c.cascades()
+	if err := c.refusal(); err != nil {
+		return nil, err
+	}
+	return c.plan(created)
+}
+
+// compareNamespace finds a declared namespace's own differences: its ID
+// held by a stored table, and an unknown section of its stored manifest
+// scoped to the namespace.
+func (c *comparison) compareNamespace(ns *Namespace) {
+	if holder, ok := c.tables[ns.id]; ok {
+		c.findNamespace(ns, FindingReserved, fmt.Sprintf("namespace ID %s (held by table %s of namespace %s)", ns.id, ns.id, holder.m.namespace))
+	}
+	if m := c.ns[ns.id]; m != nil {
+		for _, s := range sectionsScoped(m, "") {
+			c.findNamespace(ns, FindingFeature, "section "+s)
+		}
+	}
+}
+
+// newTable checks a declared table the file does not store against the
+// prefix map and its stored namespace's unknown sections.
+func (c *comparison) newTable(d *tableDef) {
+	for _, st := range c.tables {
+		if st.entry.prefix == d.prefix {
+			c.find(d, FindingReserved, fmt.Sprintf("prefix %d (held by table %s)", d.prefix, st.entry.id))
+		}
+	}
+	if m := c.ns[d.ns.id]; m != nil {
+		c.features(d, m)
+	}
+}
+
+// compareTable compares a declared table with its namespace's stored
+// entry.
+func (c *comparison) compareTable(d *tableDef, st storedTable) error {
+	e := st.entry
+	if e.prefix != d.prefix {
+		c.find(d, FindingReserved, fmt.Sprintf("prefix %d (stored prefix %d)", d.prefix, e.prefix))
+	}
+	c.features(d, st.m)
+	c.reservedMembers(d, e)
+	cleared, err := c.compareCodecs(d, st)
+	if err != nil {
+		return err
+	}
+	if !cleared {
+		c.structures(d, st)
+	}
+	if st.rec.sealed && !d.sealed && !cleared {
+		if rows := c.tx.Bucket([]byte(d.ns.id)).Bucket([]byte(d.id)).Bucket(rowsBucket); rows != nil {
+			if k, _ := rows.Cursor().First(); k != nil {
+				c.find(d, FindingSealed, "Sealed")
+			}
+		}
+	}
+	return nil
+}
+
+// structures compares d's indexes and counters with the stored ones. A
+// non-unique index or counter that differs needs the rebuild, and a
+// unique index is a constraint.
+func (c *comparison) structures(d *tableDef, st storedTable) {
+	built := d.derived()
+	others := func(ids []derivedID) []derivedID {
+		return slices.DeleteFunc(slices.Clone(ids), func(id derivedID) bool { return id.kind == 'u' })
+	}
+	if !slices.Equal(others(st.entry.derived), others(built)) {
+		c.block(d, stepRebuild)
+	}
+	for _, id := range st.entry.derived {
+		switch {
+		case id.kind != 'u' || slices.Contains(built, id):
+		case removes(d, RemoveIndex, id.name, id.revision):
+			c.block(d, stepRemoval)
+		default:
+			c.constraint(d, FindingConstraint, "unique index "+id.name+" (revision "+id.revision+")")
+		}
+	}
+	for _, id := range built {
+		switch {
+		case id.kind != 'u':
+		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
+			c.constraint(d, FindingReserved, "unique index "+id.name+" (reserved under revision "+id.revision+")")
+		case slices.Contains(st.entry.derived, id):
+		case st.m.clearable && d.ns.clearable:
+			c.block(d, stepClearConstraint)
+		default:
+			c.block(d, stepUniqueBuild)
+		}
+	}
+}
+
+// cascades compares the declared cascades with the stored ones. A stored
+// cascade the build does not declare at the same identity differs at each
+// endpoint the build declares; one between two undeclared tables is
+// carried as stored.
+func (c *comparison) cascades() {
+	defs := map[string]*tableDef{}
+	declared := map[string]bool{}
+	for _, d := range c.s.tables {
+		defs[d.id] = d
+		for _, cs := range d.cascades {
+			declared[string(cs.identity())] = true
+		}
+	}
+	stored := map[string]bool{}
+	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
+		for _, id := range c.ns[ns].cascades {
+			stored[string(id)] = true
+			if !declared[string(id)] {
+				c.storedCascadeDiffers(id, defs)
+			}
+		}
+	}
+	c.declaredCascades(stored)
+}
+
+// declaredCascades checks each declared cascade: one a reservation of its
+// parent's namespace names is a reserved constraint at the parent, and one
+// stored does not hold is recorded at the commit point, except into a
+// stored child clearable on both sides, where it is a clear trigger.
+func (c *comparison) declaredCascades(stored map[string]bool) {
+	for _, d := range c.s.tables {
+		for _, cs := range d.cascades {
+			if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, appendString(removalRecord(RemoveCascade, cs.name, cs.revision), d.id)) {
+				c.constraint(d, FindingReserved, "cascade "+cs.name+" (reserved under revision "+cs.revision+")")
+			}
+			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
+				c.block(cs.child, stepClearConstraint)
+			}
+		}
+	}
+}
+
+// storedCascadeDiffers checks each declared endpoint of the stored cascade
+// id, which the build does not declare at that identity: the removal when
+// a tombstone on its parent removes it, else a constraint difference.
+func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) {
+	r := byteReader{b: id}
+	name, parent, child := r.str(), r.str(), r.str()
+	r.bytes()
+	r.byte1()
+	revision := r.str()
+	removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
+	for _, end := range []string{parent, child} {
+		switch d := defs[end]; {
+		case d == nil:
+		case removed:
+			// The removal waits for its step: carry unions every stored
+			// cascade back into the manifest, so admitting here would keep
+			// the removed cascade beside its reservation.
+			c.block(d, stepRemoval)
+		default:
+			c.constraint(d, FindingConstraint, "cascade "+name+" (revision "+revision+")")
+		}
+	}
+}
+
+// constraint is a constraint difference at d: a clear trigger on a table
+// clearable on both sides, else the finding r.
+func (c *comparison) constraint(d *tableDef, r FindingReason, declaration string) {
+	st, ok := c.tables[d.id]
+	if ok && st.m.clearable && d.ns.clearable {
+		c.block(d, stepClearConstraint)
+		return
+	}
+	c.find(d, r, declaration)
+	if ok {
+		c.keptSide(d, st.m)
+	}
+}
+
+// clearableBoth reports whether d is stored and its namespace is
+// clearable in both the stored and the declared kind.
+func (c *comparison) clearableBoth(d *tableDef) bool {
+	st, ok := c.tables[d.id]
+	return ok && st.m.clearable && d.ns.clearable
+}
+
+// removes reports whether d carries a tombstone of kind, name and
+// revision.
+func removes(d *tableDef, kind RemovalKind, name, revision string) bool {
+	return slices.Contains(d.removals, Removal{Kind: kind, Name: name, Revision: revision})
+}
+
+// holds reports whether records holds rec.
+func holds(records [][]byte, rec []byte) bool {
+	return slices.ContainsFunc(records, func(r []byte) bool { return bytes.Equal(r, rec) })
+}
+
+// features refuses each unknown section of m with an entry scoped to d.
+func (c *comparison) features(d *tableDef, m *manifest) {
+	for _, s := range sectionsScoped(m, d.id) {
+		c.find(d, FindingFeature, "section "+s)
+	}
+}
+
+// sectionsScoped answers the names of m's unknown sections holding an
+// entry scoped to scope.
+func sectionsScoped(m *manifest, scope string) []string {
+	var out []string
+	for _, s := range m.others {
+		entries, _ := splitEntries(s.body)
+		if slices.ContainsFunc(entries, func(e scopedEntry) bool { return e.scope == scope }) {
+			out = append(out, s.name)
+		}
+	}
+	return out
+}
+
+// compareCodecs compares the codecs, then the descriptor format, kinds and
+// members, stopping at the first that differs, and reports whether the
+// table is cleared.
+func (c *comparison) compareCodecs(d *tableDef, st storedTable) (cleared bool, err error) {
+	e := st.entry
+	var codecs []string
+	if e.keyFormat != d.keyFormat || e.keyRevision != d.keyRevision {
+		codecs = append(codecs, codecDeclaration("key", e.keyFormat, e.keyRevision))
+	}
+	if e.valueFormat != d.valueFormat || e.valueRevision != d.valueRevision {
+		codecs = append(codecs, codecDeclaration("value", e.valueFormat, e.valueRevision))
+	}
+	if len(codecs) > 0 {
+		return c.trigger(d, st.m, FindingCodec, codecs...), nil
+	}
+	superseded, known := knownFormats[e.descFormat]
+	if !known {
+		return c.trigger(d, st.m, FindingDescriptorFormat, "descriptor format d"+strconv.Itoa(int(e.descFormat))), nil
+	}
+	stored, ok := decodeD1(e.desc)
+	if !ok {
+		return false, &CorruptError{Namespace: st.m.namespace, Table: e.id, What: CorruptManifest}
+	}
+	built, _ := decodeD1([]byte(d.desc.bytes))
+	if kinds := kindDifferences(stored, built); len(kinds) > 0 {
+		return c.trigger(d, st.m, FindingMemberKind, kinds...), nil
+	}
+	if superseded || !slices.EqualFunc(stored, built, func(a, b member) bool { return a.path == b.path }) {
+		c.block(d, stepDecodePass)
+	}
+	return false, nil
+}
+
+func codecDeclaration(which, format, revision string) string {
+	return which + " codec " + format + " (revision " + revision + ")"
+}
+
+// trigger is a clear trigger: a clear when the namespace is clearable in
+// both kinds, else the kept column's findings, with the side that keeps
+// it when only one does. It reports whether the table is cleared.
+func (c *comparison) trigger(d *tableDef, m *manifest, r FindingReason, declarations ...string) bool {
+	if m.clearable && d.ns.clearable {
+		c.block(d, stepClear+" ("+string(r)+")")
+		return true
+	}
+	for _, decl := range declarations {
+		c.find(d, r, decl)
+	}
+	c.keptSide(d, m)
+	return false
+}
+
+// keptSide finds clear-blocked at d, naming the side that keeps its
+// namespace, when only one side does; m is its stored manifest.
+func (c *comparison) keptSide(d *tableDef, m *manifest) {
+	switch {
+	case !m.clearable && d.ns.clearable:
+		c.find(d, FindingClearBlocked, "stored as kept")
+	case m.clearable && !d.ns.clearable:
+		c.find(d, FindingClearBlocked, "declared kept")
+	}
+}
+
+// reservedMembers refuses over member reservations: a declared member
+// at or below a path the file reserves under the build's value codec
+// revision refuses, names folded as encoding/json folds them.
+func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
+	members, _ := decodeD1([]byte(d.desc.bytes))
+	for _, rec := range e.reservations {
+		r := byteReader{b: rec}
+		if r.byte1() != recordDrop {
+			continue
+		}
+		reserved, revision := Path{segs: string(r.bytes())}.segments(), r.str()
+		if revision != d.valueRevision {
+			continue
+		}
+		for _, m := range members {
+			segs := m.path.segments()
+			if len(segs) >= len(reserved) && slices.EqualFunc(segs[:len(reserved)], reserved, func(a, b string) bool { return sameSegment(a, b, true) }) {
+				at := Path{segs: joinSegments(segs[:len(reserved)])}
+				c.find(d, FindingReserved, "member "+at.String()+" (reserved under revision "+revision+")")
+			}
+		}
+	}
+}
+
+func joinSegments(segs []string) string {
+	var b []byte
+	for _, s := range segs {
+		b = append(binary.AppendUvarint(b, uint64(len(s))), s...)
+	}
+	return string(b)
+}
+
+// kindDifferences answers the declaration of every member both
+// descriptors carry whose kind differs, an emission change counted when
+// the omitted value can decode to something other than what was written.
+func kindDifferences(stored, built []member) []string {
+	var out []string
+	for _, a := range stored {
+		i := slices.IndexFunc(built, func(b member) bool { return b.path == a.path })
+		if i < 0 {
+			continue
+		}
+		b := built[i]
+		differs := a.kind != b.kind || a.fixed != b.fixed || a.length != b.length || a.key != b.key
+		if a.omitEmpty != b.omitEmpty || a.omitZero != b.omitZero {
+			differs = differs || slices.Contains([]string{"?array", "?map", "?bytes", "?raw"}, a.kind) ||
+				a.omitZero == omitIsZero || b.omitZero == omitIsZero
+		}
+		if differs {
+			out = append(out, "member "+cmp.Or(a.path.String(), "(root)"))
+		}
+	}
+	return out
+}
+
+// decodeD1 reads d1's encoding (newDescriptor's), every path strictly
+// ascending; ok is false for bytes that do not split.
+func decodeD1(b []byte) ([]member, bool) {
+	r := byteReader{b: b}
+	n := r.count()
+	out := make([]member, 0, n)
+	for range n {
+		segs := r.bytes()
+		m := member{kind: r.str(), fixed: r.flag()}
+		length := r.uvarint()
+		m.key, m.omitEmpty, m.omitZero = r.str(), r.flag(), r.byte1()
+		if r.bad || !validDescriptorPath(segs) || length > math.MaxInt32 || m.omitZero > omitIsZero {
+			return nil, false
+		}
+		m.path, m.length = Path{segs: string(segs)}, int(length)
+		if len(out) > 0 && slices.Compare(out[len(out)-1].path.segments(), m.path.segments()) >= 0 {
+			return nil, false
+		}
+		out = append(out, m)
+	}
+	return out, r.end()
+}
+
+// validDescriptorPath reports whether segs split into a descriptor's
+// segments: a name, an element, a map value or a cycle level.
+func validDescriptorPath(segs []byte) bool {
+	r := byteReader{b: segs}
+	for len(r.b) > 0 {
+		seg := r.bytes()
+		if r.bad || len(seg) == 0 {
+			return false
+		}
+		switch seg[0] {
+		case segName:
+		case segElem, segMap:
+			if len(seg) > 1 {
+				return false
+			}
+		case segCycle:
+			level := byteReader{b: seg[1:]}
+			level.uvarint()
+			if !level.end() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return !r.bad
+}
+
+func (c *comparison) find(d *tableDef, r FindingReason, declaration string) {
+	c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, r, declaration)
+}
+
+func (c *comparison) findNamespace(ns *Namespace, r FindingReason, declaration string) {
+	c.add(Difference{Namespace: ns.id}, r, declaration)
+}
+
+// add records the finding on the difference whose namespace and table
+// are at's, made from at when it is the first.
+func (c *comparison) add(at Difference, r FindingReason, declaration string) {
+	key := [2]string{at.Namespace, at.Table}
+	td := c.diffs[key]
+	if td == nil {
+		td = &at
+		c.diffs[key] = td
+	}
+	f := Finding{Reason: r, Declaration: declaration}
+	if !slices.ContainsFunc(td.Findings, func(g Finding) bool { return g.Reason == f.Reason && g.Declaration == f.Declaration }) {
+		td.Findings = append(td.Findings, f)
+	}
+}
+
+func (c *comparison) block(d *tableDef, step string) {
+	c.blocked = append(c.blocked, fmt.Sprintf("table %q: %s is a step this tag lacks", d.id, step))
+}
+
+// refusal answers the *ContractError over every finding, else the
+// ErrUpgradeBlocked refusal of every step the tag lacks, else nil.
+func (c *comparison) refusal() error {
+	if len(c.diffs) > 0 {
+		ce := &ContractError{StoredBuild: string(c.tx.Bucket(libraryBucket).Get(buildKeyName))}
+		for _, td := range c.diffs {
+			slices.SortFunc(td.Findings, func(a, b Finding) int {
+				return cmp.Or(cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Declaration, b.Declaration))
+			})
+			ce.Differences = append(ce.Differences, *td)
+		}
+		slices.SortFunc(ce.Differences, func(a, b Difference) int {
+			return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
+		})
+		return ce
+	}
+	if len(c.blocked) > 0 {
+		return fmt.Errorf("%w: %s", ErrUpgradeBlocked, strings.Join(c.blocked, "; "))
+	}
+	return nil
+}
+
+// plan builds each declared namespace's manifest: the build's tables at
+// their stored generations, or the raised one for created, each stored
+// reservation kept beside the build's, and every unknown table and
+// section carried as stored. A manifest equal to the stored one is not
+// written.
+func (c *comparison) plan(created []*tableDef) (*plan, error) {
+	p := &plan{manifests: map[string][]byte{}, created: created}
+	generations := map[string]uint64{}
+	if len(created) > 0 {
+		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))
+		if g == math.MaxUint64 {
+			return nil, fmt.Errorf("%w: the file generation counter", ErrSequenceExhausted)
+		}
+		p.generation = g + 1
+		for _, d := range created {
+			generations[d.id] = p.generation
+		}
+	}
+	for id, st := range c.tables {
+		generations[id] = st.rec.generation
+	}
+	for _, ns := range c.s.namespaces {
+		m := c.s.manifestOf(ns, generations)
+		stored := c.ns[ns.id]
+		if stored == nil {
+			p.newNamespaces = append(p.newNamespaces, ns)
+			p.manifests[ns.id], _ = m.encode()
+			continue
+		}
+		m.carry(stored)
+		b, _ := m.encode()
+		if was, _ := stored.encode(); !bytes.Equal(b, was) {
+			p.manifests[ns.id] = b
+		}
+	}
+	return p, nil
+}
+
+// carry adds what stored holds and m does not declare: its unknown
+// sections, its unknown tables' entries and records, the cascades between
+// them, and its reservations. The comparison has refused every other
+// stored cascade the build does not declare.
+func (m *manifest) carry(stored *manifest) {
+	m.others = stored.others
+	m.cascades = unionRecords(m.cascades, stored.cascades)
+	m.cascadeReservations = unionRecords(m.cascadeReservations, stored.cascadeReservations)
+	for i := range stored.tables {
+		e := stored.tables[i]
+		j := slices.IndexFunc(m.tables, func(t tableEntry) bool { return t.id == e.id })
+		if j >= 0 {
+			m.tables[j].reservations = unionRecords(m.tables[j].reservations, e.reservations)
+			continue
+		}
+		m.tables = append(m.tables, e)
+		m.records = append(m.records, stored.records[i])
+	}
+	slices.SortFunc(m.tables, func(a, b tableEntry) int { return strings.Compare(a.id, b.id) })
+	slices.SortFunc(m.records, func(a, b tableRecord) int { return strings.Compare(a.id, b.id) })
+}
+
+// unionRecords answers the sorted union of two sorted record lists.
+func unionRecords(a, b [][]byte) [][]byte {
+	out := slices.Concat(a, b)
+	slices.SortFunc(out, bytes.Compare)
+	return slices.CompactFunc(out, bytes.Equal)
+}
+
+// commitPoint applies p in one library write transaction: the created
+// namespaces' and tables' buckets, the raised generation, each changed
+// manifest replaced whole and the build record. A plan that changes
+// nothing writes nothing.
+func commitPoint(h *handle, p *plan, build string) error {
+	if p.empty() {
+		return nil
+	}
+	ph, err := h.beginWrite()
+	if err != nil {
+		return err
+	}
+	if err := p.write(ph.tx, build); err != nil {
+		ph.rollback()
+		return err
+	}
+	ph.writes++
+	return h.commit(ph)
+}
+
+func (p *plan) write(tx *bbolt.Tx, build string) error {
+	for _, ns := range p.newNamespaces {
+		if _, err := createBucket(tx, []byte(ns.id)); err != nil {
+			return err
+		}
+	}
+	for _, d := range p.created {
+		if err := tableBuckets(tx.Bucket([]byte(d.ns.id)), d); err != nil {
+			return err
+		}
+	}
+	lib := tx.Bucket(libraryBucket)
+	if p.generation != 0 {
+		if err := lib.Put(generationKeyName, binary.BigEndian.AppendUint64(nil, p.generation)); err != nil {
+			return engineFault("write the generation record", err)
+		}
+	}
+	manifests := lib.Bucket(manifestBucket)
+	for _, id := range slices.Sorted(maps.Keys(p.manifests)) {
+		if err := manifests.Put([]byte(id), p.manifests[id]); err != nil {
+			return engineFault("write a manifest", err)
+		}
+	}
+	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
+		return engineFault("write the build record", err)
+	}
+	return nil
+}

@@ -87,6 +87,13 @@ type (
 	nOmitBoth struct {
 		N int `json:"n,omitempty,omitzero"`
 	}
+	nString struct {
+		N string `json:"n,omitempty"`
+	}
+	capHoldRow struct {
+		Hold string `json:"Hold"`
+		N    int    `json:"n"`
+	}
 	moreMembers struct {
 		N     int    `json:"n"`
 		Extra string `json:"extra"`
@@ -506,6 +513,7 @@ func TestEmissionPolicyRollback(t *testing.T) {
 		{"omitempty off a slice", jsonValue[tagsOmit](), jsonValue[tagsRow](), `member "tags"`},
 		{"omitzero on a map", jsonValue[labelsRow](), jsonValue[labelsOmit](), `member "labels"`},
 		{"omitzero through IsZero", jsonValue[atRow](), jsonValue[atOmitZero](), `member "at"`},
+		{"a kind and an emission change at once", jsonValue[row](), jsonValue[nString](), `member "n"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, base.with("app.t", func(d *ctable) { d.value = c.stored }))
@@ -628,7 +636,12 @@ func TestUnknownTableKept(t *testing.T) {
 
 func TestUnreadableStoredDescriptorRefuses(t *testing.T) {
 	c := storedPair()
-	for _, desc := range [][]byte{{}, {1}, {9, 0}, {1, 3, 'n', 'n', 0}} {
+	// d1 member b, then a: each a path, kind int64, no fixed array, length
+	// 0, no key, no emission fields.
+	member := func(name byte) []byte { return []byte{3, 2, 'n', name, 5, 'i', 'n', 't', '6', '4', 0, 0, 0, 0, 0} }
+	outOfOrder := append(append([]byte{2}, member('b')...), member('a')...)
+	repeated := append(append([]byte{2}, member('a')...), member('a')...)
+	for _, desc := range [][]byte{{}, {1}, {9, 0}, {1, 3, 'n', 'n', 0}, outOfOrder, repeated} {
 		path := createContract(t, c)
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorBytes("app", b, "app.t", desc) })
 		refusedUnchanged(t, path, c, func(t *testing.T, err error) {
@@ -737,6 +750,22 @@ func TestSatisfiedRemovalIsNoOp(t *testing.T) {
 	}
 	opensUnder(t, path, later, "build-d")
 	wantManifestOf(t, path, later, "app", nil)
+}
+
+func TestReservedMemberFoldsNames(t *testing.T) {
+	base := storedPair()
+	path := createContract(t, base.with("app.t", func(d *ctable) {
+		d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}}
+	}))
+	refusedUnchanged(t, path, base.with("app.t", func(d *ctable) { d.value = jsonValue[capHoldRow]() }),
+		wantContract(diff("app", "app.t", finding(bolttable.FindingReserved, `member "Hold" (reserved under revision a+j1)`))))
+}
+
+func TestSealedDropOverEmptyTableRecorded(t *testing.T) {
+	base := storedPair()
+	path := createContract(t, base.with("app.t", func(d *ctable) { d.o.Sealed = true }))
+	opensUnder(t, path, base, "build-b")
+	wantManifestOf(t, path, base, "app", nil)
 }
 
 func TestReservationsOnFreshFile(t *testing.T) {

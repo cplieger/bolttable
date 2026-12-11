@@ -250,6 +250,7 @@ type rowWrite struct {
 	writes []entryWrite
 	checks []uniqueCheck
 	deltas []counterDelta
+	seq    uint64 // the planned sequence raise, 0 for none
 	cond   condition
 	found  bool
 	delete bool
@@ -338,6 +339,7 @@ func (w *rowWrite) write(oldValue any) error {
 	if err != nil {
 		return err
 	}
+	w.seq = w.raiseSequence()
 	totals, err := w.totals(ops)
 	if err != nil {
 		return err
@@ -671,6 +673,9 @@ func (w *rowWrite) apply() error {
 		if err = w.wrote(e.ix.bucket, err); err != nil {
 			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
 		}
+	}
+	if w.seq != 0 {
+		return w.tx.setSequence(w.tb.Bucket(rowsBucket), w.seq)
 	}
 	return nil
 }

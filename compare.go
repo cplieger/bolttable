@@ -53,7 +53,7 @@ type comparison struct {
 	s       *Schema
 	ns      map[string]*manifest
 	tables  map[string]storedTable
-	diffs   map[string]*TableDifference // by table ID
+	diffs   map[[2]string]*Difference // by namespace and table ID
 	blocked []string
 }
 
@@ -62,18 +62,18 @@ type comparison struct {
 // for a step the tag lacks, a *CorruptError for a stored descriptor that
 // does not split, or the plan.
 func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
-	c := &comparison{tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, diffs: map[string]*TableDifference{}}
+	c := &comparison{tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, diffs: map[[2]string]*Difference{}}
 	for _, m := range stored {
 		c.ns[m.namespace] = m
 		for i := range m.tables {
 			c.tables[m.tables[i].id] = storedTable{m: m, entry: &m.tables[i], rec: &m.records[i]}
 		}
 	}
+	for _, ns := range s.namespaces {
+		c.compareNamespace(ns)
+	}
 	var created []*tableDef
 	for _, d := range s.tables {
-		if holder, ok := c.tables[d.ns.id]; ok {
-			c.find(d, FindingReserved, fmt.Sprintf("namespace ID %s (held by table %s of namespace %s)", d.ns.id, d.ns.id, holder.m.namespace))
-		}
 		st, ok := c.tables[d.id]
 		switch {
 		case ok && st.m.namespace == d.ns.id:
@@ -94,6 +94,20 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 		return nil, err
 	}
 	return c.plan(created)
+}
+
+// compareNamespace finds a declared namespace's own differences: its ID
+// held by a stored table, and an unknown section of its stored manifest
+// scoped to the namespace.
+func (c *comparison) compareNamespace(ns *Namespace) {
+	if holder, ok := c.tables[ns.id]; ok {
+		c.findNamespace(ns, FindingReserved, fmt.Sprintf("namespace ID %s (held by table %s of namespace %s)", ns.id, ns.id, holder.m.namespace))
+	}
+	if m := c.ns[ns.id]; m != nil {
+		for _, s := range sectionsScoped(m, "") {
+			c.findNamespace(ns, FindingFeature, "section "+s)
+		}
+	}
 }
 
 // newTable checks a declared table the file does not store against the
@@ -239,15 +253,24 @@ func constraintStep(clearable bool) string {
 	return stepConstraint
 }
 
-// features refuses an unknown section's entry scoped to d, or to its
-// namespace, refuses.
+// features refuses each unknown section of m with an entry scoped to d.
 func (c *comparison) features(d *tableDef, m *manifest) {
+	for _, s := range sectionsScoped(m, d.id) {
+		c.find(d, FindingFeature, "section "+s)
+	}
+}
+
+// sectionsScoped answers the names of m's unknown sections holding an
+// entry scoped to scope.
+func sectionsScoped(m *manifest, scope string) []string {
+	var out []string
 	for _, s := range m.others {
 		entries, _ := splitEntries(s.body)
-		if slices.ContainsFunc(entries, func(e scopedEntry) bool { return e.scope == d.id || e.scope == "" }) {
-			c.find(d, FindingFeature, "section "+s.name)
+		if slices.ContainsFunc(entries, func(e scopedEntry) bool { return e.scope == scope }) {
+			out = append(out, s.name)
 		}
 	}
+	return out
 }
 
 // compareCodecs compares the codecs, then the descriptor format, kinds and
@@ -414,10 +437,21 @@ func validDescriptorPath(segs []byte) bool {
 }
 
 func (c *comparison) find(d *tableDef, r FindingReason, declaration string) {
-	td := c.diffs[d.id]
+	c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, r, declaration)
+}
+
+func (c *comparison) findNamespace(ns *Namespace, r FindingReason, declaration string) {
+	c.add(Difference{Namespace: ns.id}, r, declaration)
+}
+
+// add records the finding on the difference whose namespace and table
+// are at's, made from at when it is the first.
+func (c *comparison) add(at Difference, r FindingReason, declaration string) {
+	key := [2]string{at.Namespace, at.Table}
+	td := c.diffs[key]
 	if td == nil {
-		td = &TableDifference{Namespace: d.ns.id, Table: d.id, Name: d.name}
-		c.diffs[d.id] = td
+		td = &at
+		c.diffs[key] = td
 	}
 	f := Finding{Reason: r, Declaration: declaration}
 	if !slices.ContainsFunc(td.Findings, func(g Finding) bool { return g.Reason == f.Reason && g.Declaration == f.Declaration }) {
@@ -438,9 +472,9 @@ func (c *comparison) refusal() error {
 			slices.SortFunc(td.Findings, func(a, b Finding) int {
 				return cmp.Or(cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Declaration, b.Declaration))
 			})
-			ce.Tables = append(ce.Tables, *td)
+			ce.Differences = append(ce.Differences, *td)
 		}
-		slices.SortFunc(ce.Tables, func(a, b TableDifference) int {
+		slices.SortFunc(ce.Differences, func(a, b Difference) int {
 			return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 		})
 		return ce

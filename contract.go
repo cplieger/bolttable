@@ -37,11 +37,14 @@ type Finding struct {
 	Keys []string
 }
 
-// TableDifference is one table the build differs on.
-type TableDifference struct {
+// Difference is one table the build differs on, or a namespace's own
+// difference when Table and Name are empty: a namespace ID the file holds
+// for something else, or an unknown feature section scoped to the
+// namespace. A namespace's own findings are never repeated on its tables.
+type Difference struct {
 	Namespace string    // namespace ID
-	Table     string    // table ID
-	Name      string    // the table's name in this build, or its stored name for a table the build does not declare
+	Table     string    // table ID; empty for the namespace's own difference
+	Name      string    // the table's name in this build, or its stored name for a table the build does not declare; empty for the namespace's own difference
 	Findings  []Finding // at least one, sorted by Reason, then Declaration
 }
 
@@ -51,17 +54,18 @@ type TableDifference struct {
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type ContractError struct {
-	Tables      []TableDifference // every changed table, sorted by namespace and table ID
-	StoredBuild string            // the library bucket's build record
-	cause       *CallbackError    // the first callback finding's error; nil otherwise
+	Differences []Difference   // sorted by namespace ID, then table ID, so a namespace's own comes first
+	StoredBuild string         // the library bucket's build record
+	cause       *CallbackError // the first callback finding's error; nil otherwise
 }
 
-// Error names each table by its ID with its reasons, and StoredBuild. It
-// never formats the cause, which a caller reads through errors.As.
+// Error names each table by its ID, and each namespace's own difference
+// as "namespace <ID>", with its reasons, then StoredBuild. It never
+// formats the cause, which a caller reads through errors.As.
 func (e *ContractError) Error() string {
 	var b strings.Builder
 	b.WriteString(ErrNewerBuild.Error())
-	for i, t := range e.Tables {
+	for i, t := range e.Differences {
 		if i == 0 {
 			b.WriteString(": ")
 		} else {
@@ -73,7 +77,11 @@ func (e *ContractError) Error() string {
 				reasons = append(reasons, r)
 			}
 		}
-		b.WriteString(t.Table + " (" + strings.Join(reasons, ", ") + ")")
+		name := t.Table
+		if name == "" {
+			name = "namespace " + t.Namespace
+		}
+		b.WriteString(name + " (" + strings.Join(reasons, ", ") + ")")
 	}
 	b.WriteString("; stored build " + strconv.Quote(e.StoredBuild))
 	return b.String()

@@ -454,8 +454,8 @@ func (*ConflictError) Is(target error) bool
     Is reports whether target is ErrConflict.
 
 type ContractError struct {
-	Tables      []TableDifference // every changed table, sorted by namespace and table ID
-	StoredBuild string            // the library bucket's build record
+	Differences []Difference // sorted by namespace ID, then table ID, so a namespace's own comes first
+	StoredBuild string       // the library bucket's build record
 	// Has unexported fields.
 }
     ContractError refuses an open whose build does not meet the stored contract
@@ -463,8 +463,9 @@ type ContractError struct {
     a write fence (*WriteFenceError).
 
 func (e *ContractError) Error() string
-    Error names each table by its ID with its reasons, and StoredBuild. It never
-    formats the cause, which a caller reads through errors.As.
+    Error names each table by its ID, and each namespace's own difference as
+    "namespace <ID>", with its reasons, then StoredBuild. It never formats the
+    cause, which a caller reads through errors.As.
 
 func (*ContractError) Is(target error) bool
     Is reports whether target is ErrNewerBuild.
@@ -595,6 +596,17 @@ func (d Descriptor) String() string
     a fixed array, "key=<kind>" for a map, then "omitempty" and "omitzero" or
     "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
     holds its path alone. The zero Descriptor answers "".
+
+type Difference struct {
+	Namespace string    // namespace ID
+	Table     string    // table ID; empty for the namespace's own difference
+	Name      string    // the table's name in this build, or its stored name for a table the build does not declare; empty for the namespace's own difference
+	Findings  []Finding // at least one, sorted by Reason, then Declaration
+}
+    Difference is one table the build differs on, or a namespace's own
+    difference when Table and Name are empty: a namespace ID the file holds
+    for something else, or an unknown feature section scoped to the namespace.
+    A namespace's own findings are never repeated on its tables.
 
 type Dropped struct {
 	// Path is the member's typed path, which SchemaGolden prints:
@@ -1135,14 +1147,6 @@ func (t *Table[K, V]) Remove(r Removal) error
     the declaration ID rules, or a Revision that is empty or outside the
     declared-revision rules; the seal answers ErrMisuse for one Removal declared
     twice.
-
-type TableDifference struct {
-	Namespace string    // namespace ID
-	Table     string    // table ID
-	Name      string    // the table's name in this build, or its stored name for a table the build does not declare
-	Findings  []Finding // at least one, sorted by Reason, then Declaration
-}
-    TableDifference is one table the build differs on.
 
 type TableInfo struct {
 	ID         string // its declaration ID

@@ -656,11 +656,11 @@ func TestIDMapCrossKind(t *testing.T) {
 		path := createContract(t, live)
 		build := contract{
 			namespaces: []cns{{id: "app.live"}, {id: "app.shared"}},
-			tables:     []ctable{{ns: "app.live", id: "app.live.t", prefix: 2}, {ns: "app.shared", id: "app.shared.a", prefix: 2}},
+			tables:     []ctable{{ns: "app.shared", id: "app.live.t", prefix: 2}},
 		}
 		refusedUnchanged(t, path, build, wantContract(
 			nsDiff("app.shared", held),
-			diff("app.shared", "app.shared.a", finding(bolttable.FindingReserved, "prefix 2 (held by table app.live.t)")),
+			diff("app.shared", "app.live.t", finding(bolttable.FindingReserved, "table ID app.live.t (held by namespace app.live)")),
 		))
 	})
 	t.Run("a declared table at a stored namespace's ID", func(t *testing.T) {

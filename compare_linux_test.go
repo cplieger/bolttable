@@ -211,13 +211,11 @@ func rowEntries(_ uint64, v *row) ([]bolttable.Entry, error) {
 
 // declareIndex declares index name on tb under revision, unique or not,
 // its entries rowEntries.
-func declareIndex(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string, unique bool) *bolttable.Index[uint64, row] {
+func declareIndex(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string, unique bool) {
 	t.Helper()
-	ix, err := bolttable.DefineIndex(tb, name, bolttable.IndexOptions{Unique: unique, Revision: revision}, rowEntries)
-	if err != nil {
+	if _, err := bolttable.DefineIndex(tb, name, bolttable.IndexOptions{Unique: unique, Revision: revision}, rowEntries); err != nil {
 		t.Fatalf("DefineIndex(%q): %v", name, err)
 	}
-	return ix
 }
 
 // declareCounter declares counter name on tb under revision, each row

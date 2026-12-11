@@ -529,7 +529,9 @@ func (s *suiteRun) readLog(path string) (*writeLog, error) {
 
 // replay applies the log entry by entry to a copy of the baseline and
 // checks a disposable copy of the image at every point, from the baseline
-// itself to the last entry; detected reports a failed check.
+// itself to the last entry; detected reports a failed check. A red
+// control's run stops at its first failed check, which is all it must
+// show.
 func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (detected, ok bool) {
 	replayed := s.file("replay.img")
 	var img *os.File
@@ -551,6 +553,9 @@ func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (det
 		if !ok {
 			return detected, false
 		}
+		if failed && red != "" {
+			return true, true
+		}
 		detected = detected || failed
 	}
 	return detected, true
@@ -558,7 +563,8 @@ func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (det
 
 // checkPoint checks the image at point p and prints its line; failed
 // reports a failed check, ok is false when a step failed. A red control's
-// failing check is what it must cause, so it fails nothing.
+// failing check is what it must cause, so it fails nothing and a notice
+// names its entry.
 func (s *suiteRun) checkPoint(seed int64, red string, p int, wl *writeLog, img *os.File, mnt string) (failed, ok bool) {
 	n := len(wl.entries)
 	marks, err := s.marksOf(wl.marksBefore(p))
@@ -581,6 +587,8 @@ func (s *suiteRun) checkPoint(seed int64, red string, p int, wl *writeLog, img *
 	fmt.Fprintf(s.out, "point seed=%d entry=%d/%d mark=%q failed: %v\n", seed, p, n, last, checkErr)
 	if red == "" {
 		s.fail("seed %d entry %d/%d after mark %q: check failed: %v", seed, p, n, last, checkErr)
+	} else {
+		fmt.Fprintf(s.out, "::notice title=crashload suite::red control -%s failed first at seed=%d entry=%d/%d mark=%q\n", red, seed, p, n, last)
 	}
 	return true, true
 }

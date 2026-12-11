@@ -18,7 +18,8 @@ import (
 )
 
 func init() {
-	childActions["batch-commit-past-fsize"] = batchCommitPastFileSizeLimit
+	childActions["batch-commit-past-fsize"] = func(path string) error { return batchCommitPastFileSizeLimit(path, false) }
+	childActions["batch-commit-past-fsize-rerun"] = func(path string) error { return batchCommitPastFileSizeLimit(path, true) }
 	eventRows["bolttable.callback.panicked"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"code", "rev", "label", "trace"}}
 	diagnosticsCases = append(diagnosticsCases, diagnosticsCase{name: "Batch member panic hidden by its solo run", run: batchPanicDiagnostics})
 }
@@ -219,7 +220,7 @@ func TestBatchRunsAreBounded(t *testing.T) {
 	if n := commits.Load(); n != 1 {
 		t.Errorf("%d engine commits, want the group's one", n)
 	}
-	for i, want := range []int{3, 2, 2, 3, 1} {
+	for i, want := range []int{3, 2, 2, 2, 1} {
 		if runs[i] != want {
 			t.Errorf("member %d ran %d times, want %d", i, runs[i], want)
 		}
@@ -272,8 +273,8 @@ func wantOnePanicLine(t *testing.T, rec *recorder, fn string) {
 	if !strings.HasPrefix(first, pkgPath+"."+fn) {
 		t.Errorf("trace starts %q, want the panicking function %s", first, fn)
 	}
-	if l["code"] != "batch" || l["rev"] != "0" || l["part"] != "app" {
-		t.Errorf("line %v, want code batch, rev 0, part app", l)
+	if l["code"] != "batch" || l["rev"] != "0" || l["label"] != "" {
+		t.Errorf("line %v, want code batch, rev 0 and no label", l)
 	}
 	for k, v := range l {
 		if strings.Contains(v, memberPanicValue) || strings.Contains(v, "goroutine ") {
@@ -437,9 +438,10 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 
 // batchCommitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE
 // at the data file's size, a group of three Batch calls whose commit grows
-// the file, and a fourth that fails its first run, writing one small row.
-// It prints each member's answer and run count.
-func batchCommitPastFileSizeLimit(path string) error {
+// the file past it, and with rerun a fourth that fails its first run and
+// writes one small row in its solo run, once the limit is lifted. It
+// prints each member's run count and answer.
+func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 	ctx := context.Background()
 	s, err := newStoreSchema()
 	if err != nil {
@@ -449,7 +451,11 @@ func batchCommitPastFileSizeLimit(path string) error {
 	if err != nil {
 		return err
 	}
-	restore := bolttable.SetBatchBounds(4, time.Hour)
+	n := 3
+	if rerun {
+		n = 4
+	}
+	restore := bolttable.SetBatchBounds(n, time.Hour)
 	defer restore()
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -463,35 +469,41 @@ func batchCommitPastFileSizeLimit(path string) error {
 	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: uint64(fi.Size()), Max: limit.Max}); err != nil {
 		return err
 	}
-	var runs [4]atomic.Int32
-	fns := make([]func(*bolttable.Tx) error, 4)
+	runs := make([]atomic.Int32, n)
+	fns := make([]func(*bolttable.Tx) error, n)
 	for i := range 3 {
 		fns[i] = func(tx *bolttable.Tx) error {
 			runs[i].Add(1)
 			return bolttable.TxPut(tx, fmt.Appendf(nil, "big%d", i), make([]byte, fi.Size()+1<<20))
 		}
 	}
-	fns[3] = func(tx *bolttable.Tx) error {
-		if runs[3].Add(1) == 1 {
-			return errMemberFails
+	if rerun {
+		fns[3] = func(tx *bolttable.Tx) error {
+			if runs[3].Add(1) == 1 {
+				return errMemberFails
+			}
+			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+				return err
+			}
+			return bolttable.TxPut(tx, []byte("small"), []byte("v"))
 		}
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-			return err
-		}
-		return bolttable.TxPut(tx, []byte("small"), []byte("v"))
 	}
-	answers := make([]chan error, 4)
+	answers := make([]chan error, n)
 	for i, fn := range fns {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
-		for bolttable.FormingMembers(db) == before {
+		deadline := time.Now().Add(5 * time.Second)
+		for bolttable.FormingMembers(db) == before && i < n-1 {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("member %d never joined", i)
+			}
 			time.Sleep(time.Millisecond)
 		}
 	}
 	for i, ch := range answers {
 		err := <-ch
-		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
+		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err != nil, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -503,23 +515,29 @@ func batchCommitPastFileSizeLimit(path string) error {
 }
 
 func TestBatchCommitFailureIsNotRerun(t *testing.T) {
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), childEnv+"=batch-commit-past-fsize", childEnv+"_PATH="+newStore(t))
-	cmd.Stdin = strings.NewReader("")
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("child: %v: %s", err, out)
-	}
-	got := string(out)
-	for i := range 3 {
-		want := fmt.Sprintf("member %d runs 1 err ", i)
-		line := lineStarting(got, want)
-		if line == "" || !strings.HasSuffix(line, "commit true unknown false") {
-			t.Errorf("member %d: %q, want ErrCommit after one run", i, line)
-		}
-	}
-	if line := lineStarting(got, "member 3 "); line != "member 3 runs 2 err <nil> commit false unknown false" {
-		t.Errorf("the member that failed its first run: %q, want its solo run's nil", line)
+	for _, c := range []struct {
+		action string
+		runs   int
+		rerun  bool
+	}{{"batch-commit-past-fsize", 1, false}, {"batch-commit-past-fsize-rerun", 2, true}} {
+		t.Run(c.action, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0])
+			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+newStore(t))
+			cmd.Stdin = strings.NewReader("")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("child: %v: %s", err, out)
+			}
+			for i := range 3 {
+				want := fmt.Sprintf("member %d runs %d err true commit true unknown false", i, c.runs)
+				if line := lineStarting(string(out), fmt.Sprintf("member %d ", i)); line != want {
+					t.Errorf("%q, want %q: ErrCommit and no run after the failed commit", line, want)
+				}
+			}
+			if line := lineStarting(string(out), "member 3 "); c.rerun && line != "member 3 runs 2 err false commit false unknown false" {
+				t.Errorf("the member that failed its first run: %q, want its solo run's nil", line)
+			}
+		})
 	}
 }
 

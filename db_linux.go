@@ -73,7 +73,7 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 		return nil, err
 	}
 	opened = true
-	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter()}, nil
+	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger)}, nil
 }
 
 // unwind closes what a failed open holds, in reverse order: the engine,

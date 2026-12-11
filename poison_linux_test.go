@@ -174,34 +174,32 @@ var poisonCases = []poisonCase{
 	{name: "a counter panic", want: wantCallback(bolttable.CallbackCounter), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.users.Put(tx, 2, &user{Name: "counter-panic"})
 	}},
-	{name: "a corrupt old row", want: wantCorruptWhat(bolttable.CorruptRowValue),
+	{
+		name: "a corrupt old row", want: wantCorruptWhat(bolttable.CorruptRowValue),
 		setup: func(t *testing.T, s *poisonStore) { rawUser(t, s, u64(7), s.users) },
 		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 			return s.users.Put(tx, 7, &user{Name: "g"})
-		}},
-	{name: "a corrupt cascade child", want: wantCorruptWhat(bolttable.CorruptRowValue),
+		},
+	},
+	{
+		name: "a corrupt cascade child", want: wantCorruptWhat(bolttable.CorruptRowValue),
 		setup: func(t *testing.T, s *poisonStore) { rawUser(t, s, append(u64(1), 'x'), s.notes) },
 		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 			_, err := s.users.Delete(tx, 1)
 			return err
-		}},
+		},
+	},
 	{name: "ErrEmptyKey", want: wantIs(bolttable.ErrEmptyKey), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.notes.Put(tx, nil, &user{Name: "n"})
 	}},
 	{name: "ErrTooLarge", want: wantIs(bolttable.ErrTooLarge), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.notes.Put(tx, bytes.Repeat([]byte{'k'}, 32769), &user{Name: "n"})
 	}},
-	{name: "ErrCounterRange", want: wantIs(bolttable.ErrCounterRange),
-		setup: func(t *testing.T, s *poisonStore) {
-			if err := update(t, s.db, func(tx *bolttable.Tx) error { return s.users.Put(tx, 8, &user{Name: "huge"}) }); err != nil {
-				t.Fatal(err)
-			}
-		},
-		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-			return s.users.Put(tx, 9, &user{Name: "huge"})
-		}},
+	{name: "ErrCounterRange", want: wantIs(bolttable.ErrCounterRange), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+		return s.users.Put(tx, 9, &user{Name: "huge"})
+	}},
 	{name: "ErrInternal from a prevented engine error", want: wantIs(bolttable.ErrInternal), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrKeyRequired)()
+		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrBucketExists)()
 		return s.users.Put(tx, 2, &user{Name: "b"})
 	}},
 	{name: "ErrInvalidFile from a memory fault in a cursor", want: wantIs(bolttable.ErrInvalidFile), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
@@ -210,6 +208,10 @@ var poisonCases = []poisonCase{
 	}},
 	{name: "an engine error at stage 8 after the row's write", want: wantIs(bolttable.ErrInternal), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrTxNotWritable)()
+		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
+	}},
+	{name: "a damaged structure at stage 8", want: wantCorruptWhat(bolttable.CorruptIndexEntry), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrIncompatibleValue)()
 		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
 	}},
 }

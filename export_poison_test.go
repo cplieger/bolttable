@@ -5,9 +5,9 @@ func init() { refusalCheck = true }
 // SetBucketWriteFault makes the nth engine bucket write the pipeline
 // makes from now answer err, once.
 func SetBucketWriteFault(n int, err error) (restore func()) {
-	prev := bucketWriteFault
-	bucketWriteFault = writeFault{n: n, err: err}
-	return func() { bucketWriteFault = prev }
+	prev := nthWrite
+	nthWrite = writeFaultSeam{n: n, err: err}
+	return func() { nthWrite = prev }
 }
 
 // SetCursorHook calls f inside each mutation's engine read of its stored
@@ -25,10 +25,12 @@ func RefusalCheckOn() bool { return refusalCheck }
 // RefusalAfterWritePanics runs a mutation on tx that counts a write and
 // then answers a clean refusal, and reports whether it panicked.
 func RefusalAfterWritePanics(tx *Tx) (panicked bool) {
-	defer func() { panicked = recover() != nil }()
+	defer func() {
+		panicked = recover() != nil
+		tx.phys.writes--
+	}()
 	_ = tx.mutate(func() error {
 		tx.phys.writes++
-		defer func() { tx.phys.writes-- }()
 		return refused(ErrExists)
 	})
 	return false

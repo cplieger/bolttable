@@ -28,16 +28,6 @@ func init() {
 	)
 }
 
-// seeded is a fixture holding seedRows.
-func seeded(t *testing.T) *fixture {
-	t.Helper()
-	f := newFixture(t)
-	for k, v := range seedRows {
-		mustPut(t, f, k, v)
-	}
-	return f
-}
-
 // storedUser answers the row stored at k in f's users table, decoded.
 func storedUser(t *testing.T, f *fixture, k uint64) (user, bool) {
 	t.Helper()

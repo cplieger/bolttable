@@ -781,8 +781,12 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 		// difference.
 		path := createContract(t, c)
 		rewriteManifest(t, path, "app.n", func(b []byte) []byte { return bolttable.AddSection("app.n", b, "zz", "") })
+		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "yy", "") })
 		empty := contract{namespaces: c.namespaces, tables: c.tables[:2]}
-		refusedUnchanged(t, path, empty, wantContract(nsDiff("app.n", finding(bolttable.FindingFeature, "section zz"))))
+		refusedUnchanged(t, path, empty, wantContract(
+			nsDiff("app", finding(bolttable.FindingFeature, "section yy")),
+			nsDiff("app.n", finding(bolttable.FindingFeature, "section zz")),
+		))
 	}
 }
 
@@ -842,6 +846,18 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		{"a unique index under a new revision", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base.declaring(index("by_n", "u2", true))},
 		{"a unique index no longer declared", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base},
 		{"a unique index removed by its tombstone", "the constraint step", "", base.declaring(index("by_n", "u1", true)), tombstone},
+		{
+			"a unique index no longer declared on a table clearable on both sides", "the clear (constraint)", "",
+			base.kind("app", true).declaring(index("by_n", "u1", true)), base.kind("app", true),
+		},
+		{
+			"a unique index removed by its tombstone on a table clearable on both sides", "the constraint step", "",
+			base.kind("app", true).declaring(index("by_n", "u1", true)), tombstone.kind("app", true),
+		},
+		{
+			"a cascade no longer declared, its namespace now kept", "the constraint step", "",
+			base.kind("app", true).declaring(cascade("app.t", "app.u", "c1")), base,
+		},
 		{"a unique index made non-unique", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base.declaring(index("by_n", "u1", false))},
 		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", base.kind("app", true), base.kind("app", true).declaring(index("by_n", "u1", true))},
 		{"a cascade no longer declared, at its parent", "the constraint step", "", base.declaring(cascade("app.t", "app.u", "c1")), base},

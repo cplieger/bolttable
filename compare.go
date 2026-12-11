@@ -231,11 +231,11 @@ func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) 
 	}
 }
 
-// clearableBoth reports whether d is stored in its declared namespace and
-// that namespace is clearable in both the stored and the declared kind.
+// clearableBoth reports whether d is stored and its namespace is
+// clearable in both the stored and the declared kind.
 func (c *comparison) clearableBoth(d *tableDef) bool {
 	st, ok := c.tables[d.id]
-	return ok && st.m.namespace == d.ns.id && st.m.clearable && d.ns.clearable
+	return ok && st.m.clearable && d.ns.clearable
 }
 
 // removes reports whether d carries a tombstone of kind, name and

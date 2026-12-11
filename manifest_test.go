@@ -422,6 +422,7 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 		{"a scope repeated in another section", storedManifest([][]byte{core, section("zz", entry("x", nil), entry("x", nil))}, "app.n.t")},
 		{"entries out of order", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")), entry("", namespaceEntry(0)))}, "app.n.t")},
 		{"a kind byte of 2", storedManifest([][]byte{section("core", entry("", namespaceEntry(2)))})},
+		{"a trailing byte in the namespace-scoped entry", storedManifest([][]byte{section("core", entry("", append(namespaceEntry(0), 0)))})},
 		{"no namespace-scoped entry", storedManifest([][]byte{section("core", entry("app.n.t", tableEntry("app.n.t", 1, "", "", "dev.app.v")))}, "app.n.t")},
 		{"no core section", storedManifest(nil)},
 		{"a table entry that does not split", storedManifest([][]byte{section("core", entry("", namespaceEntry(0)), entry("app.n.t", []byte{9}))}, "app.n.t")},

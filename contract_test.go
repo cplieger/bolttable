@@ -9,9 +9,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// twoTables is a refusal over two tables, one with two findings of one
-// reason.
-var twoTables = []bolttable.TableDifference{
+// twoTables is a refusal over a namespace's own difference and two
+// tables, one with two findings of one reason.
+var twoTables = []bolttable.Difference{
+	{Namespace: "app", Findings: []bolttable.Finding{
+		{Reason: bolttable.FindingReserved, Declaration: "namespace ID app (held by table app of namespace root)"},
+	}},
 	{Namespace: "app", Table: "app.items", Name: "items", Findings: []bolttable.Finding{
 		{Reason: bolttable.FindingCodec, Declaration: "value codec bolttable.json (revision b+j1)"},
 		{Reason: bolttable.FindingReserved, Declaration: `member "hold"`},
@@ -26,10 +29,10 @@ func init() {
 	typedErrors = append(typedErrors,
 		typedRow{
 			name:  "ContractError",
-			err:   &bolttable.ContractError{Tables: twoTables, StoredBuild: "v1.4.0"},
+			err:   &bolttable.ContractError{Differences: twoTables, StoredBuild: "v1.4.0"},
 			match: bolttable.ErrNewerBuild, class: bolttable.ClassNewer, outcome: refused,
 			parts: []string{
-				bolttable.ErrNewerBuild.Error(), "app.items (codec, reserved)", "app.users (feature)", `stored build "v1.4.0"`,
+				bolttable.ErrNewerBuild.Error(), "namespace app (reserved)", "app.items (codec, reserved)", "app.users (feature)", `stored build "v1.4.0"`,
 			},
 			absent: []string{"reserved, reserved"},
 		},
@@ -50,7 +53,7 @@ func init() {
 }
 
 func TestContractErrorUnwrap(t *testing.T) {
-	plain := &bolttable.ContractError{Tables: twoTables, StoredBuild: "v1"}
+	plain := &bolttable.ContractError{Differences: twoTables, StoredBuild: "v1"}
 	if u := plain.Unwrap(); u != nil {
 		t.Errorf("Unwrap() = %#v with no callback finding, want nil", u)
 	}
@@ -71,7 +74,7 @@ func TestContractErrorUnwrap(t *testing.T) {
 }
 
 func TestContractErrorEmptyBuild(t *testing.T) {
-	msg := (&bolttable.ContractError{Tables: twoTables[1:]}).Error()
+	msg := (&bolttable.ContractError{Differences: twoTables[2:]}).Error()
 	if !strings.Contains(msg, `stored build ""`) {
 		t.Errorf("%q does not name the empty stored build", msg)
 	}

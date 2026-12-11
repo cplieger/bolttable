@@ -295,7 +295,7 @@ func refusedUnchanged(t *testing.T, path string, c contract, check func(t *testi
 // wantContract requires err to be a *ContractError naming exactly tables,
 // stored by build-a, that matches ErrNewerBuild, never ErrWriteFenced, and
 // classes newer.
-func wantContract(tables ...bolttable.TableDifference) func(t *testing.T, err error) {
+func wantContract(tables ...bolttable.Difference) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
 		wantContractBy(t, err, "build-a", tables...)
@@ -303,7 +303,7 @@ func wantContract(tables ...bolttable.TableDifference) func(t *testing.T, err er
 }
 
 // wantContractBy is wantContract with the stored build named.
-func wantContractBy(t *testing.T, err error, storedBuild string, tables ...bolttable.TableDifference) {
+func wantContractBy(t *testing.T, err error, storedBuild string, tables ...bolttable.Difference) {
 	t.Helper()
 	ce, ok := errors.AsType[*bolttable.ContractError](err)
 	if !ok {
@@ -318,12 +318,12 @@ func wantContractBy(t *testing.T, err error, storedBuild string, tables ...boltt
 	if ce.StoredBuild != storedBuild {
 		t.Errorf("StoredBuild = %q, want %s", ce.StoredBuild, storedBuild)
 	}
-	if !slices.EqualFunc(ce.Tables, tables, sameDifference) {
-		t.Errorf("Tables = %+v,\nwant %+v", ce.Tables, tables)
+	if !slices.EqualFunc(ce.Differences, tables, sameDifference) {
+		t.Errorf("Differences = %+v,\nwant %+v", ce.Differences, tables)
 	}
 }
 
-func sameDifference(a, b bolttable.TableDifference) bool {
+func sameDifference(a, b bolttable.Difference) bool {
 	return a.Namespace == b.Namespace && a.Table == b.Table && a.Name == b.Name &&
 		slices.EqualFunc(a.Findings, b.Findings, func(x, y bolttable.Finding) bool {
 			return x.Reason == y.Reason && x.Declaration == y.Declaration && slices.Equal(x.Keys, y.Keys)
@@ -331,8 +331,13 @@ func sameDifference(a, b bolttable.TableDifference) bool {
 }
 
 // diff is one table's difference with its findings.
-func diff(ns, table string, findings ...bolttable.Finding) bolttable.TableDifference {
-	return bolttable.TableDifference{Namespace: ns, Table: table, Name: table, Findings: findings}
+func diff(ns, table string, findings ...bolttable.Finding) bolttable.Difference {
+	return bolttable.Difference{Namespace: ns, Table: table, Name: table, Findings: findings}
+}
+
+// nsDiff is namespace ns's own difference with its findings.
+func nsDiff(ns string, findings ...bolttable.Finding) bolttable.Difference {
+	return bolttable.Difference{Namespace: ns, Findings: findings}
 }
 
 func finding(r bolttable.FindingReason, declaration string) bolttable.Finding {
@@ -408,49 +413,49 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 		name   string
 		build  contract
 		before func(t *testing.T, path string)
-		want   []bolttable.TableDifference
+		want   []bolttable.Difference
 	}{
 		{"a new table at a stored table's prefix", contract{
 			namespaces: base.namespaces,
 			tables:     []ctable{base.tables[0], {ns: "app", id: "app.v", prefix: 2, rev: "a"}},
-		}, nil, []bolttable.TableDifference{diff("app", "app.v", finding(bolttable.FindingReserved, "prefix 2 (held by table app.u)"))}},
+		}, nil, []bolttable.Difference{diff("app", "app.v", finding(bolttable.FindingReserved, "prefix 2 (held by table app.u)"))}},
 		{
 			"the declared prefix differs", base.with("app.t", func(d *ctable) { d.prefix = 3 }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)"))},
+			[]bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)"))},
 		},
 		{"a table stored in another namespace", contract{
 			namespaces: []cns{{id: "app"}, {id: "app.other"}},
 			tables:     []ctable{base.tables[0], {ns: "app.other", id: "app.u", prefix: 2, rev: "a"}},
-		}, nil, []bolttable.TableDifference{diff("app.other", "app.u", finding(bolttable.FindingReserved, "table ID app.u (held by namespace app)"))}},
+		}, nil, []bolttable.Difference{diff("app.other", "app.u", finding(bolttable.FindingReserved, "table ID app.u (held by namespace app)"))}},
 		{"an unknown section", base, func(t *testing.T, path string) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.t") })
-		}, []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))}},
+		}, []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))}},
 		{
 			"the value codec revision", base.with("app.t", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
+			[]bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
 		},
 		{
 			"the key codec", base.with("app.t", func(d *ctable) { d.value = jsonStringKey[row]() }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingCodec, "key codec bolttable.uint64 (revision 1)"))},
+			[]bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingCodec, "key codec bolttable.uint64 (revision 1)"))},
 		},
 		{"an unknown descriptor format", base, func(t *testing.T, path string) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorFormat("app", b, "app.t", 9) })
-		}, []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))}},
+		}, []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))}},
 		{"a member's kind", base.with("app.t", func(d *ctable) { d.value = jsonValue[count64]() }), nil, nil},
 		{"a reserved member", base, nil, nil},
 		{
 			"Sealed dropped over a row", base.with("app.t", func(d *ctable) { d.o.Sealed = false }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingSealed, "Sealed"))},
+			[]bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingSealed, "Sealed"))},
 		},
 		{
 			"one side durable: stored as kept", base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.TableDifference{diff("app", "app.t",
+			[]bolttable.Difference{diff("app", "app.t",
 				finding(bolttable.FindingClearBlocked, "stored as kept"),
 				finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
 		},
 		{
 			"every changed table", base.with("app.t", func(d *ctable) { d.prefix = 3 }).with("app.u", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.TableDifference{
+			[]bolttable.Difference{
 				diff("app", "app.t", finding(bolttable.FindingReserved, "prefix 3 (stored prefix 1)")),
 				diff("app", "app.u", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")),
 			},
@@ -461,13 +466,13 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 			switch {
 			case strings.HasPrefix(c.name, "a member's kind"):
 				stored = base.with("app.t", func(d *ctable) { d.value = jsonValue[count32]() })
-				c.want = []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "count"`))}
+				c.want = []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "count"`))}
 			case strings.HasPrefix(c.name, "a reserved member"):
 				stored = base.with("app.t", func(d *ctable) {
 					d.value, d.drops = jsonValue[row](), []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}}
 				})
 				c.build = base.with("app.t", func(d *ctable) { d.value = jsonValue[holdRow]() })
-				c.want = []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))}
+				c.want = []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))}
 			case strings.HasPrefix(c.name, "Sealed"):
 				stored = base.with("app.t", func(d *ctable) { d.o.Sealed = true })
 			case strings.HasPrefix(c.name, "one side"):
@@ -622,6 +627,7 @@ func TestSilentComparedAtEveryOpen(t *testing.T) {
 }
 
 func TestIDMapCrossKind(t *testing.T) {
+	held := finding(bolttable.FindingReserved, "namespace ID app.shared (held by table app.shared of namespace app.live)")
 	live := contract{
 		namespaces: []cns{{id: "app.live"}},
 		tables:     []ctable{{ns: "app.live", id: "app.shared", prefix: 1}, {ns: "app.live", id: "app.live.t", prefix: 2}},
@@ -636,8 +642,26 @@ func TestIDMapCrossKind(t *testing.T) {
 				{ns: "app.shared", id: "app.shared.b", prefix: 4},
 			},
 		}
-		held := finding(bolttable.FindingReserved, "namespace ID app.shared (held by table app.shared of namespace app.live)")
-		refusedUnchanged(t, path, build, wantContract(diff("app.shared", "app.shared.a", held), diff("app.shared", "app.shared.b", held)))
+		refusedUnchanged(t, path, build, wantContract(nsDiff("app.shared", held)))
+	})
+	t.Run("a declared namespace with no table at a stored table's ID", func(t *testing.T) {
+		path := createContract(t, live)
+		build := contract{
+			namespaces: []cns{{id: "app.live"}, {id: "app.shared"}},
+			tables:     []ctable{{ns: "app.live", id: "app.live.t", prefix: 2}},
+		}
+		refusedUnchanged(t, path, build, wantContract(nsDiff("app.shared", held)))
+	})
+	t.Run("a declared namespace at a stored table's ID beside a table's own difference", func(t *testing.T) {
+		path := createContract(t, live)
+		build := contract{
+			namespaces: []cns{{id: "app.live"}, {id: "app.shared"}},
+			tables:     []ctable{{ns: "app.live", id: "app.live.t", prefix: 2}, {ns: "app.shared", id: "app.shared.a", prefix: 2}},
+		}
+		refusedUnchanged(t, path, build, wantContract(
+			nsDiff("app.shared", held),
+			diff("app.shared", "app.shared.a", finding(bolttable.FindingReserved, "prefix 2 (held by table app.live.t)")),
+		))
 	})
 	t.Run("a declared table at a stored namespace's ID", func(t *testing.T) {
 		path := createContract(t, contract{namespaces: []cns{{id: "app"}, {id: "app.x"}}, tables: []ctable{{ns: "app.x", id: "app.x.t", prefix: 1}}})
@@ -737,13 +761,10 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 		c.tables = append(c.tables, ctable{ns: "app.n", id: "app.n.v", prefix: 3})
 		for _, sc := range []struct {
 			scope string
-			want  []bolttable.TableDifference
+			want  []bolttable.Difference
 		}{
-			{"app.t", []bolttable.TableDifference{diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))}},
-			{"", []bolttable.TableDifference{
-				diff("app", "app.t", finding(bolttable.FindingFeature, "section zz")),
-				diff("app", "app.u", finding(bolttable.FindingFeature, "section zz")),
-			}},
+			{"app.t", []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))}},
+			{"", []bolttable.Difference{nsDiff("app", finding(bolttable.FindingFeature, "section zz"))}},
 		} {
 			path := createContract(t, c)
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", sc.scope) })
@@ -756,6 +777,12 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// A namespace that declares no table still carries its own
+		// difference.
+		path := createContract(t, c)
+		rewriteManifest(t, path, "app.n", func(b []byte) []byte { return bolttable.AddSection("app.n", b, "zz", "") })
+		empty := contract{namespaces: c.namespaces, tables: c.tables[:2]}
+		refusedUnchanged(t, path, empty, wantContract(nsDiff("app.n", finding(bolttable.FindingFeature, "section zz"))))
 	}
 }
 

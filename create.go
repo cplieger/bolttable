@@ -14,7 +14,8 @@ import (
 // and linked whole; init, when not nil, runs in its birth transaction, so
 // the file appears only with init's rows. init's error is returned as is,
 // a poisoned Tx's answer as Update gives it, and its panic as a
-// *CallbackError of kind CallbackCreate, each linking nothing. A failure after the link leaves a complete store for Open.
+// *CallbackError of kind CallbackCreate, each linking nothing. A failure
+// after the link leaves a complete store for Open.
 func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) {
 	o, err := admitOpen(s, &o)
 	if err != nil {

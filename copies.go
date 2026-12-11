@@ -56,13 +56,21 @@ func (l *Lock) WorkFile(kind string) (string, error) {
 	return l.workFile(kind)
 }
 
-// Install renames name over the lock's path, then syncs the parent and,
-// best-effort, work/. name holds a synced, closed store at a name of
-// WorkFile's form present in work/; any other name, or a DB of the path
-// open under the Lock, answers ErrMisuse with nothing renamed. A failed
+// Install renames work/<base> over the lock's path, then syncs the parent
+// and, best-effort, work/. base is the base name of a path WorkFile gave,
+// never a path, holding a synced, closed store. A base of another form, a
+// work/ entry that is no regular file, or a DB of the path open under the
+// Lock answers ErrMisuse, and a base work/ does not hold a *FileError with
+// FileReplace matching fs.ErrNotExist; neither renames anything. A failed
 // parent sync answers its *FileError after the rename: the installed file
 // stands at the path.
-func (l *Lock) Install(name string) error { return l.install(name) }
+func (l *Lock) Install(base string) error { return l.install(base) }
+
+// Staged lists, sorted, the base names of WorkFile's form that work/
+// holds as regular files, the names Install takes. It creates or checks
+// the private directory as WorkFile does; a work/ that cannot be read
+// answers a *FileError with FileCleanup.
+func (l *Lock) Staged() ([]string, error) { return l.staged() }
 
 // MarkInstall writes record, at most 4 KiB, as the path's install mark,
 // install.mark in its private directory, creating or checking that

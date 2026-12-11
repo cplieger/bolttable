@@ -82,7 +82,7 @@ func replaceUnder(w *workload, l *bolttable.Lock) error {
 	if err := w.mark(markReplaceStart + " " + strconv.FormatUint(ino, 10)); err != nil {
 		return err
 	}
-	if err := l.Install(name); err != nil {
+	if err := l.Install(filepath.Base(name)); err != nil {
 		return err
 	}
 	return w.mark(markReplaceOK)

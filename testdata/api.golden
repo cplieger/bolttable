@@ -509,6 +509,16 @@ type CallbackPanic struct {
     CallbackPanic reports a panic recovered from an OnCommit or AfterCommit
     function. The commit it belongs to has succeeded.
 
+type Canonical[V any] interface {
+	Canonical() V
+}
+    Canonical is a value type with one canonical form per meaning, which JSON[V]
+    encodes. Canonical returns a new value and never mutates the receiver's
+    memory, nor a slice, map or pointer the receiver reaches. V implements
+    it with a value receiver; a Canonical declared on *V is not detected.
+    A change to what it returns changes an emitted form, so it takes a new
+    JSONOptions.Revision.
+
 type Cascade struct {
 	// Has unexported fields.
 }
@@ -658,14 +668,14 @@ type Codec[V any] interface {
     use.
 
 func JSON[V any](o JSONOptions) Codec[V]
-    JSON returns a Codec over encoding/json with format "bolttable.json". It
+    JSON returns a Codec over encoding/json with format "bolttable.json",
+    which encodes v.Canonical() in place of *v when V implements Canonical. It
     describes V's type graph when called; DefineTable refuses it with ErrMisuse
     when V holds a channel, function or complex number, a field with the string
     option or a malformed tag name, a map key or interface encoding/json cannot
-    write and read back, or a type with its own JSON or text form that does
-    not implement SchemaDescriber. Decode reads an interface member's numbers
-    as json.Number, so a rewrite never rounds one, and refuses data after the
-    value.
+    write and read back, or a type with its own JSON or text form that does not
+    implement SchemaDescriber. Decode reads an interface member's numbers as
+    json.Number and refuses trailing data.
 
 type ConflictError struct {
 	Table string // qualified table name
@@ -2296,6 +2306,13 @@ that fails, printing a fresh revision to declare. Every failure names the case,
 what changed and the regeneration command.
 
 FUNCTIONS
+
+func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
+    CheckCanonical checks V's Canonical method over cases, each a list of
+    values of one meaning. For every value, the call leaves the value's own
+    encoding/json bytes as they were before it, and JSON[V] encodes the answer
+    and the answer's Canonical() to the same bytes (idempotent by encoding).
+    Every value of one case encodes to the same bytes.
 
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,

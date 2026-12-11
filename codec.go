@@ -62,17 +62,18 @@ type JSONOptions struct {
 	Dropped []Dropped
 }
 
-// JSON returns a Codec over encoding/json with format "bolttable.json".
+// JSON returns a Codec over encoding/json with format "bolttable.json",
+// which encodes v.Canonical() in place of *v when V implements Canonical.
 // It describes V's type graph when called; DefineTable refuses it with
 // ErrMisuse when V holds a channel, function or complex number, a field
 // with the string option or a malformed tag name, a map key or interface
 // encoding/json cannot write and read back, or a type with its own JSON or
 // text form that does not implement SchemaDescriber. Decode reads an
-// interface member's numbers as json.Number, so a rewrite never rounds
-// one, and refuses data after the value.
+// interface member's numbers as json.Number and refuses trailing data.
 func JSON[V any](o JSONOptions) Codec[V] {
 	w, err := walkJSON(reflect.TypeFor[V]())
-	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped)}
+	_, canonical := any(*new(V)).(Canonical[V])
+	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped), canonical: canonical}
 	if err == nil {
 		c.built = w.built()
 		c.desc = newDescriptor(w.members)
@@ -80,20 +81,37 @@ func JSON[V any](o JSONOptions) Codec[V] {
 	return c
 }
 
+// Canonical is a value type with one canonical form per meaning, which
+// JSON[V] encodes. Canonical returns a new value and never mutates the
+// receiver's memory, nor a slice, map or pointer the receiver reaches.
+// V implements it with a value receiver; a Canonical declared on *V is
+// not detected. A change to what it returns changes an emitted form, so
+// it takes a new JSONOptions.Revision.
+type Canonical[V any] interface {
+	Canonical() V
+}
+
 // jsonCodec is JSON's codec; revision is the app's part of its revision.
 type jsonCodec[V any] struct {
-	descErr  error
-	built    map[string]builtMember
-	revision string
-	desc     Descriptor
-	dropped  []Dropped
+	descErr   error
+	built     map[string]builtMember
+	revision  string
+	desc      Descriptor
+	dropped   []Dropped
+	canonical bool
 }
 
 func (jsonCodec[V]) Format() string       { return "bolttable.json" }
 func (c jsonCodec[V]) Revision() string   { return c.revision + "+j1" }
 func (c jsonCodec[V]) Schema() Descriptor { return c.desc }
 
-func (jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
+func (c jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
+	if c.canonical {
+		if cv, ok := any(*v).(Canonical[V]); ok {
+			w := cv.Canonical()
+			v = &w
+		}
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err

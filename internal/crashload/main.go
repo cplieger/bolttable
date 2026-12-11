@@ -20,7 +20,7 @@ func main() {
 }
 
 const usage = `usage:
-  crashload suite -work <dir>
+  crashload suite -work <dir> [-seed <n> | -controls-only]
   crashload run -dir <dir> -seed <n> [-sync] [-red | -red-publish]
   crashload check -dir <dir> -marks <file> -seed <n>`
 
@@ -47,13 +47,21 @@ func realMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	work := fs.String("work", "", "the suite's working directory")
+	var sel sections
+	fs.Int64Var(&sel.seed, "seed", 0, "run only this seed's workload and replay")
+	fs.BoolVar(&sel.controlsOnly, "controls-only", false, "run only the red controls")
 	if fs.Parse(args) != nil || *work == "" || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	sel.oneSeed = flagSet(fs, "seed")
+	if sel.oneSeed && sel.controlsOnly {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return suite(ctx, *work, stdout)
+	return suite(ctx, *work, sel, stdout)
 }
 
 func runVerb(fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io.Writer) int {

@@ -28,9 +28,12 @@ jobs:
   crash:
     permissions:
       contents: read
-    uses: cplieger/ci/.github/workflows/crash-suite.yaml@9687a741cf0959aa0a403d2652d0a35ac2f76aca # v3.51.0
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@60b391ddc4548cd46546c00a6906f31509463f52 # v3.54.0
     with:
-      # A hang detector, not a budget: a full run replays every log entry
-      # of two seeds and the red controls, up to 20,000 entries a seed, and
-      # each phase a release adds lengthens it.
+      # One parallel job per seed and one for the red controls, so each
+      # job takes about one seed's time.
+      legs: '[["-seed","1"],["-seed","2"],["-controls-only"]]'
+      # A hang detector, not a budget: a leg replays every log entry of
+      # its seed, up to 20,000, or the red controls, and each phase a
+      # release adds lengthens it.
       timeout-minutes: 300

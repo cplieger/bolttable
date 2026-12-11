@@ -145,10 +145,19 @@ type teardown struct {
 	name string
 }
 
-// suite runs the crash-image suite in work and answers its exit status: 0
-// when every required phase is built, every red control was detected and
-// every image of every seed passed.
-func suite(ctx context.Context, work string, out io.Writer) int {
+// sections is what one run of the suite runs: every red control and every
+// seed, one seed alone (oneSeed), or the red controls alone, so a caller
+// can run them as parallel jobs.
+type sections struct {
+	seed         int64
+	oneSeed      bool
+	controlsOnly bool
+}
+
+// suite runs the sections sel selects in work and answers its exit
+// status: 0 when every required phase is built, every red control it ran
+// was detected and every image of every seed it ran passed.
+func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
 	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
 		for _, m := range missing {
@@ -181,7 +190,7 @@ func suite(ctx context.Context, work string, out io.Writer) int {
 		s.fail("required phase %s is missing", p)
 	}
 	if s.step("remove leftovers", s.removeLeftovers) == nil {
-		s.runAll()
+		s.runAll(sel)
 	}
 	s.unwindTo(0)
 	if err := s.removeLeftovers(); err != nil {
@@ -198,9 +207,13 @@ func (s *suiteRun) fail(format string, args ...any) {
 	fmt.Fprintf(s.out, "::error title=crashload suite::%s\n", fmt.Sprintf(format, args...))
 }
 
-// runAll runs each red control on the first seed, then every seed, and
-// stops at the first failed step.
-func (s *suiteRun) runAll() {
+// runAll runs each red control on the first seed, then every seed, as
+// sel selects, and stops at the first failed step.
+func (s *suiteRun) runAll(sel sections) {
+	if sel.oneSeed {
+		s.runSeed(sel.seed, "")
+		return
+	}
 	for _, r := range redControls {
 		detected, ok := s.runSeed(seeds[0], r.flag)
 		if !ok {
@@ -209,6 +222,9 @@ func (s *suiteRun) runAll() {
 		if !detected {
 			s.fail("red control -%s passed every image", r.flag)
 		}
+	}
+	if sel.controlsOnly {
+		return
 	}
 	for _, seed := range seeds {
 		if _, ok := s.runSeed(seed, ""); !ok {

@@ -22,10 +22,12 @@ var knownFormats = map[byte]bool{descriptorD1: false}
 // The steps the dev tag lacks; an open whose plan needs one refuses with
 // ErrUpgradeBlocked naming it.
 const (
-	stepClear      = "the clear"
-	stepDecodePass = "the decode pass"
-	stepRebuild    = "the rebuild"
-	stepConstraint = "the constraint step"
+	stepClear           = "the clear"
+	stepClearConstraint = stepClear + " (" + string(FindingConstraint) + ")"
+	stepDecodePass      = "the decode pass"
+	stepRebuild         = "the rebuild"
+	stepUniqueBuild     = "the unique-index build"
+	stepRemoval         = "the constraint removal"
 )
 
 // storedTable is a table entry of a stored manifest with its record.
@@ -151,8 +153,7 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 
 // structures compares d's indexes and counters with the stored ones. A
 // non-unique index or counter that differs needs the rebuild, and a
-// unique index the constraint step, or the clear on a table clearable on
-// both sides unless a tombstone removes it; this tag has none of them.
+// unique index is a constraint.
 func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
 	others := func(ids []derivedID) []derivedID {
@@ -161,25 +162,33 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	if !slices.Equal(others(st.entry.derived), others(built)) {
 		c.block(d, stepRebuild)
 	}
-	clearable := st.m.clearable && d.ns.clearable
 	for _, id := range st.entry.derived {
-		if id.kind == 'u' && !slices.Contains(built, id) {
-			c.block(d, constraintStep(clearable && !removes(d, RemoveIndex, id.name, id.revision)))
+		switch {
+		case id.kind != 'u' || slices.Contains(built, id):
+		case removes(d, RemoveIndex, id.name, id.revision):
+			c.block(d, stepRemoval)
+		default:
+			c.constraint(d, FindingConstraint, "unique index "+id.name+" (revision "+id.revision+")")
 		}
 	}
 	for _, id := range built {
-		if id.kind == 'u' && !slices.Contains(st.entry.derived, id) {
-			c.block(d, constraintStep(clearable))
+		switch {
+		case id.kind != 'u':
+		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
+			c.constraint(d, FindingReserved, "unique index "+id.name+" (reserved under revision "+id.revision+")")
+		case slices.Contains(st.entry.derived, id):
+		case st.m.clearable && d.ns.clearable:
+			c.block(d, stepClearConstraint)
+		default:
+			c.block(d, stepUniqueBuild)
 		}
 	}
 }
 
 // cascades compares the declared cascades with the stored ones. A stored
-// cascade the build does not declare at the same identity needs the
-// constraint step, or the clear, at each endpoint the build declares; one
-// between two undeclared tables is carried as stored. A declared cascade
-// that is not stored is recorded at the commit point, except into a stored
-// child clearable on both sides, which needs the clear.
+// cascade the build does not declare at the same identity differs at each
+// endpoint the build declares; one between two undeclared tables is
+// carried as stored.
 func (c *comparison) cascades() {
 	defs := map[string]*tableDef{}
 	declared := map[string]bool{}
@@ -198,25 +207,29 @@ func (c *comparison) cascades() {
 			}
 		}
 	}
-	c.newCascades(stored)
+	c.declaredCascades(stored)
 }
 
-// newCascades blocks the child of each declared cascade stored does not
-// hold whose namespace is clearable on both sides: the cascade is a clear
-// trigger there.
-func (c *comparison) newCascades(stored map[string]bool) {
+// declaredCascades checks each declared cascade: one a reservation of its
+// parent's namespace names is a reserved constraint at the parent, and one
+// stored does not hold is recorded at the commit point, except into a
+// stored child clearable on both sides, where it is a clear trigger.
+func (c *comparison) declaredCascades(stored map[string]bool) {
 	for _, d := range c.s.tables {
 		for _, cs := range d.cascades {
+			if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, appendString(removalRecord(RemoveCascade, cs.name, cs.revision), d.id)) {
+				c.constraint(d, FindingReserved, "cascade "+cs.name+" (reserved under revision "+cs.revision+")")
+			}
 			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
-				c.block(cs.child, constraintStep(true))
+				c.block(cs.child, stepClearConstraint)
 			}
 		}
 	}
 }
 
-// storedCascadeDiffers blocks each declared endpoint of the stored cascade
-// id, which the build does not declare at that identity: the clear unless
-// a tombstone on its parent removes it, else the constraint step.
+// storedCascadeDiffers checks each declared endpoint of the stored cascade
+// id, which the build does not declare at that identity: the removal when
+// a tombstone on its parent removes it, else a constraint difference.
 func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) {
 	r := byteReader{b: id}
 	name, parent, child := r.str(), r.str(), r.str()
@@ -225,9 +238,30 @@ func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) 
 	revision := r.str()
 	removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
 	for _, end := range []string{parent, child} {
-		if d := defs[end]; d != nil {
-			c.block(d, constraintStep(!removed && c.clearableBoth(d)))
+		switch d := defs[end]; {
+		case d == nil:
+		case removed:
+			// The removal waits for its step: carry unions every stored
+			// cascade back into the manifest, so admitting here would keep
+			// the removed cascade beside its reservation.
+			c.block(d, stepRemoval)
+		default:
+			c.constraint(d, FindingConstraint, "cascade "+name+" (revision "+revision+")")
 		}
+	}
+}
+
+// constraint is a constraint difference at d: a clear trigger on a table
+// clearable on both sides, else the finding r.
+func (c *comparison) constraint(d *tableDef, r FindingReason, declaration string) {
+	st, ok := c.tables[d.id]
+	if ok && st.m.clearable && d.ns.clearable {
+		c.block(d, stepClearConstraint)
+		return
+	}
+	c.find(d, r, declaration)
+	if ok {
+		c.keptSide(d, st.m)
 	}
 }
 
@@ -244,13 +278,9 @@ func removes(d *tableDef, kind RemovalKind, name, revision string) bool {
 	return slices.Contains(d.removals, Removal{Kind: kind, Name: name, Revision: revision})
 }
 
-// constraintStep is the step a constraint difference needs: the clear on
-// a table clearable on both sides, else the constraint step.
-func constraintStep(clearable bool) string {
-	if clearable {
-		return stepClear + " (" + string(FindingConstraint) + ")"
-	}
-	return stepConstraint
+// holds reports whether records holds rec.
+func holds(records [][]byte, rec []byte) bool {
+	return slices.ContainsFunc(records, func(r []byte) bool { return bytes.Equal(r, rec) })
 }
 
 // features refuses each unknown section of m with an entry scoped to d.
@@ -321,13 +351,19 @@ func (c *comparison) trigger(d *tableDef, m *manifest, r FindingReason, declarat
 	for _, decl := range declarations {
 		c.find(d, r, decl)
 	}
+	c.keptSide(d, m)
+	return false
+}
+
+// keptSide finds clear-blocked at d, naming the side that keeps its
+// namespace, when only one side does; m is its stored manifest.
+func (c *comparison) keptSide(d *tableDef, m *manifest) {
 	switch {
 	case !m.clearable && d.ns.clearable:
 		c.find(d, FindingClearBlocked, "stored as kept")
 	case m.clearable && !d.ns.clearable:
 		c.find(d, FindingClearBlocked, "declared kept")
 	}
-	return false
 }
 
 // reservedMembers refuses over member reservations: a declared member

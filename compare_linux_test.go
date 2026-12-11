@@ -951,14 +951,16 @@ func TestReservationRefusesOlderBuild(t *testing.T) {
 		want    bolttable.Finding
 	}{
 		{
-			"a unique index", bolttable.Removal{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"},
+			"a unique index",
+			bolttable.Removal{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"},
 			func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 				declareIndex(t, tables["app.t"], "by_n", "u1", true)
 			},
 			finding(bolttable.FindingReserved, "unique index by_n (reserved under revision u1)"),
 		},
 		{
-			"a cascade", bolttable.Removal{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"},
+			"a cascade",
+			bolttable.Removal{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"},
 			func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 				declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
 			},

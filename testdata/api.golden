@@ -1025,7 +1025,7 @@ type RemovalKind uint8
 const (
 	RemoveIndex   RemovalKind = iota + 1 // a unique index; a non-unique one needs no removal
 	RemoveCascade                        // a cascade whose parent is this table
-	RemoveExpiry                         // an expiry declaration (part 4)
+	RemoveExpiry                         // an expiry declaration
 )
     The kinds of Removal.
 

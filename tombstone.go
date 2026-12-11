@@ -16,7 +16,7 @@ type RemovalKind uint8
 const (
 	RemoveIndex   RemovalKind = iota + 1 // a unique index; a non-unique one needs no removal
 	RemoveCascade                        // a cascade whose parent is this table
-	RemoveExpiry                         // an expiry declaration (part 4)
+	RemoveExpiry                         // an expiry declaration
 )
 
 // Removal is a tombstone: it removes one stored constraint of a table for
@@ -217,8 +217,7 @@ const (
 // revision.
 func (d *tableDef) reservations() (table, namespace [][]byte) {
 	for _, r := range d.removals {
-		b := appendString(append([]byte{recordRemoval}, byte(r.Kind)), r.Name)
-		b = appendString(b, r.Revision)
+		b := removalRecord(r.Kind, r.Name, r.Revision)
 		if r.Kind == RemoveCascade {
 			namespace = append(namespace, appendString(b, d.id))
 			continue
@@ -233,6 +232,12 @@ func (d *tableDef) reservations() (table, namespace [][]byte) {
 	slices.SortFunc(table, bytes.Compare)
 	slices.SortFunc(namespace, bytes.Compare)
 	return table, namespace
+}
+
+// removalRecord is the reservation record of a removal of kind, name and
+// revision; a cascade's appends its parent table ID.
+func removalRecord(kind RemovalKind, name, revision string) []byte {
+	return appendString(appendString([]byte{recordRemoval, byte(kind)}, name), revision)
 }
 
 // appendRecords appends a count of records, then each length-delimited.

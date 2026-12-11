@@ -56,10 +56,10 @@ type tableDef struct {
 	indexes       []*indexDef
 	counters      []*counterDef
 	cascades      []*cascadeDef // the cascades whose parent this table is
-	desc          Descriptor
-	keyPath       keyPath
 	removals      []Removal
 	dropped       []Dropped // the value codec's, every revision
+	desc          Descriptor
+	keyPath       keyPath
 	prefix        byte
 	silent        bool
 	sealed        bool

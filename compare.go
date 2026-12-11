@@ -147,15 +147,15 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	if !slices.Equal(others(st.entry.derived), others(built)) {
 		c.block(d, stepRebuild)
 	}
-	clear := st.m.clearable && d.ns.clearable
+	clearable := st.m.clearable && d.ns.clearable
 	for _, id := range st.entry.derived {
 		if id.kind == 'u' && !slices.Contains(built, id) {
-			c.block(d, constraintStep(clear && !removes(d, RemoveIndex, id.name, id.revision)))
+			c.block(d, constraintStep(clearable && !removes(d, RemoveIndex, id.name, id.revision)))
 		}
 	}
 	for _, id := range built {
 		if id.kind == 'u' && !slices.Contains(st.entry.derived, id) {
-			c.block(d, constraintStep(clear))
+			c.block(d, constraintStep(clearable))
 		}
 	}
 }
@@ -179,27 +179,40 @@ func (c *comparison) cascades() {
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
 		for _, id := range c.ns[ns].cascades {
 			stored[string(id)] = true
-			if declared[string(id)] {
-				continue
-			}
-			r := byteReader{b: id}
-			name, parent, child := r.str(), r.str(), r.str()
-			r.bytes()
-			r.byte1()
-			revision := r.str()
-			removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
-			for _, end := range []string{parent, child} {
-				if d := defs[end]; d != nil {
-					c.block(d, constraintStep(!removed && c.clearableBoth(d)))
-				}
+			if !declared[string(id)] {
+				c.storedCascadeDiffers(id, defs)
 			}
 		}
 	}
+	c.newCascades(stored)
+}
+
+// newCascades blocks the child of each declared cascade stored does not
+// hold whose namespace is clearable on both sides: the cascade is a clear
+// trigger there.
+func (c *comparison) newCascades(stored map[string]bool) {
 	for _, d := range c.s.tables {
 		for _, cs := range d.cascades {
 			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
 				c.block(cs.child, constraintStep(true))
 			}
+		}
+	}
+}
+
+// storedCascadeDiffers blocks each declared endpoint of the stored cascade
+// id, which the build does not declare at that identity: the clear unless
+// a tombstone on its parent removes it, else the constraint step.
+func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) {
+	r := byteReader{b: id}
+	name, parent, child := r.str(), r.str(), r.str()
+	r.bytes()
+	r.byte1()
+	revision := r.str()
+	removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
+	for _, end := range []string{parent, child} {
+		if d := defs[end]; d != nil {
+			c.block(d, constraintStep(!removed && c.clearableBoth(d)))
 		}
 	}
 }
@@ -219,8 +232,8 @@ func removes(d *tableDef, kind RemovalKind, name, revision string) bool {
 
 // constraintStep is the step a constraint difference needs: the clear on
 // a table clearable on both sides, else the constraint step.
-func constraintStep(clear bool) string {
-	if clear {
+func constraintStep(clearable bool) string {
+	if clearable {
 		return stepClear + " (" + string(FindingConstraint) + ")"
 	}
 	return stepConstraint

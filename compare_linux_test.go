@@ -776,9 +776,6 @@ func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 
 func TestDevTagRefusesMissingStep(t *testing.T) {
 	base := storedPair()
-	on := func(c contract, declare func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])) contract {
-		return c.declaring(declare)
-	}
 	index := func(name, revision string, unique bool) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 			declareIndex(t, tables["app.t"], name, revision, unique)
@@ -808,24 +805,26 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		{"a clear", "the clear", "", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
 		{"a member added", "the decode pass", "", base, base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() })},
 		{"a member removed", "the decode pass", "", base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() }), base},
-		{"an index added", "the rebuild", "", base, on(base, index("by_n", "i1", false))},
-		{"an index under a new revision", "the rebuild", "", on(base, index("by_n", "i1", false)), on(base, index("by_n", "i2", false))},
-		{"an index no longer declared", "the rebuild", "", on(base, index("by_n", "i1", false)), base},
-		{"a counter added", "the rebuild", "", base, on(base, counter("c1"))},
-		{"a counter under a new revision", "the rebuild", "", on(base, counter("c1")), on(base, counter("c2"))},
-		{"a counter no longer declared", "the rebuild", "", on(base, counter("c1")), base},
-		{"a unique index added", "the constraint step", "", base, on(base, index("by_n", "u1", true))},
-		{"a unique index under a new revision", "the constraint step", "", on(base, index("by_n", "u1", true)), on(base, index("by_n", "u2", true))},
-		{"a unique index no longer declared", "the constraint step", "", on(base, index("by_n", "u1", true)), base},
-		{"a unique index removed by its tombstone", "the constraint step", "", on(base, index("by_n", "u1", true)), tombstone},
-		{"a unique index made non-unique", "the constraint step", "", on(base, index("by_n", "u1", true)), on(base, index("by_n", "u1", false))},
-		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", base.kind("app", true), on(base.kind("app", true), index("by_n", "u1", true))},
-		{"a cascade no longer declared, at its parent", "the constraint step", "", on(base, cascade("app.t", "app.u", "c1")), base},
-		{"a cascade no longer declared, at its child", "the constraint step", "app.u", on(base, cascade("app.t", "app.u", "c1")), base},
-		{"a cascade under a new revision", "the constraint step", "", on(base, cascade("app.t", "app.u", "c1")), on(base, cascade("app.t", "app.u", "c2"))},
-		{"a stored cascade from a table the build drops", "the constraint step", "", on(base, cascade("app.u", "app.t", "c1")),
-			contract{namespaces: base.namespaces, tables: base.tables[:1]}},
-		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", split, on(split, cascade("app.t", "app.n.w", "c1"))},
+		{"an index added", "the rebuild", "", base, base.declaring(index("by_n", "i1", false))},
+		{"an index under a new revision", "the rebuild", "", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
+		{"an index no longer declared", "the rebuild", "", base.declaring(index("by_n", "i1", false)), base},
+		{"a counter added", "the rebuild", "", base, base.declaring(counter("c1"))},
+		{"a counter under a new revision", "the rebuild", "", base.declaring(counter("c1")), base.declaring(counter("c2"))},
+		{"a counter no longer declared", "the rebuild", "", base.declaring(counter("c1")), base},
+		{"a unique index added", "the constraint step", "", base, base.declaring(index("by_n", "u1", true))},
+		{"a unique index under a new revision", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base.declaring(index("by_n", "u2", true))},
+		{"a unique index no longer declared", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base},
+		{"a unique index removed by its tombstone", "the constraint step", "", base.declaring(index("by_n", "u1", true)), tombstone},
+		{"a unique index made non-unique", "the constraint step", "", base.declaring(index("by_n", "u1", true)), base.declaring(index("by_n", "u1", false))},
+		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", base.kind("app", true), base.kind("app", true).declaring(index("by_n", "u1", true))},
+		{"a cascade no longer declared, at its parent", "the constraint step", "", base.declaring(cascade("app.t", "app.u", "c1")), base},
+		{"a cascade no longer declared, at its child", "the constraint step", "app.u", base.declaring(cascade("app.t", "app.u", "c1")), base},
+		{"a cascade under a new revision", "the constraint step", "", base.declaring(cascade("app.t", "app.u", "c1")), base.declaring(cascade("app.t", "app.u", "c2"))},
+		{
+			"a stored cascade from a table the build drops", "the constraint step", "", base.declaring(cascade("app.u", "app.t", "c1")),
+			contract{namespaces: base.namespaces, tables: base.tables[:1]},
+		},
+		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", split, split.declaring(cascade("app.t", "app.n.w", "c1"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.stored)

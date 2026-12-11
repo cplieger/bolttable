@@ -481,7 +481,9 @@ func bytesFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], 
 // rangeKeys are TestScanRanges' stored keys, in byte order.
 var rangeKeys = [][]byte{
 	[]byte("a"), []byte("ab"), []byte("abc"), []byte("b"), []byte("ba"), []byte("c"),
-	{0xff}, {0xff, 0xff}, {0xff, 0xff, 0x00},
+	{0xff},
+	{0xff, 0xff},
+	{0xff, 0xff, 0x00},
 }
 
 func TestScanRanges(t *testing.T) {
@@ -992,8 +994,8 @@ func TestReadsNeverPoison(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update = %v, want the commit", err)
 	}
-	if _, found, err := getUser(t, f, 4); !found || err != nil {
-		t.Errorf("the write beside the failed reads = %v, %v, want committed", found, err)
+	if v, found, err := getUser(t, f, 4); !found || err != nil || v.Name != "d" {
+		t.Errorf("the write beside the failed reads = %+v, %v, %v, want {Name:d} committed", v, found, err)
 	}
 }
 

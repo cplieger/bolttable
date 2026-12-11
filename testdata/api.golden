@@ -715,27 +715,14 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
     ErrMisuse.
 
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error)
-    Row returns the row hit names, decoded as Get decodes it, only when the
-    index entry still stands and the row still produces it. In r it seeks hit's
-    own entry (on a unique index the entry under hit.IndexKey, read for the row
-    key it names; on a non-unique index the exact key built from hit.IndexKey
-    and hit.RowKey), then reads the row at hit.RowKey, then derives the row's
-    entries for the index through the canonical row. It answers exactly one of
-    four outcomes:
-      - no entry, or an entry naming another row key: found false with a nil
-        error, because a write in this transaction changed the index after hit
-        was read;
-      - entry and row present, and the row's entries include hit.IndexKey:
-        the row, found true;
-      - entry and row present, and the row's entries lack hit.IndexKey:
-        a *CorruptError naming the index (CorruptIndexStale);
-      - entry present and no row stored: a *CorruptError naming the index
-        (CorruptIndexDangling), never a missing row.
-
-    On a unique index an entry under hit.IndexKey that does not split
-    answers CorruptIndexEntry and one whose row key does not parse answers
-    CorruptIndexRowKey; a row that does not decode answers Get's *CorruptError,
-    and an extractor that fails or panics a *CallbackError.
+    Row returns the row hit names, decoded as Get decodes it, only when hit's
+    entry still stands in r and the row still produces it. An entry gone,
+    or naming another row, answers found false with a nil error (a write
+    in r moved it); an entry whose row is absent answers a *CorruptError
+    CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
+    A unique entry that does not split answers CorruptIndexEntry, a row key
+    that does not parse CorruptIndexRowKey, a row that does not decode Get's
+    *CorruptError, and a failing or panicking extractor a *CallbackError.
 
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error
     Scan calls fn for each entry whose index key falls in rg, in index-key
@@ -1032,18 +1019,14 @@ type Range struct {
 	To      []byte
 	Reverse bool
 }
-    Range selects stored keys k that start with Prefix, with From <= k when
-    From is not nil and k < To when To is not nil, visited in byte order, or in
-    reverse byte order when Reverse is set. A table compares its encoded keys.
-    An index compares index keys, and a non-unique index visits one index key's
-    rows in row-key order (reversed with Reverse). The zero Range selects every
-    key. A Range that selects nothing (From >= To, or bounds outside Prefix)
-    visits nothing and is no error. A read copies the bounds before it starts.
-
-    A later scan resumes exactly after a visited key (forward: From set to the
-    key followed by 0x00; reverse: To set to the key) only when each key names
-    one row: a table, a unique index, or a non-unique index whose keys carry
-    something unique per row.
+    Range selects stored keys that start with Prefix, are at or above From and
+    below To (a nil bound is none), in byte order or, with Reverse, in reverse.
+    A table compares encoded keys, an index index keys; a non-unique index
+    visits one key's rows in row-key order. The zero Range selects all; an empty
+    one visits nothing, with no error. Reads copy the bounds. A scan resumes
+    exactly after a visited key (From = key+0x00, or To = key with Reverse) only
+    when each key names one row: a table, a unique index, or a non-unique index
+    whose keys are unique per row.
 
 func Exact(key []byte) Range
     Exact selects exactly key: a table's one row, or every entry of one index

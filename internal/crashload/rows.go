@@ -115,6 +115,13 @@ const (
 	unknown
 )
 
+// The answer marks' kinds, each followed by "-<i>".
+const (
+	markAcked   = "ack"
+	markUnknown = "unknown"
+	markFailed  = "failed"
+)
+
 // store is the workload's writable open with the tables it writes.
 type store struct {
 	db *bolttable.DB
@@ -166,13 +173,13 @@ func (w *workload) write(t *tables, i uint64, size int, update bool) func(*boltt
 // ErrCommitUnknown and failed for ErrCommit. Any other answer is a
 // workload defect.
 func (w *workload) answer(i uint64, err error) (outcome, error) {
-	o, mark := acked, "ack"
+	o, mark := acked, markAcked
 	switch {
 	case err == nil:
 	case errors.Is(err, bolttable.ErrCommitUnknown):
-		o, mark = unknown, "unknown"
+		o, mark = unknown, markUnknown
 	case errors.Is(err, bolttable.ErrCommit):
-		o, mark = failed, "failed"
+		o, mark = failed, markFailed
 	default:
 		return o, fmt.Errorf("operation %d: %w", i, err)
 	}
@@ -374,8 +381,8 @@ func checkRecovery(img image) error {
 		if err != nil {
 			return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
 		}
-		if err := closing(s, nil); err != nil {
-			return fmt.Errorf("%s writable open's close: %w", which, err)
+		if cerr := closing(s, nil); cerr != nil {
+			return fmt.Errorf("%s writable open's close: %w", which, cerr)
 		}
 		if which != "the recovery" || foundErr != nil {
 			continue

@@ -40,27 +40,14 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	return hit, err == nil, err
 }
 
-// Row returns the row hit names, decoded as Get decodes it, only when the
-// index entry still stands and the row still produces it. In r it seeks
-// hit's own entry (on a unique index the entry under hit.IndexKey, read for
-// the row key it names; on a non-unique index the exact key built from
-// hit.IndexKey and hit.RowKey), then reads the row at hit.RowKey, then
-// derives the row's entries for the index through the canonical row. It
-// answers exactly one of four outcomes:
-//   - no entry, or an entry naming another row key: found false with a nil
-//     error, because a write in this transaction changed the index after
-//     hit was read;
-//   - entry and row present, and the row's entries include hit.IndexKey:
-//     the row, found true;
-//   - entry and row present, and the row's entries lack hit.IndexKey: a
-//     *CorruptError naming the index (CorruptIndexStale);
-//   - entry present and no row stored: a *CorruptError naming the index
-//     (CorruptIndexDangling), never a missing row.
-//
-// On a unique index an entry under hit.IndexKey that does not split answers
-// CorruptIndexEntry and one whose row key does not parse answers
-// CorruptIndexRowKey; a row that does not decode answers Get's
-// *CorruptError, and an extractor that fails or panics a *CallbackError.
+// Row returns the row hit names, decoded as Get decodes it, only when hit's
+// entry still stands in r and the row still produces it. An entry gone, or
+// naming another row, answers found false with a nil error (a write in r
+// moved it); an entry whose row is absent answers a *CorruptError
+// CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
+// A unique entry that does not split answers CorruptIndexEntry, a row key
+// that does not parse CorruptIndexRowKey, a row that does not decode Get's
+// *CorruptError, and a failing or panicking extractor a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Row")
@@ -81,7 +68,7 @@ func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err err
 		if !split {
 			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, What: CorruptIndexEntry}
 		}
-		if _, err := d.parse(bytes.Clone(named)); err != nil {
+		if _, perr := d.parse(bytes.Clone(named)); perr != nil {
 			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, Key: r.fingerprint(named), What: CorruptIndexRowKey}
 		}
 		if !bytes.Equal(named, rowKey) {
@@ -130,9 +117,9 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 // entry reads the value stored at key in ix's bucket, copied.
 func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err error) {
 	got, err := engineRead(func() (storedRow, error) {
-		b, err := r.entries(ix)
-		if err != nil {
-			return storedRow{}, err
+		b, berr := r.entries(ix)
+		if berr != nil {
+			return storedRow{}, berr
 		}
 		v, ok := seekExact(b, key)
 		return storedRow{value: v, found: ok}, nil

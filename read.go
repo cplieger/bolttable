@@ -4,24 +4,18 @@ import (
 	"bytes"
 	"fmt"
 
-	"go.etcd.io/bbolt"
-
 	"github.com/cplieger/bolttable/v2/ordkey"
+	"go.etcd.io/bbolt"
 )
 
-// Range selects stored keys k that start with Prefix, with From <= k when
-// From is not nil and k < To when To is not nil, visited in byte order, or
-// in reverse byte order when Reverse is set. A table compares its encoded
-// keys. An index compares index keys, and a non-unique index visits one
-// index key's rows in row-key order (reversed with Reverse). The zero Range
-// selects every key. A Range that selects nothing (From >= To, or bounds
-// outside Prefix) visits nothing and is no error. A read copies the bounds
-// before it starts.
-//
-// A later scan resumes exactly after a visited key (forward: From set to
-// the key followed by 0x00; reverse: To set to the key) only when each key
-// names one row: a table, a unique index, or a non-unique index whose keys
-// carry something unique per row.
+// Range selects stored keys that start with Prefix, are at or above From
+// and below To (a nil bound is none), in byte order or, with Reverse, in
+// reverse. A table compares encoded keys, an index index keys; a
+// non-unique index visits one key's rows in row-key order. The zero Range
+// selects all; an empty one visits nothing, with no error. Reads copy the
+// bounds. A scan resumes exactly after a visited key (From = key+0x00, or
+// To = key with Reverse) only when each key names one row: a table, a
+// unique index, or a non-unique index whose keys are unique per row.
 type Range struct {
 	Prefix  []byte
 	From    []byte

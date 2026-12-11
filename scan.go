@@ -13,7 +13,7 @@ import (
 // or a value that does not decode stops the scan with its *CorruptError.
 // Inside a write transaction fn may write: the scan goes on after the last
 // key it visited, in the transaction's current state.
-func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error {
+func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the signature is the design's API
 	d := t.table()
 	absent, err := r.admitRead(d, "Scan")
 	if err != nil || absent {
@@ -52,7 +52,7 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 // it. Errors and writes inside fn follow Table.Scan. An fn that rewrites a
 // row so that its entry moves ahead in the scan's direction meets that
 // entry again.
-func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error {
+func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the signature is the design's API
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Index.Scan")
 	if err != nil || absent {

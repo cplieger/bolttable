@@ -44,7 +44,7 @@ func markedOf(marks []string) marked {
 		case "start":
 			m.started[i] = true
 			m.last = max(m.last, i)
-		case "ack", "unknown", "failed":
+		case markAcked, markUnknown, markFailed:
 			m.answer[i] = kind
 		}
 	}
@@ -127,7 +127,7 @@ func (t *tables) wholeRow(r *bolttable.ReadTx, i uint64, p []byte) error {
 	}
 	if err == nil {
 		if _, found, err = t.byTag.Row(r, hit); err == nil && !found {
-			err = errors.New("Row does not confirm it")
+			err = errors.New("the index's Row does not confirm it")
 		}
 	}
 	if err != nil {
@@ -174,14 +174,14 @@ func answered(m marked, got stored) error {
 		switch {
 		case !m.started[i]:
 			return fmt.Errorf("operation %d is present with no start mark", i)
-		case m.answer[i] == "failed":
+		case m.answer[i] == markFailed:
 			return fmt.Errorf("operation %d answered failed but is present", i)
 		}
 	}
 	first, _ := groupOf(m.last)
 	for _, i := range slices.Sorted(maps.Keys(m.started)) {
 		switch {
-		case m.answer[i] == "ack" && !got.rows[i] && !deletedBy(got, i):
+		case m.answer[i] == markAcked && !got.rows[i] && !deletedBy(got, i):
 			return fmt.Errorf("operation %d was acknowledged but is absent", i)
 		case m.answer[i] == "" && i < first:
 			return fmt.Errorf("operation %d is unanswered and not in the last step", i)

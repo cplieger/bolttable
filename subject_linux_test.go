@@ -136,7 +136,7 @@ func (c codecCase[K]) roundTrip(t *testing.T, rnd *rand.Rand) {
 }
 
 func TestTableKeyRoundTrip(t *testing.T) {
-	rnd := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // reproducible test keys
+	rnd := rand.New(rand.NewPCG(1, 2))
 	randBytes := func(rnd *rand.Rand) []byte {
 		b := make([]byte, 1+rnd.IntN(40))
 		for i := range b {

@@ -572,9 +572,7 @@ func (w *rowWrite) check() error {
 		if bytes.Equal(holder, w.key) {
 			continue
 		}
-		if err := w.holderCheck(c, bytes.Clone(holder)); err != nil {
-			return err
-		}
+		return w.holderCheck(c, bytes.Clone(holder))
 	}
 	return nil
 }

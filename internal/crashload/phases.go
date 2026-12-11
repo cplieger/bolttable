@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 	"github.com/cplieger/bolttable/v2/internal/nosync"
@@ -116,7 +117,9 @@ type workload struct {
 	ops  uint64 // the last operation started
 	// opens counts the run's writable opens and creations, the n of open-<n>.
 	opens int
-	sync  bool
+	// clockBack sets each operation's Op.Now this far behind the clock.
+	clockBack time.Duration
+	sync      bool
 	// mu holds one request and its answer together, so concurrent marks
 	// never read each other's answers.
 	mu sync.Mutex

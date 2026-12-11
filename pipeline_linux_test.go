@@ -435,25 +435,24 @@ func TestFreshDecode(t *testing.T) {
 
 // limitFixture is a table keyed by BytesKey with a unique index whose
 // key is the row's Name, a zero-byte one included.
-func limitFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], *bolttable.Index[[]byte, user]) {
+func limitFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user]) {
 	t.Helper()
 	var tb *bolttable.Table[[]byte, user]
-	var ix *bolttable.Index[[]byte, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
 		tb, err = bolttable.DefineTable(ns, 'b', "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		ix = defineIndex(t, tb, "by_name", true, func(_ []byte, v *user) ([]bolttable.Entry, error) {
+		defineIndex(t, tb, "by_name", true, func(_ []byte, v *user) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte(v.Name)}}, nil
 		})
 	})
-	return db, tb, ix
+	return db, tb
 }
 
 func TestKeyLimits(t *testing.T) {
-	db, tb, _ := limitFixture(t)
+	db, tb := limitFixture(t)
 	key := func(n int) []byte { return bytes.Repeat([]byte{'k'}, n) }
 	for _, c := range []struct {
 		want error

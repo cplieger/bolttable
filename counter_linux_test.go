@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -475,6 +476,38 @@ func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 				t.Error("the other post's comment was deleted")
 			}
 			if _, ok := storedRow(t, b.db, b.posts, postKey(1, 2)); !ok {
+				t.Error("the refused delete's post is gone")
+			}
+		})
+	}
+	// Comment 14 has a valid via entry and a stale one under the deleted
+	// post's prefix. The post's own key sorts before any longer key it
+	// starts, so each arm puts the valid entry on one side of the stale one.
+	p := postKey(1, 2)
+	longer := append(bytes.Clone(p), 5)
+	for _, c := range []struct {
+		name        string
+		post, stale []byte
+	}{
+		{"a comment's valid via entry before its stale one", p, longer},
+		{"a comment's stale via entry before its valid one", longer, p},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBlog(t)
+			if err := update(t, b.db, func(tx *bolttable.Tx) error {
+				if err := b.comments.Put(tx, 14, &comment{Post: c.post, User: 2, W: 16}); err != nil {
+					return err
+				}
+				return bolttable.PutIndexEntry(tx, b.byPost, bolttable.NonUniqueEntryKey(c.stale, u64(14)), []byte{})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := update(t, b.db, func(tx *bolttable.Tx) error { _, err := b.posts.Delete(tx, p); return err })
+			wantCorruptIn(t, "the stale entry", err, "comments", bolttable.CorruptIndexStale, "by_post", fingerprintIn(t, b.db, u64(14)))
+			if _, ok := storedRow(t, b.db, b.comments, u64(14)); !ok {
+				t.Error("the refused delete's comment is gone")
+			}
+			if _, ok := storedRow(t, b.db, b.posts, p); !ok {
 				t.Error("the refused delete's post is gone")
 			}
 		})

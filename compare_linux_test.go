@@ -1,12 +1,14 @@
 package bolttable_test
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +123,9 @@ type ctable struct {
 }
 
 type contract struct {
+	// structures declares indexes, counters and cascades over the tables
+	// whose values are row, by table ID, once every table is declared.
+	structures func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])
 	namespaces []cns
 	tables     []ctable
 }
@@ -130,6 +135,7 @@ func (c contract) schema(t *testing.T) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
 	nss := map[string]*bolttable.Namespace{}
+	rows := map[string]*bolttable.Table[uint64, row]{}
 	for _, n := range c.namespaces {
 		nss[n.id] = mustNamespace(t, s, n.id, bolttable.NamespaceOptions{ID: n.id, Clearable: n.clearable})
 	}
@@ -149,6 +155,12 @@ func (c contract) schema(t *testing.T) *bolttable.Schema {
 				t.Fatalf("Remove on %q: %v", d.id, err)
 			}
 		}
+		if rt, ok := tb.(*bolttable.Table[uint64, row]); ok {
+			rows[d.id] = rt
+		}
+	}
+	if c.structures != nil {
+		c.structures(t, rows)
 	}
 	return s
 }
@@ -162,7 +174,8 @@ func cmpOr(a, b string) string {
 
 // with answers c with the table of ID id changed by change.
 func (c contract) with(id string, change func(*ctable)) contract {
-	out := contract{namespaces: slices.Clone(c.namespaces), tables: slices.Clone(c.tables)}
+	out := c
+	out.namespaces, out.tables = slices.Clone(c.namespaces), slices.Clone(c.tables)
 	for i := range out.tables {
 		if out.tables[i].id == id {
 			change(&out.tables[i])
@@ -173,13 +186,60 @@ func (c contract) with(id string, change func(*ctable)) contract {
 
 // kind answers c with namespace id's kind set to clearable.
 func (c contract) kind(id string, clearable bool) contract {
-	out := contract{namespaces: slices.Clone(c.namespaces), tables: slices.Clone(c.tables)}
+	out := c
+	out.namespaces, out.tables = slices.Clone(c.namespaces), slices.Clone(c.tables)
 	for i := range out.namespaces {
 		if out.namespaces[i].id == id {
 			out.namespaces[i].clearable = clearable
 		}
 	}
 	return out
+}
+
+// declaring answers c with structures declaring its indexes, counters and
+// cascades.
+func (c contract) declaring(structures func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])) contract {
+	out := c
+	out.structures = structures
+	return out
+}
+
+// rowEntries is an index's entries for a row: one, the row's N.
+func rowEntries(_ uint64, v *row) ([]bolttable.Entry, error) {
+	return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N))}}, nil
+}
+
+// declareIndex declares index name on tb under revision, unique or not,
+// its entries rowEntries.
+func declareIndex(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string, unique bool) *bolttable.Index[uint64, row] {
+	t.Helper()
+	ix, err := bolttable.DefineIndex(tb, name, bolttable.IndexOptions{Unique: unique, Revision: revision}, rowEntries)
+	if err != nil {
+		t.Fatalf("DefineIndex(%q): %v", name, err)
+	}
+	return ix
+}
+
+// declareCounter declares counter name on tb under revision, each row
+// weighing 1.
+func declareCounter(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string) *bolttable.Counter[uint64, row] {
+	t.Helper()
+	c, err := bolttable.DefineCounter(tb, name, bolttable.CounterOptions{Revision: revision}, func(uint64, *row) (int64, error) { return 1, nil })
+	if err != nil {
+		t.Fatalf("DefineCounter(%q): %v", name, err)
+	}
+	return c
+}
+
+// declareCascade declares the ownerless prefix cascade name from parent
+// to child under revision: a parent row's children are the child rows
+// at its key.
+func declareCascade(t *testing.T, parent, child *bolttable.Table[uint64, row], name, revision string) {
+	t.Helper()
+	prefix := func(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
+	if _, err := bolttable.DefineCascadePrefix(parent, child, name, prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: revision}); err != nil {
+		t.Fatalf("DefineCascadePrefix(%q): %v", name, err)
+	}
 }
 
 // storedPair is the stored contract most cases change: app.t at prefix 1
@@ -716,20 +776,100 @@ func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 
 func TestDevTagRefusesMissingStep(t *testing.T) {
 	base := storedPair()
+	on := func(c contract, declare func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])) contract {
+		return c.declaring(declare)
+	}
+	index := func(name, revision string, unique bool) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareIndex(t, tables["app.t"], name, revision, unique)
+		}
+	}
+	counter := func(revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareCounter(t, tables["app.t"], "rows", revision)
+		}
+	}
+	cascade := func(parent, child, revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareCascade(t, tables[parent], tables[child], "owns", revision)
+		}
+	}
+	split := contract{
+		namespaces: []cns{{id: "app"}, {id: "app.n", clearable: true}},
+		tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app.n", id: "app.n.w", prefix: 2, rev: "a"}},
+	}
+	tombstone := base.with("app.t", func(d *ctable) {
+		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
+	})
 	for _, c := range []struct {
-		name, step    string
-		stored, build contract
+		name, step, table string
+		stored, build     contract
 	}{
-		{"a clear", "the clear", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
-		{"a member added", "the decode pass", base, base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() })},
-		{"a member removed", "the decode pass", base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() }), base},
+		{"a clear", "the clear", "", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
+		{"a member added", "the decode pass", "", base, base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() })},
+		{"a member removed", "the decode pass", "", base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() }), base},
+		{"an index added", "the rebuild", "", base, on(base, index("by_n", "i1", false))},
+		{"an index under a new revision", "the rebuild", "", on(base, index("by_n", "i1", false)), on(base, index("by_n", "i2", false))},
+		{"an index no longer declared", "the rebuild", "", on(base, index("by_n", "i1", false)), base},
+		{"a counter added", "the rebuild", "", base, on(base, counter("c1"))},
+		{"a counter under a new revision", "the rebuild", "", on(base, counter("c1")), on(base, counter("c2"))},
+		{"a counter no longer declared", "the rebuild", "", on(base, counter("c1")), base},
+		{"a unique index added", "the constraint step", "", base, on(base, index("by_n", "u1", true))},
+		{"a unique index under a new revision", "the constraint step", "", on(base, index("by_n", "u1", true)), on(base, index("by_n", "u2", true))},
+		{"a unique index no longer declared", "the constraint step", "", on(base, index("by_n", "u1", true)), base},
+		{"a unique index removed by its tombstone", "the constraint step", "", on(base, index("by_n", "u1", true)), tombstone},
+		{"a unique index made non-unique", "the constraint step", "", on(base, index("by_n", "u1", true)), on(base, index("by_n", "u1", false))},
+		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", base.kind("app", true), on(base.kind("app", true), index("by_n", "u1", true))},
+		{"a cascade no longer declared, at its parent", "the constraint step", "", on(base, cascade("app.t", "app.u", "c1")), base},
+		{"a cascade no longer declared, at its child", "the constraint step", "app.u", on(base, cascade("app.t", "app.u", "c1")), base},
+		{"a cascade under a new revision", "the constraint step", "", on(base, cascade("app.t", "app.u", "c1")), on(base, cascade("app.t", "app.u", "c2"))},
+		{"a stored cascade from a table the build drops", "the constraint step", "", on(base, cascade("app.u", "app.t", "c1")),
+			contract{namespaces: base.namespaces, tables: base.tables[:1]}},
+		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", split, on(split, cascade("app.t", "app.n.w", "c1"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.stored)
 			putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-			refusedUnchanged(t, path, c.build, wantBlocked(c.step, "app.t"))
+			refusedUnchanged(t, path, c.build, wantBlocked(c.step, cmpOr(c.table, "app.t")))
 		})
 	}
+}
+
+func TestNewCascadeRecordedAtCommitPoint(t *testing.T) {
+	base := storedPair()
+	created := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})}
+	for _, c := range []struct {
+		name          string
+		build         contract
+		generations   map[string]uint64
+		parent, child string
+	}{
+		{"between stored tables", base, nil, "app.t", "app.u"},
+		{"into a created child", created, map[string]uint64{"app.v": 2}, "app.t", "app.v"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := createContract(t, base)
+			build := c.build.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				declareCascade(t, tables[c.parent], tables[c.child], "owns", "c1")
+			})
+			opensUnder(t, path, build, "build-b")
+			wantManifestOf(t, path, build, "app", c.generations)
+			dir := filepath.Dir(path)
+			before := snapshot(t, dir)
+			opensUnder(t, path, build, "build-c")
+			sameTree(t, dir, before)
+		})
+	}
+	// A stored cascade between two tables the build does not declare is
+	// carried as stored when the commit point replaces the manifest.
+	stored := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.x", prefix: 3, rev: "a"})}.
+		declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareCascade(t, tables["app.u"], tables["app.x"], "owns", "c1")
+		})
+	path := createContract(t, stored)
+	opensUnder(t, path, contract{namespaces: base.namespaces, tables: []ctable{{ns: "app", id: "app.t", name: "renamed", prefix: 1, rev: "a"}}}, "build-b")
+	renamed := stored.with("app.t", func(d *ctable) { d.name = "renamed" })
+	wantManifestOf(t, path, renamed, "app", nil)
 }
 
 func TestSatisfiedRemovalIsNoOp(t *testing.T) {
@@ -806,9 +946,18 @@ func TestTombstoneDigestsMatchFreshAndUpgraded(t *testing.T) {
 func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 	stored := storedPair()
 	path := createContract(t, stored)
+	// app.v declares a unique index and a counter, which the commit point
+	// creates with the table, as a birth does.
+	var created *bolttable.Table[uint64, row]
+	var total *bolttable.Counter[uint64, row]
 	build := contract{
 		namespaces: []cns{{id: "app"}, {id: "app.n", clearable: true}},
 		tables:     append(slices.Clone(stored.tables), ctable{ns: "app", id: "app.v", prefix: 3}, ctable{ns: "app.n", id: "app.n.w", prefix: 4}),
+		structures: func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			created = tables["app.v"]
+			declareIndex(t, created, "by_n", "u1", true)
+			total = declareCounter(t, created, "rows", "c1")
+		},
 	}
 	opensUnder(t, path, build, "build-b")
 	wantManifestOf(t, path, build, "app", map[string]uint64{"app.v": 2})
@@ -836,6 +985,25 @@ func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 	if got := storedBuild(t, path); got != "build-b" {
 		t.Errorf("an open that changed nothing wrote build %q", got)
 	}
+	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Build: "build-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB(t, db)
+	wantTotal := func(want int64) {
+		t.Helper()
+		view(t, db, func(r *bolttable.ReadTx) {
+			if n, err := total.Total(r); err != nil || n != want {
+				t.Errorf("Total = %d, %v, want %d", n, err, want)
+			}
+		})
+	}
+	wantTotal(0)
+	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return created.Put(tx, 1, &row{N: 1}) }); err != nil {
+		t.Fatalf("Put on the created table: %v", err)
+	}
+	wantTotal(1)
+	wantClean(t, db)
 }
 
 func init() {

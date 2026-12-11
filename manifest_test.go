@@ -72,9 +72,10 @@ func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.c", Clearable: true})
+	var pages, feeds *bolttable.Table[uint64, row]
 	tables := []func(){
 		func() {
-			pages := defineOpaque(t, ns, 5, "pages", "app.c.pages", bolttable.TableOptions{}, "r1")
+			pages = defineOpaque(t, ns, 5, "pages", "app.c.pages", bolttable.TableOptions{}, "r1")
 			for _, r := range []bolttable.Removal{
 				{Kind: bolttable.RemoveExpiry, Name: "ttl", Revision: "1"},
 				{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "1"},
@@ -86,7 +87,7 @@ func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 			}
 		},
 		func() {
-			defineOpaque(t, ns, 6, "feeds", "app.c.feeds", bolttable.TableOptions{ClearGroup: "app.scan", Silent: true}, "")
+			feeds = defineOpaque(t, ns, 6, "feeds", "app.c.feeds", bolttable.TableOptions{ClearGroup: "app.scan", Silent: true}, "")
 		},
 		func() {
 			v := bolttable.JSON[keyRow](bolttable.JSONOptions{Revision: "r2", Dropped: []bolttable.Dropped{
@@ -101,6 +102,17 @@ func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	for _, i := range order {
 		tables[i]()
 	}
+	// pages also holds a unique index, a counter and the cascade into
+	// feeds, beside its reservations.
+	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
+	if _, err := bolttable.DefineIndex(pages, "by_x", bolttable.IndexOptions{Unique: true, Revision: "u1"}, entries); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bolttable.DefineCounter(pages, "hits", bolttable.CounterOptions{Revision: "h1"}, func(uint64, *row) (int64, error) { return 0, nil }); err != nil {
+		t.Fatal(err)
+	}
+	_, err := bolttable.DefineCascadePrefix(pages, feeds, "page_feeds", u64, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c1"})
+	mustCascade(t, err)
 	return s
 }
 
@@ -162,9 +174,11 @@ func wantManifest(generations ...uint64) ([]byte, [32]byte) {
 	keys := cat(lds("app.c.keys"), ld([]byte{7}), lds("bolttable.uint64"), lds("1"), lds("bolttable.json"), lds("r2+j1"), lds(""),
 		uv(0), uv(1), dropRecord(cat(uv(5), []byte("nhold")), "r2+j1"), []byte{1}, ld(keyRowDescriptor()))
 	pages := cat(lds("app.c.pages"), ld([]byte{5}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"), lds(""),
-		uv(0), uv(2), removalRecord(1, "by_slug", "a", ""), removalRecord(3, "ttl", "1", ""), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+		uv(2), indexIdentity('c', "app.c.pages", "hits", "h1"), indexIdentity('u', "app.c.pages", "by_x", "u1"),
+		uv(2), removalRecord(1, "by_slug", "a", ""), removalRecord(3, "ttl", "1", ""), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+	cascade := cascadeIdentity("page_feeds", "app.c.pages", "app.c.feeds", nil, 0, "c1")
 	core := section("core",
-		entry("", cat([]byte{1}, uv(0), uv(1), removalRecord(2, "owns", "1", "app.c.pages"))),
+		entry("", cat([]byte{1}, uv(1), ld(cascade), uv(1), removalRecord(2, "owns", "1", "app.c.pages"))),
 		entry("app.c.feeds", tableEntry("app.c.feeds", 6, "", "app.scan", "dev.app.v")),
 		entry("app.c.keys", keys),
 		entry("app.c.pages", pages),
@@ -193,6 +207,9 @@ func TestManifestGoldenBytes(t *testing.T) {
 	}
 	if strings.TrimSpace(string(golden)) != hex.EncodeToString(got) {
 		t.Errorf("%s differs from the encoding; regenerate with UPDATE_GOLDEN=1 go test -run '^TestManifestGoldenBytes$' .", manifestGolden)
+	}
+	if back, err := bolttable.ReencodeManifest("app.c", got); err != nil || !bytes.Equal(back, got) {
+		t.Errorf("re-encoding gave %x, %v; want the stored bytes", back, err)
 	}
 	decls, err := manifestSchema(t, []int{0, 1, 2}).Declarations()
 	if err != nil {

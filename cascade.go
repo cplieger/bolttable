@@ -247,14 +247,15 @@ func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) 
 }
 
 // viaChildren reads every row whose via entry's index key starts with p,
-// keeping a row only when its own entries hold that entry.
+// keeping a row only when its own entries hold that entry. Every entry is
+// judged, a row's second entry included, before seen may skip the row:
+// otherwise a stale entry after a valid one would commit the delete and
+// stay behind naming the deleted row.
 func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) string, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	rows := tb.Bucket(rowsBucket)
 	var hits []childHit
-	corrupt := func(what CorruptWhat, key []byte) error {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(key), What: what}
-	}
+	derived := map[string][]Entry{}
 	start := escapeKey(nil, p)
 	c := tb.Bucket(cs.via.bucket).Cursor()
 	for sk, _ := c.Seek(start); sk != nil && bytes.HasPrefix(sk, start); sk, _ = c.Next() {
@@ -262,27 +263,40 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 		if !ok {
 			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: CorruptIndexEntry}
 		}
-		if seen(d, rowKey) {
-			continue
-		}
-		stored, ok := seekExact(rows, rowKey)
-		if !ok {
-			return nil, corrupt(CorruptIndexDangling, rowKey)
-		}
-		h, err := d.hit(rowKey, stored, fp)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := cs.via.entriesOf(h.k, h.v, rowKey, func() string { return fp(rowKey) })
-		if err != nil {
-			return nil, err
+		entries, judged := derived[string(rowKey)]
+		var h childHit
+		if !judged {
+			var err error
+			if h, entries, err = cs.viaRow(rows, rowKey, fp); err != nil {
+				return nil, err
+			}
+			derived[string(rowKey)] = entries
 		}
 		if !slices.ContainsFunc(entries, func(e Entry) bool { return bytes.Equal(e.Key, indexKey) }) {
-			return nil, corrupt(CorruptIndexStale, rowKey)
+			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexStale}
+		}
+		if judged || seen(d, rowKey) {
+			continue
 		}
 		hits = append(hits, h)
 	}
 	return hits, nil
+}
+
+// viaRow reads the child row a via entry names and the entries its value
+// derives for the via index.
+func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) string) (childHit, []Entry, error) {
+	d := cs.child
+	stored, ok := seekExact(rows, rowKey)
+	if !ok {
+		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexDangling}
+	}
+	h, err := d.hit(rowKey, stored, fp)
+	if err != nil {
+		return childHit{}, nil, err
+	}
+	entries, err := cs.via.entriesOf(h.k, h.v, rowKey, func() string { return fp(rowKey) })
+	return h, entries, err
 }
 
 // hit reads one child row of d: its key parsed and its value decoded

@@ -65,10 +65,12 @@ func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
 	return w.run()
 }
 
-// Delete removes the row at k with its derived entries. deleted is false,
-// with a nil error, when no row is stored at k, a key that can hold no row
-// (empty or over the table's key limit) included. A stored row that does
-// not decode answers its *CorruptError.
+// Delete removes the row at k with its derived entries and the rows its
+// cascades reach. deleted is false, with a nil error, when no row is stored
+// at k, a key that can hold no row (empty or over the table's key limit)
+// included. A stored row that does not decode answers its *CorruptError,
+// and so does a cascade's child row that does not decode or a via entry
+// that names no row producing it, with nothing deleted.
 func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
 	d := t.table()
 	if refused := tx.admit(d, false); refused != nil {

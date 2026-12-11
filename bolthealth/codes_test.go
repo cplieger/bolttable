@@ -110,43 +110,58 @@ func TestConditionCodes(t *testing.T) {
 			}
 		}
 	})
-	t.Run("levels, urgency, subjects and facts", func(t *testing.T) {
+	t.Run("levels, urgency, subjects, facts and meanings", func(t *testing.T) {
 		number, text, instant := health.FactNumber, health.FactText, health.FactInstant
 		type fact struct {
 			name     string
 			kind     health.FactKind
 			optional bool
 			values   []string
+			meaning  string
 		}
+		const (
+			freeBytes = "Bytes free to the process in the part's filesystem."
+			needBytes = "Bytes the part's next compaction needs."
+			findings  = "Findings of the part's newest finished verify."
+		)
 		want := []struct {
 			level   health.Level
 			urgent  bool
 			subject string
 			facts   []fact
+			meaning string
 		}{
-			{health.LevelProblem, true, "", []fact{{"in_use_bytes", number, false, nil}, {"max_bytes", number, false, nil}}},
+			{health.LevelProblem, true, "", []fact{
+				{"in_use_bytes", number, false, nil, "Bytes the store holds."},
+				{"max_bytes", number, false, nil, "The size the store may not pass."},
+			}, "The store has reached its size ceiling and refuses writes that add data."},
 			{health.LevelWarning, false, "", []fact{
-				{"accounts_free_bytes", number, true, nil},
-				{"product_free_bytes", number, true, nil},
-				{"accounts_need_bytes", number, true, nil},
-				{"product_need_bytes", number, true, nil},
-				{"export_free_bytes", number, true, nil},
-				{"export_need_bytes", number, true, nil},
-			}},
+				{"accounts_free_bytes", number, true, nil, freeBytes},
+				{"product_free_bytes", number, true, nil, freeBytes},
+				{"accounts_need_bytes", number, true, nil, needBytes},
+				{"product_need_bytes", number, true, nil, needBytes},
+				{"export_free_bytes", number, true, nil, "Bytes free in the export folder's filesystem."},
+				{"export_need_bytes", number, true, nil, "Bytes the next export needs."},
+			}, "A store file's disk or the export folder has less free space than the next compaction or export needs."},
 			{health.LevelProblem, false, "", []fact{
-				{"accounts_findings_count", number, true, nil}, {"product_findings_count", number, true, nil},
-			}},
+				{"accounts_findings_count", number, true, nil, findings},
+				{"product_findings_count", number, true, nil, findings},
+			}, "A verify found stored data that disagrees with what the store records about it."},
 			{health.LevelWarning, false, "", []fact{
-				{"result", text, true, []string{"failed", "skipped"}},
-				{"class", text, true, nil},
-				{"ended_at", instant, true, nil},
-				{"last_export_at", instant, true, nil},
-			}},
+				{"result", text, true, []string{"failed", "skipped"}, "How the newest export run ended."},
+				{"class", text, true, nil, "Why the newest export run failed or was skipped."},
+				{"ended_at", instant, true, nil, "When the newest export run ended."},
+				{"last_export_at", instant, true, nil, "When the newest published export was taken."},
+			}, "The newest scheduled export failed or could not run, or the newest published export is over 48 hours old."},
 			{health.LevelWarning, false, "", []fact{
-				{"class", text, false, []string{"export_dir_missing", "export_dir_unmarked"}},
-			}},
-			{health.LevelWarning, false, "check", []fact{{"mode", text, true, nil}}},
-			{health.LevelProblem, true, "store", []fact{{"class", text, true, bolttable.Class("").Values()}}},
+				{"class", text, false, []string{"export_dir_missing", "export_dir_unmarked"}, "Why the folder cannot be used."},
+			}, "The configured export folder is missing, or its marker does not match this installation."},
+			{health.LevelWarning, false, "check", []fact{
+				{"mode", text, true, nil, "The permission bits in octal."},
+			}, "An export in the export folder may be readable beyond the app's own user."},
+			{health.LevelProblem, true, "store", []fact{
+				{"class", text, true, bolttable.Class("").Values(), "The outage class of the open's or the fault's error."},
+			}, "A store file did not open, a fault closed it, or a fault fenced its writes, so the app cannot serve its data."},
 		}
 		codes := Codes()
 		if len(codes) != len(want) {
@@ -158,9 +173,12 @@ func TestConditionCodes(t *testing.T) {
 				t.Errorf("%s: level %q, urgent %v, subject %q, seen %v; want %q, %v, %q, false",
 					c.Name, c.Level, c.Urgent, c.Subject, c.Seen, w.level, w.urgent, w.subject)
 			}
+			if c.Meaning != w.meaning {
+				t.Errorf("%s: meaning %q, want %q", c.Name, c.Meaning, w.meaning)
+			}
 			got := make([]fact, 0, len(c.Facts))
 			for _, f := range c.Facts {
-				got = append(got, fact{f.Name, f.Kind, f.Optional, f.Values})
+				got = append(got, fact{f.Name, f.Kind, f.Optional, f.Values, f.Meaning})
 			}
 			if !reflect.DeepEqual(got, w.facts) {
 				t.Errorf("%s: facts %+v, want %+v", c.Name, got, w.facts)
@@ -177,7 +195,10 @@ func TestConditionCodes(t *testing.T) {
 		}
 	})
 	t.Run("a new list each call", func(t *testing.T) {
-		want := Codes()
+		want, err := json.Marshal(Codes())
+		if err != nil {
+			t.Fatalf("Marshal(Codes()): %v", err)
+		}
 		changed := Codes()
 		for i := range changed {
 			changed[i].Name = "changed"
@@ -188,8 +209,12 @@ func TestConditionCodes(t *testing.T) {
 				}
 			}
 		}
-		if got := Codes(); !reflect.DeepEqual(got, want) {
-			t.Errorf("changing an answer's slices changed the next call's:\n%+v\nwant\n%+v", got, want)
+		got, err := json.Marshal(Codes())
+		if err != nil {
+			t.Fatalf("Marshal(Codes()): %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("changing an answer's slices changed the next call's:\n%s\nwant\n%s", got, want)
 		}
 	})
 	t.Run("golden", testConditionsGolden)
@@ -212,9 +237,9 @@ func factValues(cs health.Codes, code, fact string) ([]string, bool) {
 }
 
 // testConditionsGolden is the conditions kit's golden test over Codes():
-// the file holds Codes() and goldenConditions() encoded, its codes equal
-// Codes()'s encoding byte for byte, every condition decodes and passes
-// Codes().Check, and re-encoding the decoded file gives the same bytes.
+// the file holds Codes() and goldenConditions() encoded, every condition
+// decodes and passes Codes().Check, and re-encoding the decoded file gives
+// the same bytes.
 func testConditionsGolden(t *testing.T) {
 	path := filepath.FromSlash(conditionsGolden)
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
@@ -230,30 +255,9 @@ func testConditionsGolden(t *testing.T) {
 		t.Errorf("%s differs from the encoded codes and conditions; regenerate with UPDATE_GOLDEN=1 go test ./bolthealth/ -run TestConditionCodes and review the diff:\n%s", conditionsGolden, got)
 	}
 
-	var raw struct {
-		Codes json.RawMessage `json:"codes"`
-	}
-	if err := json.Unmarshal(golden, &raw); err != nil {
-		t.Fatalf("decode %s: %v", conditionsGolden, err)
-	}
-	encoded, err := json.Marshal(Codes())
-	if err != nil {
-		t.Fatalf("Marshal(Codes()): %v", err)
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, raw.Codes); err != nil {
-		t.Fatalf("compact the golden codes: %v", err)
-	}
-	if !bytes.Equal(compact.Bytes(), encoded) {
-		t.Errorf("the golden codes differ from Codes()'s encoding:\n%s\nwant\n%s", compact.Bytes(), encoded)
-	}
-
 	var decoded conditionsFixture
 	if err := json.Unmarshal(golden, &decoded); err != nil {
 		t.Fatalf("decode %s: %v", conditionsGolden, err)
-	}
-	if len(decoded.Conditions) != len(goldenConditions()) {
-		t.Errorf("%s holds %d conditions, want %d", conditionsGolden, len(decoded.Conditions), len(goldenConditions()))
 	}
 	for i, c := range decoded.Conditions {
 		if err := Codes().Check(c); err != nil {

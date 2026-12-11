@@ -47,6 +47,14 @@ func init() {
 			fp, err := putThroughCounter(t, nilWeight)
 			return callbackWant{firstLine: pkgPath + ".nilWeight", kind: bolttable.CallbackCounter, name: "app.users.weight", key: fp}, err
 		}},
+		callbackErrorCase{name: "prefix cascade's prefix panics", run: func(t *testing.T) (callbackWant, error) {
+			fp, err := deleteThroughPrefix(t, false)
+			return callbackWant{value: "prefix panic", firstLine: pkgPath + ".panickingPrefix", kind: bolttable.CallbackPrefix, name: "app.items", key: fp}, err
+		}},
+		callbackErrorCase{name: "index cascade's prefix panics", run: func(t *testing.T) (callbackWant, error) {
+			fp, err := deleteThroughPrefix(t, true)
+			return callbackWant{value: "prefix panic", firstLine: pkgPath + ".panickingPrefix", kind: bolttable.CallbackPrefix, name: "app.items", key: fp}, err
+		}},
 	)
 	storedBytesCases = append(storedBytesCases,
 		storedBytesCase{name: "Delete cascading into an undecodable marked child", run: cascadeIntoMarkedChild},
@@ -583,6 +591,39 @@ func putThroughCounter(t *testing.T, fn func(uint64, *user) (int64, error)) (fp 
 }
 
 func panickingWeight(uint64, *user) (int64, error) { panic("weight panic") }
+
+// deleteThroughPrefix deletes user 7 inside Update through a cascade
+// "items" whose prefix function panics, declared by prefix or, with via,
+// through an index of items, and answers user 7's fingerprint with the
+// Delete's error.
+func deleteThroughPrefix(t *testing.T, via bool) (fp string, err error) {
+	t.Helper()
+	var users *bolttable.Table[uint64, user]
+	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+		users = usersTable(t, ns)
+		items := weightedTable(t, ns, 'i', "items", bolttable.BytesKey{})
+		if via {
+			byOwner := defineIndex(t, items, "by_owner", false, func(k []byte, _ *weighted) ([]bolttable.Entry, error) {
+				return []bolttable.Entry{{Key: k[:8]}}, nil
+			})
+			_, err := bolttable.DefineCascadeIndex(users, byOwner, "items", panickingPrefix, cascadeOptions[uint64, []byte, weighted]())
+			mustCascade(t, err)
+			return
+		}
+		_, err := bolttable.DefineCascadePrefix(users, items, "items", panickingPrefix, cascadeOptions[uint64, []byte, weighted]())
+		mustCascade(t, err)
+	})
+	if err := update(t, db, func(tx *bolttable.Tx) error { return users.Put(tx, 7, &user{Name: "n"}) }); err != nil {
+		t.Fatal(err)
+	}
+	err = update(t, db, func(tx *bolttable.Tx) error { _, err := users.Delete(tx, 7); return err })
+	if _, ok := storedRow(t, db, users, u64(7)); !ok {
+		t.Error("the user is gone after its cascade's prefix panicked")
+	}
+	return fingerprintIn(t, db, u64(7)), err
+}
+
+func panickingPrefix(uint64) []byte { panic("prefix panic") }
 
 func nilWeight(_ uint64, v *user) (int64, error) {
 	var m *user

@@ -214,8 +214,8 @@ func earlierCommit(tx *bolttable.ReadTx) error {
 	return nil
 }
 
-// TestSyncFailureOutcomes fails each sync bolttable issues itself, a row
-// of 1.19's sync table each, and requires the call's typed error with the
+// TestSyncFailureOutcomes fails each sync bolttable issues itself, one
+// case per sync, and requires the call's typed error with the
 // files in one of the row's two states. The engine's own commit and
 // growth syncs, and filesafe's, are the crash suite's.
 func TestSyncFailureOutcomes(t *testing.T) {

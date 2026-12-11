@@ -272,7 +272,7 @@ var engineNoSync atomic.Bool
 
 func init() { nosync.Set = engineNoSync.Store }
 
-// engineOptions are the fixed options of every engine open (1.19): every
+// engineOptions are the fixed options of every engine open: every
 // sync on unless the red control is set, the persisted hashmap freelist preloaded, a 1 GiB initial
 // mapping, and OpenFile handing back f, the descriptor the open validated
 // and locked, once. bbolt v1.5.1 asks again only from Tx.WriteTo with

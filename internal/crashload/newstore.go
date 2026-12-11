@@ -13,7 +13,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// The new store's phases (1.19 phase 1, the creation): the first writable
+// The new store's phases, its creation: the first writable
 // open, which creates the private directory; Create, which builds the
 // store in work/ and links it whole; and the first reopen of the linked
 // name.

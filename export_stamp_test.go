@@ -18,4 +18,12 @@ func StampRecord(r *ReadTx) ([]byte, bool) {
 }
 
 // HolderLabels answers the label of each call db's registry holds.
-func HolderLabels(db *DB) []string { return nil }
+func HolderLabels(db *DB) []string {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	out := make([]string, 0, len(db.holders))
+	for c := range db.holders {
+		out = append(out, c.label)
+	}
+	return out
+}

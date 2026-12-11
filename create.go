@@ -12,9 +12,9 @@ import (
 // Open does. A data path that exists answers a *FileError (FileData)
 // wrapping fs.ErrExist, the file untouched. The store is built in work/
 // and linked whole; init, when not nil, runs in its birth transaction, so
-// the file appears only with init's rows. init's error is returned as is
-// and its panic as a *CallbackError of kind CallbackCreate, each linking
-// nothing. A failure after the link leaves a complete store for Open.
+// the file appears only with init's rows. init's error is returned as is,
+// a poisoned Tx's answer as Update gives it, and its panic as a
+// *CallbackError of kind CallbackCreate, each linking nothing. A failure after the link leaves a complete store for Open.
 func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) {
 	o, err := admitOpen(s, &o)
 	if err != nil {
@@ -32,17 +32,21 @@ type birth struct {
 	build  string
 }
 
-// write runs the birth in tx, which the caller commits or rolls back.
-func (b *birth) write(tx *bbolt.Tx) error {
+// write runs the birth in tx, which the caller commits or rolls back;
+// init's Tx context is ctx with a marker of no open.
+func (b *birth) write(ctx context.Context, tx *bbolt.Tx) error {
 	if err := b.records(tx); err != nil {
 		return err
 	}
 	if b.init == nil {
 		return nil
 	}
-	t := newTx(&physical{tx: tx}, b.schema)
+	t := newTx(mark(ctx, nil, false), &physical{tx: tx}, b.schema)
 	defer t.read.end()
-	return runInit(b.init, t)
+	if err := t.answer(runInit(b.init, t)); err != nil {
+		return err
+	}
+	return t.phys.writeStamp()
 }
 
 // records writes the schema's own records: the library bucket's, then

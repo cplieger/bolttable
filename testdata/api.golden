@@ -173,9 +173,10 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
     does. A data path that exists answers a *FileError (FileData) wrapping
     fs.ErrExist, the file untouched. The store is built in work/ and linked
     whole; init, when not nil, runs in its birth transaction, so the file
-    appears only with init's rows. init's error is returned as is and its panic
-    as a *CallbackError of kind CallbackCreate, each linking nothing. A failure
-    after the link leaves a complete store for Open.
+    appears only with init's rows. init's error is returned as is, a poisoned
+    Tx's answer as Update gives it, and its panic as a *CallbackError of kind
+    CallbackCreate, each linking nothing. A failure after the link leaves a
+    complete store for Open.
 
 func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
 	via *Index[CK, CV], name string, prefix func(PK) []byte,
@@ -251,6 +252,8 @@ func LockPath(ctx context.Context, path string) (*Lock, error)
     path follows Open's path rules. The lease excludes every Open, Create
     and LockPath of the same path, in this process and in others, on a local
     filesystem. A read-only open takes no lease, so it does not exclude a Lock.
+    A ctx of a transaction tries the lease once, since waiting could wait for
+    the caller's own open.
 
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
@@ -294,6 +297,12 @@ func ParseDigest(s string) ([32]byte, error)
 func TryLockPath(path string) (*Lock, error)
     TryLockPath is LockPath's single attempt: ErrLocked at once while another
     holder has the lease.
+
+func WithLabel(ctx context.Context, label string) context.Context
+    WithLabel returns ctx labelled with the operation's name for the library's
+    log lines and its record of calls in flight. A label over 64 bytes is cut
+    at the last UTF-8 rune boundary at or below 64 bytes, so a valid label stays
+    valid UTF-8.
 
 
 TYPES
@@ -562,8 +571,10 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
     each run on a fresh Tx, and only the committed run's effects stay: a member
     whose fn fails, panics or poisons its Tx leaves the group, the rest run
     again, and it then runs alone as an Update. A commit failure is never rerun.
-    A ctx that ends before the commit stores nothing and answers ctx.Err() with
-    no solo run, unless its run was poisoned. Its answers are Update's.
+    A ctx that ends before the commit stores nothing and answers ctx.Err()
+    with no solo run, unless its run was poisoned. Its answers are Update's.
+    Every run's Tx context carries the batch flag, so a write on another file
+    from it answers ErrMisuse.
 
 func (db *DB) Close(ctx context.Context) error
     Close stops admission, waits for the calls in flight, bounded by ctx,
@@ -571,22 +582,25 @@ func (db *DB) Close(ctx context.Context) error
     the file and releases the lease Open took. When ctx ends first, Close
     answers its error and the handle keeps serving. A second Close returns nil;
     a close whose engine close fails answers an error wrapping ErrCloseFailed,
-    the handle closed all the same.
+    the handle closed all the same. A ctx of a transaction of this open answers
+    ErrReentrant at once, since Close would wait for it.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     Update runs fn in a write transaction of its own and commits it. It waits
     for the writer; a ctx that ends there, or after fn and before the commit,
-    rolls back and answers ctx.Err(), and the commit never reads ctx. A poisoned
-    Tx rolls back whatever ctx did, answering the fault, or fn's error when it
-    matches it, else both joined. Other answers: fn's error as is, ErrCommit or
-    ErrCommitUnknown, and at once ErrClosed or ErrMisuse (a nil fn), each one
-    of WriteOutcome's four outcomes. A panic in fn rolls back and reaches the
-    caller.
+    rolls back and answers ctx.Err(), and the commit never reads ctx.
+    A poisoned Tx rolls back whatever ctx did, answering the fault, or fn's
+    error when it matches it, else both joined. Other answers: fn's error as is,
+    ErrCommit or ErrCommitUnknown, and at once ErrClosed, ErrMisuse (a nil fn,
+    or a ctx of a Batch member's run on another file) or ErrReentrant (a ctx
+    of a transaction of this open), each one of WriteOutcome's four outcomes.
+    A panic in fn rolls back and reaches the caller.
 
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
-    done, ErrMisuse for a nil fn, and ErrClosed after Close.
+    done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a transaction of
+    this open, and ErrClosed after Close.
 
 type DeclarationDigest struct {
 	Namespace string   // the namespace ID
@@ -920,6 +934,17 @@ type NamespaceOptions struct {
 }
     NamespaceOptions configures a namespace.
 
+type Op struct {
+	// Now is the operation's time. Stamp derives from it. It must not be
+	// zero.
+	Now time.Time
+	// App is the app's own value, such as a notice accumulator. The
+	// library never reads it.
+	App any
+}
+    Op is one operation's context: one clock reading and the app's own value.
+    Every call and callback of the operation sees the same Op.
+
 type Options struct {
 	// Logger receives the library's operator log lines, each with the
 	// open's Name as its part. Lines carry kinds and counts, never key,
@@ -929,8 +954,9 @@ type Options struct {
 
 	// Lock and LockWait choose how the lease is held: with Lock set the
 	// open runs under it and takes no lease of its own; otherwise it tries
-	// the lease once when LockWait is zero, and waits up to LockWait,
-	// bounded by ctx, when it is positive.
+	// the lease once when LockWait is zero or the open's ctx is a
+	// transaction's, and waits up to LockWait, bounded by ctx, when it is
+	// positive.
 	Lock *Lock
 
 	// Name is the store's part name, carried by every *ClosedError;
@@ -1077,11 +1103,24 @@ type ReadTx struct {
     ReadTx reads one consistent snapshot. It is valid only while the function
     View passed it to runs, or while its Tx is.
 
+func (r *ReadTx) Context() context.Context
+    Context returns the call's context with a marker of this transaction and its
+    open.
+
 func (r *ReadTx) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace the file
     stores, as this transaction's snapshot holds it, sorted by namespace ID,
     with Declared set from the open's schema. A damaged manifest answers its
     *CorruptError.
+
+func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
+    StampHead returns the last commit stamp the file holds, as this
+    transaction's snapshot sees it: the stamp record of the library bucket.
+    ok is false when the file has issued no stamp. Every stamp a committed row
+    holds in this snapshot is at or below it, and every stamp issued after
+    the snapshot is strictly above it. A record that is not 8 bytes answers a
+    *CorruptError (CorruptRecord) until a stamped commit rewrites it. It answers
+    ErrTxDone after the transaction ended. It reads only: it needs no Op.
 
 type Removal struct {
 	// Name is the removed declaration's name.
@@ -1360,7 +1399,13 @@ type Tx struct {
 }
     Tx is a write transaction. It is valid only while the function it was passed
     to runs; afterwards every method that returns an error answers ErrTxDone,
-    and Read answers the value it answered before.
+    and Read, Context, Op and Err answer the values they answered before.
+
+func (tx *Tx) Context() context.Context
+    Context returns the call's context with a marker of this transaction and
+    its open. Code inside the transaction passes it on. After the transaction it
+    answers the same context, whose marker still refuses what it refused during
+    the transaction.
 
 func (tx *Tx) Err() error
     Err returns the first fault a mutation of the transaction returned,
@@ -1368,8 +1413,30 @@ func (tx *Tx) Err() error
     and returns this same value, reads keep working, and the transaction never
     commits.
 
+func (tx *Tx) Op() (Op, bool)
+    Op returns the bound Op, and false when none is bound.
+
 func (tx *Tx) Read() *ReadTx
     Read returns a ReadTx over this transaction that sees its own writes.
+
+func (tx *Tx) SetOp(op Op) error
+    SetOp binds op to the transaction. It is called at most once per
+    transaction, before the transaction's first mutation; a second call, a call
+    after a mutation, or an op with a zero Now or one outside [time.Unix(0,
+    math.MinInt64), time.Unix(0, math.MaxInt64-int64(time.Hour))] answers
+    ErrMisuse, a fault. On a poisoned transaction it binds nothing and answers
+    the fault. A Batch rerun gets a new Tx with no Op bound, so fn calls SetOp
+    again.
+
+func (tx *Tx) Stamp() (time.Time, error)
+    Stamp returns the commit stamp of the physical transaction tx runs in:
+    the bound Op's Now in UTC, truncated to the millisecond, or 1 ms above the
+    last stamp the file issued when that is not earlier. The first call in a
+    physical transaction fixes it; every later call in that transaction returns
+    the same value, the other calls of a Batch group included. Stamp answers
+    ErrNoOp with no bound Op and ErrSequenceExhausted when the last stamp is the
+    largest representable one; each is a fault. The stamp is provisional until
+    the transaction commits.
 
 type Uint64Key struct{}
     Uint64Key encodes a uint64 as its 8 big-endian bytes, which sort

@@ -130,12 +130,11 @@ func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic //
 	return kk, vv, nil
 }
 
-// admit admits the write: a live transaction of this open's schema, a value
-// when the write takes one, and every bucket the table records.
+// admit admits the write: a table of this open's schema, a value when the
+// write takes one, and every bucket the table records. mutate has
+// already refused an ended transaction.
 func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 	switch {
-	case tx.read.done.Load():
-		return ErrTxDone
 	case d == nil || d.ns.schema != tx.read.schema:
 		return fmt.Errorf("%w: a write to a table of another schema", ErrMisuse)
 	case nilValue:

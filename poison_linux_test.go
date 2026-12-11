@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -542,6 +545,42 @@ func TestNilTxAnswersTxDone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if err := c.call(); !errors.Is(err, bolttable.ErrTxDone) {
 				t.Errorf("%s on a nil Tx = %v, want ErrTxDone", c.name, err)
+			}
+		})
+	}
+}
+
+func TestCreateInitAnswersItsPoison(t *testing.T) {
+	for _, c := range []struct {
+		fault func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error
+		want  error
+		name  string
+	}{
+		{name: "a nil-value Put", want: bolttable.ErrMisuse, fault: func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error {
+			return users.Put(tx, 1, nil)
+		}},
+		{name: "a Stamp with no Op", want: bolttable.ErrNoOp, fault: func(tx *bolttable.Tx, _ *bolttable.Table[uint64, user]) error {
+			_, err := tx.Stamp()
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := mustSchema(t, "app")
+			users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
+			path := filepath.Join(t.TempDir(), "x.db")
+			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
+				if err := users.Put(tx, 2, &user{Name: "kept"}); err != nil {
+					t.Fatal(err)
+				}
+				_ = c.fault(tx, users)
+				return nil
+			})
+			closeIfOpen(t, db)
+			if !errors.Is(err, c.want) {
+				t.Errorf("Create = %v, want the init's fault %v", err, c.want)
+			}
+			if _, serr := os.Stat(path); !errors.Is(serr, fs.ErrNotExist) {
+				t.Errorf("the data file exists after a poisoned init (%v)", serr)
 			}
 		})
 	}

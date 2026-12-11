@@ -76,7 +76,7 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 // reads as empty.
 func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	switch {
-	case r == nil || r.done.Load():
+	case r == nil || r.state.word.Load()&txEnded != 0:
 		return false, ErrTxDone
 	case d == nil || d.ns.schema != r.schema:
 		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)

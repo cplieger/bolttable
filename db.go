@@ -82,7 +82,8 @@ type ReadDB struct {
 
 // View runs fn in one read transaction over a consistent snapshot and
 // returns fn's error as is. It runs nothing and answers ctx.Err() when ctx
-// is already done, ErrMisuse for a nil fn, and ErrClosed after Close.
+// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a
+// transaction of this open, and ErrClosed after Close.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error { return db.view(ctx, fn) }
 
 // View is DB.View on a read-only open.
@@ -93,7 +94,9 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error { retu
 // the file and releases the lease Open took. When ctx ends first, Close
 // answers its error and the handle keeps serving. A second Close returns
 // nil; a close whose engine close fails answers an error wrapping
-// ErrCloseFailed, the handle closed all the same.
+// ErrCloseFailed, the handle closed all the same. A ctx of a transaction
+// of this open answers ErrReentrant at once, since Close would wait for
+// it.
 func (db *DB) Close(ctx context.Context) error {
 	return db.close(ctx, func() {
 		if db.ownLock {
@@ -121,15 +124,18 @@ type handle struct {
 	closing  chan struct{}
 	closeErr error
 	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
+	holders  map[*holder]struct{}                       // the calls in flight
 	name     string
 	mu       sync.Mutex
-	inFlight int
 	draining bool
 	closed   bool
 }
 
+// holder is one call in flight, with its operation label.
+type holder struct{ label string }
+
 func newHandle(engine *bbolt.DB, s *Schema, name string) handle {
-	return handle{engine: engine, schema: s, name: name, closing: make(chan struct{}, 1)}
+	return handle{engine: engine, schema: s, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
 }
 
 // closedError is the package's one closed-handle constructor.
@@ -137,31 +143,34 @@ func closedError(store string) *ClosedError {
 	return &ClosedError{Store: store, Class: ClassUnreadable}
 }
 
-// admit registers a call in flight; false once the handle is closing or
-// closed.
-func (h *handle) admit() bool {
+// admit registers a call in flight under ctx's label; false once the
+// handle is closing or closed.
+func (h *handle) admit(ctx context.Context) (*holder, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.draining || h.closed {
-		return false
+		return nil, false
 	}
-	h.inFlight++
-	return true
+	c := &holder{label: labelOf(ctx)}
+	h.holders[c] = struct{}{}
+	return c, true
 }
 
 // hold registers a call in flight that serves admitted calls, a group's
 // runner, which admission never refuses.
-func (h *handle) hold() {
+func (h *handle) hold() *holder {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.inFlight++
+	c := &holder{}
+	h.holders[c] = struct{}{}
+	return c
 }
 
-func (h *handle) leave() {
+func (h *handle) leave(c *holder) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.inFlight--
-	if h.inFlight == 0 && h.idle != nil {
+	delete(h.holders, c)
+	if len(h.holders) == 0 && h.idle != nil {
 		close(h.idle)
 		h.idle = nil
 	}
@@ -174,15 +183,19 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !h.admit() {
+	if err := h.refuseNested(ctx, "View", false); err != nil {
+		return err
+	}
+	c, ok := h.admit(ctx)
+	if !ok {
 		return closedError(h.name)
 	}
-	defer h.leave()
+	defer h.leave(c)
 	tx, err := h.begin(false)
 	if err != nil {
 		return engineFault("begin a read transaction", err)
 	}
-	r := newReadTx(tx, h.schema)
+	r := newReadTx(mark(ctx, h, false), tx, h.schema)
 	r.refused = h.refused
 	defer func() {
 		r.end()
@@ -197,6 +210,9 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return fmt.Errorf("%w: Close needs a context with a deadline", ErrMisuse)
 	}
+	if err := h.refuseWait(ctx, "Close"); err != nil {
+		return err
+	}
 	select {
 	case h.closing <- struct{}{}:
 	case <-ctx.Done():
@@ -210,7 +226,7 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	}
 	h.draining = true
 	idle := make(chan struct{})
-	if h.inFlight == 0 {
+	if len(h.holders) == 0 {
 		close(idle)
 	} else {
 		h.idle = idle

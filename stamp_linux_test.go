@@ -39,6 +39,7 @@ func init() {
 		}},
 	)
 	storedBytesCases = append(storedBytesCases, storedBytesCase{name: "a replaced stamp record holding marked bytes", run: markedStampRecord})
+	eventRows["bolttable.stamp.record_replaced"] = bolttable.LogEventRow{Level: slog.LevelWarn}
 }
 
 // stampMS is t as the stamp rule reads it: UTC, truncated to the
@@ -333,6 +334,7 @@ func TestRolledBackStampIsNotKept(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	waitFor(t, "the stamping member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(tx *bolttable.Tx) error {
 			mu.Lock()
@@ -455,6 +457,7 @@ func TestBatchRerunHasNoOp(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	waitFor(t, "the member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(*bolttable.Tx) error {
 			mu.Lock()
@@ -501,16 +504,16 @@ func TestStampRecordLayout(t *testing.T) {
 	s := stampOnce(t, f.db, stampBase)
 	wantRecord(t, f.db, s)
 
-	_, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
+	g, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
 	view(t, db, func(r *bolttable.ReadTx) {
 		_, _, err := r.StampHead()
 		wantCorruptRecord(t, err)
 	})
-	if err := update(t, db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "unstamped"}) }); err != nil {
+	if err := update(t, db, func(tx *bolttable.Tx) error { return g.users.Put(tx, 1, &user{Name: "unstamped"}) }); err != nil {
 		t.Errorf("an unstamped Put over a 7-byte record = %v", err)
 	}
 	view(t, db, func(r *bolttable.ReadTx) {
-		if _, ok := bolttable.StoredRow(r, f.users, u64(1)); !ok {
+		if _, ok := bolttable.StoredRow(r, g.users, u64(1)); !ok {
 			t.Error("the unstamped Put's row is not stored")
 		}
 	})

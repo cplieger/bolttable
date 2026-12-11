@@ -12,28 +12,36 @@ import (
 // commit, rolls back and answers ctx.Err(), and the commit never reads ctx.
 // A poisoned Tx rolls back whatever ctx did, answering the fault, or fn's
 // error when it matches it, else both joined. Other answers: fn's error as
-// is, ErrCommit or ErrCommitUnknown, and at once ErrClosed or ErrMisuse (a
-// nil fn), each one of WriteOutcome's four outcomes. A panic in fn rolls
-// back and reaches the caller.
+// is, ErrCommit or ErrCommitUnknown, and at once ErrClosed, ErrMisuse (a
+// nil fn, or a ctx of a Batch member's run on another file) or
+// ErrReentrant (a ctx of a transaction of this open), each one of
+// WriteOutcome's four outcomes. A panic in fn rolls back and reaches the
+// caller.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
-	if err := db.admitWrite(ctx, fn); err != nil {
+	c, err := db.admitWrite(ctx, "Update", fn)
+	if err != nil {
 		return err
 	}
-	defer db.leave()
-	return db.update(ctx, fn)
+	defer db.leave(c)
+	return db.update(ctx, fn, false)
 }
 
-func (db *DB) admitWrite(ctx context.Context, fn func(*Tx) error) error {
+// admitWrite admits a write named call, registering its holder.
+func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (*holder, error) {
 	if fn == nil {
-		return fmt.Errorf("%w: a write of a nil function", ErrMisuse)
+		return nil, fmt.Errorf("%w: a write of a nil function", ErrMisuse)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if !db.admit() {
-		return closedError(db.name)
+	if err := db.refuseNested(ctx, call, true); err != nil {
+		return nil, err
 	}
-	return nil
+	c, ok := db.admit(ctx)
+	if !ok {
+		return nil, closedError(db.name)
+	}
+	return c, nil
 }
 
 // writer is an open's writer lock, its forming Batch group and the open's
@@ -43,6 +51,7 @@ type writer struct {
 	lock    chan struct{} // capacity one: a cancellable mutex held across each physical commit
 	forming *group
 	logger  *slog.Logger
+	last    lastStamp
 	groupMu sync.Mutex
 }
 
@@ -61,9 +70,10 @@ func (w *writer) acquire(ctx context.Context) error {
 func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an
-// Update, or a Batch member's solo run. Its deferred clean-up rolls back
-// and releases the writer on every path, a panic or Goexit in fn included.
-func (db *DB) update(ctx context.Context, fn func(*Tx) error) error {
+// Update, or a Batch member's solo run, whose Tx context carries the
+// batch flag. Its deferred clean-up rolls back and releases the writer on
+// every path, a panic or Goexit in fn included.
+func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error {
 	if err := db.writer.acquire(ctx); err != nil {
 		return err
 	}
@@ -84,7 +94,7 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error) error {
 	if err != nil {
 		return err
 	}
-	err = runUpdate(p, db.schema, fn)
+	err = runUpdate(mark(ctx, &db.handle, batch), p, db.schema, fn)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -97,8 +107,8 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error) error {
 	return err
 }
 
-func runUpdate(p *physical, s *Schema, fn func(*Tx) error) error {
-	t := newTx(p, s)
+func runUpdate(ctx context.Context, p *physical, s *Schema, fn func(*Tx) error) error {
+	t := newTx(ctx, p, s)
 	defer t.read.end()
 	return t.answer(fn(t))
 }

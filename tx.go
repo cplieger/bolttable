@@ -2,22 +2,26 @@ package bolttable
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"runtime/debug"
 	"slices"
-	"sync/atomic"
 
 	"go.etcd.io/bbolt"
 )
 
 // Tx is a write transaction. It is valid only while the function it was
 // passed to runs; afterwards every method that returns an error answers
-// ErrTxDone, and Read answers the value it answered before.
+// ErrTxDone, and Read, Context, Op and Err answer the values they answered
+// before.
 type Tx struct {
-	fault error // the first fault a mutation returned
-	phys  *physical
-	read  ReadTx
+	fault   error // the first fault a mutation returned
+	phys    *physical
+	op      Op
+	read    ReadTx
+	opBound bool
+	mutated bool // a mutation was called, so SetOp is refused
 }
 
 // Read returns a ReadTx over this transaction that sees its own writes.
@@ -26,33 +30,38 @@ func (tx *Tx) Read() *ReadTx { return &tx.read }
 // ReadTx reads one consistent snapshot. It is valid only while the
 // function View passed it to runs, or while its Tx is.
 type ReadTx struct {
+	ctx    context.Context //nolint:containedctx // a transaction keeps its call's context for the call's lifetime
 	tx     *bbolt.Tx
 	schema *Schema
-	done   *atomic.Bool // shared with the Tx it belongs to
+	state  *txState // shared with the Tx it belongs to
 	// refused, set on a read-only open, answers a read of a table the
 	// open did not admit, or absent for one the file does not hold.
 	refused func(d *tableDef) (absent bool, err error)
 }
 
-func newTx(p *physical, s *Schema) *Tx {
-	return &Tx{phys: p, read: ReadTx{tx: p.tx, schema: s, done: new(atomic.Bool)}}
+// newTx is a write transaction over p whose Context is ctx, already
+// marked.
+func newTx(ctx context.Context, p *physical, s *Schema) *Tx {
+	return &Tx{phys: p, read: ReadTx{ctx: ctx, tx: p.tx, schema: s, state: new(txState)}}
 }
 
-func newReadTx(tx *bbolt.Tx, s *Schema) *ReadTx {
-	return &ReadTx{tx: tx, schema: s, done: new(atomic.Bool)}
+func newReadTx(ctx context.Context, tx *bbolt.Tx, s *Schema) *ReadTx {
+	return &ReadTx{ctx: ctx, tx: tx, schema: s, state: new(txState)}
 }
 
-// end marks the transaction ended for every later call.
-func (r *ReadTx) end() { r.done.Store(true) }
+// end ends the transaction for every later call, once the calls in
+// progress have returned.
+func (r *ReadTx) end() { r.state.end() }
 
 // Declarations returns the declaration digest of every namespace the
 // file stores, as this transaction's snapshot holds it, sorted by
 // namespace ID, with Declared set from the open's schema. A damaged
 // manifest answers its *CorruptError.
 func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
-	if r.done.Load() {
+	if !r.state.enter() {
 		return nil, ErrTxDone
 	}
+	defer r.state.exit()
 	entries, err := guardRead(func() ([]entry, error) { return manifestEntries(r.tx) })
 	if err != nil {
 		return nil, err

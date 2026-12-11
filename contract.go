@@ -47,7 +47,7 @@ type TableDifference struct {
 
 // ContractError refuses an open whose build does not meet the stored
 // contract of a kept table. errors.Is(err, ErrNewerBuild) holds; class
-// newer. It is not a write fence: it never matches ErrWriteFenced.
+// newer. It is not a write fence (*WriteFenceError).
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type ContractError struct {

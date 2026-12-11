@@ -24,6 +24,8 @@ var knownFormats = map[byte]bool{descriptorD1: false}
 const (
 	stepClear      = "the clear"
 	stepDecodePass = "the decode pass"
+	stepRebuild    = "the rebuild"
+	stepConstraint = "the constraint step"
 )
 
 // storedTable is a table entry of a stored manifest with its record.
@@ -87,6 +89,7 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 			created = append(created, d)
 		}
 	}
+	c.cascades()
 	if err := c.refusal(); err != nil {
 		return nil, err
 	}
@@ -119,6 +122,9 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	if err != nil {
 		return err
 	}
+	if !cleared {
+		c.structures(d, st)
+	}
 	if st.rec.sealed && !d.sealed && !cleared {
 		if rows := c.tx.Bucket([]byte(d.ns.id)).Bucket([]byte(d.id)).Bucket(rowsBucket); rows != nil {
 			if k, _ := rows.Cursor().First(); k != nil {
@@ -127,6 +133,97 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 		}
 	}
 	return nil
+}
+
+// structures compares d's indexes and counters with the stored ones. A
+// non-unique index or counter that differs needs the rebuild, and a
+// unique index the constraint step, or the clear on a table clearable on
+// both sides unless a tombstone removes it; this tag has none of them.
+func (c *comparison) structures(d *tableDef, st storedTable) {
+	built := d.derived()
+	others := func(ids []derivedID) []derivedID {
+		return slices.DeleteFunc(slices.Clone(ids), func(id derivedID) bool { return id.kind == 'u' })
+	}
+	if !slices.Equal(others(st.entry.derived), others(built)) {
+		c.block(d, stepRebuild)
+	}
+	clear := st.m.clearable && d.ns.clearable
+	for _, id := range st.entry.derived {
+		if id.kind == 'u' && !slices.Contains(built, id) {
+			c.block(d, constraintStep(clear && !removes(d, RemoveIndex, id.name, id.revision)))
+		}
+	}
+	for _, id := range built {
+		if id.kind == 'u' && !slices.Contains(st.entry.derived, id) {
+			c.block(d, constraintStep(clear))
+		}
+	}
+}
+
+// cascades compares the declared cascades with the stored ones. A stored
+// cascade the build does not declare at the same identity needs the
+// constraint step, or the clear, at each endpoint the build declares; one
+// between two undeclared tables is carried as stored. A declared cascade
+// that is not stored is recorded at the commit point, except into a stored
+// child clearable on both sides, which needs the clear.
+func (c *comparison) cascades() {
+	defs := map[string]*tableDef{}
+	declared := map[string]bool{}
+	for _, d := range c.s.tables {
+		defs[d.id] = d
+		for _, cs := range d.cascades {
+			declared[string(cs.identity())] = true
+		}
+	}
+	stored := map[string]bool{}
+	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
+		for _, id := range c.ns[ns].cascades {
+			stored[string(id)] = true
+			if declared[string(id)] {
+				continue
+			}
+			r := byteReader{b: id}
+			name, parent, child := r.str(), r.str(), r.str()
+			r.bytes()
+			r.byte1()
+			revision := r.str()
+			removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
+			for _, end := range []string{parent, child} {
+				if d := defs[end]; d != nil {
+					c.block(d, constraintStep(!removed && c.clearableBoth(d)))
+				}
+			}
+		}
+	}
+	for _, d := range c.s.tables {
+		for _, cs := range d.cascades {
+			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
+				c.block(cs.child, constraintStep(true))
+			}
+		}
+	}
+}
+
+// clearableBoth reports whether d is stored in its declared namespace and
+// that namespace is clearable in both the stored and the declared kind.
+func (c *comparison) clearableBoth(d *tableDef) bool {
+	st, ok := c.tables[d.id]
+	return ok && st.m.namespace == d.ns.id && st.m.clearable && d.ns.clearable
+}
+
+// removes reports whether d carries a tombstone of kind, name and
+// revision.
+func removes(d *tableDef, kind RemovalKind, name, revision string) bool {
+	return slices.Contains(d.removals, Removal{Kind: kind, Name: name, Revision: revision})
+}
+
+// constraintStep is the step a constraint difference needs: the clear on
+// a table clearable on both sides, else the constraint step.
+func constraintStep(clear bool) string {
+	if clear {
+		return stepClear + " (" + string(FindingConstraint) + ")"
+	}
+	return stepConstraint
 }
 
 // features refuses an unknown section's entry scoped to d, or to its
@@ -380,10 +477,12 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 }
 
 // carry adds what stored holds and m does not declare: its unknown
-// sections, its unknown tables' entries and records, and its
-// reservations.
+// sections, its unknown tables' entries and records, the cascades between
+// them, and its reservations. The comparison has refused every other
+// stored cascade the build does not declare.
 func (m *manifest) carry(stored *manifest) {
 	m.others = stored.others
+	m.cascades = unionRecords(m.cascades, stored.cascades)
 	m.cascadeReservations = unionRecords(m.cascadeReservations, stored.cascadeReservations)
 	for i := range stored.tables {
 		e := stored.tables[i]
@@ -433,7 +532,7 @@ func (p *plan) write(tx *bbolt.Tx, build string) error {
 		}
 	}
 	for _, d := range p.created {
-		if err := createTableBuckets(tx.Bucket([]byte(d.ns.id)), d.id); err != nil {
+		if err := tableBuckets(tx.Bucket([]byte(d.ns.id)), d); err != nil {
 			return err
 		}
 	}

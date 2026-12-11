@@ -81,6 +81,20 @@ type tableRecord struct {
 	sealed     bool
 }
 
+// derived answers the identities of d's indexes and counters, by kind
+// byte, then name.
+func (d *tableDef) derived() []derivedID {
+	out := make([]derivedID, 0, len(d.indexes)+len(d.counters))
+	for _, ix := range d.indexes {
+		out = append(out, derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision})
+	}
+	for _, c := range d.counters {
+		out = append(out, derivedID{kind: 'c', name: c.name, revision: c.revision})
+	}
+	slices.SortFunc(out, compareDerived)
+	return out
+}
+
 // manifestOf is the manifest the build declares for ns, each table at the
 // generation generations names (zero when absent).
 func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manifest {
@@ -89,23 +103,15 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		if d.ns != ns {
 			continue
 		}
-		derived := make([]derivedID, 0, len(d.indexes)+len(d.counters))
-		for _, ix := range d.indexes {
-			derived = append(derived, derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision})
-		}
-		for _, c := range d.counters {
-			derived = append(derived, derivedID{kind: 'c', name: c.name, revision: c.revision})
-		}
 		for _, cs := range d.cascades {
 			m.cascades = append(m.cascades, cs.identity())
 		}
-		slices.SortFunc(derived, compareDerived)
 		reservations, cascades := d.reservations()
 		m.cascadeReservations = append(m.cascadeReservations, cascades...)
 		m.tables = append(m.tables, tableEntry{
 			id: d.id, prefix: d.prefix, keyFormat: d.keyFormat, keyRevision: d.keyRevision,
 			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup,
-			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: derived, reservations: reservations,
+			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: d.derived(), reservations: reservations,
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
 	}

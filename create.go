@@ -130,16 +130,6 @@ func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 	return nil
 }
 
-// createTableBuckets creates table id's bucket in nsb, and in it its rows
-// bucket.
-func createTableBuckets(nsb *bbolt.Bucket, id string) error {
-	tb, err := createBucket(nsb, []byte(id))
-	if err == nil {
-		_, err = createBucket(tb, rowsBucket)
-	}
-	return err
-}
-
 // bucketMaker is what holds buckets: a transaction or a bucket.
 type bucketMaker interface {
 	CreateBucket(name []byte) (*bbolt.Bucket, error)

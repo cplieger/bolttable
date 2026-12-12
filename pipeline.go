@@ -255,6 +255,7 @@ type rowWrite struct {
 	found  bool
 	delete bool
 	hasFP  bool
+	nested bool // a nested bucket stands at key: DeleteDamaged removes it
 }
 
 // entryWrite is one planned index write: a Put of value at key in ix's
@@ -657,13 +658,16 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 func (w *rowWrite) apply() error {
 	rows := w.tb.Bucket(rowsBucket)
 	var err error
-	if w.delete {
+	switch {
+	case w.nested:
+		err = rows.DeleteBucket(w.key)
+	case w.delete:
 		err = rows.Delete(w.key)
-	} else {
+	default:
 		err = rows.Put(w.key, w.value)
 	}
 	if err = w.tx.wrote(rowsBucket, err); err != nil {
-		return engineFault("write a row", err) // every caller answers a nested bucket at w.key before apply
+		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply, or removed as nested
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)

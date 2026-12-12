@@ -1218,13 +1218,13 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
 
 func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error)
     DeleteDamaged deletes the row at k only when its stored value does not
-    decode in tx, and reports whether it deleted one; a row that decodes,
-    or no row, answers (false, nil) and writes nothing. k is Table.Key of the
-    reporting *CorruptError's Subject. The row goes with every index entry
-    naming it (one that does not split stays) and its cascades, a child that
-    does not decode answering its *CorruptError with nothing written; every
-    counter of the table gets its drift flag, since the row's weights cannot be
-    computed, and the commit logs bolttable.drift.flagged.
+    decode in tx, or a nested bucket stands at k, and reports whether it
+    deleted one; anything else answers (false, nil) and writes nothing. k is
+    Table.Key of the reporting *CorruptError's Subject. The row goes with every
+    index entry naming it (one that does not split stays) and its cascades,
+    a child that does not decode answering its *CorruptError with nothing
+    written; every counter of the table gets its drift flag, and the commit logs
+    bolttable.drift.flagged.
 
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
     Get returns the row at k. found is false, with a nil error, only when no row

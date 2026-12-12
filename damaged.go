@@ -11,13 +11,13 @@ import (
 )
 
 // DeleteDamaged deletes the row at k only when its stored value does not
-// decode in tx, and reports whether it deleted one; a row that decodes, or
-// no row, answers (false, nil) and writes nothing. k is Table.Key of the
-// reporting *CorruptError's Subject. The row goes with every index entry
-// naming it (one that does not split stays) and its cascades, a child that
-// does not decode answering its *CorruptError with nothing written; every
-// counter of the table gets its drift flag, since the row's weights cannot
-// be computed, and the commit logs bolttable.drift.flagged.
+// decode in tx, or a nested bucket stands at k, and reports whether it
+// deleted one; anything else answers (false, nil) and writes nothing. k is
+// Table.Key of the reporting *CorruptError's Subject. The row goes with
+// every index entry naming it (one that does not split stays) and its
+// cascades, a child that does not decode answering its *CorruptError with
+// nothing written; every counter of the table gets its drift flag, and the
+// commit logs bolttable.drift.flagged.
 func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
 	err = tx.mutate(func() error {
 		d := t.table()
@@ -38,21 +38,20 @@ func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
 
 // deleteDamaged is DeleteDamaged's damaged path: it plans every removal
 // before its first write. A nested bucket at the key, which no table
-// holds, answers the row's *CorruptError, as a write over it does.
+// holds, is damage it removes as it removes a row that does not decode.
 func (w *rowWrite) deleteDamaged() (bool, error) {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
 	stored, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
-	if nested {
-		return false, d.undecodable(w.key, w.fingerprint())
-	}
 	if !found {
 		return false, nil
 	}
-	if _, err := d.decode(stored); err == nil {
-		return false, nil
+	if !nested {
+		if _, err := d.decode(stored); err == nil {
+			return false, nil
+		}
 	}
-	w.found, w.old = true, stored
+	w.found, w.old, w.nested = true, stored, nested
 	ck, err := d.canonicalKey(w.key, w.k)
 	if err != nil {
 		return false, err

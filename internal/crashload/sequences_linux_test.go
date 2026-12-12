@@ -23,9 +23,9 @@ func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 	if rows != lastOp {
 		t.Errorf("rows' sequence is %d, want %d, its highest explicit key", rows, lastOp)
 	}
-	// Each operation committed once and drew one log ID.
-	if log != lastOp {
-		t.Errorf("log's sequence is %d, want %d, one ID per operation", log, lastOp)
+	// Each committed operation drew one log ID; a failed one's rolled back.
+	if want := uint64(lastOp - fenceFailures); log != want {
+		t.Errorf("log's sequence is %d, want %d, one ID per committed operation", log, want)
 	}
 }
 

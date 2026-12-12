@@ -30,8 +30,8 @@ func runWorkload(t *testing.T) image {
 
 // lastOp is the whole workload's last operation: the commit phase's 405,
 // rows-and-indexes' 50 and counters-and-cascades' 30, then the sequences
-// and stamp phases'.
-const lastOp = 485 + sequenceOps + stampOps
+// and stamp phases', then the write-fence phase's and its reopen's.
+const lastOp = 485 + sequenceOps + stampOps + fenceOps + fenceTailOps
 
 // between answers the marks after from and before to.
 func between(t *testing.T, marks []string, from, to string) []string {
@@ -43,11 +43,20 @@ func between(t *testing.T, marks []string, from, to string) []string {
 	return marks[i+1 : j]
 }
 
+// outcomes answers marks without their attempt and commit marks, which
+// the writer interleaves with the starts and answers.
+func outcomes(marks []string) []string {
+	return slices.DeleteFunc(slices.Clone(marks), func(m string) bool {
+		return strings.HasPrefix(m, "attempt ") || strings.HasPrefix(m, "commit ")
+	})
+}
+
 // operationSteps reads marks as steps whose operations are numbered from
 // first: one operation's start then its ack, or a group's starts then
 // their acks in the same order. It answers each step's operations.
 func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 	t.Helper()
+	marks = outcomes(marks)
 	var steps [][]uint64
 	next := first
 	for len(marks) > 0 {
@@ -77,7 +86,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8", "open-9", "open-10"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)
@@ -97,7 +106,7 @@ func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	if got := last[len(last)-1]; got != 405 {
 		t.Errorf("the commit phase's last operation is %d, want 405", got)
 	}
-	if got := between(t, img.marks, "open-4", "file copy start"); len(got) != 0 {
+	if got := outcomes(between(t, img.marks, "open-4", "file copy start")); len(got) != 0 {
 		t.Errorf("the meta phase wrote the marks %q between its open and the copy", got)
 	}
 	tail := operationSteps(t, between(t, img.marks, "open-5", "open-6"), 406)
@@ -344,10 +353,14 @@ func TestRowsOracleJudgesPresenceAndWholeness(t *testing.T) {
 	}{
 		{name: "the whole workload", change: func(_ *testing.T, img image) image { return img }},
 		{name: "an unanswered last operation absent", change: func(t *testing.T, img image) image {
-			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { return deleteOperation(tx, tb, last) })
 			return withMarks(img, func(m []string) []string { return m[:slices.Index(m, fmt.Sprintf("ack-%d", last))] })
 		}},
 		{name: "an acknowledged operation absent", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { return deleteOperation(tx, tb, last) })
+			return img
+		}},
+		{name: "an acknowledged operation without its row", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
 			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
 			return img
 		}},

@@ -14,11 +14,7 @@ import (
 func TestStampPhaseRisesAboveTheRecordAcrossAReopen(t *testing.T) {
 	start := time.Now()
 	img := runWorkload(t)
-	at := slices.Index(img.marks, "open-8")
-	if at < 0 {
-		t.Fatalf("no open-8 mark for the stamp phase in %q", img.marks)
-	}
-	steps := operationSteps(t, img.marks[at+1:], 486+sequenceOps)
+	steps := operationSteps(t, between(t, img.marks, "open-8", "open-9"), 486+sequenceOps)
 	if len(steps) != stampOps || slices.ContainsFunc(steps, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the stamp phase ran %v, want %d single operations", steps, stampOps)
 	}

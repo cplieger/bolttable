@@ -1,0 +1,312 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/cplieger/bolttable/v2"
+)
+
+// The write-fence phase's schedule as the tests read it: 30 operations,
+// every tenth failed by Faults.Commit, one fenced by Faults.AfterMeta,
+// then the reopen's ten.
+const (
+	fenceFirst    = 486 + sequenceOps + stampOps
+	fenceFailures = 3
+	fenceOps      = 31
+	fenceTailOps  = 10
+)
+
+// attemptMark is one attempt or commit mark: its verb, the attempt's
+// ordinal and the operations its labels name, in join order.
+type attemptMark struct {
+	verb string
+	n    uint64
+	ops  []uint64
+}
+
+// attemptMarks reads every attempt and commit mark of marks, in order.
+func attemptMarks(t *testing.T, marks []string) []attemptMark {
+	t.Helper()
+	var out []attemptMark
+	for _, m := range marks {
+		fields := strings.Fields(m)
+		if len(fields) == 0 || (fields[0] != "attempt" && fields[0] != "commit") {
+			continue
+		}
+		if len(fields) < 2 {
+			t.Fatalf("mark %q names no ordinal", m)
+		}
+		n, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			t.Fatalf("mark %q: %v", m, err)
+		}
+		a := attemptMark{verb: fields[0], n: n}
+		for _, label := range fields[2:] {
+			i, err := strconv.ParseUint(strings.TrimPrefix(label, "op-"), 10, 64)
+			if !strings.HasPrefix(label, "op-") || err != nil {
+				t.Fatalf("mark %q holds the label %q, want op-<i>", m, label)
+			}
+			a.ops = append(a.ops, i)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func TestWriteFencePhaseFailsThenFencesThenLifts(t *testing.T) {
+	img := runWorkload(t)
+	phase := outcomes(between(t, img.marks, "open-9", "open-10"))
+	var want []string
+	for k := range uint64(fenceOps) {
+		i := fenceFirst + k
+		answer := markAcked
+		switch {
+		case k == fenceOps-1:
+			answer = markUnknown
+		case (k+1)%10 == 0:
+			answer = markFailed
+		}
+		want = append(want, fmt.Sprintf("start-%d", i), fmt.Sprintf("%s-%d", answer, i))
+	}
+	if !slices.Equal(phase, want) {
+		t.Errorf("the write-fence phase's marks %q, want %q", phase, want)
+	}
+	at := slices.Index(img.marks, "open-10")
+	if at < 0 {
+		t.Fatal("no open-10 mark: the fence was not lifted by a reopen")
+	}
+	tail := operationSteps(t, img.marks[at+1:], fenceFirst+fenceOps)
+	if len(tail) != fenceTailOps || slices.ContainsFunc(tail, func(s []uint64) bool { return len(s) != 1 }) {
+		t.Errorf("the reopen ran %v, want %d single acknowledged operations", tail, fenceTailOps)
+	}
+	fenced := uint64(fenceFirst + fenceOps - 1)
+	var attempted, committed bool
+	for _, a := range attemptMarks(t, between(t, img.marks, "open-9", "open-10")) {
+		for _, i := range a.ops {
+			if (i-fenceFirst+1)%10 == 0 && i != fenced {
+				t.Errorf("%s %d names the operation %d that Faults.Commit failed before any attempt", a.verb, a.n, i)
+			}
+			if i == fenced {
+				attempted = attempted || a.verb == "attempt"
+				committed = committed || a.verb == "commit"
+			}
+		}
+	}
+	if !attempted || !committed {
+		t.Errorf("the fenced operation %d has attempt mark %v and commit mark %v, want both: its commit reached the file", fenced, attempted, committed)
+	}
+	if err := checkImage(img); err != nil {
+		t.Errorf("the run's own image fails: %v", err)
+	}
+}
+
+func TestEveryCommitIsMarked(t *testing.T) {
+	img := runWorkload(t)
+	m := markedOf(img.marks)
+	seen := map[uint64]bool{}
+	var open []string
+	for k, line := range img.marks {
+		if strings.HasPrefix(line, "open-") {
+			open = append(open, line)
+		}
+		as := attemptMarks(t, []string{line})
+		if len(as) == 0 || as[0].verb != "attempt" {
+			continue
+		}
+		a := as[0]
+		if k+1 >= len(img.marks) || img.marks[k+1] != "commit"+strings.TrimPrefix(line, "attempt") {
+			t.Errorf("attempt mark %q is not followed by its commit mark", line)
+		}
+		for _, i := range a.ops {
+			if seen[i] {
+				t.Errorf("operation %d is named by two attempts", i)
+			}
+			seen[i] = true
+		}
+	}
+	for i := uint64(1); i <= lastOp; i++ {
+		switch a := m.answer[i]; {
+		case a == markFailed && seen[i]:
+			t.Errorf("operation %d answered failed before the meta write, yet an attempt names it", i)
+		case a != markFailed && !seen[i]:
+			t.Errorf("operation %d answered %q and no attempt mark names it", i, a)
+		}
+	}
+	if len(open) == 0 {
+		t.Fatal("no open marks")
+	}
+	for _, seg := range segments(img.marks) {
+		as := slices.DeleteFunc(attemptMarks(t, seg), func(a attemptMark) bool { return a.verb != "attempt" })
+		for k, a := range as {
+			if a.n != uint64(k)+1 {
+				t.Errorf("attempt %d of an open is numbered %d, want each open's attempts from 1 in order", k+1, a.n)
+			}
+		}
+	}
+}
+
+// segments cuts marks at each open mark, one segment per open.
+func segments(marks []string) [][]string {
+	var out [][]string
+	for _, m := range marks {
+		if strings.HasPrefix(m, "open-") {
+			out = append(out, nil)
+			continue
+		}
+		if len(out) > 0 {
+			out[len(out)-1] = append(out[len(out)-1], m)
+		}
+	}
+	return out
+}
+
+// logKeyOf answers the key of operation i's log row.
+func logKeyOf(tx *bolttable.Tx, tb *tables, i uint64) (key uint64, row []byte, err error) {
+	err = tb.log.Scan(tx.Read(), bolttable.Range{}, func(k uint64, v *[]byte) (bool, error) {
+		if binary.BigEndian.Uint64(*v) == i {
+			key, row = k, slices.Clone(*v)
+			return false, nil
+		}
+		return true, nil
+	})
+	if err == nil && row == nil {
+		err = fmt.Errorf("no log row holds operation %d", i)
+	}
+	return key, row, err
+}
+
+// deleteOperation removes operation i wholly: its row, which takes its
+// entry, parts and weight, and its log row.
+func deleteOperation(tx *bolttable.Tx, tb *tables, i uint64) error {
+	if _, err := tb.rows.Delete(tx, i); err != nil {
+		return err
+	}
+	k, _, err := logKeyOf(tx, tb, i)
+	if err != nil {
+		return err
+	}
+	_, err = tb.log.Delete(tx, k)
+	return err
+}
+
+// answeredAs answers marks with operation i's answer replaced by answer.
+func answeredAs(marks []string, i uint64, answer string) []string {
+	for k, m := range marks {
+		for _, kind := range []string{markAcked, markUnknown, markFailed} {
+			if m == fmt.Sprintf("%s-%d", kind, i) {
+				marks[k] = fmt.Sprintf("%s-%d", answer, i)
+			}
+		}
+	}
+	return marks
+}
+
+// sharedAttempt answers the operations of the last attempt that names two
+// or more, and one of them whose row no scheduled deletion removes.
+func sharedAttempt(t *testing.T, marks []string) (ops []uint64, member uint64) {
+	t.Helper()
+	as := attemptMarks(t, marks)
+	for k := len(as) - 1; k >= 0; k-- {
+		if as[k].verb != "attempt" || len(as[k].ops) < 2 {
+			continue
+		}
+		for _, i := range as[k].ops {
+			if d := i + 5; deletes(d, !inGroup(d)) != i {
+				return as[k].ops, i
+			}
+		}
+	}
+	t.Fatal("no attempt mark names two operations")
+	return nil, 0
+}
+
+func TestRowsOracleJudgesPresenceByTheLog(t *testing.T) {
+	rows := phaseNamed(t, "rows-and-indexes").oracle
+	const last = lastOp
+	for _, c := range []struct {
+		change func(t *testing.T, img image) image
+		want   string // a part of the failure
+		name   string
+	}{
+		{name: "an acknowledged operation's log row lost", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				k, _, err := logKeyOf(tx, tb, last)
+				if err == nil {
+					_, err = tb.log.Delete(tx, k)
+				}
+				return err
+			})
+			return img
+		}},
+		{name: "an unknown operation's log row without its row", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
+			return withMarks(img, func(m []string) []string { return answeredAs(m, last, markUnknown) })
+		}},
+		{name: "an attempt's operations split", want: "attempt", change: func(t *testing.T, img image) image {
+			ops, member := sharedAttempt(t, img.marks)
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { return deleteOperation(tx, tb, member) })
+			return withMarks(img, func(m []string) []string {
+				for _, i := range ops {
+					m = answeredAs(m, i, markUnknown)
+				}
+				return m
+			})
+		}},
+		{name: "a present operation no attempt mark names", want: "attempt", change: func(t *testing.T, img image) image {
+			return withMarks(img, func(m []string) []string {
+				n := len(m)
+				m = slices.DeleteFunc(m, func(s string) bool {
+					return strings.HasPrefix(s, "attempt ") && slices.Contains(strings.Fields(s), fmt.Sprintf("op-%d", last))
+				})
+				if len(m) == n {
+					t.Fatalf("no attempt mark names op-%d", last)
+				}
+				return m
+			})
+		}},
+		{name: "log keys out of commit order", want: "key", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				ka, ra, err := logKeyOf(tx, tb, last-1)
+				if err != nil {
+					return err
+				}
+				kb, rb, err := logKeyOf(tx, tb, last)
+				if err != nil {
+					return err
+				}
+				if err := tb.log.Put(tx, ka, &rb); err != nil {
+					return err
+				}
+				return tb.log.Put(tx, kb, &ra)
+			})
+			return img
+		}},
+		{name: "a stamp that falls", want: "stamp", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				k, r, err := logKeyOf(tx, tb, last)
+				if err != nil {
+					return err
+				}
+				binary.BigEndian.PutUint64(r[8:16], 0)
+				return tb.log.Put(tx, k, &r)
+			})
+			return img
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := c.change(t, runWorkload(t))
+			err := rows.check(img)
+			switch {
+			case err == nil:
+				t.Error("the image passes")
+			case !strings.Contains(err.Error(), c.want):
+				t.Errorf("the failure %q does not name %q", err, c.want)
+			}
+		})
+	}
+}

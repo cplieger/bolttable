@@ -7,16 +7,14 @@ import (
 	"sync"
 )
 
-// Update runs fn in a write transaction of its own and commits it. It
-// waits for the writer; a ctx that ends there, or after fn and before the
-// commit, rolls back and answers ctx.Err(), and the commit never reads ctx.
-// A poisoned Tx rolls back whatever ctx did, answering the fault, or fn's
-// error when it matches it, else both joined. Other answers: fn's error as
-// is, ErrCommit or ErrCommitUnknown, and at once ErrClosed, ErrMisuse (a
-// nil fn, or a ctx of a Batch member's run on another file) or
-// ErrReentrant (a ctx of a transaction of this open), each one of
-// WriteOutcome's four outcomes. A panic in fn rolls back and reaches the
-// caller.
+// Update runs fn in a write transaction of its own and commits it. A ctx
+// that ends while it waits for the writer, or after fn and before the
+// commit, rolls back and answers ctx.Err(); the commit never reads ctx. A
+// poisoned Tx rolls back, answering the fault, fn's error matching it, or
+// both joined. Else: fn's error, ErrCommit or ErrCommitUnknown, or at once
+// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
+// ErrReentrant (a ctx of this open's transaction), all WriteOutcome's four
+// outcomes. A panic in fn rolls back and reaches the caller.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -107,8 +105,12 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	return err
 }
 
+// runUpdate answers fn's run once the Tx has ended, so a fault from a
+// call a leaked goroutine still had in progress is part of the answer.
 func runUpdate(ctx context.Context, p *physical, s *Schema, fn func(*Tx) error) error {
 	t := newTx(ctx, p, s)
 	defer t.read.end()
-	return t.answer(fn(t))
+	err := fn(t)
+	t.read.end()
+	return t.answer(err)
 }

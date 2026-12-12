@@ -44,7 +44,9 @@ func (b *birth) write(ctx context.Context, tx *bbolt.Tx) error {
 	}
 	t := newTx(mark(ctx, nil, false), &physical{tx: tx}, b.schema)
 	defer t.read.end()
-	if err := t.answer(runInit(b.init, t)); err != nil {
+	initErr := runInit(b.init, t)
+	t.read.end()
+	if err := t.answer(initErr); err != nil {
 		return err
 	}
 	return t.phys.writeStamp()

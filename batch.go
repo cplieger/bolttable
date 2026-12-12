@@ -13,8 +13,7 @@ import (
 // rest run again, and it then runs alone as an Update. A commit failure is
 // never rerun. A ctx that ends before the commit stores nothing and
 // answers ctx.Err() with no solo run, unless its run was poisoned. Its
-// answers are Update's. Every run's Tx context carries the batch flag, so
-// a write on another file from it answers ErrMisuse.
+// answers are Update's.
 func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Batch", fn)
 	if err != nil {
@@ -319,7 +318,9 @@ func (r *runner) runMember(m *batchCall) (failed bool) {
 			failed = true
 		}
 	}()
-	err := t.answer(m.fn(t))
+	err := m.fn(t)
+	t.read.end()
+	err = t.answer(err)
 	returned = true
 	m.poisoned, m.runErr = t.fault != nil, err
 	return err != nil

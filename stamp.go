@@ -61,7 +61,6 @@ func (tx *Tx) Stamp() (time.Time, error) {
 	if tx.fault != nil {
 		return time.Time{}, tx.fault
 	}
-	tx.mutated = true
 	p := tx.phys
 	if !tx.opBound {
 		tx.fault = fmt.Errorf("%w: Stamp", ErrNoOp)

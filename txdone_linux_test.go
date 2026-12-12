@@ -99,18 +99,18 @@ func TestTxUseAfterReturn(t *testing.T) {
 // TestTxEndWaitsForCallsInProgress leaks a Tx to a goroutine whose Put
 // is still inside its counter function when fn returns: the call's answer
 // waits for that Put, and a fault it ends in is the call's answer, with
-// nothing committed.
+// nothing committed. Each run of fn waits for its own Put to enter, since
+// a Batch member's failed run is run again alone.
 func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	var gate struct {
 		entered, release chan struct{}
-		once             *sync.Once
 		fail             error
 	}
 	s := mustSchema(t, "app")
 	users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	defineCounter(t, users, "count", func(_ uint64, v *user) (int64, error) {
 		if v.Name == "leaked" {
-			gate.once.Do(func() { close(gate.entered) })
+			gate.entered <- struct{}{}
 			<-gate.release
 			return 1, gate.fail
 		}
@@ -148,7 +148,7 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 				}
 				key++
 				k := key
-				gate.entered, gate.release, gate.once, gate.fail = make(chan struct{}), make(chan struct{}), new(sync.Once), fail
+				gate.entered, gate.release, gate.fail = make(chan struct{}, 2), make(chan struct{}), fail
 				putErr := make(chan error, 2)
 				answered := make(chan error, 1)
 				go func() {

@@ -11,10 +11,10 @@ import (
 // that ends while it waits for the writer, or after fn and before the
 // commit, rolls back and answers ctx.Err(); the commit never reads ctx. A
 // poisoned Tx rolls back, answering the fault, fn's error matching it, or
-// both joined. Else: fn's error, ErrCommit or ErrCommitUnknown, or at once
-// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// ErrReentrant (a ctx of this open's transaction), all WriteOutcome's four
-// outcomes. A panic in fn rolls back and reaches the caller.
+// both joined. Else: fn's error, ErrCommit, ErrCommitUnknown or, on a
+// fenced open, its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil
+// fn, a Batch member's ctx on another file) or ErrReentrant (a ctx of this
+// open's transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and reaches the caller.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -34,6 +34,9 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	}
 	if err := db.refuseNested(ctx, call, true); err != nil {
 		return nil, err
+	}
+	if f := db.fenced(); f != nil {
+		return nil, f.refuse(ctx)
 	}
 	c, ok := db.admit(ctx)
 	if !ok {
@@ -93,6 +96,11 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if f := db.fenced(); f != nil {
+		held = false
+		db.writer.release()
+		return f.refuse(ctx)
+	}
 	p, err := db.beginWrite()
 	if err != nil {
 		return err
@@ -115,21 +123,40 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	return err
 }
 
-// runUpdate runs fn and its finish step in a Tx over p and answers once
-// the Tx has ended, so a fault from a call a leaked goroutine still had
-// in progress is part of the answer; a run that succeeded joins p's runs.
+// runUpdate runs fn in a Tx over p, ends the Tx, then runs its finish
+// step and the commit fault, so a call a leaked goroutine still had in
+// progress has finished, its fault and subjects part of the run; a run
+// that succeeded joins p's runs.
 func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
 	t := db.newRun(ctx, p, batch)
 	defer t.read.end()
 	err := fn(t)
-	if err == nil && t.fault == nil && ctx.Err() == nil {
-		err = t.finish(db.hooks.before)
-	}
 	t.read.end()
+	if err == nil && t.fault == nil && ctx.Err() == nil {
+		err = db.finishRun(ctx, t)
+	}
 	if err = t.answer(err); err == nil {
 		p.runs = append(p.runs, t)
 	}
 	return err
+}
+
+// finishRun is a run's finish step, then Faults.Commit asked with the
+// call's ctx: its error fails the run as ErrCommit, a storage failure of
+// the open's write health.
+func (db *DB) finishRun(ctx context.Context, t *Tx) error {
+	if err := t.finish(db.hooks.before); err != nil {
+		return err
+	}
+	if db.ws.faults.Commit == nil {
+		return nil
+	}
+	if ferr := db.ws.faults.Commit(ctx); ferr != nil {
+		err := fmt.Errorf("%w: a commit fault: %w", ErrCommit, ferr)
+		db.ws.health.failed(err)
+		return err
+	}
+	return nil
 }
 
 // newRun is a run's Tx over p for the call whose context is ctx.

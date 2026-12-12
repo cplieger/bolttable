@@ -22,7 +22,8 @@ func init() {
 		name: "a lost mapping's fence joined with ErrCloseFailed",
 		err: fixed(errors.Join(
 			&bolttable.WriteFenceError{Cause: fmt.Errorf("%w: remap failed", bolttable.ErrCommitUnknown)},
-			fmt.Errorf("%w: engine close", bolttable.ErrCloseFailed))),
+			fmt.Errorf("%w: engine close", bolttable.ErrCloseFailed),
+		)),
 		want: writeFault,
 		check: func(t *testing.T, err error) {
 			if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {

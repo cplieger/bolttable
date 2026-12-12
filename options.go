@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
 // Options configures Open and Create. Every zero value but Build's and
@@ -46,6 +48,10 @@ type Options struct {
 	// of the same handle from it answers ErrReentrant. nil logs it
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
+
+	// faults are bolttabletest's test faults, set only through
+	// internal/seam.
+	faults seam.Faults
 
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.

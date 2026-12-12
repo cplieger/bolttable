@@ -295,6 +295,9 @@ func TestFenceErrorTypes(t *testing.T) {
 				t.Error("errors.Is(ErrWriteFenced) = false")
 			}
 			for _, s := range []error{bolttable.ErrNewerBuild, bolttable.ErrCommit, bolttable.ErrCommitUnknown, bolttable.ErrClosed} {
+				if name == "joined" && s == bolttable.ErrNewerBuild {
+					continue // the *ContractError's own sentinel
+				}
 				if errors.Is(err, s) {
 					t.Errorf("errors.Is(%v) = true, want false", s)
 				}
@@ -373,6 +376,55 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	if err != nil {
 		t.Fatalf("an open after the rollback panic's Close = %v, want the lease and the engine lock released", err)
+	}
+	closeDB(t, reopened)
+}
+
+// TestFenceKeepsTheFirstCause fails a commit whose rollback panics and
+// whose outcome the meta check cannot read: the rollback's panic fences
+// first, and the unknown commit's cause is logged and dropped.
+func TestFenceKeepsTheFirstCause(t *testing.T) {
+	rec, logger := newRecorder()
+	o := storeOptions()
+	o.Logger = logger
+	db, users, path := callbackStoreAt(t, o)
+	lost := false
+	t.Cleanup(bolttable.SetBeginHook(func() error {
+		if lost {
+			return errors.New("no mapping")
+		}
+		return nil
+	}))
+	restoreCommit := bolttable.SetCommitHook(func(func() error) error {
+		lost = true
+		return errors.New("remap failed")
+	})
+	restoreRollback := bolttable.SetRollbackPanic()
+	err := db.Update(t.Context(), putRow(users, 1, 1))
+	restoreRollback()
+	restoreCommit()
+	lost = false
+	wantUnknown(t, "the commit", err)
+	fe := fenceOf(t, db)
+	if _, ok := errors.AsType[*bolttable.PanicError](fe.Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError, the first cause", fe.Cause)
+	}
+	var dropped []string
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.fence.cause_dropped" {
+			dropped = append(dropped, attrs(r)["code"].String())
+		}
+	}
+	if !slices.Equal(dropped, []string{"commit_unknown"}) {
+		t.Errorf("cause_dropped lines carry codes %q, want one commit_unknown", dropped)
+	}
+	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	if err != nil {
+		t.Fatalf("Open after the close = %v", err)
 	}
 	closeDB(t, reopened)
 }
@@ -486,6 +538,19 @@ func TestOpenFencedByItsOwnCommit(t *testing.T) {
 	if _, after := f.attempts(); len(after) != 1 || !after[0].Library || after[0].N != 1 {
 		t.Errorf("AfterMeta saw %+v, want the commit point as attempt 1 of a library transaction", after)
 	}
+	t.Run("its engine close failing", func(t *testing.T) {
+		closeErr := errors.New("engine close")
+		faults := f.faults()
+		faults.Close = func() error { return closeErr }
+		db, err := bolttable.Open(t.Context(), newStore(t), extendedSchema(t), bolttabletest.WithFaults(storeOptions(), faults))
+		if db != nil {
+			_ = db.Close(closeContext(t))
+		}
+		wantUnknown(t, "the open", err)
+		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, closeErr) {
+			t.Errorf("the open = %v, want ErrCommitUnknown joined with ErrCloseFailed over the close fault", err)
+		}
+	})
 	reopened, err := bolttable.Open(t.Context(), path, extendedSchema(t), storeOptions())
 	if err != nil {
 		t.Fatalf("the next open = %v, want the lease released", err)

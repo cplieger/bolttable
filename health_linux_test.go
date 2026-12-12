@@ -78,23 +78,30 @@ func TestWriteHealthCountsStorageFailuresOnly(t *testing.T) {
 	if r.Failures != 1 || !r.Failing || r.Fenced || !errors.Is(r.LastErr, bolttable.ErrCommit) || r.FirstFailed.IsZero() || h.Healthy() {
 		t.Errorf("after ErrCommit: %+v, want one failure, failing, unfenced, unhealthy", r)
 	}
+	failNext = true
+	if err := db.Update(t.Context(), putRow(users, 2, 1)); !errors.Is(err, bolttable.ErrCommit) {
+		t.Fatalf("a second Faults.Commit failure = %v, want ErrCommit", err)
+	}
+	if r2 := h.Record(); r2.Failures != 2 || !r2.FirstFailed.Equal(r.FirstFailed) || r2.LastFailed.Before(r.LastFailed) {
+		t.Errorf("after a second failure: %+v, want two failures, FirstFailed kept at %v", r2, r.FirstFailed)
+	}
 	if err := db.Update(t.Context(), putRow(users, 3, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if r := h.Record(); r.Failures != 1 || r.Failing || !r.FirstFailed.IsZero() || !errors.Is(r.LastErr, bolttable.ErrCommit) || !h.Healthy() {
+	if r := h.Record(); r.Failures != 2 || r.Failing || !r.FirstFailed.IsZero() || !errors.Is(r.LastErr, bolttable.ErrCommit) || !h.Healthy() {
 		t.Errorf("after the next success: %+v, want healthy, the failure kept in Failures and LastErr", r)
 	}
 	f.armed.Store(true)
 	_ = db.Update(t.Context(), putRow(users, 4, 1))
 	f.armed.Store(false)
 	r = h.Record()
-	if r.Failures != 2 || !r.Failing || !r.Fenced || !errors.Is(r.LastErr, bolttable.ErrCommitUnknown) {
-		t.Errorf("after ErrCommitUnknown: %+v, want two failures, failing and fenced", r)
+	if r.Failures != 3 || !r.Failing || !r.Fenced || !errors.Is(r.LastErr, bolttable.ErrCommitUnknown) {
+		t.Errorf("after ErrCommitUnknown: %+v, want three failures, failing and fenced", r)
 	}
 	for range 2 {
 		wantFenced(t, "a fenced Update", db.Update(t.Context(), putRow(users, 9, 1)))
 	}
-	if r := h.Record(); r.Failures != 2 || !r.Fenced {
+	if r := h.Record(); r.Failures != 3 || !r.Fenced {
 		t.Errorf("after fenced refusals: %+v, want no failure added", r)
 	}
 }
@@ -138,13 +145,15 @@ func TestWriteHealthCommitOrder(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- db.Update(t.Context(), putRow(users, 1, 1)) }()
 	wait(t, inHold, "the blocked OnCommit")
-	if err := db.Update(context.WithValue(t.Context(), commitKey{}, true), putRow(users, 2, 1)); !errors.Is(err, bolttable.ErrCommit) {
-		t.Fatalf("the later commit = %v, want ErrCommit", err)
-	}
+	later := make(chan error, 1)
+	go func() { later <- db.Update(context.WithValue(t.Context(), commitKey{}, true), putRow(users, 2, 1)) }()
 	wait(t, failing, "the commit fault")
 	close(hold)
 	if err := answer(t, done, "the blocked call"); err != nil {
 		t.Fatal(err)
+	}
+	if err := answer(t, later, "the later commit"); !errors.Is(err, bolttable.ErrCommit) {
+		t.Fatalf("the later commit = %v, want ErrCommit", err)
 	}
 	if r := db.WriteHealth().Record(); !r.Failing {
 		t.Errorf("record = %+v, want failing: the blocked call's success was recorded before the later failure", r)
@@ -230,7 +239,7 @@ func limitFileSize(size int64) (restore func() error, err error) {
 	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		return nil, err
 	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: uint64(size), Max: limit.Max}); err != nil { //nolint:gosec // a file size is never negative
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: uint64(size), Max: limit.Max}); err != nil {
 		return nil, err
 	}
 	return func() error { return syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit) }, nil

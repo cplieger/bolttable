@@ -47,10 +47,10 @@ func (b *birth) write(ctx context.Context, tx *bbolt.Tx) error {
 	t.run.birth, t.run.removals = true, b.before != nil
 	defer t.read.end()
 	initErr := runInit(b.init, t)
+	t.read.end()
 	if initErr == nil && t.fault == nil {
 		initErr = runInit(func(t *Tx) error { return t.finish(b.before) }, t)
 	}
-	t.read.end()
 	if err := t.answer(initErr); err != nil {
 		return err
 	}

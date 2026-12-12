@@ -604,28 +604,37 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
 
 func (db *DB) Close(ctx context.Context) error
     Close stops admission, waits for the calls in flight, bounded by ctx,
-    which must carry a deadline (a ctx with none answers ErrMisuse), closes
-    the file and releases the lease Open took. When ctx ends first, Close
-    answers its error and the handle keeps serving. A second Close returns nil;
-    a close whose engine close fails answers an error wrapping ErrCloseFailed,
-    the handle closed all the same. A ctx of a transaction of this open answers
-    ErrReentrant at once, since Close would wait for it.
+    which must carry a deadline (a ctx with none answers ErrMisuse), closes the
+    file and releases the lease Open took; ctx ending first answers its error
+    and the handle keeps serving. A second Close returns nil. A failed engine
+    close answers an error wrapping ErrCloseFailed, the handle closed all the
+    same; a fenced open answers its *WriteFenceError, joined with that error.
+    A ctx of a transaction of this open answers ErrReentrant.
+
+func (db *DB) Err() error
+    Err reports the open's write fence: nil, or a *WriteFenceError, which
+    matches ErrWriteFenced and holds its cause in Cause without wrapping it.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     Update runs fn in a write transaction of its own and commits it. A ctx that
     ends while it waits for the writer, or after fn and before the commit,
     rolls back and answers ctx.Err(); the commit never reads ctx. A poisoned
     Tx rolls back, answering the fault, fn's error matching it, or both joined.
-    Else: fn's error, ErrCommit or ErrCommitUnknown, or at once ErrClosed,
-    ErrMisuse (a nil fn, a Batch member's ctx on another file) or ErrReentrant
-    (a ctx of this open's transaction), all WriteOutcome's four outcomes.
-    A panic in fn rolls back and reaches the caller.
+    Else: fn's error, ErrCommit, ErrCommitUnknown or, on a fenced open,
+    its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil fn,
+    a Batch member's ctx on another file) or ErrReentrant (a ctx of this open's
+    transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and
+    reaches the caller.
 
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
     done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a transaction of
-    this open, and ErrClosed after Close.
+    this open, and ErrClosed after Close; a fenced open whose engine can begin
+    no transaction answers its *WriteFenceError.
+
+func (db *DB) WriteHealth() *WriteHealth
+    WriteHealth answers the open's write health, which starts empty.
 
 type DeclarationDigest struct {
 	Namespace string   // the namespace ID
@@ -1026,6 +1035,7 @@ type Options struct {
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
 	LockWait time.Duration
+	// Has unexported fields.
 }
     Options configures Open and Create. Every zero value but Build's and Name's
     works and means the default its field names. Open and Create copy every
@@ -1598,6 +1608,54 @@ func (Uint64Key) ParseKey(b []byte) (uint64, error)
 func (Uint64Key) Revision() string
     Revision answers "1".
 
+type WriteFenceError struct {
+	// Cause is the failure that fenced the open: an error wrapping
+	// ErrCommitUnknown, a failed remap's included (after it reads are
+	// refused too), or the *PanicError of an engine rollback.
+	Cause error
+	// At is when the fence latched.
+	At time.Time
+	// Labels are the operation labels of the fencing commit's calls, in
+	// join order: one entry for an Update, one per member for a Batch
+	// group. The slice is a copy.
+	Labels []string
+}
+    WriteFenceError is an open's write fence. It matches ErrWriteFenced and
+    never ErrCommit, ErrCommitUnknown, ErrClosed or ErrNewerBuild, so it has no
+    Unwrap: Cause holds the failure that fenced the open.
+
+func (e *WriteFenceError) Error() string
+    Error says that writes are fenced, that a restart or a reopen is required,
+    and the cause.
+
+func (e *WriteFenceError) Is(target error) bool
+    Is reports whether target is ErrWriteFenced.
+
+type WriteHealth struct {
+	// Has unexported fields.
+}
+    WriteHealth is an open's write health, for a health check. The library owns
+    it and records each storage outcome in the commit step, under the writer; an
+    app only reads it. It is safe for concurrent use and satisfies health/v2's
+    Signal, so an app registers it once at start-up.
+
+func (h *WriteHealth) Healthy() bool
+    Healthy reports that neither Failing nor Fenced is set.
+
+func (h *WriteHealth) Record() WriteRecord
+    Record returns the current state.
+
+type WriteRecord struct {
+	LastErr     error     // the latest failure, kept after a recovery
+	FirstFailed time.Time // start of the current failing run; zero when not failing
+	LastFailed  time.Time
+	LastOK      time.Time
+	Failures    uint64 // every storage failure recorded; never reset
+	Failing     bool   // the latest outcome recorded was a failure
+	Fenced      bool   // the current open is fenced: read at the call from its fence, never recorded
+}
+    WriteRecord is WriteHealth's state at one moment.
+
 
 ==> github.com/cplieger/bolttable/v2/bolttabletest
 package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
@@ -1666,8 +1724,53 @@ func SkipPublicationSyncs() (restore func())
     the crash suite's red control and never belongs in a program that serves a
     store.
 
+func WithFaults(o bolttable.Options, f Faults) bolttable.Options
+    WithFaults returns o with f set.
+
 
 TYPES
+
+type Commit struct {
+	Labels  []string // the operation labels of its calls, in join order
+	N       uint64   // the attempt's ordinal on its open, from 1; never reused
+	Library bool     // a library transaction
+}
+    Commit describes one physical commit attempt to Faults.BeforeMeta and
+    Faults.AfterMeta.
+
+type Faults struct {
+	// Commit is asked once per run of every Update and Batch call, after
+	// its fn and finish step, with the call's context; library
+	// transactions never ask it. A non-nil error fails the selected run as
+	// its finish step would fail: the run rolls back, no callback runs,
+	// the open is not fenced, and the call answers an error wrapping
+	// ErrCommit and the hook's error. Under Batch the selected member
+	// leaves its group run and runs alone, where it is asked again, while
+	// its siblings commit.
+	Commit func(ctx context.Context) error
+
+	// AfterMeta is asked once per physical commit that succeeded, library
+	// transactions included. true makes it answer as if its sync failed
+	// after the meta write: the commit is on disk, every call of it
+	// answers an error wrapping ErrCommitUnknown, its revisions are
+	// delivered as one gap change, and the open is fenced.
+	AfterMeta func(c Commit) bool
+
+	// BeforeMeta observes each physical commit attempt, library
+	// transactions included, after its runs' finish steps and before the
+	// engine's Commit.
+	BeforeMeta func(c Commit)
+
+	// Close is asked once when an open's engine has closed; a non-nil
+	// error is answered as the engine's close failure, wrapped in
+	// ErrCloseFailed.
+	Close func() error
+}
+    Faults fail chosen commits, for tests of an app's write-fault handling.
+    WithFaults sets them on Options before Open or Create. A group-wide failure
+    before the meta write, which fails every member of a Batch group with
+    ErrCommit and reruns none, is not among them: only an RLIMIT_FSIZE child
+    process reproduces it.
 
 type IndexCase[K, V any] struct {
 	Name  string
@@ -1786,6 +1889,9 @@ var DescribeCounter func(c any) (d Declaration, ok bool)
     DescribeCounter is assigned by the core: it answers a *bolttable.Counter's
     declaration, ok false for any other value.
 
+var SetFaults func(o any, f Faults)
+    SetFaults is assigned by the core: it sets f on o, a *bolttable.Options.
+
 var SetPublishFault func(skip bool)
     SetPublishFault is assigned by the core: while skip is true, every directory
     sync of a publication is a no-op, the crash suite's red control, which must
@@ -1793,6 +1899,13 @@ var SetPublishFault func(skip bool)
 
 
 TYPES
+
+type Commit struct {
+	Labels  []string
+	N       uint64
+	Library bool
+}
+    Commit is bolttabletest.Commit.
 
 type Declaration struct {
 	Schema   any
@@ -1806,6 +1919,16 @@ type Declaration struct {
     Schema is the *bolttable.Schema declaring it, Table the *bolttable.Table it
     writes through (a cascade's child), Parent a cascade's parent table (nil for
     a counter), and Key encodes a key of Table under its key codec.
+
+type Faults struct {
+	Commit     func(ctx context.Context) error
+	AfterMeta  func(c Commit) bool
+	BeforeMeta func(c Commit)
+	Close      func() error
+}
+    Faults are bolttabletest.Faults as the core reads them; Commit
+    describes one physical commit attempt to BeforeMeta and AfterMeta, with
+    bolttabletest.Commit's fields.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

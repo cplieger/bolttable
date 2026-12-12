@@ -230,13 +230,19 @@ func (tx *Tx) finish(before beforeCommitFunc) error {
 
 // beforeCommit runs BeforeCommit in the run's BeforeCommit phase and
 // answers its returned subjects, checked against the subject rules and
-// each kept once.
+// each kept once. fn's Tx has ended, so BeforeCommit gets a Tx of its own
+// over the run, ended when it returns, whose state the run then takes.
 func (tx *Tx) beforeCommit(before beforeCommitFunc, rev uint64) ([]Subject, error) {
 	r := &tx.run
 	p := &Pending{Rev: rev, Touched: cloneSubjects(r.subjects), Marks: slices.Clone(r.marks), Removed: slices.Clone(r.removed)}
-	r.before = true
-	defer func() { r.before = false }()
-	returned, err := before(tx, p)
+	bt := *tx
+	bt.read.state = new(txState)
+	bt.run.before = true
+	defer bt.read.end()
+	returned, err := before(&bt, p)
+	bt.read.end()
+	bt.run.before = false
+	tx.op, tx.fault, tx.run, tx.opBound, tx.mutated = bt.op, bt.fault, bt.run, bt.opBound, bt.mutated
 	if err != nil {
 		return nil, err
 	}

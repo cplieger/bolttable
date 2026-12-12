@@ -4,6 +4,8 @@
 // assigns each one when it is initialised; nothing else assigns them.
 package seam
 
+import "context"
+
 // SetPublishFault is assigned by the core: while skip is true, every
 // directory sync of a publication is a no-op, the crash suite's red
 // control, which must then find a lost name.
@@ -45,3 +47,23 @@ var CascadeOwner func(c, k, v any) (parent []byte, declared bool, err error)
 // of the cascade deletes for the encoded parent key, planned by the write
 // pipeline's own walk.
 var CascadeChildren func(r, c any, parent []byte) ([][]byte, error)
+
+// Faults are bolttabletest.Faults as the core reads them; Commit describes
+// one physical commit attempt to BeforeMeta and AfterMeta, with
+// bolttabletest.Commit's fields.
+type Faults struct {
+	Commit     func(ctx context.Context) error
+	AfterMeta  func(c Commit) bool
+	BeforeMeta func(c Commit)
+	Close      func() error
+}
+
+// Commit is bolttabletest.Commit.
+type Commit struct {
+	Labels  []string
+	N       uint64
+	Library bool
+}
+
+// SetFaults is assigned by the core: it sets f on o, a *bolttable.Options.
+var SetFaults func(o any, f Faults)

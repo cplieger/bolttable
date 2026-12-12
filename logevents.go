@@ -20,6 +20,7 @@ const (
 	eventDriftFlagged
 	eventStampRecordReplaced
 	eventPanicHandlerPanicked
+	eventFenceCauseDropped
 	eventCount
 )
 
@@ -45,6 +46,7 @@ var logEvents = [eventCount]logEventRow{
 	eventDriftFlagged:         {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
 	eventStampRecordReplaced:  {name: "bolttable.stamp.record_replaced", level: slog.LevelWarn},
 	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", "label", "trace"}},
+	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
 }
 
 // log writes the event with one value per field, in the table's order.

@@ -60,6 +60,32 @@ func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	return d
 }
 
+// appendGap appends the delivery of runs, whose commit's outcome is
+// unknown, to the chain: one gap change from the first revision they
+// reserved through the last, under a context carrying only the delivery
+// marker, and none of their AfterCommit functions; an empty delivery when
+// they reserved none. The caller holds the writer.
+func (db *DB) appendGap(runs []*Tx) *delivery {
+	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
+	db.writer.tail = d.done
+	var first, last uint64
+	for _, t := range runs {
+		if c := t.run.change; c != nil {
+			if first == 0 {
+				first = c.Rev
+			}
+			last = c.Rev
+		}
+	}
+	if first == 0 || db.hooks.onCommit == nil {
+		return d
+	}
+	c := Change{Rev: first, Reserved: &Reserved{Kind: ReservedGap, Through: last}}
+	ctx := markDelivery(context.Background(), &db.handle)
+	d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: first, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, c) }})
+	return d
+}
+
 // run runs the delivery on the committing goroutine once the delivery
 // before it has finished, then marks it finished and answers its calls.
 func (d *delivery) run() {

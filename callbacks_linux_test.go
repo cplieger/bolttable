@@ -460,6 +460,20 @@ func TestNoCallbacksForFailedRuns(t *testing.T) {
 	if revs := seen.revs(); !slices.Equal(revs, []uint64{1, 2}) {
 		t.Errorf("OnCommit received %v, want only the group's two changes", revs)
 	}
+	t.Run("an unknown commit", func(t *testing.T) {
+		var f metaFault
+		var seen changes
+		db, users, _ := fencedStore(t, &f, &seen)
+		f.armed.Store(true)
+		var afters atomic.Int64
+		wantUnknown(t, "the unknown commit", db.Update(t.Context(), afterCommit(users, 1, func(context.Context) { afters.Add(1) })))
+		if n := afters.Load(); n != 0 {
+			t.Errorf("%d AfterCommit functions ran, want none", n)
+		}
+		if got := seen.all(); len(got) != 1 || got[0].Reserved == nil || got[0].Reserved.Kind != bolttable.ReservedGap {
+			t.Errorf("OnCommit received %+v, want only the gap change", got)
+		}
+	})
 }
 
 func TestBeforeCommitRules(t *testing.T) {

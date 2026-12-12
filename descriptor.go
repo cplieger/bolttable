@@ -239,25 +239,33 @@ var fixedLeaves = map[reflect.Type]string{
 	reflect.TypeFor[json.RawMessage](): "raw",
 }
 
-// describeJSON walks t as encoding/json writes and reads it.
-func describeJSON(t reflect.Type) (Descriptor, error) {
-	members, err := jsonMembers(t)
-	if err != nil {
-		return Descriptor{}, err
-	}
-	return newDescriptor(members), nil
-}
-
-// jsonMembers answers the members describeJSON encodes.
-func jsonMembers(t reflect.Type) ([]member, error) {
-	w := walker{}
+// walkJSON walks t as encoding/json writes and reads it.
+func walkJSON(t reflect.Type) (*walker, error) {
+	w := &walker{types: map[string]reflect.Type{}}
 	err := w.walk(Path{}, 0, t.String(), t, member{})
-	return w.members, err
+	return w, err
 }
 
 type walker struct {
+	types   map[string]reflect.Type // each member's Go type by path, its pointers kept
 	members []member
 	stack   []frame // the composite types being walked, outermost first
+}
+
+// builtMember is a member of the build's value type with its Go type.
+type builtMember struct {
+	typ reflect.Type
+	member
+}
+
+// built answers the walked members with their Go types by path; a cycle
+// segment has none.
+func (w *walker) built() map[string]builtMember {
+	out := make(map[string]builtMember, len(w.members))
+	for _, m := range w.members {
+		out[m.path.segs] = builtMember{member: m, typ: w.types[m.path.segs]}
+	}
+	return out
 }
 
 type frame struct {
@@ -270,6 +278,7 @@ type frame struct {
 // name; m carries the member's emission policy.
 func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m member) error {
 	m.path = path
+	w.types[path.segs] = t
 	t, null := deref(t)
 	composite, err := describeKind(t, null, &m)
 	if err != nil {
@@ -323,6 +332,22 @@ func deref(t reflect.Type) (elem reflect.Type, null string) {
 	return t, null
 }
 
+// The kinds of a member with members of its own.
+const (
+	kindObject = "object"
+	kindArray  = "array"
+	kindMap    = "map"
+)
+
+// composite reports whether kind, its nullability stripped, has members.
+func composite(kind string) bool {
+	switch strings.TrimPrefix(kind, "?") {
+	case kindObject, kindArray, kindMap:
+		return true
+	}
+	return false
+}
+
 // describeKind sets m's kind, and a fixed array's length or a map's key
 // kind, and reports whether t has members to walk.
 func describeKind(t reflect.Type, null string, m *member) (bool, error) {
@@ -336,17 +361,17 @@ func describeKind(t reflect.Type, null string, m *member) (bool, error) {
 	}
 	switch t.Kind() {
 	case reflect.Slice:
-		m.kind = null + "array"
+		m.kind = null + kindArray
 	case reflect.Array:
-		m.kind, m.length, m.fixed = null+"array", t.Len(), true
+		m.kind, m.length, m.fixed = null+kindArray, t.Len(), true
 	case reflect.Map:
 		key, err := mapKeyKind(t.Key())
 		if err != nil {
 			return false, err
 		}
-		m.kind, m.key = null+"map", key
+		m.kind, m.key = null+kindMap, key
 	case reflect.Struct:
-		m.kind = null + "object"
+		m.kind = null + kindObject
 	default:
 		return false, errors.New("a " + t.Kind().String() + " has no JSON encoding")
 	}

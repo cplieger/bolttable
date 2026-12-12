@@ -19,16 +19,9 @@ import (
 // so its tables run the decode pass.
 var knownFormats = map[byte]bool{descriptorD1: false}
 
-// The steps the dev tag lacks; an open whose plan needs one refuses with
-// ErrUpgradeBlocked naming it.
-const (
-	stepClear           = "the clear"
-	stepClearConstraint = stepClear + " (" + string(FindingConstraint) + ")"
-	stepDecodePass      = "the decode pass"
-	stepRebuild         = "the rebuild"
-	stepUniqueBuild     = "the unique-index build"
-	stepRemoval         = "the constraint removal"
-)
+// newestFormat is the descriptor format a commit records for every table
+// of a manifest it writes.
+var newestFormat = descriptorD1
 
 // storedTable is a table entry of a stored manifest with its record.
 type storedTable struct {
@@ -56,12 +49,8 @@ type comparison struct {
 	ns      map[string]*manifest
 	tables  map[string]storedTable
 	diffs   map[[2]string]*Difference // by namespace and table ID
+	removed map[string]bool           // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
-}
-
-// blockedStep is a step a table's plan needs that this tag lacks.
-type blockedStep struct {
-	table, step string
 }
 
 // compare decides the open's plan from the stored manifests and s, in tx,
@@ -83,7 +72,10 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 // finding and blocked step, and answers the declared tables the file does
 // not store; its error is a stored descriptor that does not split.
 func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []*tableDef, error) {
-	c := &comparison{tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, diffs: map[[2]string]*Difference{}}
+	c := &comparison{
+		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{},
+		diffs: map[[2]string]*Difference{}, removed: map[string]bool{},
+	}
 	for _, m := range stored {
 		c.ns[m.namespace] = m
 		for i := range m.tables {
@@ -201,31 +193,29 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 // unique index is a constraint.
 func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
-	others := func(ids []derivedID) []derivedID {
-		return slices.DeleteFunc(slices.Clone(ids), func(id derivedID) bool { return id.kind == 'u' })
-	}
-	if !slices.Equal(others(st.entry.derived), others(built)) {
-		c.block(d, stepRebuild)
-	}
 	for _, id := range st.entry.derived {
 		switch {
-		case id.kind != 'u' || slices.Contains(built, id):
+		case slices.Contains(built, id):
+		case id.kind != 'u':
+			c.block(d, stepRebuild, id.declaration())
 		case removes(d, RemoveIndex, id.name, id.revision):
-			c.block(d, stepRemoval)
+			c.block(d, stepRemoval, id.declaration())
 		default:
-			c.constraint(d, FindingConstraint, "unique index "+id.name+" (revision "+id.revision+")")
+			c.constraint(d, FindingConstraint, id.declaration())
 		}
 	}
 	for _, id := range built {
 		switch {
+		case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
+			c.block(d, stepRebuild, id.declaration())
 		case id.kind != 'u':
 		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
 			c.constraint(d, FindingReserved, "unique index "+id.name+" (reserved under revision "+id.revision+")")
 		case slices.Contains(st.entry.derived, id):
 		case st.m.clearable && d.ns.clearable:
-			c.block(d, stepClearConstraint)
+			c.block(d, stepClearConstraint, id.declaration())
 		default:
-			c.block(d, stepUniqueBuild)
+			c.block(d, stepUniqueBuild, id.declaration())
 		}
 	}
 }
@@ -266,31 +256,28 @@ func (c *comparison) declaredCascades(stored map[string]bool) {
 				c.constraint(d, FindingReserved, "cascade "+cs.name+" (reserved under revision "+cs.revision+")")
 			}
 			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
-				c.block(cs.child, stepClearConstraint)
+				c.block(cs.child, stepClearConstraint, "cascade "+cs.name+" (revision "+cs.revision+")")
 			}
 		}
 	}
 }
 
 // storedCascadeDiffers checks each declared endpoint of the stored cascade
-// id, which the build does not declare at that identity: the removal when
-// a tombstone on its parent removes it, else a constraint difference.
+// id, which the build does not declare at that identity: removed at the
+// commit point when a tombstone on its parent applies, else a constraint
+// difference.
 func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) {
 	r := byteReader{b: id}
 	name, parent, child := r.str(), r.str(), r.str()
 	r.bytes()
 	r.byte1()
 	revision := r.str()
-	removed := defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision)
+	if defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision) {
+		c.removed[string(id)] = true
+		return
+	}
 	for _, end := range []string{parent, child} {
-		switch d := defs[end]; {
-		case d == nil:
-		case removed:
-			// The removal waits for its step: carry unions every stored
-			// cascade back into the manifest, so admitting here would keep
-			// the removed cascade beside its reservation.
-			c.block(d, stepRemoval)
-		default:
+		if d := defs[end]; d != nil {
 			c.constraint(d, FindingConstraint, "cascade "+name+" (revision "+revision+")")
 		}
 	}
@@ -301,7 +288,7 @@ func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) 
 func (c *comparison) constraint(d *tableDef, r FindingReason, declaration string) {
 	st, ok := c.tables[d.id]
 	if ok && st.m.clearable && d.ns.clearable {
-		c.block(d, stepClearConstraint)
+		c.block(d, stepClearConstraint, declaration)
 		return
 	}
 	c.find(d, r, declaration)
@@ -375,8 +362,8 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) (cleared bool, e
 	if kinds := kindDifferences(stored, built); len(kinds) > 0 {
 		return c.trigger(d, st.m, FindingMemberKind, kinds...), nil
 	}
-	if superseded || !slices.EqualFunc(stored, built, func(a, b member) bool { return a.path == b.path }) {
-		c.block(d, stepDecodePass)
+	if d.built != nil && (superseded || !slices.EqualFunc(stored, built, func(a, b member) bool { return a.path == b.path })) {
+		return false, c.decodePass(d, st, stored)
 	}
 	return false, nil
 }
@@ -390,7 +377,9 @@ func codecDeclaration(which, format, revision string) string {
 // it when only one does. It reports whether the table is cleared.
 func (c *comparison) trigger(d *tableDef, m *manifest, r FindingReason, declarations ...string) bool {
 	if m.clearable && d.ns.clearable {
-		c.block(d, stepClear+" ("+string(r)+")")
+		for _, decl := range declarations {
+			c.block(d, stepClear+" ("+string(r)+")", decl)
+		}
 		return true
 	}
 	for _, decl := range declarations {
@@ -416,12 +405,8 @@ func (c *comparison) keptSide(d *tableDef, m *manifest) {
 // revision refuses, names folded as encoding/json folds them.
 func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
 	members, _ := decodeD1([]byte(d.desc.bytes))
-	for _, rec := range e.reservations {
-		r := byteReader{b: rec}
-		if r.byte1() != recordDrop {
-			continue
-		}
-		reserved, revision := Path{segs: string(r.bytes())}.segments(), r.str()
+	for _, dr := range storedDrops(e) {
+		reserved, revision := dr.Path.segments(), dr.Revision
 		if revision != d.valueRevision {
 			continue
 		}
@@ -518,39 +503,25 @@ func validDescriptorPath(segs []byte) bool {
 }
 
 func (c *comparison) find(d *tableDef, r FindingReason, declaration string) {
-	c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, r, declaration)
+	c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, Finding{Reason: r, Declaration: declaration})
 }
 
 func (c *comparison) findNamespace(ns *Namespace, r FindingReason, declaration string) {
-	c.add(Difference{Namespace: ns.id}, r, declaration)
+	c.add(Difference{Namespace: ns.id}, Finding{Reason: r, Declaration: declaration})
 }
 
-// add records the finding on the difference whose namespace and table
-// are at's, made from at when it is the first.
-func (c *comparison) add(at Difference, r FindingReason, declaration string) {
+// add records f on the difference whose namespace and table are at's,
+// made from at when it is the first.
+func (c *comparison) add(at Difference, f Finding) {
 	key := [2]string{at.Namespace, at.Table}
 	td := c.diffs[key]
 	if td == nil {
 		td = &at
 		c.diffs[key] = td
 	}
-	f := Finding{Reason: r, Declaration: declaration}
 	if !slices.ContainsFunc(td.Findings, func(g Finding) bool { return g.Reason == f.Reason && g.Declaration == f.Declaration }) {
 		td.Findings = append(td.Findings, f)
 	}
-}
-
-func (c *comparison) block(d *tableDef, step string) {
-	c.blocked = append(c.blocked, blockedStep{table: d.id, step: step})
-}
-
-// blockedError is the ErrUpgradeBlocked refusal naming each step.
-func blockedError(steps []blockedStep) error {
-	parts := make([]string, 0, len(steps))
-	for _, b := range steps {
-		parts = append(parts, fmt.Sprintf("table %q: %s is a step this tag lacks", b.table, b.step))
-	}
-	return fmt.Errorf("%w: %s", ErrUpgradeBlocked, strings.Join(parts, "; "))
 }
 
 // refusal answers the *ContractError over every finding, else the
@@ -587,7 +558,8 @@ func (c *comparison) contractError() *ContractError {
 // plan builds each declared namespace's manifest: the build's tables at
 // their stored generations, or the raised one for created, each stored
 // reservation kept beside the build's, and every unknown table and
-// section carried as stored. A manifest equal to the stored one is not
+// section carried as stored. A manifest that differs from the stored one
+// only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
 	p := &plan{manifests: map[string][]byte{}, created: created}
@@ -613,10 +585,10 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 			p.manifests[ns.id], _ = m.encode()
 			continue
 		}
-		m.carry(stored)
-		b, _ := m.encode()
-		if was, _ := stored.encode(); !bytes.Equal(b, was) {
-			p.manifests[ns.id] = b
+		m.carry(stored, c.removed)
+		was, _ := stored.encode()
+		if same, _ := m.withStoredFormats(stored).encode(); !bytes.Equal(same, was) {
+			p.manifests[ns.id], _ = m.encode()
 		}
 	}
 	return p, nil
@@ -624,11 +596,12 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 
 // carry adds what stored holds and m does not declare: its unknown
 // sections, its unknown tables' entries and records, the cascades between
-// them, and its reservations. The comparison has refused every other
-// stored cascade the build does not declare.
-func (m *manifest) carry(stored *manifest) {
+// them except those removed names, and its reservations. The comparison
+// has refused every other stored cascade the build does not declare.
+func (m *manifest) carry(stored *manifest, removed map[string]bool) {
 	m.others = stored.others
-	m.cascades = unionRecords(m.cascades, stored.cascades)
+	kept := slices.DeleteFunc(slices.Clone(stored.cascades), func(id []byte) bool { return removed[string(id)] })
+	m.cascades = unionRecords(m.cascades, kept)
 	m.cascadeReservations = unionRecords(m.cascadeReservations, stored.cascadeReservations)
 	for i := range stored.tables {
 		e := stored.tables[i]
@@ -642,6 +615,26 @@ func (m *manifest) carry(stored *manifest) {
 	}
 	slices.SortFunc(m.tables, func(a, b tableEntry) int { return strings.Compare(a.id, b.id) })
 	slices.SortFunc(m.records, func(a, b tableRecord) int { return strings.Compare(a.id, b.id) })
+}
+
+// withStoredFormats answers m with each table whose descriptor bytes
+// equal its stored ones, in a format this build reads and does not mark
+// superseded, at that stored format.
+func (m *manifest) withStoredFormats(stored *manifest) *manifest {
+	k := *m
+	k.tables = slices.Clone(m.tables)
+	for i := range k.tables {
+		t := &k.tables[i]
+		j := slices.IndexFunc(stored.tables, func(e tableEntry) bool { return e.id == t.id })
+		if j < 0 {
+			continue
+		}
+		e := &stored.tables[j]
+		if superseded, known := knownFormats[e.descFormat]; known && !superseded && bytes.Equal(e.desc, t.desc) {
+			t.descFormat = e.descFormat
+		}
+	}
+	return &k
 }
 
 // unionRecords answers the sorted union of two sorted record lists.

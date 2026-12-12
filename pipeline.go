@@ -107,7 +107,7 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
 // StringKey, Int64Key and BytesKey included). It writes nothing, takes no
 // transaction, and answers a write's encoding refusals and its parse or
 // decode refusal as Put would.
-func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic // unnamedResult: the signature is the design's API
+func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic // unnamedResult: the key and value results are the exported signature
 	var zero K
 	d := t.table()
 	if d == nil || v == nil {

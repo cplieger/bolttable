@@ -71,13 +71,19 @@ type JSONOptions struct {
 // interface member's numbers as json.Number, so a rewrite never rounds
 // one, and refuses data after the value.
 func JSON[V any](o JSONOptions) Codec[V] {
-	d, err := describeJSON(reflect.TypeFor[V]())
-	return jsonCodec[V]{revision: o.Revision, desc: d, descErr: err, dropped: slices.Clone(o.Dropped)}
+	w, err := walkJSON(reflect.TypeFor[V]())
+	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped)}
+	if err == nil {
+		c.built = w.built()
+		c.desc = newDescriptor(w.members)
+	}
+	return c
 }
 
 // jsonCodec is JSON's codec; revision is the app's part of its revision.
 type jsonCodec[V any] struct {
 	descErr  error
+	built    map[string]builtMember
 	revision string
 	desc     Descriptor
 	dropped  []Dropped
@@ -173,7 +179,7 @@ func checkValueCodec[V any](v Codec[V]) string {
 		if r := checkRevision(c.revision); r != "" {
 			return fmt.Sprintf("value codec revision %q: %s", c.revision, r)
 		}
-		members, _ := jsonMembers(reflect.TypeFor[V]())
+		members, _ := decodeD1([]byte(c.desc.bytes))
 		return checkDropped(members, c.Revision(), c.dropped)
 	}
 	if v.Schema() == (Descriptor{}) {

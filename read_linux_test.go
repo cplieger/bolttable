@@ -105,6 +105,20 @@ func init() {
 			_, _, err := lookup(t, f, []byte("a@x"))
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
 		}},
+		corruptProducerCase{name: "Get over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			db, tb := nestedEmptyRow(t)
+			var err error
+			view(t, db, func(r *bolttable.ReadTx) { _, _, err = tb.Get(r, 1) })
+			return nestedEmptyCorrupt(t, db), err
+		}},
+		corruptProducerCase{name: "Scan over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			db, tb := nestedEmptyRow(t)
+			var err error
+			view(t, db, func(r *bolttable.ReadTx) {
+				err = tb.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil })
+			})
+			return nestedEmptyCorrupt(t, db), err
+		}},
 		corruptProducerCase{name: "Index.Row over a unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
@@ -316,6 +330,30 @@ func undecodable(t *testing.T, f *fixture, k uint64) bolttable.CorruptError {
 	return bolttable.CorruptError{
 		Namespace: "app", Table: "users", Key: fingerprintIn(t, f.db, u64(k)), What: bolttable.CorruptRowValue,
 		Subject: append(bolttable.Subject("u"), u64(k)...),
+	}
+}
+
+// nestedEmptyRow answers a store whose table empties, under emptyCodec,
+// holds a nested bucket at key 1. emptyCodec decodes any bytes, so only the
+// nested-bucket check can refuse the key.
+func nestedEmptyRow(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, user]) {
+	t.Helper()
+	var tb *bolttable.Table[uint64, user]
+	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+		tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+	})
+	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
+		t.Fatal(err)
+	}
+	return db, tb
+}
+
+// nestedEmptyCorrupt is the *CorruptError of nestedEmptyRow's key 1.
+func nestedEmptyCorrupt(t *testing.T, db *bolttable.DB) bolttable.CorruptError {
+	t.Helper()
+	return bolttable.CorruptError{
+		Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
+		Subject: append(bolttable.Subject("e"), u64(1)...),
 	}
 }
 

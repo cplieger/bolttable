@@ -19,7 +19,9 @@ type IndexHit[K any] struct {
 // with a nil error, only when the index holds no entry under key. Lookup
 // reads no row, so a hit may name a row that is not stored, or one that no
 // longer produces the entry; Row reports each as a *CorruptError
-// (CorruptIndexDangling, CorruptIndexStale). On a non-unique index it
+// (CorruptIndexDangling, CorruptIndexStale). An entry that does not split,
+// or a nested bucket at key, answers a *CorruptError CorruptIndexEntry, and
+// a row key that does not parse CorruptIndexRowKey. On a non-unique index it
 // answers ErrMisuse.
 func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found bool, err error) {
 	def := ix.index()
@@ -45,9 +47,10 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 // naming another row, answers found false with a nil error (a write in r
 // moved it); an entry whose row is absent answers a *CorruptError
 // CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
-// A unique entry that does not split answers CorruptIndexEntry, a row key
-// that does not parse CorruptIndexRowKey, a row that does not decode Get's
-// *CorruptError, and a failing or panicking extractor a *CallbackError.
+// A unique entry that does not split, or a nested bucket at the entry's
+// key, answers CorruptIndexEntry, a row key that does not parse
+// CorruptIndexRowKey, a row that does not decode Get's *CorruptError, and a
+// failing or panicking extractor a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Row")

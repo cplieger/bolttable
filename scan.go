@@ -9,10 +9,11 @@ import (
 
 // Scan calls fn for each row in rg, in rg's order, until fn returns false or
 // an error, and returns fn's error as is. fn receives the row's key and a
-// value decoded into a fresh V, which fn may keep. A key that does not parse
-// or a value that does not decode stops the scan with its *CorruptError.
-// Inside a write transaction fn may write: the scan goes on after the last
-// key it visited, in the transaction's current state.
+// value decoded into a fresh V, which fn may keep. A key that does not
+// parse, a value that does not decode or a nested bucket at a key stops the
+// scan with its *CorruptError. Inside a write transaction fn may write: the
+// scan goes on after the last key it visited, in the transaction's current
+// state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	d := t.table()
 	absent, err := r.admitRead(d, "Scan")
@@ -49,9 +50,11 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 // order and, within one key of a non-unique index, in row-key order, until
 // fn returns false or an error. It never reads rows, so an entry whose row
 // is not stored, or no longer produces it, is yielded as a hit; Row reports
-// it. Errors and writes inside fn follow Table.Scan. An fn that rewrites a
-// row so that its entry moves ahead in the scan's direction meets that
-// entry again.
+// it. An entry that does not split, or a nested bucket at an entry key,
+// stops the scan with a *CorruptError CorruptIndexEntry, and a row key that
+// does not parse with CorruptIndexRowKey. Errors and writes inside fn
+// follow Table.Scan. An fn that rewrites a row so that its entry moves
+// ahead in the scan's direction meets that entry again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Index.Scan")

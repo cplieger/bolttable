@@ -131,9 +131,9 @@ func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
 }
 
 // Get returns the row at k. found is false, with a nil error, only when no
-// row is stored at k. A stored row that does not decode answers its
-// *CorruptError. v is decoded into a fresh value from a copy of the stored
-// bytes.
+// row is stored at k. A stored row that does not decode, or a nested bucket
+// at k, answers its *CorruptError. v is decoded into a fresh value from a
+// copy of the stored bytes.
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	d := t.table()
 	absent, err := r.admitRead(d, "Get")

@@ -712,8 +712,10 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
     with a nil error, only when the index holds no entry under key.
     Lookup reads no row, so a hit may name a row that is not stored, or one
     that no longer produces the entry; Row reports each as a *CorruptError
-    (CorruptIndexDangling, CorruptIndexStale). On a non-unique index it answers
-    ErrMisuse.
+    (CorruptIndexDangling, CorruptIndexStale). An entry that does not split,
+    or a nested bucket at key, answers a *CorruptError CorruptIndexEntry,
+    and a row key that does not parse CorruptIndexRowKey. On a non-unique index
+    it answers ErrMisuse.
 
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error)
     Row returns the row hit names, decoded as Get decodes it, only when hit's
@@ -721,17 +723,21 @@ func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err err
     or naming another row, answers found false with a nil error (a write
     in r moved it); an entry whose row is absent answers a *CorruptError
     CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
-    A unique entry that does not split answers CorruptIndexEntry, a row key
-    that does not parse CorruptIndexRowKey, a row that does not decode Get's
-    *CorruptError, and a failing or panicking extractor a *CallbackError.
+    A unique entry that does not split, or a nested bucket at the entry's key,
+    answers CorruptIndexEntry, a row key that does not parse CorruptIndexRowKey,
+    a row that does not decode Get's *CorruptError, and a failing or panicking
+    extractor a *CallbackError.
 
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error
     Scan calls fn for each entry whose index key falls in rg, in index-key
     order and, within one key of a non-unique index, in row-key order, until fn
     returns false or an error. It never reads rows, so an entry whose row is
     not stored, or no longer produces it, is yielded as a hit; Row reports it.
-    Errors and writes inside fn follow Table.Scan. An fn that rewrites a row so
-    that its entry moves ahead in the scan's direction meets that entry again.
+    An entry that does not split, or a nested bucket at an entry key,
+    stops the scan with a *CorruptError CorruptIndexEntry, and a row key that
+    does not parse with CorruptIndexRowKey. Errors and writes inside fn follow
+    Table.Scan. An fn that rewrites a row so that its entry moves ahead in the
+    scan's direction meets that entry again.
 
 type IndexHit[K any] struct {
 	IndexKey []byte // the entry's index key, as Entry.Key held it
@@ -1197,8 +1203,9 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
 
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
     Get returns the row at k. found is false, with a nil error, only when no row
-    is stored at k. A stored row that does not decode answers its *CorruptError.
-    v is decoded into a fresh value from a copy of the stored bytes.
+    is stored at k. A stored row that does not decode, or a nested bucket at k,
+    answers its *CorruptError. v is decoded into a fresh value from a copy of
+    the stored bytes.
 
 func (t *Table[K, V]) Key(s Subject) (K, error)
     Key turns a subject of t back into its key, the pure inverse of Subject.
@@ -1227,10 +1234,10 @@ func (t *Table[K, V]) Remove(r Removal) error
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error
     Scan calls fn for each row in rg, in rg's order, until fn returns false
     or an error, and returns fn's error as is. fn receives the row's key and a
-    value decoded into a fresh V, which fn may keep. A key that does not parse
-    or a value that does not decode stops the scan with its *CorruptError.
-    Inside a write transaction fn may write: the scan goes on after the last key
-    it visited, in the transaction's current state.
+    value decoded into a fresh V, which fn may keep. A key that does not parse,
+    a value that does not decode or a nested bucket at a key stops the scan with
+    its *CorruptError. Inside a write transaction fn may write: the scan goes on
+    after the last key it visited, in the transaction's current state.
 
 func (t *Table[K, V]) Subject(k K) (Subject, error)
     Subject returns the change-log subject naming k's row in t: t's prefix

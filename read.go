@@ -117,6 +117,10 @@ func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
 	})
 }
 
+// nestedAt reports whether the cursor's entry k, v of rows is a nested
+// bucket, which no table holds.
+func nestedAt(rows *bbolt.Bucket, k, v []byte) bool { return v == nil && rows.Bucket(k) != nil }
+
 // rowAt answers the row stored at key in rows, copied, by a cursor's exact
 // match; nested reports a nested bucket at key, which no table holds.
 func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
@@ -124,7 +128,7 @@ func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
 	if k == nil || !bytes.Equal(k, key) {
 		return nil, false, false
 	}
-	if v == nil && rows.Bucket(key) != nil {
+	if nestedAt(rows, k, v) {
 		return nil, true, true
 	}
 	return append([]byte{}, v...), true, false

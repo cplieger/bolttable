@@ -502,7 +502,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 		if err = w.tx.wrote(countersBucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, What: CorruptTotal}, "write a counter total", err)
+			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: CorruptTotal}, "write a counter total", err)
 		}
 	}
 	return nil

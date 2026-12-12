@@ -197,7 +197,7 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 			bad = append(bad, bytes.Clone(k))
 			continue
 		}
-		if _, err := d.decode(bytes.Clone(v)); err != nil {
+		if _, err := d.decode(bytes.Clone(v)); err != nil || nestedAt(tb.Bucket(rowsBucket), k, v) {
 			return 0, d.undecodable(k, tx.read.fingerprint(k))
 		}
 	}

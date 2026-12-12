@@ -156,7 +156,7 @@ func (c *counterDef) sumRows(r *ReadTx, tb *bbolt.Bucket) (int64, error) {
 			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
 		}
 		val, err := d.decode(bytes.Clone(v))
-		if err != nil {
+		if err != nil || nestedAt(rows, k, v) {
 			return 0, d.undecodable(k, fp())
 		}
 		w, err := c.weightOf(key, val, fp)

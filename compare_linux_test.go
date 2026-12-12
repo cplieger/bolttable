@@ -530,6 +530,27 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
 		})
 	})
+	t.Run("a table the decode pass finds a member on", func(t *testing.T) {
+		path := createContract(t, valued(storedPair(), jsonValue[moreMembers]()))
+		putStoredRow(t, path, "app", "app.t", `{"n":1,"extra":"e"}`)
+		putStoredRow(t, path, "app", "app.u", `{"n":2}`)
+		readOnly(t, path, storedPair(), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			wantContractBy(t, err, "build-a", diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(1)))))
+			if v, found, err := tables["app.u"].Get(r, 1); err != nil || !found || v.N != 2 {
+				t.Errorf("Get of the matching table = %+v, %v, %v, want {N:2}", v, found, err)
+			}
+		})
+	})
+	t.Run("a table whose decode pass is clean", func(t *testing.T) {
+		path := createContract(t, valued(storedPair(), jsonValue[moreMembers]()))
+		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+		readOnly(t, path, storedPair(), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			if v, found, err := tables["app.t"].Get(r, 1); err != nil || !found || v.N != 1 {
+				t.Errorf("Get = %+v, %v, %v, want {N:1}", v, found, err)
+			}
+		})
+	})
 	t.Run("a namespace's own difference", func(t *testing.T) {
 		path := createContract(t, storedPair())
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "") })

@@ -126,6 +126,7 @@ type contract struct {
 	// structures declares indexes, counters and cascades over the tables
 	// whose values are row, by table ID, once every table is declared.
 	structures func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])
+	schemaName string // "app" when empty
 	namespaces []cns
 	tables     []ctable
 }
@@ -133,7 +134,16 @@ type contract struct {
 // schema declares c under the schema name "app".
 func (c contract) schema(t *testing.T) *bolttable.Schema {
 	t.Helper()
-	s := mustSchema(t, "app")
+	s, _ := c.declare(t)
+	return s
+}
+
+// declare declares c under the schema name "app" and answers its tables
+// by ID.
+func (c contract) declare(t *testing.T) (*bolttable.Schema, map[string]remover) {
+	t.Helper()
+	s := mustSchema(t, cmpOr(c.schemaName, "app"))
+	all := map[string]remover{}
 	nss := map[string]*bolttable.Namespace{}
 	rows := map[string]*bolttable.Table[uint64, row]{}
 	for _, n := range c.namespaces {
@@ -155,6 +165,7 @@ func (c contract) schema(t *testing.T) *bolttable.Schema {
 				t.Fatalf("Remove on %q: %v", d.id, err)
 			}
 		}
+		all[d.id] = tb
 		if rt, ok := tb.(*bolttable.Table[uint64, row]); ok {
 			rows[d.id] = rt
 		}
@@ -162,7 +173,7 @@ func (c contract) schema(t *testing.T) *bolttable.Schema {
 	if c.structures != nil {
 		c.structures(t, rows)
 	}
-	return s
+	return s, all
 }
 
 func cmpOr(a, b string) string {
@@ -343,8 +354,14 @@ func finding(r bolttable.FindingReason, declaration string) bolttable.Finding {
 }
 
 // wantBlocked requires err to be the dev tag's ErrUpgradeBlocked refusal
-// naming step and table, and no *ContractError.
+// naming the tag, step and table, and no *ContractError.
 func wantBlocked(step, table string) func(t *testing.T, err error) {
+	return wantBlockedFor(step, table, "")
+}
+
+// wantBlockedFor is wantBlocked with the declaration that needs the step
+// named too, when declaration is not empty.
+func wantBlockedFor(step, table, declaration string) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
 		if !errors.Is(err, bolttable.ErrUpgradeBlocked) {
@@ -353,7 +370,7 @@ func wantBlocked(step, table string) func(t *testing.T, err error) {
 		if _, ok := errors.AsType[*bolttable.ContractError](err); ok {
 			t.Errorf("err = %v is a *ContractError", err)
 		}
-		for _, n := range []string{step, `"` + table + `"`} {
+		for _, n := range []string{"v2.0.0-dev.1", step, `"` + table + `"`, declaration} {
 			if !strings.Contains(err.Error(), n) {
 				t.Errorf("%q does not name %q", err, n)
 			}
@@ -907,53 +924,80 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 	tombstone := base.with("app.t", func(d *ctable) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
 	})
-	cascadeTombstone := base.with("app.t", func(d *ctable) {
-		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"}}
-	})
 	for _, c := range []struct {
-		name, step, table string
-		stored, build     contract
+		name, step, table, declaration string
+		stored, build                  contract
 	}{
-		{"a clear", "the clear", "", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
-		{"a member added", "the decode pass", "", base, base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() })},
-		{"a member removed", "the decode pass", "", base.with("app.t", func(d *ctable) { d.value = jsonValue[moreMembers]() }), base},
-		{"an index added", "the rebuild", "", base, base.declaring(index("by_n", "i1", false))},
-		{"an index under a new revision", "the rebuild", "", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
-		{"an index no longer declared", "the rebuild", "", base.declaring(index("by_n", "i1", false)), base},
-		{"a counter added", "the rebuild", "", base, base.declaring(counter("c1"))},
-		{"a counter under a new revision", "the rebuild", "", base.declaring(counter("c1")), base.declaring(counter("c2"))},
-		{"a counter no longer declared", "the rebuild", "", base.declaring(counter("c1")), base},
-		{"a unique index added", "the unique-index build", "", base, base.declaring(index("by_n", "u1", true))},
-		{"a unique index removed by its tombstone", "the constraint removal", "", base.declaring(index("by_n", "u1", true)), tombstone},
+		{"a clear", "the clear", "", "value codec bolttable.json (revision a+j1)", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
+		{"an index added", "the rebuild", "", "index by_n (revision i1)", base, base.declaring(index("by_n", "i1", false))},
+		{"an index under a new revision", "the rebuild", "", "index by_n (revision i2)", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
+		{"an index no longer declared", "the rebuild", "", "index by_n (revision i1)", base.declaring(index("by_n", "i1", false)), base},
+		{"a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(counter("c1"))},
+		{"a counter under a new revision", "the rebuild", "", "counter rows (revision c2)", base.declaring(counter("c1")), base.declaring(counter("c2"))},
+		{"a counter no longer declared", "the rebuild", "", "counter rows (revision c1)", base.declaring(counter("c1")), base},
+		{"a unique index added", "the unique-index build", "", "unique index by_n (revision u1)", base, base.declaring(index("by_n", "u1", true))},
+		{"a unique index removed by its tombstone", "the constraint removal", "", "unique index by_n (revision u1)", base.declaring(index("by_n", "u1", true)), tombstone},
 		{
-			"a unique index no longer declared on a table clearable on both sides", "the clear (constraint)", "",
+			"a unique index no longer declared on a table clearable on both sides", "the clear (constraint)", "", "unique index by_n (revision u1)",
 			base.kind("app", true).declaring(index("by_n", "u1", true)), base.kind("app", true),
 		},
 		{
-			"a unique index removed by its tombstone on a table clearable on both sides", "the constraint removal", "",
+			"a unique index removed by its tombstone on a table clearable on both sides", "the constraint removal", "", "unique index by_n (revision u1)",
 			base.kind("app", true).declaring(index("by_n", "u1", true)), tombstone.kind("app", true),
 		},
-		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", base.kind("app", true), base.kind("app", true).declaring(index("by_n", "u1", true))},
+		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", "unique index by_n (revision u1)", base.kind("app", true), base.kind("app", true).declaring(index("by_n", "u1", true))},
 		{
-			"a cascade removed by its tombstone, at its parent", "the constraint removal", "", base.declaring(cascade("app.t", "app.u", "c1")),
-			cascadeTombstone,
-		},
-		{
-			"a cascade removed by its tombstone, at its child", "the constraint removal", "app.u", base.declaring(cascade("app.t", "app.u", "c1")),
-			cascadeTombstone,
-		},
-		{
-			"a cascade no longer declared on tables clearable on both sides", "the clear (constraint)", "app.u",
+			"a cascade no longer declared on tables clearable on both sides", "the clear (constraint)", "app.u", "cascade owns (revision c1)",
 			base.kind("app", true).declaring(cascade("app.t", "app.u", "c1")), base.kind("app", true),
 		},
-		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", split, split.declaring(cascade("app.t", "app.n.w", "c1"))},
+		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", "cascade owns (revision c1)", split, split.declaring(cascade("app.t", "app.n.w", "c1"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.stored)
 			putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-			refusedUnchanged(t, path, c.build, wantBlocked(c.step, cmpOr(c.table, "app.t")))
+			refusedUnchanged(t, path, c.build, wantBlockedFor(c.step, cmpOr(c.table, "app.t"), c.declaration))
 		})
 	}
+	t.Run("a cascade recorded with no row read", func(t *testing.T) {
+		path := createContract(t, base)
+		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+		build := base.declaring(cascade("app.t", "app.u", "c1"))
+		opensUnder(t, path, build, "build-b")
+		wantManifestOf(t, path, build, "app", nil)
+	})
+	t.Run("a created table gets its index", func(t *testing.T) {
+		path := createContract(t, base)
+		build := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})}
+		var ix *bolttable.Index[uint64, row]
+		build = build.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			var err error
+			if ix, err = bolttable.DefineIndex(tables["app.v"], "by_n", bolttable.IndexOptions{Revision: "i1"}, rowEntries); err != nil {
+				t.Fatal(err)
+			}
+		})
+		s, tables := build.declare(t)
+		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b"})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer closeDB(t, db)
+		created := tables["app.v"].(*bolttable.Table[uint64, row])
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return created.Put(tx, 1, &row{N: 7}) }); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		view(t, db, func(r *bolttable.ReadTx) {
+			hits := 0
+			if err := ix.Scan(r, bolttable.Exact([]byte("7")), func(bolttable.IndexHit[uint64]) (bool, error) {
+				hits++
+				return true, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if hits != 1 {
+				t.Errorf("the created table's index answers %d hits, want 1", hits)
+			}
+		})
+	})
 }
 
 // A stored constraint the build lacks at its identity, with no tombstone
@@ -1055,6 +1099,85 @@ func TestReservationRefusesOlderBuild(t *testing.T) {
 			})
 			opensUnder(t, path, removing, "build-c")
 		})
+	}
+}
+
+// A tombstone that applies removes the stored cascade at the commit
+// point: the manifest holds its reservation and no cascade, and the next
+// open of that build writes nothing.
+func TestCascadeRemovedWithTombstone(t *testing.T) {
+	base := storedPair()
+	path := createContract(t, base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
+	}))
+	putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+	removing := base.with("app.t", func(d *ctable) {
+		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"}}
+	})
+	opensUnder(t, path, removing, "build-b")
+	wantManifestOf(t, path, removing, "app", nil)
+	dir := filepath.Dir(path)
+	before := snapshot(t, dir)
+	opensUnder(t, path, removing, "build-c")
+	sameTree(t, dir, before)
+}
+
+// A removed cascade's reservation names its parent by table ID, so a
+// renamed parent still refuses the cascade declared again.
+func TestCascadeReservationFollowsParent(t *testing.T) {
+	base := storedPair()
+	owns := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
+	}
+	path := createContract(t, base.declaring(owns))
+	removing := base.with("app.t", func(d *ctable) {
+		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"}}
+	})
+	opensUnder(t, path, removing, "build-b")
+	renamed := base.with("app.t", func(d *ctable) { d.name = "parent" })
+	refusedUnchanged(t, path, renamed.declaring(owns), func(t *testing.T, err error) {
+		t.Helper()
+		wantContractBy(t, err, "build-b", diff("app", "app.t", finding(bolttable.FindingReserved, "cascade owns (reserved under revision c1)")))
+	})
+}
+
+// A drop over rows that hold the member passes the decode pass and
+// records its reservation, which then refuses the build that declares
+// the member, while the dropping build reopens.
+func TestReservationRefusesOlderBuildMember(t *testing.T) {
+	base := storedPair()
+	a := valued(base, jsonValue[holdRow]())
+	path := createContract(t, a)
+	putStoredRow(t, path, "app", "app.t", `{"hold":"h","n":1}`)
+	b := base.with("app.t", func(d *ctable) {
+		d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}}
+	})
+	opensUnder(t, path, b, "build-b")
+	wantManifestOf(t, path, b, "app", nil)
+	refusedUnchanged(t, path, a, func(t *testing.T, err error) {
+		t.Helper()
+		wantContractBy(t, err, "build-b", diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`)))
+	})
+	opensUnder(t, path, b, "build-c")
+}
+
+// A drop nested under a member a later build drops too: both are
+// accepted, both reservations recorded at the open, and a fresh file of
+// that build stores the same two.
+func TestNestedDropUnderDroppedParent(t *testing.T) {
+	base := storedPair()
+	path := createContract(t, valued(base, jsonValue[oldToken]()))
+	putStoredRow(t, path, "app", "app.t", `{"old":{"token":"s","x":1},"n":1}`)
+	token := bolttable.Dropped{Path: bolttable.Member("old").Member("token"), Revision: "a+j1"}
+	b := valued(base, jsonValue[oldX]()).with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{token} })
+	opensUnder(t, path, b, "build-b")
+	c := base.with("app.t", func(d *ctable) {
+		d.drops = []bolttable.Dropped{token, {Path: bolttable.Member("old"), Revision: "a+j1"}}
+	})
+	opensUnder(t, path, c, "build-c")
+	wantManifestOf(t, path, c, "app", nil)
+	if got, fresh := manifestOnFile(t, path, "app"), manifestOnFile(t, createContract(t, c), "app"); string(got) != string(fresh) {
+		t.Errorf("the upgraded manifest %x differs from the fresh %x", got, fresh)
 	}
 }
 

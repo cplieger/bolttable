@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -273,6 +275,56 @@ func TestViewEndWaitsForReadsInProgress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTxEndParksUntilTheLastExit holds a call in progress across a
+// transaction's end: the end parks on a channel receive, never spinning,
+// refuses every later call, and returns once the held call exits.
+func TestTxEndParksUntilTheLastExit(t *testing.T) {
+	enter, exit, end := bolttable.NewTxState()
+	if !enter() {
+		t.Fatal("enter on a live transaction = false")
+	}
+	ended := make(chan struct{})
+	go func() { end(); close(ended) }()
+	if g := endParked(t); g != "" {
+		t.Fatalf("the end never parked on a channel receive; its goroutine:\n%s", g)
+	}
+	if enter() {
+		t.Error("enter after the end began = true")
+	}
+	select {
+	case <-ended:
+		t.Fatal("the end returned with a call in progress")
+	default:
+	}
+	exit()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end did not return after the last exit")
+	}
+}
+
+// endParked polls the goroutine stacks for up to five seconds until the
+// one running txState.end is parked on a channel receive; it answers ""
+// then, else that goroutine's last stack.
+func endParked(t *testing.T) string {
+	t.Helper()
+	var last string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		buf := make([]byte, 1<<20)
+		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if !strings.Contains(g, "bolttable/v2.(*txState).end(") {
+				continue
+			}
+			if strings.HasPrefix(g[strings.Index(g, "["):], "[chan receive") {
+				return ""
+			}
+			last = g
+		}
+	}
+	return last + " (no parked end)"
 }
 
 func TestTxAccessorsKeepTheirValues(t *testing.T) {

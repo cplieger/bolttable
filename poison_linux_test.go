@@ -541,6 +541,8 @@ func TestNilTxAnswersTxDone(t *testing.T) {
 		{name: "DeleteDamaged", call: func() error { _, err := f.users.DeleteDamaged(tx, 1); return err }},
 		{name: "NextID", call: func() error { _, err := f.users.NextID(tx); return err }},
 		{name: "RaiseSequence", call: func() error { return f.users.RaiseSequence(tx, 9) }},
+		{name: "Tx.SetOp", call: func() error { return tx.SetOp(bolttable.Op{Now: stampBase}) }},
+		{name: "Tx.Stamp", call: func() error { _, err := tx.Stamp(); return err }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if err := c.call(); !errors.Is(err, bolttable.ErrTxDone) {

@@ -54,7 +54,7 @@ func openStamp(tx *bbolt.Tx, l *slog.Logger) lastStamp {
 // last stamp is the largest representable one; each is a fault. The stamp
 // is provisional until the transaction commits.
 func (tx *Tx) Stamp() (time.Time, error) {
-	if !tx.read.state.enter() {
+	if tx == nil || !tx.read.state.enter() {
 		return time.Time{}, ErrTxDone
 	}
 	defer tx.read.state.exit()

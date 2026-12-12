@@ -35,7 +35,7 @@ var (
 // and answers the fault. A Batch rerun gets a new Tx with no Op bound, so
 // fn calls SetOp again.
 func (tx *Tx) SetOp(op Op) error {
-	if !tx.read.state.enter() {
+	if tx == nil || !tx.read.state.enter() {
 		return ErrTxDone
 	}
 	defer tx.read.state.exit()

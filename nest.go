@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"sync/atomic"
 )
 
@@ -87,7 +86,10 @@ func leaseTriedOnce(ctx context.Context, err error) error {
 // progress, in one word, so the end never races a late call: a call
 // enters while the bit is clear, and the end sets the bit and then waits
 // for the count to reach zero before the engine transaction ends.
-type txState struct{ word atomic.Uint64 }
+type txState struct {
+	idle chan struct{} // closed by the exit that leaves no call in progress after the end
+	word atomic.Uint64
+}
 
 const txEnded = 1 << 63
 
@@ -104,13 +106,18 @@ func (s *txState) enter() bool {
 	}
 }
 
-func (s *txState) exit() { s.word.Add(^uint64(0)) }
+func (s *txState) exit() {
+	if s.word.Add(^uint64(0)) == txEnded {
+		close(s.idle)
+	}
+}
 
 // end sets the ended bit and waits for the calls in progress, which only
-// a goroutine that kept the transaction past its function can hold.
+// a goroutine that kept the transaction past its function can hold. idle
+// is made before the bit is set, so the exit that sees the bit reads it.
 func (s *txState) end() {
-	s.word.Or(txEnded)
-	for s.word.Load() != txEnded {
-		runtime.Gosched()
+	s.idle = make(chan struct{})
+	if s.word.Or(txEnded)&^txEnded != 0 {
+		<-s.idle
 	}
 }

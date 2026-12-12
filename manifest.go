@@ -111,7 +111,7 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		m.tables = append(m.tables, tableEntry{
 			id: d.id, prefix: d.prefix, keyFormat: d.keyFormat, keyRevision: d.keyRevision,
 			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup,
-			descFormat: d.desc.format, desc: []byte(d.desc.bytes), derived: d.derived(), reservations: reservations,
+			descFormat: newestFormat, desc: []byte(d.desc.bytes), derived: d.derived(), reservations: reservations,
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
 	}

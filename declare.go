@@ -52,12 +52,14 @@ type tableDef struct {
 	valueCodec    any                       // the Codec[V]
 	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
 	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
+	encode        func(any) ([]byte, error) // the value codec's Append of a *V
 	appendKey     func(any) []byte          // the key codec's AppendKey of a K
 	indexes       []*indexDef
 	counters      []*counterDef
 	cascades      []*cascadeDef // the cascades whose parent this table is
 	removals      []Removal
-	dropped       []Dropped // the value codec's, every revision
+	dropped       []Dropped              // the value codec's, every revision
+	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
 	desc          Descriptor
 	keyPath       keyPath
 	prefix        byte
@@ -107,9 +109,10 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 			val := new(V)
 			return val, v.Decode(b, val)
 		},
+		encode: func(val any) ([]byte, error) { return v.Append(nil, val.(*V)) },
 	}
 	if c, ok := any(v).(jsonCodec[V]); ok {
-		d.dropped = c.dropped
+		d.dropped, d.built = c.dropped, c.built
 	}
 	s := ns.schema
 	s.tables = append(s.tables, d)

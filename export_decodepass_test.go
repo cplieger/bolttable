@@ -26,14 +26,17 @@ func SetPassRowHook(f func()) (restore func()) {
 // zero fingerprint key, and answers each finding's declaration, and
 // whether b is damage the pass skips.
 func DecodePassRow[V any](b []byte) (findings []string, damaged bool) {
-	members, _ := jsonMembers(reflect.TypeFor[V]())
+	w, _ := walkJSON(reflect.TypeFor[V]())
 	codec := JSON[V](JSONOptions{})
-	decode := func(b []byte) (any, error) {
+	p := newPassTable(w.members, w.built())
+	p.decode = func(b []byte) (any, error) {
 		v := new(V)
 		return v, codec.Decode(b, v)
 	}
+	p.encode = func(v any) ([]byte, error) { return codec.Append(nil, v.(*V)) }
 	var k fingerprintKey
-	return roundTripRow(members, nil, decode, func(v any) ([]byte, error) { return codec.Append(nil, v.(*V)) }, k.of, b)
+	p.fp = k.of
+	return roundTripRow(p, b)
 }
 
 // PassFingerprint answers name's fingerprint under DecodePassRow's key.

@@ -55,6 +55,10 @@ type (
 		V int `json:"v,omitempty"`
 		Z int `json:"zz"`
 	}
+	atOmitZeroPlus struct {
+		At time.Time `json:"at,omitzero"`
+		Z  int       `json:"zz"`
+	}
 	nameField struct {
 		Name string
 	}
@@ -128,6 +132,27 @@ func (l *tagLeaf) UnmarshalJSON(b []byte) error {
 }
 
 func (*tagLeaf) SchemaDescriptor() string { return "test.tag" }
+
+// wordLeaf is a leaf whose IsZero also calls the word "none" zero.
+type wordLeaf struct{ s string }
+
+func (l wordLeaf) MarshalJSON() ([]byte, error) { return json.Marshal(l.s) }
+
+func (l *wordLeaf) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &l.s) }
+
+func (*wordLeaf) SchemaDescriptor() string { return "test.word" }
+
+func (l wordLeaf) IsZero() bool { return l.s == "" || l.s == "none" }
+
+type (
+	wordOmit struct {
+		W wordLeaf `json:"w,omitzero"`
+	}
+	wordOmitPlus struct {
+		W wordLeaf `json:"w,omitzero"`
+		Z int      `json:"zz"`
+	}
+)
 
 // rowKey is a uint64 table key's stored encoding.
 func rowKey(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
@@ -272,7 +297,12 @@ func TestDecodePassRoundTrip(t *testing.T) {
 			{jsonValue[onlyV[float64]](), jsonValue[plusV[float64]](), none, "a float64 holding 1.0", `{"v":1.0}`},
 			{jsonValue[onlyV[float64]](), jsonValue[plusV[float64]](), none, "a float64 holding 1e2", `{"v":1e2}`},
 			{jsonValue[onlyV[time.Time]](), jsonValue[plusV[time.Time]](), none, "a time.Time in another text", `{"v":"2024-01-01T00:00:00.000Z"}`},
+			{jsonValue[onlyV[time.Time]](), jsonValue[plusV[time.Time]](), at(notKept, `"v"`), "null on a time.Time", `{"v":null}`},
 			{jsonValue[omitV](), jsonValue[omitVPlus](), none, "an omitempty int stored as 0", `{"v":0}`},
+			{jsonValue[omitV](), jsonValue[omitVPlus](), at(notKept, `"v"`), "null on a non-nullable omitempty int", `{"v":null}`},
+			{jsonValue[atOmitZero](), jsonValue[atOmitZeroPlus](), none, "an omitzero time.Time stored as its zero", `{"at":"0001-01-01T00:00:00Z"}`},
+			{jsonValue[wordOmit](), jsonValue[wordOmitPlus](), none, "an omitzero leaf its IsZero calls zero", `{"w":"none"}`},
+			{jsonValue[onlyV[nField]](), jsonValue[plusV[nField]](), at(lossy, `"v"."n"`), "a string in a nested int", `{"v":{"n":"s"}}`},
 			{jsonValue[onlyV[*int]](), jsonValue[plusV[*int]](), none, "a nullable member holding null", `{"v":null}`},
 		}
 	}

@@ -239,25 +239,39 @@ var fixedLeaves = map[reflect.Type]string{
 	reflect.TypeFor[json.RawMessage](): "raw",
 }
 
-// describeJSON walks t as encoding/json writes and reads it.
-func describeJSON(t reflect.Type) (Descriptor, error) {
-	members, err := jsonMembers(t)
-	if err != nil {
-		return Descriptor{}, err
-	}
-	return newDescriptor(members), nil
-}
-
-// jsonMembers answers the members describeJSON encodes.
+// jsonMembers answers the members of t's walk as encoding/json writes and
+// reads it.
 func jsonMembers(t reflect.Type) ([]member, error) {
-	w := walker{}
-	err := w.walk(Path{}, 0, t.String(), t, member{})
+	w, err := walkJSON(t)
 	return w.members, err
 }
 
+func walkJSON(t reflect.Type) (*walker, error) {
+	w := &walker{types: map[string]reflect.Type{}}
+	err := w.walk(Path{}, 0, t.String(), t, member{})
+	return w, err
+}
+
 type walker struct {
+	types   map[string]reflect.Type // each member's Go type by path, its pointers kept
 	members []member
 	stack   []frame // the composite types being walked, outermost first
+}
+
+// builtMember is a member of the build's value type with its Go type.
+type builtMember struct {
+	typ reflect.Type
+	member
+}
+
+// built answers the walked members with their Go types by path; a cycle
+// segment has none.
+func (w *walker) built() map[string]builtMember {
+	out := make(map[string]builtMember, len(w.members))
+	for _, m := range w.members {
+		out[m.path.segs] = builtMember{member: m, typ: w.types[m.path.segs]}
+	}
+	return out
 }
 
 type frame struct {
@@ -270,6 +284,7 @@ type frame struct {
 // name; m carries the member's emission policy.
 func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m member) error {
 	m.path = path
+	w.types[path.segs] = t
 	t, null := deref(t)
 	composite, err := describeKind(t, null, &m)
 	if err != nil {

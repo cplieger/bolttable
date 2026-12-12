@@ -60,12 +60,15 @@ func TestBlindSpotRollback(t *testing.T) {
 	rewriteManifest(t, path, "app", func(b []byte) []byte {
 		return bolttable.SetDescriptorBytes("app", b, "app.t", bolttable.DescriptorBytesOf("app", blind, "app.t"))
 	})
-	opensUnder(t, path, base, "build-r6-old")
+	// R6 on a d1-only library compares equal and writes nothing.
+	opensUnchanged(t, path, base, "build-r6-old")
 	restore := bolttable.SetDescriptorFormats(2, true)
 	t.Cleanup(restore)
+	// The stored record lacks hold, so its finding prints the name's
+	// fingerprint.
 	refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 		t.Helper()
-		wantContractBy(t, err, "build-r6-old", diff("app", "app.t", notKept(`"hold"`, fileFingerprint(t, path, rowKey(1)))))
+		wantContractBy(t, err, "build-a", diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))))
 	})
 	restore()
 	withTable(t, path, r7, "build-r7", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, holdRow]) {
@@ -75,8 +78,8 @@ func TestBlindSpotRollback(t *testing.T) {
 			}
 		})
 	})
-	// Once R6's library has recorded a clean table in d2, a d1-only
-	// library refuses the file.
+	// Once R6's library has rewritten the manifest, every table it records
+	// is in d2, which a d1-only library refuses.
 	t.Run("a d2 record on a d1-only library", func(t *testing.T) {
 		path := createContract(t, base)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
@@ -86,7 +89,8 @@ func TestBlindSpotRollback(t *testing.T) {
 		restore()
 		refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 			t.Helper()
-			wantContractBy(t, err, "build-r6", diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d2")))
+			d2 := finding(bolttable.FindingDescriptorFormat, "descriptor format d2")
+			wantContractBy(t, err, "build-r6", diff("app", "app.t", d2), diff("app", "app.u", d2))
 		})
 	})
 }
@@ -136,8 +140,9 @@ func TestLibraryUpdateAloneChangesNoDescriptor(t *testing.T) {
 	if f := storedFormat(t, path, "app", "app.v"); f != 2 {
 		t.Errorf("the created table is recorded in d%d, want d2", f)
 	}
-	if f := storedFormat(t, path, "app", "app.t"); f != 1 {
-		t.Errorf("the stored table moved to d%d, want d1 kept", f)
+	// The manifest's rewrite records every descriptor in the newest format.
+	if f := storedFormat(t, path, "app", "app.t"); f != 2 {
+		t.Errorf("the rewritten manifest records the stored table in d%d, want d2", f)
 	}
 }
 

@@ -1137,7 +1137,9 @@ func TestCascadeReservationFollowsParent(t *testing.T) {
 	renamed := base.with("app.t", func(d *ctable) { d.name = "parent" })
 	refusedUnchanged(t, path, renamed.declaring(owns), func(t *testing.T, err error) {
 		t.Helper()
-		wantContractBy(t, err, "build-b", diff("app", "app.t", finding(bolttable.FindingReserved, "cascade owns (reserved under revision c1)")))
+		renamedDiff := diff("app", "app.t", finding(bolttable.FindingReserved, "cascade owns (reserved under revision c1)"))
+		renamedDiff.Name = "parent"
+		wantContractBy(t, err, "build-b", renamedDiff)
 	})
 }
 

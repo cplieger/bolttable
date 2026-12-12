@@ -154,15 +154,14 @@ func wantFinished(t *testing.T, o *Offline, abandoned bool, op Op, parts ...Part
 	}
 }
 
-// wantFinishCalls checks the Staged and Install calls r recorded, in
-// order, and that no recorded call names a path inside a private
-// directory: the finish names a staged file only by the base name Staged
-// listed.
+// wantFinishCalls checks the Install calls r recorded, in order, and
+// that no recorded call names a path inside a private directory: the
+// finish names a staged file only by the marker's base name.
 func wantFinishCalls(t *testing.T, r *recordingOps, want ...string) {
 	t.Helper()
 	var got []string
 	for _, c := range r.recorded() {
-		if c == "staged" || strings.HasPrefix(c, "install ") {
+		if strings.HasPrefix(c, "install ") {
 			got = append(got, c)
 		}
 		if strings.Contains(c, ".bolttable") {
@@ -203,7 +202,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantAbsent(t, markPath(c.Product.Path))
 		wantEmptyWork(t, c.Accounts.Path)
 		wantEmptyWork(t, c.Product.Path)
-		wantFinishCalls(t, rec, "staged", "install "+a, "staged", "install "+p)
+		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
 	t.Run("a staged file already renamed is not installed again", func(t *testing.T) {
@@ -218,7 +217,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFile(t, c.Accounts.Path, "new accounts")
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Accounts.Path))
-		wantFinishCalls(t, rec, "staged", "staged", "install "+p)
+		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
 	t.Run("a removal the marker names is made", func(t *testing.T) {
@@ -233,7 +232,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFile(t, c.Accounts.Path, "empty accounts")
 		wantAbsent(t, c.Product.Path)
 		wantAbsent(t, markPath(c.Product.Path))
-		wantFinishCalls(t, rec, "staged", "install "+a)
+		wantFinishCalls(t, rec, "install "+a)
 	})
 
 	t.Run("product's copy alone is finished by clearing it", func(t *testing.T) {
@@ -248,7 +247,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFile(t, c.Accounts.Path, "new accounts")
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Product.Path))
-		wantFinishCalls(t, rec, "staged", "staged")
+		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
 	t.Run("accounts' copy alone is abandoned with nothing installed", func(t *testing.T) {
@@ -352,8 +351,17 @@ func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"a symlink": func(t *testing.T, staged string) {
+		"a symlink to nothing": func(t *testing.T, staged string) {
 			if err := os.Symlink(filepath.Join(filepath.Dir(staged), "elsewhere"), staged); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a symlink to a regular file": func(t *testing.T, staged string) {
+			target := filepath.Join(filepath.Dir(staged), "elsewhere")
+			if err := os.WriteFile(target, []byte("new product"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, staged); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -371,8 +379,16 @@ func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
 			if !errors.Is(err, ErrDamaged) || o != nil {
 				t.Fatalf("OpenOffline = %v, %v, want a nil Offline and ErrDamaged", o, err)
 			}
-			if !strings.Contains(err.Error(), staged) {
-				t.Errorf("error %q does not name %s", err, staged)
+			if errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("error %v matches bolttable.ErrMisuse, want the damage alone", err)
+			}
+			for _, name := range []string{string(PartProduct), p} {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("error %q does not name %s", err, name)
+				}
+			}
+			if strings.Contains(err.Error(), ".bolttable") {
+				t.Errorf("error %q names a private-directory path", err)
 			}
 			wantFile(t, c.Product.Path, "old product")
 			for _, path := range []string{c.Accounts.Path, c.Product.Path} {
@@ -402,7 +418,6 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 		// reset plants a reset that stages accounts and removes product.
 		reset, beforeClear bool
 	}{
-		{"listing work", func(OfflineConfig, string, string) string { return "staged" }, PartAccounts, false, true},
 		{"accounts' install", func(_ OfflineConfig, a, _ string) string { return "install " + a }, PartAccounts, false, true},
 		{"product's install", func(_ OfflineConfig, _, p string) string { return "install " + p }, PartProduct, false, true},
 		{"product's removal", func(c OfflineConfig, _, _ string) string { return "removeLive " + c.Product.Path }, "", true, true},

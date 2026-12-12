@@ -45,13 +45,6 @@ func (r *recordingOps) makeParent(dir string) error {
 	return r.real.makeParent(dir)
 }
 
-func (r *recordingOps) lstat(path string) (fs.FileInfo, error) {
-	if err := r.record("lstat " + filepath.Base(path)); err != nil {
-		return nil, err
-	}
-	return r.real.lstat(path)
-}
-
 func (r *recordingOps) tryLock(path string) (*bolttable.Lock, error) {
 	if err := r.record("tryLock " + path); err != nil {
 		return nil, err
@@ -64,13 +57,6 @@ func (r *recordingOps) installMark(l *bolttable.Lock) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return r.real.installMark(l)
-}
-
-func (r *recordingOps) staged(l *bolttable.Lock) ([]string, error) {
-	if err := r.record("staged"); err != nil {
-		return nil, err
-	}
-	return r.real.staged(l)
 }
 
 func (r *recordingOps) install(l *bolttable.Lock, base string) error {

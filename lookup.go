@@ -114,16 +114,20 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 	return nil, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptMissing}
 }
 
-// entry reads the value stored at key in ix's bucket, copied.
+// entry reads the value stored at key in ix's bucket, copied. A nested
+// bucket at key, which no index holds, answers CorruptIndexEntry naming ix.
 func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err error) {
 	got, err := engineRead(func() (storedRow, error) {
 		b, berr := r.entries(ix)
 		if berr != nil {
 			return storedRow{}, berr
 		}
-		v, ok := seekExact(b, key)
-		return storedRow{value: v, found: ok}, nil
+		v, ok, nested := rowAt(b, key)
+		return storedRow{value: v, found: ok, nested: nested}, nil
 	})
+	if got.nested {
+		return nil, false, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptIndexEntry}
+	}
 	return got.value, got.found, err
 }
 

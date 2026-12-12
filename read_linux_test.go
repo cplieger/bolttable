@@ -85,6 +85,26 @@ func init() {
 			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("stale@x"), RowKey: 1})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, u64(1)), What: bolttable.CorruptIndexStale}, err
 		}},
+		corruptProducerCase{name: "Index.Row over a nested bucket at a non-unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := seeded(t)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error {
+				return bolttable.PutNestedIndexBucket(tx, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), u64(1)))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := indexRow(t, f, f.byTag, bolttable.IndexHit[uint64]{IndexKey: []byte("t1"), RowKey: 1})
+			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
+		}},
+		corruptProducerCase{name: "Lookup over a nested bucket at a unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := seeded(t)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error {
+				return bolttable.PutNestedIndexBucket(tx, f.byEmail, []byte("a@x"))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := lookup(t, f, []byte("a@x"))
+			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
+		}},
 		corruptProducerCase{name: "Index.Row over a unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})

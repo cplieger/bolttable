@@ -536,6 +536,31 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 			wantContractBy(t, err, "build-a", want)
 		})
 	})
+	t.Run("a View's refusals beside its marker", func(t *testing.T) {
+		path := createContract(t, storedPair())
+		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+		build := storedPair().with("app.t", func(d *ctable) { d.rev = "b" })
+		var tables map[string]*bolttable.Table[uint64, row]
+		build.structures = func(_ *testing.T, m map[string]*bolttable.Table[uint64, row]) { tables = m }
+		db, err := bolttable.OpenReadOnly(t.Context(), path, build.schema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		var kept *bolttable.ReadTx
+		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			kept = r
+			_, _, err := tables["app.t"].Get(r, 1)
+			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+			wantReentrant(t, db.View(r.Context(), viewNothing), "View")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := tables["app.t"].Get(kept, 1); !errors.Is(err, bolttable.ErrTxDone) {
+			t.Errorf("Get of the refused table through the ended ReadTx = %v, want ErrTxDone", err)
+		}
+	})
 	t.Run("a table the decode pass finds a member on", func(t *testing.T) {
 		path := createContract(t, valued(storedPair(), jsonValue[moreMembers]()))
 		putStoredRow(t, path, "app", "app.t", `{"n":1,"extra":"e"}`)

@@ -18,8 +18,9 @@ type Options struct {
 
 	// Lock and LockWait choose how the lease is held: with Lock set the
 	// open runs under it and takes no lease of its own; otherwise it tries
-	// the lease once when LockWait is zero, and waits up to LockWait,
-	// bounded by ctx, when it is positive.
+	// the lease once when LockWait is zero or the open's ctx is a
+	// transaction's, and waits up to LockWait, bounded by ctx, when it is
+	// positive.
 	Lock *Lock
 
 	// Name is the store's part name, carried by every *ClosedError;

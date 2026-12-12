@@ -97,9 +97,10 @@ func persistedRevision(revision, options string) string {
 // CorruptTotal naming the counter, and a missing counters bucket one with
 // CorruptMissing.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
-	if r == nil || r.done.Load() {
+	if r == nil || !r.state.enter() {
 		return 0, ErrTxDone
 	}
+	defer r.state.exit()
 	var d *counterDef
 	if c != nil {
 		d = c.def

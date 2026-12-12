@@ -11,13 +11,17 @@ import (
 )
 
 // physical is one engine write transaction and what it keeps across the
-// runs it holds: the count of engine writes they made and the drift flags
-// they wrote.
+// runs it holds: the count of engine writes they made, the drift flags
+// they wrote and the stamp the first stamping run fixed. last is the
+// open's, nil for Create's birth transaction, which no stamp precedes.
 type physical struct {
 	tx      *bbolt.Tx
+	last    *lastStamp
 	flagged []driftFlag // the tables whose drift flags this transaction wrote, each once
+	stamp   int64
 	writes  int
 	ended   bool
+	stamped bool
 }
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
@@ -39,6 +43,39 @@ func (h *handle) beginWrite() (*physical, error) {
 		txIDHook(tx.ID())
 	}
 	return &physical{tx: tx}, nil
+}
+
+// beginWrite begins a write transaction of the DB's writer, which the
+// caller holds, over the open's last stamp.
+func (db *DB) beginWrite() (*physical, error) {
+	p, err := db.handle.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	p.last = &db.writer.last
+	return p, nil
+}
+
+// commit is the commit step under the writer: the stamp record, then the
+// engine commit, then one drift.flagged line per table whose flags the
+// commit made durable and the open's last stamp, set before the caller
+// releases the writer. A failed or unknown commit logs no line and leaves
+// the last stamp unchanged.
+func (db *DB) commit(p *physical) error {
+	if err := p.writeStamp(); err != nil {
+		p.rollback()
+		return err
+	}
+	if err := db.handle.commit(p); err != nil {
+		return err
+	}
+	for _, f := range p.flagged {
+		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
+	}
+	if p.stamped {
+		db.writer.last = lastStamp{ms: p.stamp, ok: true}
+	}
+	return nil
 }
 
 func (p *physical) rollback() {
@@ -69,19 +106,6 @@ func (h *handle) commit(p *physical) error {
 		return commitFailure(ErrCommit, cause, true)
 	}
 	return commitFailure(ErrCommitUnknown, cause, false)
-}
-
-// commit is the commit step under the writer, then one drift.flagged line
-// per table whose flags the commit made durable; a failed or unknown
-// commit logs none.
-func (db *DB) commit(p *physical) error {
-	if err := db.handle.commit(p); err != nil {
-		return err
-	}
-	for _, f := range p.flagged {
-		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
-	}
-	return nil
 }
 
 // driftFlag is one table's drift-flag write: its ID and the cause's word.

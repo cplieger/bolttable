@@ -27,6 +27,7 @@ type opening struct {
 	abs    string
 	base   string
 	opts   Options
+	last   lastStamp // the stamp record the planning step read
 	owned  bool
 }
 
@@ -73,7 +74,9 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 		return nil, err
 	}
 	opened = true
-	return &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger)}, nil
+	db = &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger)}
+	db.writer.last = op.last
+	return db, nil
 }
 
 // unwind closes what a failed open holds, in reverse order: the engine,
@@ -103,7 +106,7 @@ func (op *opening) lease() error {
 		op.lock = l
 		return step(op.ctx, "lease")
 	}
-	ctx, wait := op.ctx, op.opts.LockWait > 0
+	ctx, wait := op.ctx, op.opts.LockWait > 0 && markerOf(op.ctx) == nil
 	if wait {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(op.ctx, op.opts.LockWait)
@@ -111,7 +114,7 @@ func (op *opening) lease() error {
 	}
 	l, err := lockPath(ctx, op.abs, wait)
 	if err != nil {
-		return err
+		return leaseTriedOnce(op.ctx, err)
 	}
 	if err := l.adopt(op.abs); err != nil {
 		_ = l.Release()
@@ -318,7 +321,7 @@ func (op *opening) birth(b *birth) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := b.write(tx); err != nil {
+	if err := b.write(op.ctx, tx); err != nil {
 		return err
 	}
 	committed = true
@@ -329,13 +332,14 @@ func (op *opening) birth(b *birth) error {
 }
 
 // planningRead is the open's planning step as far as this tag runs it: the
-// library bucket, every manifest and the comparison in one read
-// transaction, then the commit point.
+// library bucket, the stamp record, every manifest and the comparison in
+// one read transaction, then the commit point.
 func (op *opening) planningRead() error {
 	var p *plan
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
 		manifests, err := checkLibrary(tx, op.schema)
 		if err == nil {
+			op.last = openStamp(tx, op.logger)
 			p, err = compare(tx, op.schema, manifests)
 		}
 		return err

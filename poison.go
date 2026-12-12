@@ -39,12 +39,14 @@ func refused(err error) error { return refusal{err: err} }
 // a poisoned one its fault, a clean refusal comes back unwrapped, and any
 // other error poisons the transaction.
 func (tx *Tx) mutate(do func() error) error {
-	if tx == nil || tx.read.done.Load() {
+	if tx == nil || !tx.read.state.enter() {
 		return ErrTxDone
 	}
+	defer tx.read.state.exit()
 	if tx.fault != nil {
 		return tx.fault
 	}
+	tx.mutated = true
 	before := tx.phys.writes
 	err := guardMutation(do)
 	if r, ok := errors.AsType[refusal](err); ok {

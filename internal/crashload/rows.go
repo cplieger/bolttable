@@ -145,17 +145,23 @@ func (w *workload) open() (*store, error) {
 	return &store{db: db, t: t}, nil
 }
 
-// write is operation i's transaction: row i with its payload, which the
-// pipeline indexes and counts, its two parts, its log row, and the
-// scheduled deletion, which cascades to the deleted row's parts.
+// write is operation i's transaction: its Op and stamp, row i with its
+// payload, which the pipeline indexes and counts, its log row, its two
+// parts, and the scheduled deletion, which cascades to the deleted row's
+// parts.
 func (w *workload) write(t *tables, i uint64, size int, update bool) func(*bolttable.Tx) error {
 	p := payload(w.seed, i, size)
 	gone := deletes(i, update)
-	entry := logRow(i, w.opens)
+	open, back := w.opens, w.clockBack
 	return func(tx *bolttable.Tx) error {
+		stamp, stampErr := stampFirst(tx, back)
+		if stampErr != nil {
+			return stampErr
+		}
 		if err := t.rows.Put(tx, i, &p); err != nil {
 			return err
 		}
+		entry := logRow(i, stamp, open)
 		if err := putLog(tx, t, &entry); err != nil {
 			return err
 		}

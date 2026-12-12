@@ -77,12 +77,14 @@ type Lock struct {
 // follows Open's path rules. The lease excludes every Open, Create and
 // LockPath of the same path, in this process and in others, on a local
 // filesystem. A read-only open takes no lease, so it does not exclude a
-// Lock.
+// Lock. A ctx of a transaction tries the lease once, since waiting could
+// wait for the caller's own open.
 func LockPath(ctx context.Context, path string) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
 	}
-	return lockPath(ctx, path, true)
+	l, err := lockPath(ctx, path, markerOf(ctx) == nil)
+	return l, leaseTriedOnce(ctx, err)
 }
 
 // TryLockPath is LockPath's single attempt: ErrLocked at once while another

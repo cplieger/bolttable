@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 )
@@ -33,11 +34,16 @@ func runSequences(w *workload) error {
 	return closing(s, err)
 }
 
-// logRow is operation i's log row: i, then the open number it ran on.
-func logRow(i uint64, open int) []byte {
+// logRow is operation i's log row: i, its transaction's stamp in Unix
+// milliseconds, then the open number it ran on, eight bytes each.
+func logRow(i uint64, stamp time.Time, open int) []byte {
 	b := binary.BigEndian.AppendUint64(nil, i)
+	b = binary.BigEndian.AppendUint64(b, uint64(stamp.UnixMilli()))
 	return binary.BigEndian.AppendUint64(b, uint64(open)) //nolint:gosec // an open number counts from 1
 }
+
+// logRowSize is a log row's length.
+const logRowSize = 24
 
 // putLog inserts entry into log under the key log's NextID draws.
 func putLog(tx *bolttable.Tx, t *tables, entry *[]byte) error {

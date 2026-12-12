@@ -28,6 +28,11 @@ func runWorkload(t *testing.T) image {
 	return image{dir: w.dir, seed: w.seed, marks: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")}
 }
 
+// lastOp is the whole workload's last operation: the commit phase's 405,
+// rows-and-indexes' 50 and counters-and-cascades' 30, then the sequences
+// and stamp phases'.
+const lastOp = 485 + sequenceOps + stampOps
+
 // between answers the marks after from and before to.
 func between(t *testing.T, marks []string, from, to string) []string {
 	t.Helper()
@@ -72,7 +77,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)
@@ -227,7 +232,7 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(len(storedRows(515))); total != want {
+	if want := int64(len(storedRows(lastOp))); total != want {
 		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
 	}
 	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)
@@ -331,7 +336,7 @@ func TestRowsOracleJudgesPresenceAndWholeness(t *testing.T) {
 	if err := rows.check(image{dir: t.TempDir(), seed: 1}); err != nil {
 		t.Errorf("an image with no data file fails the rows check: %v", err)
 	}
-	const last = 485 + sequenceOps
+	const last = lastOp
 	for _, c := range []struct {
 		change func(t *testing.T, img image) image
 		want   string // a part of the failure; empty for a pass
@@ -405,7 +410,7 @@ func TestRecoveryOracleKeepsThePresentOperations(t *testing.T) {
 		t.Fatalf("the whole workload fails recovery: %v", err)
 	}
 	if err := recovery.check(withMarks(img, func(m []string) []string {
-		return slices.DeleteFunc(m, func(s string) bool { return s == "ack-485" })
+		return slices.DeleteFunc(m, func(s string) bool { return s == fmt.Sprintf("ack-%d", lastOp) })
 	})); err != nil {
 		t.Errorf("an unanswered last operation fails recovery: %v", err)
 	}

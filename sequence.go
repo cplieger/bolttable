@@ -38,6 +38,10 @@ func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 // Sequence answers the table's sequence in r's snapshot: the last value
 // NextID issued or an explicit key raised it to, 0 for none.
 func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error) {
+	if r == nil || !r.state.enter() {
+		return 0, ErrTxDone
+	}
+	defer r.state.exit()
 	d := t.table()
 	absent, err := r.admitRead(d, "Sequence")
 	if err != nil || absent {

@@ -24,6 +24,10 @@ type IndexHit[K any] struct {
 // a row key that does not parse CorruptIndexRowKey. On a non-unique index it
 // answers ErrMisuse.
 func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found bool, err error) {
+	if r == nil || !r.state.enter() {
+		return hit, false, ErrTxDone
+	}
+	defer r.state.exit()
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Lookup")
 	switch {
@@ -52,11 +56,20 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 // CorruptIndexRowKey, a row that does not decode Get's *CorruptError, and a
 // failing or panicking extractor a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
+	if r == nil || !r.state.enter() {
+		return v, false, ErrTxDone
+	}
+	defer r.state.exit()
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Row")
 	if err != nil || absent {
 		return v, false, err
 	}
+	return rowOf[K, V](r, def, hit)
+}
+
+// rowOf is Row's read of hit's entry and row in def, admitted.
+func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool, err error) {
 	d := def.table
 	rowKey := d.appendKey(hit.RowKey)
 	if len(rowKey) == 0 || len(rowKey) > bbolt.MaxKeySize {

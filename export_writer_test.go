@@ -56,9 +56,10 @@ func ReadTxID(r *ReadTx) int { return r.tx.ID() }
 // TxPut writes key and value into the users table's rows bucket of the
 // tests' store schema as raw bytes, counted as one engine write.
 func TxPut(tx *Tx, key, value []byte) error {
-	if tx.read.done.Load() {
+	if !tx.read.state.enter() {
 		return ErrTxDone
 	}
+	defer tx.read.state.exit()
 	if err := testRows(tx.read.tx).Put(key, value); err != nil {
 		return err
 	}
@@ -90,7 +91,7 @@ func FormingMembers(db *DB) int {
 func CallsInFlight(db *DB) int {
 	db.mu.Lock()
 	defer db.mu.Unlock()
-	return db.inFlight
+	return len(db.holders)
 }
 
 // CommitKnown is the meta check's classifier: true when the ID the engine

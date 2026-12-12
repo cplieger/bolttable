@@ -15,10 +15,11 @@ import (
 // answers ctx.Err() with no solo run, unless its run was poisoned. Its
 // answers are Update's.
 func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
-	if err := db.admitWrite(ctx, fn); err != nil {
+	c, err := db.admitWrite(ctx, "Batch", fn)
+	if err != nil {
 		return err
 	}
-	defer db.leave()
+	defer db.leave(c)
 	m := &batchCall{ctx: ctx, fn: fn, done: make(chan struct{})}
 	g := db.join(m)
 	select {
@@ -30,7 +31,7 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
 		<-m.done
 	}
 	if m.solo {
-		return db.update(ctx, fn)
+		return db.update(ctx, fn, true)
 	}
 	return m.err
 }
@@ -112,8 +113,7 @@ func (db *DB) dueLocked(g *group) {
 	if db.writer.forming == g {
 		db.writer.forming = nil
 	}
-	db.hold()
-	go db.run(g)
+	go db.run(g, db.hold())
 }
 
 // withdraw removes m from g unless g's runner has started it; a forming
@@ -147,7 +147,7 @@ type runner struct {
 // them in one engine transaction, reruns the rest after a failure and
 // commits once. Its one deferred clean-up tells a Goexit from a member's
 // fn, which recover cannot see, by the completion flag.
-func (db *DB) run(g *group) {
+func (db *DB) run(g *group, c *holder) {
 	r := &runner{db: db}
 	completed := false
 	defer func() {
@@ -157,7 +157,7 @@ func (db *DB) run(g *group) {
 			}
 			r.goexit(recoveredPanic(Goexit{}))
 		}
-		db.leave()
+		db.leave(c)
 	}()
 	if runnerHook != nil {
 		runnerHook()
@@ -306,7 +306,7 @@ func (r *runner) goexit(pe *PanicError) {
 // member's solo run may succeed and hide it, and repeated by that run in
 // its caller's goroutine; a Goexit passes on to the runner's clean-up.
 func (r *runner) runMember(m *batchCall) (failed bool) {
-	t := newTx(r.phys, r.db.schema)
+	t := newTx(mark(m.ctx, &r.db.handle, true), r.phys, r.db.schema)
 	defer t.read.end()
 	returned := false
 	defer func() {
@@ -314,11 +314,13 @@ func (r *runner) runMember(m *batchCall) (failed bool) {
 			return
 		}
 		if v := recover(); v != nil {
-			eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", "", recoveredPanic(v).Trace)
+			eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), recoveredPanic(v).Trace)
 			failed = true
 		}
 	}()
-	err := t.answer(m.fn(t))
+	err := m.fn(t)
+	t.read.end()
+	err = t.answer(err)
 	returned = true
 	m.poisoned, m.runErr = t.fault != nil, err
 	return err != nil

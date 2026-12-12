@@ -70,14 +70,12 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 	})
 }
 
-// admitRead admits a read of d: a live transaction of this open's schema.
-// On a read-only open it answers the refusal of a table the open did not
-// admit, and absent for a declared table the file does not hold, which
-// reads as empty.
+// admitRead admits a read of d by a call that entered r: a declaration
+// of this open's schema. On a read-only open it answers the refusal of a
+// table the open did not admit, and absent for a declared table the file
+// does not hold, which reads as empty.
 func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	switch {
-	case r == nil || r.done.Load():
-		return false, ErrTxDone
 	case d == nil || d.ns.schema != r.schema:
 		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
 	case r.refused != nil:
@@ -139,6 +137,10 @@ func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
 // at k, answers its *CorruptError. v is decoded into a fresh value from a
 // copy of the stored bytes.
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
+	if r == nil || !r.state.enter() {
+		return v, false, ErrTxDone
+	}
+	defer r.state.exit()
 	d := t.table()
 	absent, err := r.admitRead(d, "Get")
 	if err != nil || absent {

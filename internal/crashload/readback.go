@@ -166,7 +166,7 @@ func (t *tables) leftovers(r *bolttable.ReadTx, got stored) error {
 	})
 }
 
-// answered applies check 4's answer rules to the rows present: every
+// answered applies the answer rules to the rows present: every
 // acknowledged operation present, no failed one, none present that never
 // started, and at most the last step unanswered.
 func answered(m marked, got stored) error {

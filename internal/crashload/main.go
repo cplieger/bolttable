@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 )
 
@@ -55,7 +56,7 @@ func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	sel.oneSeed = flagSet(fs, "seed")
-	if sel.oneSeed && sel.controlsOnly {
+	if sel.oneSeed && (sel.controlsOnly || !slices.Contains(seeds, sel.seed)) {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}

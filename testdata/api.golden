@@ -491,8 +491,9 @@ type CorruptError struct {
 	What      CorruptWhat // which fault was found; never data
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
-    that contradicts its rows. It matches ErrCorrupt. It carries no stored bytes
-    and does not wrap the codec's error.
+    that contradicts its rows. It matches ErrCorrupt. Its text and every field
+    but Subject carry no stored bytes; Subject holds the row's prefix and stored
+    key and is never formatted. It does not wrap the codec's error.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.

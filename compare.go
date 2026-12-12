@@ -134,7 +134,7 @@ func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tabl
 		if ce != nil && slices.ContainsFunc(ce.Differences, func(df Difference) bool {
 			return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
 		}) {
-			return false, ce
+			return false, ce.clone()
 		}
 		if steps := blocked[d.id]; len(steps) > 0 {
 			return false, blockedError(steps)

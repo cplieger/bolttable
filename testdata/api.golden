@@ -668,7 +668,7 @@ const (
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
-	FileReplace    FileCheck = "data file not replaced"       // a compaction's or storecmd's rename over the data path failed
+	FileReplace    FileCheck = "data file not replaced"       // a compaction's or storecmd's rename over the data path failed, or Install's name is missing from work/
 	FileInstall    FileCheck = "install unfinished"           // an install mark stands: a storecmd install was interrupted; the next store command finishes it, or abandons it when it had not committed
 )
     The checks a *FileError names.
@@ -869,11 +869,13 @@ func (l *Lock) ClearWork() error
     as a writable open's clean-up does, under the held lease; the install mark
     and copies/ are kept.
 
-func (l *Lock) Install(name string) error
-    Install renames name over the lock's path, then syncs the parent and,
-    best-effort, work/. name holds a synced, closed store at a name of
-    WorkFile's form present in work/; any other name, or a DB of the path open
-    under the Lock, answers ErrMisuse with nothing renamed. A failed parent sync
+func (l *Lock) Install(base string) error
+    Install renames work/<base> over the lock's path, then syncs the parent and,
+    best-effort, work/. base is the base name of a path WorkFile gave, never a
+    path, holding a synced, closed store. A base of another form, a work/ entry
+    that is no regular file, or a DB of the path open under the Lock answers
+    ErrMisuse, and a base work/ does not hold a *FileError with FileReplace
+    matching fs.ErrNotExist; neither renames anything. A failed parent sync
     answers its *FileError after the rename: the installed file stands at the
     path.
 
@@ -898,6 +900,12 @@ func (l *Lock) PruneCopies(keep int) error
 func (l *Lock) Release() error
     Release releases the lease. A second Release returns nil. While an open DB
     runs under the Lock, Release answers ErrMisuse and the lease stays held.
+
+func (l *Lock) Staged() ([]string, error)
+    Staged lists, sorted, the base names of WorkFile's form that work/ holds
+    as regular files, the names Install takes. It creates or checks the private
+    directory as WorkFile does, answering that check's *FileError; a work/ that
+    cannot be listed answers a *FileError with FileCleanup.
 
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     TakeCopy copies the lock's live file, opened read-only under this Lock, and

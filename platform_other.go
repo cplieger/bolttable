@@ -28,6 +28,8 @@ func (*Lock) workFile(string) (string, error) { return "", errUnsupportedPlatfor
 
 func (*Lock) install(string) error { return errUnsupportedPlatform }
 
+func (*Lock) staged() ([]string, error) { return nil, errUnsupportedPlatform }
+
 func (*Lock) markInstall([]byte) error { return errUnsupportedPlatform }
 
 func (*Lock) installMark() (record []byte, ok bool, err error) {

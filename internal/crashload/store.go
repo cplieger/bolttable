@@ -37,9 +37,10 @@ type rowsTable = bolttable.Table[uint64, []byte]
 
 // tables are the workload's tables, index and counter an operation
 // writes: rows, its cascade child parts, rows' index by_tag and its
-// counter count.
+// counter count, and log.
 type tables struct {
 	rows  *rowsTable
+	log   *rowsTable
 	parts *bolttable.Table[[]byte, []byte]
 	byTag *bolttable.Index[uint64, []byte]
 	count *bolttable.Counter[uint64, []byte]
@@ -68,7 +69,7 @@ func declare() (*bolttable.Schema, *tables, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var rows *rowsTable
+	var rows, log *rowsTable
 	for _, t := range []struct {
 		ns       *bolttable.Namespace
 		name, id string
@@ -78,11 +79,14 @@ func declare() (*bolttable.Schema, *tables, error) {
 		if derr != nil {
 			return nil, nil, derr
 		}
-		if t.name == "rows" {
+		switch t.name {
+		case "rows":
 			rows = tbl
+		case "log":
+			log = tbl
 		}
 	}
-	t := &tables{rows: rows}
+	t := &tables{rows: rows, log: log}
 	if t.byTag, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
 		return nil, nil, err
 	}

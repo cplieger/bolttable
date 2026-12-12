@@ -230,6 +230,16 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
     its dynamic type is one of the library's codec types, so a type embedding
     one is an app codec.
 
+func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options, table string) (deleted int, err error)
+    DeleteUnparsableRows deletes every row of table ("namespace.table") whose
+    key its codec cannot parse and answers how many: storecmd's store repair
+    --delete-unparsable, run with the app stopped. It opens and closes path as
+    Open does, under o.Lock, which must back no open (else ErrLocked; no Lock
+    or an undeclared table is ErrMisuse). One transaction deletes the rows,
+    rebuilds the indexes and recounts the counters, a sum outside int64 keeping
+    its drift flag; cascade children stay. An undecodable row, or a unique key
+    two kept rows produce, answers its *CorruptError, writing nothing.
+
 func FormatDigest(d [32]byte) string
     FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
     digits.
@@ -529,7 +539,10 @@ type Counter[K, V any] struct {
     Counter is a declared counter of a table whose keys are K and values V.
 
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error)
-    Total returns the counter's total in r's snapshot. A stored total that
+    Total returns the counter's total in r's snapshot. While the counter's drift
+    flag is set, it sums the weights of the table's rows instead of reading the
+    stored total, and answers a row's *CorruptError, a weight's *CallbackError
+    or ErrCounterRange rather than a partial sum. A stored total read that
     is missing or not 8 bytes answers a *CorruptError CorruptTotal naming the
     counter, and a missing counters bucket one with CorruptMissing.
 
@@ -1203,6 +1216,16 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
     and so does a cascade's child row that does not decode or a via entry that
     names no row producing it, with nothing deleted.
 
+func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error)
+    DeleteDamaged deletes the row at k only when its stored value does not
+    decode in tx, or a nested bucket stands at k, and reports whether it
+    deleted one; anything else answers (false, nil) and writes nothing. k is
+    Table.Key of the reporting *CorruptError's Subject. The row goes with every
+    index entry naming it (one that does not split stays) and its cascades,
+    a child that does not decode answering its *CorruptError with nothing
+    written; every counter of the table gets its drift flag, and the commit logs
+    bolttable.drift.flagged.
+
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
     Get returns the row at k. found is false, with a nil error, only when no row
     is stored at k. A stored row that does not decode, or a nested bucket at k,
@@ -1228,10 +1251,25 @@ func (t *Table[K, V]) KeyIn(r *ReadTx, s Subject) (K, error)
     a refused remainder's *CorruptError carries the key fingerprint of r's file,
     so the damage is located in the file it came from.
 
+func (t *Table[K, V]) NextID(tx *Tx) (uint64, error)
+    NextID allocates the table's next sequence value, starting at 1. It never
+    returns 0, never returns a value twice for the table, and never wraps.
+    It records no subject. The value is provisional until the call's transaction
+    commits: a rolled-back run, a Batch rerun included, gives it back, so a
+    value is quoted outside the transaction only from AfterCommit. At the top of
+    the range it answers ErrSequenceExhausted, a fault.
+
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
     Put writes v at k, replacing a stored row (an upsert), with every derived
     effect of the table in the same transaction. A byte-identical row is
     skipped: nothing is written and no subject is recorded.
+
+func (t *Table[K, V]) RaiseSequence(tx *Tx, floor uint64) error
+    RaiseSequence raises the table's sequence to floor when it is below floor
+    and never lowers it, inside tx: a rollback gives the raise back, and after
+    its commit the next NextID answers above floor. A floor of math.MaxUint64
+    leaves the next NextID answering ErrSequenceExhausted. It is a mutation:
+    ErrTxDone after the run.
 
 func (t *Table[K, V]) Remove(r Removal) error
     Remove declares a tombstone on t, before its schema is sealed. It answers
@@ -1247,6 +1285,10 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
     a value that does not decode or a nested bucket at a key stops the scan with
     its *CorruptError. Inside a write transaction fn may write: the scan goes on
     after the last key it visited, in the transaction's current state.
+
+func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error)
+    Sequence answers the table's sequence in r's snapshot: the last value NextID
+    issued or an explicit key raised it to, 0 for none.
 
 func (t *Table[K, V]) Subject(k K) (Subject, error)
     Subject returns the change-log subject naming k's row in t: t's prefix

@@ -522,6 +522,39 @@ func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 	}
 }
 
+// boomCodec is emptyCodec whose Decode panics over the stored bytes "boom".
+type boomCodec struct{ emptyCodec }
+
+func (boomCodec) Decode(b []byte, v *user) error {
+	if string(b) == "boom" {
+		panic("decode panic")
+	}
+	return emptyCodec{}.Decode(b, v)
+}
+
+// TestFlaggedTotalReraisesACodecPanic sums a flagged counter over a row
+// whose decode panics: the panic reaches Total's caller as the app's, never
+// as damage to the file.
+func TestFlaggedTotalReraisesACodecPanic(t *testing.T) {
+	var tb *bolttable.Table[uint64, user]
+	var c *bolttable.Counter[uint64, user]
+	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+		tb = bolttable.Must(bolttable.DefineTable(ns, 'b', "booms", bolttable.Uint64Key{}, boomCodec{}, bolttable.TableOptions{ID: "app.booms"}))
+		c = defineCounter(t, tb, "rows", func(uint64, *user) (int64, error) { return 1, nil })
+	})
+	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.SetDriftFlag(tx, c) }); err != nil {
+		t.Fatal(err)
+	}
+	plantRow(t, db, tb, u64(1), []byte("boom"))
+	defer func() {
+		if p := recover(); p != "decode panic" {
+			t.Errorf("recovered %v, want the codec's panic", p)
+		}
+	}()
+	_, err := totalErr(t, db, c)
+	t.Errorf("Total = %v, want the codec's panic", err)
+}
+
 func TestTotalAnswersDamage(t *testing.T) {
 	setup := func(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, weighted], *bolttable.Counter[uint64, weighted]) {
 		var tb *bolttable.Table[uint64, weighted]

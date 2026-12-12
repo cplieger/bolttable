@@ -125,7 +125,7 @@ func (s *cursor) next() (visit, error) {
 			return visit{}, nil
 		}
 		s.last = bytes.Clone(k)
-		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: v == nil && s.b.Bucket(k) != nil, ok: true}, nil
+		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
 	})
 }
 

@@ -511,23 +511,29 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 
 func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 	t.Run("a differing table and a matching one", func(t *testing.T) {
-		path := createContract(t, storedPair())
+		var count *bolttable.Counter[uint64, row]
+		path := createContract(t, countingT(storedPair(), &count))
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
 		putStoredRow(t, path, "app", "app.u", `{"n":2}`)
-		build := storedPair().with("app.t", func(d *ctable) { d.rev = "b" })
+		build := countingT(storedPair().with("app.t", func(d *ctable) { d.rev = "b" }), &count)
 		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			want := diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))
+			_, err := tables["app.t"].Sequence(r)
+			wantContractBy(t, err, "build-a", want)
+			_, err = count.Total(r)
+			wantContractBy(t, err, "build-a", want)
 			if v, found, err := tables["app.u"].Get(r, 1); err != nil || !found || v.N != 2 {
 				t.Errorf("Get of the matching table = %+v, %v, %v, want {N:2}", v, found, err)
 			}
-			_, _, err := tables["app.t"].Get(r, 1)
-			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+			_, _, err = tables["app.t"].Get(r, 1)
+			wantContractBy(t, err, "build-a", want)
 			// An edit of one answer reaches no later read's answer.
 			if ce, ok := errors.AsType[*bolttable.ContractError](err); ok {
 				ce.StoredBuild = "edited"
 				ce.Differences[0].Findings[0].Declaration = "edited"
 			}
 			err = tables["app.t"].Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) { return true, nil })
-			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+			wantContractBy(t, err, "build-a", want)
 		})
 	})
 	t.Run("a table the decode pass finds a member on", func(t *testing.T) {
@@ -568,12 +574,17 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 		})
 	})
 	t.Run("a table whose step the tag lacks", func(t *testing.T) {
+		var count *bolttable.Counter[uint64, row]
 		base := storedPair().kind("app", true)
-		path := createContract(t, base)
+		path := createContract(t, countingT(base, &count))
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-		build := base.with("app.t", func(d *ctable) { d.rev = "b" })
+		build := countingT(base.with("app.t", func(d *ctable) { d.rev = "b" }), &count)
 		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
 			_, _, err := tables["app.t"].Get(r, 1)
+			wantBlocked("the clear", "app.t")(t, err)
+			_, err = tables["app.t"].Sequence(r)
+			wantBlocked("the clear", "app.t")(t, err)
+			_, err = count.Total(r)
 			wantBlocked("the clear", "app.t")(t, err)
 			if _, found, err := tables["app.u"].Get(r, 1); err != nil || found {
 				t.Errorf("Get of the matching table = %v, %v, want (false, nil)", found, err)
@@ -600,7 +611,17 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 			if n, err := count.Total(r); err != nil || n != 0 {
 				t.Errorf("Total = %d, %v, want 0", n, err)
 			}
+			if n, err := v.Sequence(r); err != nil || n != 0 {
+				t.Errorf("Sequence = %d, %v, want 0", n, err)
+			}
 		})
+	})
+}
+
+// countingT answers c with the counter n declared on app.t, set in count.
+func countingT(c contract, count **bolttable.Counter[uint64, row]) contract {
+	return c.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		*count = declareCounter(t, tables["app.t"], "n", "1")
 	})
 }
 

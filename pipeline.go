@@ -250,10 +250,12 @@ type rowWrite struct {
 	writes []entryWrite
 	checks []uniqueCheck
 	deltas []counterDelta
+	seq    uint64 // the planned sequence raise, 0 for none
 	cond   condition
 	found  bool
 	delete bool
 	hasFP  bool
+	nested bool // a nested bucket stands at key: DeleteDamaged removes it
 }
 
 // entryWrite is one planned index write: a Put of value at key in ix's
@@ -338,6 +340,7 @@ func (w *rowWrite) write(oldValue any) error {
 	if err != nil {
 		return err
 	}
+	w.seq = w.raiseSequence()
 	totals, err := w.totals(ops)
 	if err != nil {
 		return err
@@ -454,7 +457,8 @@ type totalWrite struct {
 }
 
 // totals answers each changed counter's new total: its stored total, read
-// once, plus every delta of ops summed exactly, range-checked once.
+// once, plus every delta of ops summed exactly, range-checked once. A
+// counter whose drift flag is set keeps no stored total, so it gets none.
 func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	sums := map[*counterDef]*wide{}
 	var order []*counterDef
@@ -473,10 +477,11 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	var out []totalWrite
 	for _, c := range order {
 		a := sums[c]
-		if a.zero() {
+		cb := tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket)
+		if a.zero() || c.flagged(cb) {
 			continue
 		}
-		stored, err := c.stored(tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket))
+		stored, err := c.stored(cb)
 		if err != nil {
 			return nil, err
 		}
@@ -497,8 +502,8 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	}
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
-		if err = w.wrote(countersBucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, What: CorruptTotal}, "write a counter total", err)
+		if err = w.tx.wrote(countersBucket, err); err != nil {
+			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: CorruptTotal}, "write a counter total", err)
 		}
 	}
 	return nil
@@ -653,13 +658,16 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 func (w *rowWrite) apply() error {
 	rows := w.tb.Bucket(rowsBucket)
 	var err error
-	if w.delete {
+	switch {
+	case w.nested:
+		err = rows.DeleteBucket(w.key)
+	case w.delete:
 		err = rows.Delete(w.key)
-	} else {
+	default:
 		err = rows.Put(w.key, w.value)
 	}
-	if err = w.wrote(rowsBucket, err); err != nil {
-		return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Key: w.fingerprint(), What: CorruptRowValue}, "write a row", err)
+	if err = w.tx.wrote(rowsBucket, err); err != nil {
+		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply, or removed as nested
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)
@@ -668,16 +676,19 @@ func (w *rowWrite) apply() error {
 		} else {
 			err = ib.Put(e.key, e.value)
 		}
-		if err = w.wrote(e.ix.bucket, err); err != nil {
+		if err = w.tx.wrote(e.ix.bucket, err); err != nil {
 			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
 		}
+	}
+	if w.seq != 0 {
+		return w.tx.setSequence(w.tb.Bucket(rowsBucket), w.seq)
 	}
 	return nil
 }
 
 // wrote counts one engine bucket write that answered err.
-func (w *rowWrite) wrote(bucket []byte, err error) error {
-	w.tx.phys.writes++
+func (tx *Tx) wrote(bucket []byte, err error) error {
+	tx.phys.writes++
 	if bucketWriteHook != nil {
 		bucketWriteHook(string(bucket))
 	}

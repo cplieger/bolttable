@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strings"
 
 	"go.etcd.io/bbolt"
 )
@@ -55,8 +56,9 @@ func CheckStructure(r *ReadTx) error {
 }
 
 // checkCounters checks that d's counters bucket holds exactly one 8-byte
-// total per counter, each the exact sum of its weights over d's rows, and
-// no counters bucket when d declares no counter.
+// total per counter, each the exact sum of its weights over d's rows
+// unless its empty c:<name> drift flag is set, and no counters bucket when
+// d declares no counter.
 func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 	cb := tb.Bucket(countersBucket)
 	if len(d.counters) == 0 {
@@ -94,7 +96,12 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		return fmt.Errorf("table %s counters: %w", d.id, err)
 	}
 	got := map[string]*big.Int{}
+	flagged := map[string]bool{}
 	if err := cb.ForEach(func(k, v []byte) error {
+		if name, ok := strings.CutPrefix(string(k), "c:"); ok && len(v) == 0 {
+			flagged[name] = true
+			return nil
+		}
 		if len(v) != 8 {
 			return fmt.Errorf("table %s: total %q of %d bytes", d.id, k, len(v))
 		}
@@ -102,6 +109,10 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	for name := range flagged {
+		delete(got, name)
+		delete(want, name)
 	}
 	if !maps.EqualFunc(got, want, func(a, b *big.Int) bool { return a.Cmp(b) == 0 }) {
 		return fmt.Errorf("table %s holds totals %v, its rows give %v", d.id, got, want)

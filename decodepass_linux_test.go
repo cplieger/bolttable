@@ -368,6 +368,22 @@ func TestDecodePassSkipsDamagedRows(t *testing.T) {
 		if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRowValue {
 			t.Errorf("Put over the damaged row: %v, want a *CorruptError CorruptRowValue", err)
 		}
+		var deleted bool
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) (err error) {
+			deleted, err = tb.DeleteDamaged(tx, 2)
+			return err
+		}); err != nil || !deleted {
+			t.Fatalf("DeleteDamaged of the damaged row = %v, %v, want true, nil", deleted, err)
+		}
+		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			_, found, err := tb.Get(r, 2)
+			if found {
+				t.Error("the damaged row is still stored after DeleteDamaged")
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
 	})
 }
 

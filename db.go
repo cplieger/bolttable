@@ -23,12 +23,12 @@ import (
 // locked descriptor and reads every manifest before it answers. ctx
 // bounds the whole open; a failed open closes what it opened, in reverse
 // order, and releases a lease it took.
-func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
+func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
 	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, o, nil)
+	return openStore(ctx, path, s, &o, nil)
 }
 
 // OpenReadOnly opens path for reading without a lease, under the data
@@ -69,6 +69,7 @@ func sealForOpen(s *Schema) error {
 // use.
 type DB struct {
 	lock   *Lock
+	hooks  hooks
 	writer writer
 	handle
 	ownLock bool // the open took the lease, so its close releases it

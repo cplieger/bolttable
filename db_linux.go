@@ -33,12 +33,12 @@ type opening struct {
 
 // openStore runs the open's file steps, with the new store's steps for
 // Create, then the planning read, for Open and Create alike.
-func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth) (db *DB, err error) {
+func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth) (db *DB, err error) {
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
 	}
-	op := &opening{ctx: ctx, schema: s, opts: o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name)}
+	op := &opening{ctx: ctx, schema: s, opts: *o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name)}
 	opened := false
 	defer func() {
 		if err != nil || !opened {
@@ -74,7 +74,10 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 		return nil, err
 	}
 	opened = true
-	db = &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger)}
+	db = &DB{
+		handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
+	}
 	db.writer.last = op.last
 	return db, nil
 }

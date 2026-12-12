@@ -46,14 +46,19 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 // logger. No code takes the group mutex and then the writer: the runner
 // takes the group mutex only while it holds the writer.
 type writer struct {
-	lock    chan struct{} // capacity one: a cancellable mutex held across each physical commit
+	lock    chan struct{}   // capacity one: a cancellable mutex held across each physical commit
+	tail    <-chan struct{} // closed once the chain's last delivery has finished; written under the writer
 	forming *group
 	logger  *slog.Logger
 	last    lastStamp
 	groupMu sync.Mutex
 }
 
-func newWriter(l *slog.Logger) writer { return writer{lock: make(chan struct{}, 1), logger: l} }
+func newWriter(l *slog.Logger) writer {
+	done := make(chan struct{})
+	close(done)
+	return writer{lock: make(chan struct{}, 1), tail: done, logger: l}
+}
 
 // acquire waits for the writer until ctx ends.
 func (w *writer) acquire(ctx context.Context) error {
@@ -92,25 +97,44 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	if err != nil {
 		return err
 	}
-	err = runUpdate(mark(ctx, &db.handle, batch), p, db.schema, fn)
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
+	if err = db.runUpdate(ctx, p, fn, batch); err != nil {
+		d := db.writer.waiting(db)
+		p.rollback()
+		held = false
+		db.writer.release()
+		d.run()
 		return err
 	}
-	err = db.commit(p)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	d, err := db.commit(p)
 	held = false
 	db.writer.release()
+	d.run()
 	return err
 }
 
-// runUpdate answers fn's run once the Tx has ended, so a fault from a
-// call a leaked goroutine still had in progress is part of the answer.
-func runUpdate(ctx context.Context, p *physical, s *Schema, fn func(*Tx) error) error {
-	t := newTx(ctx, p, s)
+// runUpdate runs fn and its finish step in a Tx over p and answers once
+// the Tx has ended, so a fault from a call a leaked goroutine still had
+// in progress is part of the answer; a run that succeeded joins p's runs.
+func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
+	t := db.newRun(ctx, p, batch)
 	defer t.read.end()
 	err := fn(t)
+	if err == nil && t.fault == nil && ctx.Err() == nil {
+		err = t.finish(db.hooks.before)
+	}
 	t.read.end()
-	return t.answer(err)
+	if err = t.answer(err); err == nil {
+		p.runs = append(p.runs, t)
+	}
+	return err
+}
+
+// newRun is a run's Tx over p for the call whose context is ctx.
+func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
+	t := newTx(mark(ctx, &db.handle, batch), p, db.schema)
+	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
+	return t
 }

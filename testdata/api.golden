@@ -345,6 +345,15 @@ func (*CallbackError) Is(target error) bool
 func (e *CallbackError) Unwrap() error
     Unwrap returns Err.
 
+type CallbackHook string
+    CallbackHook names the hook a recovered panic came from.
+
+const (
+	HookOnCommit    CallbackHook = "OnCommit"
+	HookAfterCommit CallbackHook = "AfterCommit"
+)
+    The hooks a CallbackPanic names.
+
 type CallbackKind string
     CallbackKind names the kind of declared function a *CallbackError reports.
     Every package of the module reports its declared functions' failures through
@@ -368,6 +377,15 @@ const (
 )
     The kinds of declared function.
 
+type CallbackPanic struct {
+	Panic *PanicError
+	Hook  CallbackHook
+	Label string // the operation label of the committing call (WithLabel)
+	Rev   uint64 // the change's revision; 0 when the run reserved none
+}
+    CallbackPanic reports a panic recovered from an OnCommit or AfterCommit
+    function. The commit it belongs to has succeeded.
+
 type Cascade struct {
 	// Has unexported fields.
 }
@@ -387,6 +405,16 @@ type CascadeOptions[PK, CK, CV any] struct {
 	OwnerKey func(ck CK) (pk PK, ok bool, err error)
 }
     CascadeOptions configures a cascade.
+
+type Change struct {
+	Reserved *Reserved
+	Subjects []Subject
+	Marks    []string
+	Rev      uint64
+}
+    Change is one committed revision as OnCommit gives it. An app commit has
+    Subjects and Marks and a nil Reserved; a reserved change has Reserved set
+    and no Subjects or Marks. Its slices are copies.
 
 type Class string
     Class names why a file does not serve; its values are the constants below,
@@ -964,6 +992,29 @@ type Options struct {
 	// positive.
 	Lock *Lock
 
+	// BeforeCommit runs once per run that reserves a revision, before the
+	// engine commits, and returns the subjects the run's change records.
+	// It may read, write Silent tables, call NextID on them, Mark, Stamp
+	// and register AfterCommit functions; a write or NextID on a
+	// non-silent table, a cascade that reaches one, and Touch answer
+	// ErrMisuse, a fault. Its error fails the run and is returned as is.
+	// Each subject it returns names a row (Table.Subject).
+	BeforeCommit func(tx *Tx, p *Pending) ([]Subject, error)
+
+	// OnCommit receives each committed change, in commit order, after the
+	// commit is durable and before the change's AfterCommit functions
+	// run. It must be short and must not block. Its context carries the
+	// committing call's values, never its cancellation, and a delivery
+	// marker: a write or a waiting call of the same handle from it
+	// answers ErrReentrant.
+	OnCommit func(ctx context.Context, c Change)
+
+	// OnCallbackPanic receives each panic recovered from an OnCommit or
+	// AfterCommit function, with that item's delivery context, so a write
+	// of the same handle from it answers ErrReentrant. nil logs it
+	// through Logger at error level.
+	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
+
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.
 	Name string
@@ -1066,6 +1117,22 @@ func (p Path) String() string
     Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
     prints "meta.hold" in quotes, one segment.
 
+type Pending struct {
+	// Touched holds the subjects the run's writes and Touch calls
+	// recorded, in the order first recorded.
+	Touched []Subject
+	// Marks holds the run's marks, in the order first recorded.
+	Marks []string
+	// Removed holds the rows a cascade deleted in this run (and, later, a
+	// sweep), in delete order. It is filled only when BeforeCommit is
+	// set, and never by a clear.
+	Removed []Removed
+	// Rev is the revision the run reserves.
+	Rev uint64
+}
+    Pending is what BeforeCommit receives for one run. Its slices are copies
+    that BeforeCommit may keep.
+
 type Range struct {
 	Prefix  []byte
 	From    []byte
@@ -1149,6 +1216,46 @@ const (
 )
     The kinds of Removal.
 
+type RemoveCause string
+    RemoveCause says why a row in Pending.Removed was deleted.
+
+const (
+	RemovedByCascade RemoveCause = "cascade"
+	RemovedBySweep   RemoveCause = "sweep" // produced by the sweeps of a later release
+)
+    The causes of a Removed.
+
+type Removed struct {
+	Table  string // the row's qualified table name
+	Cause  RemoveCause
+	Root   string // the qualified table name of the delete or sweep root
+	Key    []byte // the stored key bytes
+	Old    []byte // the stored value bytes; only the header when Header is set
+	Header bool   // Old is a header-only table's header
+}
+    Removed is one row a library-started delete removed.
+
+type Reserved struct {
+	Kind ReservedKind
+	// Through is a gap's last revision (Rev is its first); 0 for a mark.
+	Through uint64
+}
+    Reserved describes a reserved change.
+
+type ReservedKind uint8
+    ReservedKind says which library event a reserved change records.
+
+const (
+	// ReservedMark records that the library removed or rewrote rows
+	// outside app commits (a clear, Silent turned off; later a conversion or a
+	// retirement), or Verify's repair changed what an index, counter or
+	// grouped counter answers. It is logged at its own revision.
+	ReservedMark ReservedKind = iota + 1
+	// ReservedGap records that the revisions Rev to Through are logged
+	// app commits whose OnCommit never ran, because their commit's outcome was
+	// unknown. It is delivered through OnCommit only and never logged.
+	ReservedGap
+)
 type Schema struct {
 	// Has unexported fields.
 }
@@ -1252,6 +1359,12 @@ func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error)
     and answers a write's encoding refusals and its parse or decode refusal as
     Put would.
 
+func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error)
+    DecodeRemoved decodes r into a fresh key and value. A Removed of
+    another table answers ErrMisuse; stored bytes that do not decode
+    answer a *CorruptError. A Removed with Header set answers ErrMisuse:
+    DecodeRemovedBlob reads it.
+
 func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
     Delete removes the row at k with its derived entries and the rows its
     cascades reach. deleted is false, with a nil error, when no row is stored
@@ -1327,7 +1440,8 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
     or an error, and returns fn's error as is. fn receives the row's key and a
     value decoded into a fresh V, which fn may keep. A key that does not parse,
     a value that does not decode or a nested bucket at a key stops the scan with
-    its *CorruptError. Inside a write transaction fn may write: the scan goes on
+    its *CorruptError. When r's context ends, Scan stops within 256 rows and
+    answers its error. Inside a write transaction fn may write: the scan goes on
     after the last key it visited, in the transaction's current state.
 
 func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error)
@@ -1406,6 +1520,16 @@ type Tx struct {
     to runs; afterwards every method that returns an error answers ErrTxDone,
     and Read, Context, Op and Err answer the values they answered before.
 
+func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
+    AfterCommit registers fn to run once after the run's commit is durable,
+    after OnCommit received the run's change, in registration order.
+    A run of a transaction that wrote nothing still runs fn, in the same order,
+    with no change. fn never runs after a failed run, a discarded Batch run, or
+    a commit that failed or whose outcome is unknown. Its context is OnCommit's.
+    A nil fn, or one registered in Create's init (whose birth commit delivers
+    nothing), answers ErrMisuse, a fault; it answers ErrTxDone and the poisoning
+    fault as Mark does.
+
 func (tx *Tx) Context() context.Context
     Context returns the call's context with a marker of this transaction and
     its open. Code inside the transaction passes it on. After the transaction it
@@ -1417,6 +1541,13 @@ func (tx *Tx) Err() error
     nil while it has none. After a fault every later mutation does nothing
     and returns this same value, reads keep working, and the transaction never
     commits.
+
+func (tx *Tx) Mark(m string) error
+    Mark records m in the run's change, so the run reserves a revision even
+    when it writes nothing. A mark recorded twice is kept once. An empty m
+    answers ErrMisuse, a fault. Mark is allowed inside BeforeCommit. It answers
+    ErrTxDone after the transaction ended and the poisoning fault on a poisoned
+    transaction, recording nothing.
 
 func (tx *Tx) Op() (Op, bool)
     Op returns the bound Op, and false when none is bound.
@@ -1442,6 +1573,13 @@ func (tx *Tx) Stamp() (time.Time, error)
     ErrNoOp with no bound Op and ErrSequenceExhausted when the last stamp is the
     largest representable one; each is a fault. The stamp is provisional until
     the transaction commits.
+
+func (tx *Tx) Touch(s Subject) error
+    Touch records s as a subject of the run's change without a write. s must
+    name a row of a declared table that is not Silent, with a key of 1 byte
+    to the engine's key limit; another s, and any Touch inside BeforeCommit,
+    answer ErrMisuse, a fault. A subject recorded twice is kept once. It answers
+    ErrTxDone and the poisoning fault as Mark does.
 
 type Uint64Key struct{}
     Uint64Key encodes a uint64 as its 8 big-endian bytes, which sort

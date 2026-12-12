@@ -15,13 +15,16 @@ import (
 // they wrote and the stamp the first stamping run fixed. last is the
 // open's, nil for Create's birth transaction, which no stamp precedes.
 type physical struct {
-	tx      *bbolt.Tx
-	last    *lastStamp
-	flagged []driftFlag // the tables whose drift flags this transaction wrote, each once
-	stamp   int64
-	writes  int
-	ended   bool
-	stamped bool
+	tx       *bbolt.Tx
+	last     *lastStamp
+	flagged  []driftFlag // the tables whose drift flags this transaction wrote, each once
+	runs     []*Tx       // the runs that succeeded in this transaction, in join order
+	head     head        // the head as the last run reserved it, read once
+	stamp    int64
+	writes   int
+	ended    bool
+	stamped  bool
+	headRead bool
 }
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
@@ -56,18 +59,19 @@ func (db *DB) beginWrite() (*physical, error) {
 	return p, nil
 }
 
-// commit is the commit step under the writer: the stamp record, then the
-// engine commit, then one drift.flagged line per table whose flags the
-// commit made durable and the open's last stamp, set before the caller
-// releases the writer. A failed or unknown commit logs no line and leaves
-// the last stamp unchanged.
-func (db *DB) commit(p *physical) error {
+// commit is the commit step under the writer for p's runs: the stamp
+// record, then the engine commit, then one drift.flagged line per table
+// whose flags the commit made durable, the open's last stamp, and the
+// commit's delivery appended to the chain, all before the caller releases
+// the writer and runs the delivery. A failed or unknown commit logs no
+// line, leaves the last stamp unchanged and delivers no run.
+func (db *DB) commit(p *physical) (*delivery, error) {
 	if err := p.writeStamp(); err != nil {
 		p.rollback()
-		return err
+		return db.writer.waiting(db), err
 	}
 	if err := db.handle.commit(p); err != nil {
-		return err
+		return db.writer.waiting(db), err
 	}
 	for _, f := range p.flagged {
 		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
@@ -75,7 +79,7 @@ func (db *DB) commit(p *physical) error {
 	if p.stamped {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
 	}
-	return nil
+	return db.appendDelivery(p.runs), nil
 }
 
 func (p *physical) rollback() {

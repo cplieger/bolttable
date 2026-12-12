@@ -14,7 +14,7 @@ var errUnsupportedPlatform = fmt.Errorf("bolttable: stores open on Linux only: %
 
 func lockPath(context.Context, string, bool) (*Lock, error) { return nil, errUnsupportedPlatform }
 
-func openStore(context.Context, string, *Schema, Options, *birth) (*DB, error) {
+func openStore(context.Context, string, *Schema, *Options, *birth) (*DB, error) {
 	return nil, errUnsupportedPlatform
 }
 

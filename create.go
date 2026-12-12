@@ -16,12 +16,12 @@ import (
 // a poisoned Tx's answer as Update gives it, and its panic as a
 // *CallbackError of kind CallbackCreate, each linking nothing. A failure
 // after the link leaves a complete store for Open.
-func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) {
+func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
 	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, o, &birth{schema: s, build: o.Build, init: init})
+	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit})
 }
 
 // birth is a new store's birth transaction: the library bucket and the
@@ -30,6 +30,7 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 type birth struct {
 	schema *Schema
 	init   func(*Tx) error
+	before beforeCommitFunc
 	build  string
 }
 
@@ -43,8 +44,12 @@ func (b *birth) write(ctx context.Context, tx *bbolt.Tx) error {
 		return nil
 	}
 	t := newTx(mark(ctx, nil, false), &physical{tx: tx}, b.schema)
+	t.run.birth, t.run.removals = true, b.before != nil
 	defer t.read.end()
 	initErr := runInit(b.init, t)
+	if initErr == nil && t.fault == nil {
+		initErr = runInit(func(t *Tx) error { return t.finish(b.before) }, t)
+	}
 	t.read.end()
 	if err := t.answer(initErr); err != nil {
 		return err

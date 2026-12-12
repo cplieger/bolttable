@@ -140,6 +140,9 @@ func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 	case nilValue:
 		return fmt.Errorf("%w: a Put of a nil value (table %s)", ErrMisuse, d.qualified())
 	}
+	if err := tx.refuseInBeforeCommit(d); err != nil {
+		return err
+	}
 	return d.requireBuckets(tableBucket(tx.read.tx, d))
 }
 
@@ -240,7 +243,8 @@ func (d *tableDef) canonicalKey(key []byte, k any) (any, error) {
 type rowWrite struct {
 	tx     *Tx
 	d      *tableDef
-	k      any // the caller's key
+	root   *tableDef // a cascade child's: the table of the delete that reached it
+	k      any       // the caller's key
 	tb     *bbolt.Bucket
 	fp     string
 	key    []byte
@@ -401,7 +405,7 @@ func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
 				return nil, err
 			}
 			for _, h := range hits {
-				child := &rowWrite{tx: w.tx, d: cs.child, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
+				child := &rowWrite{tx: w.tx, d: cs.child, root: w.d, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
 				if err := child.plan(h.k, h.v, nil); err != nil {
 					return nil, err
 				}
@@ -652,9 +656,14 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 	return nil, corrupt(CorruptIndexStale)
 }
 
-// apply writes the row, then each index's planned writes. An engine
+// apply writes the row, then each index's planned writes, and records
+// the row's subject and, for a cascade child, its Removed copy. An engine
 // error here is a fault the library's checks prevent.
 func (w *rowWrite) apply() error {
+	if err := w.tx.refuseInBeforeCommit(w.d); err != nil {
+		return err
+	}
+	w.record()
 	rows := w.tb.Bucket(rowsBucket)
 	var err error
 	switch {
@@ -683,6 +692,19 @@ func (w *rowWrite) apply() error {
 		return w.tx.setSequence(w.tb.Bucket(rowsBucket), w.seq)
 	}
 	return nil
+}
+
+// record notes the row write in its run: the subject of a non-silent
+// table's row, and a cascade child's stored bytes when BeforeCommit reads
+// them.
+func (w *rowWrite) record() {
+	r := &w.tx.run
+	if !w.d.silent {
+		r.touch(w.d.subject(w.key))
+	}
+	if w.root != nil && r.removals {
+		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Cause: RemovedByCascade, Root: w.root.qualified()})
+	}
 }
 
 // wrote counts one engine bucket write that answered err.

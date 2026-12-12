@@ -115,7 +115,7 @@ func TestRevisionsStopBelow2To63(t *testing.T) {
 	if head, _, revs := logState(t, db); head != top || len(revs) != 0 {
 		t.Errorf("head %d with log %v, want the head unchanged and nothing logged", head, revs)
 	}
-	if storedRow(t, db, users, 1) {
+	if hasRow(t, db, users, 1) {
 		t.Error("the refused commit stored its row")
 	}
 	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {

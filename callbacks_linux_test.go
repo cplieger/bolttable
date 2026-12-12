@@ -113,6 +113,16 @@ func newSilentStore(t *testing.T, o bolttable.Options) *silentStore {
 	return s
 }
 
+// withOp binds an Op before fn runs, so a Stamp inside the run works.
+func withOp(fn func(*bolttable.Tx) error) func(*bolttable.Tx) error {
+	return func(tx *bolttable.Tx) error {
+		if err := tx.SetOp(bolttable.Op{Now: time.Now()}); err != nil {
+			return err
+		}
+		return fn(tx)
+	}
+}
+
 func putRow(tb *bolttable.Table[uint64, row], k uint64, n int) func(*bolttable.Tx) error {
 	return func(tx *bolttable.Tx) error { return tb.Put(tx, k, &row{N: n}) }
 }
@@ -466,7 +476,13 @@ func TestBeforeCommitRules(t *testing.T) {
 		return p.Touched, nil
 	}
 	s := newSilentStore(t, o)
-	set := func(h func(*bolttable.Tx, *bolttable.Pending) ([]bolttable.Subject, error)) { hook.Store(&h) }
+	set := func(h func(*bolttable.Tx, *bolttable.Pending) ([]bolttable.Subject, error)) {
+		if h == nil {
+			hook.Store(nil)
+			return
+		}
+		hook.Store(&h)
+	}
 	sub := func(k uint64) bolttable.Subject {
 		v, err := s.users.Subject(k)
 		if err != nil {
@@ -520,7 +536,7 @@ func TestBeforeCommitRules(t *testing.T) {
 			}
 			return p.Touched, tx.AfterCommit(func(context.Context) { ran.Store(true) })
 		})
-		if err := s.db.Update(t.Context(), putRow(s.users, 2, 2)); err != nil {
+		if err := s.db.Update(t.Context(), withOp(putRow(s.users, 2, 2))); err != nil {
 			t.Fatalf("Update = %v, want nil", err)
 		}
 		last := seen.all()[len(seen.all())-1]
@@ -563,7 +579,7 @@ func TestBeforeCommitRules(t *testing.T) {
 			if !errors.Is(inner, bolttable.ErrMisuse) || !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("inside %v, Update %v; want both ErrMisuse", inner, err)
 			}
-			if storedRow(t, s.db, s.users, 60) {
+			if hasRow(t, s.db, s.users, 60) {
 				t.Error("the failed run stored its row")
 			}
 		})
@@ -591,7 +607,7 @@ func TestBeforeCommitRules(t *testing.T) {
 		if err := s.db.Update(t.Context(), putRow(s.users, 61, 61)); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Update = %v, want ErrMisuse", err)
 		}
-		if storedRow(t, s.db, s.users, 61) {
+		if hasRow(t, s.db, s.users, 61) {
 			t.Error("the failed run stored its row")
 		}
 	})
@@ -601,7 +617,7 @@ func TestBeforeCommitRules(t *testing.T) {
 		if err := s.db.Update(t.Context(), putRow(s.users, 62, 62)); err != appErr {
 			t.Errorf("Update = %v, want the hook's error as is", err)
 		}
-		if storedRow(t, s.db, s.users, 62) {
+		if hasRow(t, s.db, s.users, 62) {
 			t.Error("the failed run stored its row")
 		}
 	})
@@ -635,14 +651,14 @@ func TestBeforeCommitRules(t *testing.T) {
 				t.Errorf("member %d = %v, want nil after its solo run", i, err)
 			}
 		}
-		if !storedRow(t, s.db, s.users, 70) || !storedRow(t, s.db, s.users, 71) {
+		if !hasRow(t, s.db, s.users, 70) || !hasRow(t, s.db, s.users, 71) {
 			t.Error("a member's row is missing")
 		}
 	})
 }
 
-// storedRow reports whether k is stored in tb.
-func storedRow[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) bool {
+// hasRow reports whether k is stored in tb.
+func hasRow[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) bool {
 	t.Helper()
 	var found bool
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -927,7 +943,7 @@ func TestSlowCallbackDoesNotHoldTheWriter(t *testing.T) {
 	}()
 	wait(t, started, "the blocking AfterCommit")
 	go func() { second <- db.Update(t.Context(), putRow(users, 2, 2)) }()
-	eventually(t, "the next Update's commit", func() bool { return storedRow(t, db, users, 2) })
+	eventually(t, "the next Update's commit", func() bool { return hasRow(t, db, users, 2) })
 	close(release)
 	for _, ch := range []chan error{first, second} {
 		if err := answer(t, ch, "an Update"); err != nil {
@@ -1002,7 +1018,7 @@ func TestWriteFromCallbackIsReentrant(t *testing.T) {
 }
 
 func TestStampInBeforeCommit(t *testing.T) {
-	var stamp int64
+	var stamp time.Time
 	o := storeOptions()
 	var s *silentStore
 	o.BeforeCommit = func(tx *bolttable.Tx, p *bolttable.Pending) ([]bolttable.Subject, error) {
@@ -1014,16 +1030,16 @@ func TestStampInBeforeCommit(t *testing.T) {
 		return p.Touched, err
 	}
 	s = newSilentStore(t, o)
-	if err := s.db.Update(t.Context(), putRow(s.users, 1, 1)); err != nil {
+	if err := s.db.Update(t.Context(), withOp(putRow(s.users, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
 	view(t, s.db, func(r *bolttable.ReadTx) {
 		head, ok, err := r.StampHead()
-		if err != nil || !ok || head != stamp {
-			t.Errorf("StampHead = %d, %v, %v; want the hook's stamp %d", head, ok, err, stamp)
+		if err != nil || !ok || !head.Equal(stamp) {
+			t.Errorf("StampHead = %v, %v, %v; want the hook's stamp %v", head, ok, err, stamp)
 		}
 	})
-	if !storedRow(t, s.db, s.audit, 1) {
+	if !hasRow(t, s.db, s.audit, 1) {
 		t.Error("the hook's silent row was not committed")
 	}
 }
@@ -1083,10 +1099,13 @@ func init() {
 					logged = append(logged, v.String())
 				}
 			}
+			if err != nil {
+				t.Errorf("Update = %v, want nil: a callback panic never changes the answer", err)
+			}
 			if len(logged) != 8 {
 				t.Errorf("logged %q, want two callback.panicked lines", logged)
 			}
-			return []error{err}, logged
+			return nil, logged
 		}},
 	)
 	subjectRuleCases = append(subjectRuleCases, touchRuleCases()...)

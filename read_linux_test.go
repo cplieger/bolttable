@@ -1057,6 +1057,9 @@ func TestReadsNeverPoison(t *testing.T) {
 		if _, _, err := f.byTag.Lookup(tx.Read(), []byte("t1")); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Lookup on a non-unique index = %v, want ErrMisuse", err)
 		}
+		if err := tx.Err(); err != nil {
+			t.Errorf("Tx.Err = %v after the failed reads, want nil", err)
+		}
 		return f.users.Put(tx, 4, &user{Name: "d"})
 	})
 	if err != nil {

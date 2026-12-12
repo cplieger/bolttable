@@ -3,9 +3,11 @@ package bolttable
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // keyPath is how the canonical row reads a table's key from its encoding.
@@ -49,19 +51,27 @@ var (
 // effect of the table in the same transaction. A byte-identical row is
 // skipped: nothing is written and no subject is recorded.
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
+	return tx.mutate(func() error { return t.put(tx, k, v, condNone) })
+}
+
+// put is the write primitive's Put, under cond.
+func (t *Table[K, V]) put(tx *Tx, k K, v *V, cond condition) error {
 	d := t.table()
 	if err := tx.admit(d, v == nil); err != nil {
 		return err
 	}
 	key, err := t.encodeKey(k)
 	if err != nil {
+		if cond == condExisting {
+			return refused(fmt.Errorf("%w (%s, key %s)", ErrNotFound, d.qualified(), tx.read.fingerprint(key)))
+		}
 		return err
 	}
 	value, err := t.encodeValue(v)
 	if err != nil {
 		return err
 	}
-	w := &rowWrite{tx: tx, d: d, key: key, value: value, k: k}
+	w := &rowWrite{tx: tx, d: d, key: key, value: value, k: k, cond: cond}
 	return w.run()
 }
 
@@ -72,19 +82,23 @@ func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
 // and so does a cascade's child row that does not decode or a via entry
 // that names no row producing it, with nothing deleted.
 func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
-	d := t.table()
-	if refused := tx.admit(d, false); refused != nil {
-		return false, refused
-	}
-	key, err := t.encodeKey(k)
-	if err != nil {
-		return false, nil // a key that can hold no row is absent; the key is the caller's untrusted input
-	}
-	w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
-	if err := w.run(); err != nil {
-		return false, err
-	}
-	return w.found, nil
+	err = tx.mutate(func() error {
+		d := t.table()
+		if refusal := tx.admit(d, false); refusal != nil {
+			return refusal
+		}
+		key, keyErr := t.encodeKey(k)
+		if keyErr != nil {
+			return nil // a key that can hold no row is absent; the key is the caller's untrusted input
+		}
+		w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
+		if runErr := w.run(); runErr != nil {
+			return runErr
+		}
+		deleted = w.found
+		return nil
+	})
+	return deleted, err
 }
 
 // Canonical returns k and v in the form a write of them stores and every
@@ -143,7 +157,8 @@ func tableBucket(tx *bbolt.Tx, d *tableDef) *bbolt.Bucket {
 func (d *tableDef) qualified() string { return qualified(d.ns.name, d.name) }
 
 // encodeKey encodes a key: the codec's encoding in memory the
-// write owns, refused when empty or over the engine's key limit.
+// write owns, refused when empty or over the engine's key limit, with the
+// refused encoding beside the refusal.
 func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	d := t.def
 	kc, _ := d.keyCodec.(KeyCodec[K])
@@ -153,9 +168,9 @@ func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	}
 	switch {
 	case len(key) == 0:
-		return nil, fmt.Errorf("%w: table %s", ErrEmptyKey, d.qualified())
+		return key, fmt.Errorf("%w: table %s", ErrEmptyKey, d.qualified())
 	case len(key) > bbolt.MaxKeySize:
-		return nil, fmt.Errorf("%w: table %s: a key of %d bytes, over %d", ErrTooLarge, d.qualified(), len(key), bbolt.MaxKeySize)
+		return key, fmt.Errorf("%w: table %s: a key of %d bytes, over %d", ErrTooLarge, d.qualified(), len(key), bbolt.MaxKeySize)
 	}
 	return key, nil
 }
@@ -235,6 +250,7 @@ type rowWrite struct {
 	writes []entryWrite
 	checks []uniqueCheck
 	deltas []counterDelta
+	cond   condition
 	found  bool
 	delete bool
 	hasFP  bool
@@ -286,8 +302,14 @@ func (r *ReadTx) fingerprint(key []byte) string {
 func (w *rowWrite) run() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
+	if cursorHook != nil {
+		cursorHook()
+	}
 	old, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
 	w.found, w.old = found, old
+	if err := w.decide(); err != nil {
+		return err
+	}
 	if w.delete && !w.found {
 		return nil
 	}
@@ -475,9 +497,8 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	}
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
-		w.wrote(countersBucket)
-		if err != nil {
-			return engineFault("write a counter total", err)
+		if err = w.wrote(countersBucket, err); err != nil {
+			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, What: CorruptTotal}, "write a counter total", err)
 		}
 	}
 	return nil
@@ -587,7 +608,7 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	if _, err := c.ix.holder(holder, stored, found, nested, c.key, fp); err != nil {
 		return err
 	}
-	return &ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()}
+	return refused(&ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()})
 }
 
 // holder judges the row a hit or a unique collision names: stored is the
@@ -637,9 +658,8 @@ func (w *rowWrite) apply() error {
 	} else {
 		err = rows.Put(w.key, w.value)
 	}
-	w.wrote(rowsBucket)
-	if err != nil {
-		return engineFault("write a row", err)
+	if err = w.wrote(rowsBucket, err); err != nil {
+		return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Key: w.fingerprint(), What: CorruptRowValue}, "write a row", err)
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)
@@ -648,17 +668,35 @@ func (w *rowWrite) apply() error {
 		} else {
 			err = ib.Put(e.key, e.value)
 		}
-		w.wrote(e.ix.bucket)
-		if err != nil {
-			return engineFault("write an index entry", err)
+		if err = w.wrote(e.ix.bucket, err); err != nil {
+			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
 		}
 	}
 	return nil
 }
 
-func (w *rowWrite) wrote(bucket []byte) {
+// wrote counts one engine bucket write that answered err.
+func (w *rowWrite) wrote(bucket []byte, err error) error {
 	w.tx.phys.writes++
 	if bucketWriteHook != nil {
 		bucketWriteHook(string(bucket))
 	}
+	if nthWrite.n > 0 {
+		nthWrite.n--
+		if nthWrite.n == 0 {
+			err = nthWrite.err
+		}
+	}
+	return err
+}
+
+// writeFailed answers an engine error from a write the plan checked: a key
+// holding a nested bucket where the layout keeps a value is damage the
+// file holds, which corrupt names (bbolt v1.5.1 bucket.go: Put and Delete
+// answer ErrIncompatibleValue), and any other error a library defect.
+func writeFailed(corrupt *CorruptError, step string, err error) error {
+	if errors.Is(err, bolterrors.ErrIncompatibleValue) {
+		return corrupt
+	}
+	return engineFault(step, err)
 }

@@ -15,8 +15,9 @@ import (
 // passed to runs; afterwards every method that returns an error answers
 // ErrTxDone, and Read answers the value it answered before.
 type Tx struct {
-	phys *physical
-	read ReadTx
+	fault error // the first fault a mutation returned
+	phys  *physical
+	read  ReadTx
 }
 
 // Read returns a ReadTx over this transaction that sees its own writes.

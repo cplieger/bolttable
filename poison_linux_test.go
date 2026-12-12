@@ -7,11 +7,47 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
+
+func init() {
+	corruptProducerCases = append(corruptProducerCases,
+		corruptProducerCase{name: "Put colliding with a unique holder that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := newFixture(t)
+			plantEntry(t, f, "k@x", 9)
+			plantRow(t, f.db, f.users, u64(9), []byte("{"))
+			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Email: "k@x"}) })
+			return undecodable(t, f, 9), err
+		}},
+		corruptProducerCase{name: "Put colliding with a unique holder at a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := newFixture(t)
+			plantEntry(t, f, "k@x", 9)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(9)) }); err != nil {
+				t.Fatal(err)
+			}
+			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Email: "k@x"}) })
+			return undecodable(t, f, 9), err
+		}},
+		corruptProducerCase{name: "Put over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			var tb *bolttable.Table[uint64, user]
+			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+				tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+			})
+			if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
+				t.Fatal(err)
+			}
+			err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, 1, &user{Name: "x"}) })
+			return bolttable.CorruptError{
+				Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
+				Subject: append(bolttable.Subject("e"), u64(1)...),
+			}, err
+		}},
+	)
+}
 
 // faultCodec is JSON that refuses to encode a user named "codec-error".
 type faultCodec struct{}
@@ -182,6 +218,17 @@ var poisonCases = []poisonCase{
 		},
 	},
 	{
+		name: "a nested bucket at the row's key", want: wantCorruptWhat(bolttable.CorruptRowValue),
+		setup: func(t *testing.T, s *poisonStore) {
+			if err := update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, s.users, u64(7)) }); err != nil {
+				t.Fatal(err)
+			}
+		},
+		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Put(tx, 7, &user{Name: "g"})
+		},
+	},
+	{
 		name: "a corrupt cascade child", want: wantCorruptWhat(bolttable.CorruptRowValue),
 		setup: func(t *testing.T, s *poisonStore) { rawUser(t, s, append(u64(1), 'x'), s.notes) },
 		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
@@ -321,11 +368,18 @@ func TestReadsWorkWhenPoisoned(t *testing.T) {
 		if !errors.Is(err, bolttable.ErrCounterRange) || tx.Err() != err { //nolint:errorlint // Tx.Err is the identical fault
 			t.Fatalf("Put = %v, Tx.Err = %v; want the stage-7 ErrCounterRange fault", err, tx.Err())
 		}
-		if _, ok := bolttable.StoredRow(tx.Read(), s.users, u64(2)); !ok {
-			t.Error("a read on the poisoned transaction does not see its earlier write")
+		if v, found, err := s.users.Get(tx.Read(), 2); err != nil || !found || v.Name != "b" {
+			t.Errorf("Get of the earlier write = %+v, %v, %v, want {Name:b}", v, found, err)
 		}
-		if _, ok := bolttable.StoredRow(tx.Read(), s.users, u64(8)); ok {
-			t.Error("a read on the poisoned transaction sees the failed mutation's row")
+		if _, found, err := s.users.Get(tx.Read(), 8); err != nil || found {
+			t.Errorf("Get of the failed mutation's row = %v, %v, want (false, nil)", found, err)
+		}
+		var keys []uint64
+		if err := s.users.Scan(tx.Read(), bolttable.Range{}, func(k uint64, _ *user) (bool, error) {
+			keys = append(keys, k)
+			return true, nil
+		}); err != nil || !slices.Equal(keys, []uint64{1, 2}) {
+			t.Errorf("Scan = %v, %v, want rows [1 2]", keys, err)
 		}
 		if after := bolttable.IndexStored(tx.Read(), s.byEmail); len(after) != len(before) {
 			t.Errorf("by_email holds %d entries after the fault, %d before", len(after), len(before))

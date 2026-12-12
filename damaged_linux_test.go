@@ -626,6 +626,25 @@ func TestDeleteUnparsableRows(t *testing.T) {
 			t.Error("the refused step changed the file")
 		}
 	})
+	t.Run("a nested bucket at an unparsable key", func(t *testing.T) {
+		path, s, _ := unparsableStore(t)
+		o := lockedOptions(t, path)
+		key := []byte{9, 9, 9}
+		writeEngine(t, path, func(tx *bbolt.Tx) error {
+			_, err := tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r")).CreateBucket(key)
+			return err
+		})
+		before := fileBytes(t, path)
+		_, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
+		ce, ok := errors.AsType[*bolttable.CorruptError](err)
+		if !ok || ce.What != bolttable.CorruptRowValue || ce.Namespace != "app" || ce.Table != "users" || ce.Key == "" ||
+			!bytes.Equal(ce.Subject, append(bolttable.Subject("u"), key...)) {
+			t.Errorf("err = %v, want the nested bucket's CorruptRowValue naming its key", err)
+		}
+		if !bytes.Equal(fileBytes(t, path), before) {
+			t.Error("the refused step changed the file")
+		}
+	})
 	t.Run("a clean table", func(t *testing.T) {
 		path, s, _ := unparsableStore(t)
 		o := lockedOptions(t, path)

@@ -190,14 +190,18 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 		return 0, err
 	}
 	tb := tableBucket(tx.read.tx, d)
+	rows := tb.Bucket(rowsBucket)
 	var bad [][]byte
-	cur := tb.Bucket(rowsBucket).Cursor()
+	cur := rows.Cursor()
 	for k, v := cur.First(); k != nil; k, v = cur.Next() {
+		if nestedAt(rows, k, v) {
+			return 0, d.undecodable(k, tx.read.fingerprint(k))
+		}
 		if _, err := d.parse(bytes.Clone(k)); err != nil {
 			bad = append(bad, bytes.Clone(k))
 			continue
 		}
-		if _, err := d.decode(bytes.Clone(v)); err != nil || nestedAt(tb.Bucket(rowsBucket), k, v) {
+		if _, err := d.decode(bytes.Clone(v)); err != nil {
 			return 0, d.undecodable(k, tx.read.fingerprint(k))
 		}
 	}
@@ -206,7 +210,7 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 	}
 	for _, k := range bad {
 		tx.phys.writes++
-		if err := tb.Bucket(rowsBucket).Delete(k); err != nil {
+		if err := rows.Delete(k); err != nil {
 			return 0, engineFault("delete a row", err)
 		}
 	}

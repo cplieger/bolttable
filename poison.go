@@ -35,11 +35,11 @@ func (r refusal) Error() string { return r.err.Error() }
 
 func refused(err error) error { return refusal{err: err} }
 
-// mutate runs one mutation: an ended transaction answers ErrTxDone, a
-// poisoned one its fault, a clean refusal comes back unwrapped, and any
+// mutate runs one mutation: a nil or ended transaction answers ErrTxDone,
+// a poisoned one its fault, a clean refusal comes back unwrapped, and any
 // other error poisons the transaction.
 func (tx *Tx) mutate(do func() error) error {
-	if tx.read.done.Load() {
+	if tx == nil || tx.read.done.Load() {
 		return ErrTxDone
 	}
 	if tx.fault != nil {

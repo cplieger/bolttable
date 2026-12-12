@@ -663,7 +663,7 @@ func (w *rowWrite) apply() error {
 		err = rows.Put(w.key, w.value)
 	}
 	if err = w.tx.wrote(rowsBucket, err); err != nil {
-		return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Key: w.fingerprint(), What: CorruptRowValue}, "write a row", err)
+		return engineFault("write a row", err) // every caller answers a nested bucket at w.key before apply
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)

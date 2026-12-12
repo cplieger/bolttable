@@ -249,6 +249,10 @@ var poisonCases = []poisonCase{
 		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrBucketExists)()
 		return s.users.Put(tx, 2, &user{Name: "b"})
 	}},
+	{name: "ErrInternal from a row write the engine refuses as a nested bucket", want: wantIs(bolttable.ErrInternal), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrIncompatibleValue)()
+		return s.users.Put(tx, 2, &user{Name: "b"})
+	}},
 	{name: "ErrInvalidFile from a memory fault in a cursor", want: wantIs(bolttable.ErrInvalidFile), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		defer bolttable.SetCursorHook(memoryFault)()
 		return s.users.Put(tx, 2, &user{Name: "b"})
@@ -512,6 +516,32 @@ func TestPoisonOutranksContextEnd(t *testing.T) {
 			}
 			if runs != 1 {
 				t.Errorf("fn ran %d times, want once with no solo run", runs)
+			}
+		})
+	}
+}
+
+// TestNilTxAnswersTxDone makes each mutation on a nil *Tx, an app's
+// programming error, which answers ErrTxDone as a read on a nil *ReadTx
+// does.
+func TestNilTxAnswersTxDone(t *testing.T) {
+	f := newFixture(t)
+	var tx *bolttable.Tx
+	for _, c := range []struct {
+		call func() error
+		name string
+	}{
+		{name: "Put", call: func() error { return f.users.Put(tx, 1, &user{Name: "a"}) }},
+		{name: "Insert", call: func() error { return f.users.Insert(tx, 1, &user{Name: "a"}) }},
+		{name: "UpdateExisting", call: func() error { return f.users.UpdateExisting(tx, 1, &user{Name: "a"}) }},
+		{name: "Delete", call: func() error { _, err := f.users.Delete(tx, 1); return err }},
+		{name: "DeleteDamaged", call: func() error { _, err := f.users.DeleteDamaged(tx, 1); return err }},
+		{name: "NextID", call: func() error { _, err := f.users.NextID(tx); return err }},
+		{name: "RaiseSequence", call: func() error { return f.users.RaiseSequence(tx, 9) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := c.call(); !errors.Is(err, bolttable.ErrTxDone) {
+				t.Errorf("%s on a nil Tx = %v, want ErrTxDone", c.name, err)
 			}
 		})
 	}

@@ -1,7 +1,6 @@
 package bolttable
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -112,17 +111,26 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if err != nil || absent {
 		return 0, err
 	}
-	return engineRead(func() (int64, error) {
+	type read struct {
+		total   int64
+		flagged bool
+	}
+	got, err := engineRead(func() (read, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {
-			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
+			return read{}, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
 		}
 		cb := tb.Bucket(countersBucket)
 		if d.flagged(cb) {
-			return d.sumRows(r, tb)
+			return read{flagged: true}, nil
 		}
-		return d.stored(cb)
+		total, serr := d.stored(cb)
+		return read{total: total}, serr
 	})
+	if err != nil || !got.flagged {
+		return got.total, err
+	}
+	return d.sumRows(r)
 }
 
 // flagKey is the counter's drift flag in its table's counters bucket,
@@ -140,24 +148,28 @@ func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
 }
 
 // sumRows answers the exact sum of c's weights over the rows of its
-// table's bucket tb, each key parsed and value decoded afresh.
-func (c *counterDef) sumRows(r *ReadTx, tb *bbolt.Bucket) (int64, error) {
+// table in r, each key parsed and value decoded afresh outside the engine
+// read.
+func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
 	d := c.table
-	rows := tb.Bucket(rowsBucket)
-	if rows == nil {
-		return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
-	}
 	var sum wide
-	cur := rows.Cursor()
-	for k, v := cur.First(); k != nil; k, v = cur.Next() {
-		fp := func() string { return r.fingerprint(k) }
-		key, err := d.parse(bytes.Clone(k))
+	cur := &cursor{r: r, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
+	for {
+		s, err := cur.next()
+		if err != nil {
+			return 0, err
+		}
+		if !s.ok {
+			break
+		}
+		fp := func() string { return r.fingerprint(s.key) }
+		key, err := d.parse(s.key)
 		if err != nil {
 			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
 		}
-		val, err := d.decode(bytes.Clone(v))
-		if err != nil || nestedAt(rows, k, v) {
-			return 0, d.undecodable(k, fp())
+		val, err := d.decode(s.value)
+		if err != nil || s.nested {
+			return 0, d.undecodable(s.key, fp())
 		}
 		w, err := c.weightOf(key, val, fp)
 		if err != nil {

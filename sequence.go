@@ -15,9 +15,6 @@ import (
 // back, so a value is quoted outside the transaction only from AfterCommit.
 // At the top of the range it answers ErrSequenceExhausted, a fault.
 func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
-	if tx == nil {
-		return 0, ErrTxDone
-	}
 	var id uint64
 	err := tx.mutate(func() error {
 		d := t.table()
@@ -61,9 +58,6 @@ func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error) {
 // math.MaxUint64 leaves the next NextID answering ErrSequenceExhausted.
 // It is a mutation: ErrTxDone after the run.
 func (t *Table[K, V]) RaiseSequence(tx *Tx, floor uint64) error {
-	if tx == nil {
-		return ErrTxDone
-	}
 	return tx.mutate(func() error {
 		rows, err := tx.sequenceRows(t.table())
 		if err != nil {

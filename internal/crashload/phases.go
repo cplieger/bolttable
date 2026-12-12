@@ -33,6 +33,7 @@ type oracle interface {
 type image struct {
 	dir   string   // the mounted copy of the image
 	marks []string // the marks logged before the point, in order
+	seed  int64    // the run's seed, which derives every payload
 }
 
 // phaseTable is v2.0.0-dev.1's required phases, in the order the

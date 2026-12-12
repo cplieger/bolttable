@@ -35,11 +35,13 @@ func (payloadCodec) Schema() bolttable.Descriptor {
 // rowsTable is the workload's table rows.
 type rowsTable = bolttable.Table[uint64, []byte]
 
-// tables are the workload's tables and counter an operation writes: rows,
-// its cascade child parts, and rows' counter count.
+// tables are the workload's tables, index and counter an operation
+// writes: rows, its cascade child parts, rows' index by_tag and its
+// counter count.
 type tables struct {
 	rows  *rowsTable
 	parts *bolttable.Table[[]byte, []byte]
+	byTag *bolttable.Index[uint64, []byte]
 	count *bolttable.Counter[uint64, []byte]
 }
 
@@ -80,10 +82,10 @@ func declare() (*bolttable.Schema, *tables, error) {
 			rows = tbl
 		}
 	}
-	if _, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
+	t := &tables{rows: rows}
+	if t.byTag, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
 		return nil, nil, err
 	}
-	t := &tables{rows: rows}
 	if t.count, err = bolttable.DefineCounter(rows, "count", bolttable.CounterOptions{Revision: "1"}, oneRow); err != nil {
 		return nil, nil, err
 	}

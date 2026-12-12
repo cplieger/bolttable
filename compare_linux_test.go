@@ -493,13 +493,93 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 }
 
 func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
-	path := createContract(t, storedPair())
-	build := storedPair().with("app.t", func(d *ctable) { d.rev = "b" })
+	t.Run("a differing table and a matching one", func(t *testing.T) {
+		path := createContract(t, storedPair())
+		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+		putStoredRow(t, path, "app", "app.u", `{"n":2}`)
+		build := storedPair().with("app.t", func(d *ctable) { d.rev = "b" })
+		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			if v, found, err := tables["app.u"].Get(r, 1); err != nil || !found || v.N != 2 {
+				t.Errorf("Get of the matching table = %+v, %v, %v, want {N:2}", v, found, err)
+			}
+			_, _, err := tables["app.t"].Get(r, 1)
+			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+			// An edit of one answer reaches no later read's answer.
+			if ce, ok := errors.AsType[*bolttable.ContractError](err); ok {
+				ce.StoredBuild = "edited"
+				ce.Differences[0].Findings[0].Declaration = "edited"
+			}
+			err = tables["app.t"].Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) { return true, nil })
+			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+		})
+	})
+	t.Run("a namespace's own difference", func(t *testing.T) {
+		path := createContract(t, storedPair())
+		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "") })
+		readOnly(t, path, storedPair(), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			for _, id := range []string{"app.t", "app.u"} {
+				_, _, err := tables[id].Get(r, 1)
+				wantContractBy(t, err, "build-a", nsDiff("app", finding(bolttable.FindingFeature, "section zz")))
+			}
+		})
+	})
+	t.Run("a table whose step the tag lacks", func(t *testing.T) {
+		base := storedPair().kind("app", true)
+		path := createContract(t, base)
+		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+		build := base.with("app.t", func(d *ctable) { d.rev = "b" })
+		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			wantBlocked("the clear", "app.t")(t, err)
+			if _, found, err := tables["app.u"].Get(r, 1); err != nil || found {
+				t.Errorf("Get of the matching table = %v, %v, want (false, nil)", found, err)
+			}
+		})
+	})
+	t.Run("a declared table the file does not hold", func(t *testing.T) {
+		stored := storedPair()
+		path := createContract(t, stored)
+		var count *bolttable.Counter[uint64, row]
+		build := stored.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			count = declareCounter(t, tables["app.v"], "n", "1")
+		})
+		build.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: "app.v", prefix: 3})
+		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			v := tables["app.v"]
+			if _, found, err := v.Get(r, 1); err != nil || found {
+				t.Errorf("Get = %v, %v, want (false, nil)", found, err)
+			}
+			visited := 0
+			if err := v.Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) { visited++; return true, nil }); err != nil || visited != 0 {
+				t.Errorf("Scan = %v after %d rows, want nothing visited", err, visited)
+			}
+			if n, err := count.Total(r); err != nil || n != 0 {
+				t.Errorf("Total = %d, %v, want 0", n, err)
+			}
+		})
+	})
+}
+
+// readOnly opens path read-only under c, runs fn in a View with c's
+// row-valued tables by ID, and requires the directory byte-identical.
+func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row])) {
+	t.Helper()
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	db, err := bolttable.OpenReadOnly(t.Context(), path, build.schema(t), bolttable.ReadOptions{})
+	var tables map[string]*bolttable.Table[uint64, row]
+	inner := c.structures
+	c.structures = func(t *testing.T, m map[string]*bolttable.Table[uint64, row]) {
+		tables = m
+		if inner != nil {
+			inner(t, m)
+		}
+	}
+	db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
 	if err != nil {
 		t.Fatalf("OpenReadOnly over a differing file: %v", err)
+	}
+	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { fn(r, tables); return nil }); err != nil {
+		t.Error(err)
 	}
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)

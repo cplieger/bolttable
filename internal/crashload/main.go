@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 )
 
@@ -20,9 +21,9 @@ func main() {
 }
 
 const usage = `usage:
-  crashload suite -work <dir>
+  crashload suite -work <dir> [-seed <n> | -controls-only]
   crashload run -dir <dir> -seed <n> [-sync] [-red | -red-publish]
-  crashload check -dir <dir> -marks <file>`
+  crashload check -dir <dir> -marks <file> -seed <n>`
 
 // realMain runs one verb and answers the exit status: 0 when it passed, 1
 // when it failed and 2 for a command line it refuses.
@@ -47,13 +48,21 @@ func realMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	work := fs.String("work", "", "the suite's working directory")
+	var sel sections
+	fs.Int64Var(&sel.seed, "seed", 0, "run only this seed's workload and replay")
+	fs.BoolVar(&sel.controlsOnly, "controls-only", false, "run only the red controls")
 	if fs.Parse(args) != nil || *work == "" || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	sel.oneSeed = flagSet(fs, "seed")
+	if sel.oneSeed && (sel.controlsOnly || !slices.Contains(seeds, sel.seed)) {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return suite(ctx, *work, stdout)
+	return suite(ctx, *work, sel, stdout)
 }
 
 func runVerb(fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -90,17 +99,25 @@ func runVerb(fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io
 func checkVerb(fs *flag.FlagSet, args []string, stderr io.Writer) int {
 	dir := fs.String("dir", "", "the mounted image")
 	marksFile := fs.String("marks", "", "the marks logged before the image's point")
-	if fs.Parse(args) != nil || *dir == "" || *marksFile == "" || fs.NArg() != 0 {
+	seed := fs.Int64("seed", 0, "the seed of the run that wrote the image")
+	if fs.Parse(args) != nil || *dir == "" || *marksFile == "" || fs.NArg() != 0 || !flagSet(fs, "seed") {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	marks, err := readMarks(*marksFile)
 	if err == nil {
-		err = checkImage(image{dir: *dir, marks: marks})
+		err = checkImage(image{dir: *dir, marks: marks, seed: *seed})
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "crashload check:", err)
 		return 1
 	}
 	return 0
+}
+
+// flagSet reports whether the command line set the flag name.
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }

@@ -47,23 +47,30 @@ func storeSchema(t testing.TB) *bolttable.Schema {
 }
 
 func newStoreSchema() (*bolttable.Schema, error) {
+	s, _, err := newStoreTables()
+	return s, err
+}
+
+// newStoreTables is newStoreSchema with its table app.users.
+func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) {
 	s, err := bolttable.NewSchema("app")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	app, err := s.Namespace("app", bolttable.NamespaceOptions{ID: "app"})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cache, err := s.Namespace("cache", bolttable.NamespaceOptions{ID: "cache", Clearable: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := bolttable.DefineTable(app, 'u', "users", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.users"}); err != nil {
-		return nil, err
+	users, err := bolttable.DefineTable(app, 'u', "users", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.users"})
+	if err != nil {
+		return nil, nil, err
 	}
 	_, err = bolttable.DefineTable(cache, 'p', "pages", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.pages"})
-	return s, err
+	return s, users, err
 }
 
 // storeOptions is a valid Options for the open tests.

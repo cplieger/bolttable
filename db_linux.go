@@ -407,10 +407,14 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err != nil {
 		return nil, err
 	}
+	var refused func(*tableDef) (bool, error)
 	err = step(ctx, "engine")
 	if err == nil {
 		err = readLibrary(e, func(tx *bbolt.Tx) error {
-			_, cerr := checkLibrary(tx, s)
+			manifests, cerr := checkLibrary(tx, s)
+			if cerr == nil {
+				refused, cerr = readOnlyRefusals(tx, s, manifests)
+			}
 			return cerr
 		})
 	}
@@ -421,7 +425,9 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		_ = engineClose(e.Close)
 		return nil, err
 	}
-	return &ReadDB{handle: newHandle(e, s, "")}, nil
+	db := &ReadDB{handle: newHandle(e, s, "")}
+	db.refused = refused
+	return db, nil
 }
 
 // checkReadOnly takes the shared engine lock on f and validates its pages

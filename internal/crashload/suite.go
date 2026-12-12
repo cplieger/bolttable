@@ -145,10 +145,19 @@ type teardown struct {
 	name string
 }
 
-// suite runs the crash-image suite in work and answers its exit status: 0
-// when every required phase is built, every red control was detected and
-// every image of every seed passed.
-func suite(ctx context.Context, work string, out io.Writer) int {
+// sections is what one run of the suite runs: every red control and every
+// seed, one seed alone (oneSeed), or the red controls alone, so a caller
+// can run them as parallel jobs.
+type sections struct {
+	seed         int64
+	oneSeed      bool
+	controlsOnly bool
+}
+
+// suite runs the sections sel selects in work and answers its exit
+// status: 0 when every required phase is built, every red control it ran
+// was detected and every image of every seed it ran passed.
+func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
 	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
 		for _, m := range missing {
@@ -181,7 +190,7 @@ func suite(ctx context.Context, work string, out io.Writer) int {
 		s.fail("required phase %s is missing", p)
 	}
 	if s.step("remove leftovers", s.removeLeftovers) == nil {
-		s.runAll()
+		s.runAll(sel)
 	}
 	s.unwindTo(0)
 	if err := s.removeLeftovers(); err != nil {
@@ -198,9 +207,13 @@ func (s *suiteRun) fail(format string, args ...any) {
 	fmt.Fprintf(s.out, "::error title=crashload suite::%s\n", fmt.Sprintf(format, args...))
 }
 
-// runAll runs each red control on the first seed, then every seed, and
-// stops at the first failed step.
-func (s *suiteRun) runAll() {
+// runAll runs each red control on the first seed, then every seed, as
+// sel selects, and stops at the first failed step.
+func (s *suiteRun) runAll(sel sections) {
+	if sel.oneSeed {
+		s.runSeed(sel.seed, "")
+		return
+	}
 	for _, r := range redControls {
 		detected, ok := s.runSeed(seeds[0], r.flag)
 		if !ok {
@@ -209,6 +222,9 @@ func (s *suiteRun) runAll() {
 		if !detected {
 			s.fail("red control -%s passed every image", r.flag)
 		}
+	}
+	if sel.controlsOnly {
+		return
 	}
 	for _, seed := range seeds {
 		if _, ok := s.runSeed(seed, ""); !ok {
@@ -576,7 +592,7 @@ func (s *suiteRun) checkPoint(seed int64, red string, p int, wl *writeLog, img *
 	if len(marks) > 0 {
 		last = marks[len(marks)-1]
 	}
-	stepOK, checkErr := s.point(img, marks, mnt)
+	stepOK, checkErr := s.point(seed, img, marks, mnt)
 	switch {
 	case !stepOK:
 		return false, false
@@ -606,9 +622,10 @@ func (s *suiteRun) marksOf(names []string) ([]string, error) {
 	return marks, nil
 }
 
-// point mounts a disposable copy of img and runs the check on it. stepOK
-// is false when a step failed; checkErr is the check's failure.
-func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
+// point mounts a disposable copy of img and runs the check on it under
+// the run's seed. stepOK is false when a step failed; checkErr is the
+// check's failure.
+func (s *suiteRun) point(seed int64, img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
 	depth := len(s.teardowns)
 	defer s.unwindTo(depth)
 	copyPath, marksPath := s.file("point.img"), s.file("marks")
@@ -639,7 +656,7 @@ func (s *suiteRun) point(img *os.File, marks []string, mnt string) (stepOK bool,
 	if err := s.seam("check"); err != nil {
 		return true, err
 	}
-	out, err := exec.CommandContext(s.ctx, selfPath, "check", "-dir", mnt, "-marks", marksPath).CombinedOutput()
+	out, err := exec.CommandContext(s.ctx, selfPath, "check", "-dir", mnt, "-marks", marksPath, "-seed", strconv.FormatInt(seed, 10)).CombinedOutput()
 	if s.ctx.Err() != nil {
 		s.fail("interrupted during check: %v", s.ctx.Err())
 		return false, nil

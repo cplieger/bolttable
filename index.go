@@ -224,10 +224,18 @@ func (ix *indexDef) storedValue(projection, rowKey []byte) []byte {
 // uniqueRowKey answers the row key a unique entry's stored value names;
 // ok is false for a value that does not split.
 func uniqueRowKey(v []byte) (rowKey []byte, ok bool) {
+	rowKey, _, ok = uniqueSplit(v)
+	return rowKey, ok
+}
+
+// uniqueSplit answers a unique entry's stored value as the row key it
+// names and its projection, each a subslice of v; ok is false for a value
+// that does not split.
+func uniqueSplit(v []byte) (rowKey, projection []byte, ok bool) {
 	r := byteReader{b: v}
 	n := r.count()
 	if r.bad {
-		return nil, false
+		return nil, nil, false
 	}
-	return r.b[:n], true
+	return r.b[:n], r.b[n:], true
 }

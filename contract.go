@@ -98,3 +98,17 @@ func (e *ContractError) Unwrap() error {
 	}
 	return e.cause
 }
+
+// clone copies e deeply, so one caller's edit reaches no other caller's
+// copy.
+func (e *ContractError) clone() *ContractError {
+	c := *e
+	c.Differences = slices.Clone(e.Differences)
+	for i := range c.Differences {
+		c.Differences[i].Findings = slices.Clone(c.Differences[i].Findings)
+		for j := range c.Differences[i].Findings {
+			c.Differences[i].Findings[j].Keys = slices.Clone(c.Differences[i].Findings[j].Keys)
+		}
+	}
+	return &c
+}

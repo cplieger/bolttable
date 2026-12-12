@@ -163,6 +163,51 @@ func TestCreateInit(t *testing.T) {
 		closeDB(t, db)
 		wantBirthRecords(t, path)
 	})
+	t.Run("a row init wrote reads after a later Open", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s, users := storeTables(t)
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+		wantInitRow(t, path)
+	})
+}
+
+// storeTables is storeSchema with its table app.users.
+func storeTables(t testing.TB) (*bolttable.Schema, *bolttable.Table[uint64, row]) {
+	t.Helper()
+	s, users, err := newStoreTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, users
+}
+
+// writeInitRow is a Create init that writes users' row 1.
+func writeInitRow(users *bolttable.Table[uint64, row]) func(*bolttable.Tx) error {
+	return func(tx *bolttable.Tx) error { return users.Put(tx, 1, &row{N: 41}) }
+}
+
+// wantInitRow opens path and requires the row writeInitRow wrote.
+func wantInitRow(t *testing.T, path string) {
+	t.Helper()
+	s, users := storeTables(t)
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	if err != nil {
+		t.Fatalf("Open of the created store: %v", err)
+	}
+	defer closeDB(t, db)
+	var got row
+	var found bool
+	err = db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
+		got, found, err = users.Get(r, 1)
+		return err
+	})
+	if err != nil || !found || got.N != 41 {
+		t.Errorf("Get of init's row = %+v, %v, %v, want {N:41}", got, found, err)
+	}
 }
 
 func TestNewStoreAppearsWhole(t *testing.T) {
@@ -172,7 +217,8 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 		t.Run("a fault after "+step, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "x.db")
 			failAt(t, step, errors.New("injected"))
-			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+			s, users := storeTables(t)
+			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
 			closeIfOpen(t, db)
 			if err == nil {
 				t.Fatal("Create answered nil")
@@ -183,6 +229,7 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 				return
 			}
 			wantBirthRecords(t, path)
+			wantInitRow(t, path)
 			var st syscall.Stat_t
 			if err := syscall.Stat(path, &st); err != nil {
 				t.Fatal(err)

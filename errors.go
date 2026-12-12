@@ -156,13 +156,18 @@ var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
-// structure that contradicts its rows. It matches ErrCorrupt. It carries no
-// stored bytes and does not wrap the codec's error.
+// structure that contradicts its rows. It matches ErrCorrupt. Its text and
+// every field but Subject carry no stored bytes; Subject holds the row's
+// prefix and stored key and is never formatted. It does not wrap the
+// codec's error.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
 	Namespace string      // namespace name; "bolttable" for the library's own records
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
 	Key       string      // fingerprint of the stored key; empty when no key or no file applies
+	Subject   Subject     // the row's key for CorruptRowValue, for Table.Key and DeleteDamaged; never formatted
 	What      CorruptWhat // which fault was found; never data
 }
 

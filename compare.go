@@ -56,7 +56,12 @@ type comparison struct {
 	ns      map[string]*manifest
 	tables  map[string]storedTable
 	diffs   map[[2]string]*Difference // by namespace and table ID
-	blocked []string
+	blocked []blockedStep
+}
+
+// blockedStep is a step a table's plan needs that this tag lacks.
+type blockedStep struct {
+	table, step string
 }
 
 // compare decides the open's plan from the stored manifests and s, in tx,
@@ -64,6 +69,20 @@ type comparison struct {
 // for a step the tag lacks, a *CorruptError for a stored descriptor that
 // does not split, or the plan.
 func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
+	c, created, err := runComparison(tx, s, stored)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.refusal(); err != nil {
+		return nil, err
+	}
+	return c.plan(created)
+}
+
+// runComparison runs the rules over stored and s, collecting every
+// finding and blocked step, and answers the declared tables the file does
+// not store; its error is a stored descriptor that does not split.
+func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []*tableDef, error) {
 	c := &comparison{tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, diffs: map[[2]string]*Difference{}}
 	for _, m := range stored {
 		c.ns[m.namespace] = m
@@ -80,7 +99,7 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 		switch {
 		case ok && st.m.namespace == d.ns.id:
 			if err := c.compareTable(d, st); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case ok:
 			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, st.m.namespace))
@@ -92,10 +111,36 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 		}
 	}
 	c.cascades()
-	if err := c.refusal(); err != nil {
+	return c, created, nil
+}
+
+// readOnlyRefusals is a read-only open's answer for each declared table,
+// decided in tx: the open's *ContractError when the table or its
+// namespace has a difference, else the ErrUpgradeBlocked refusal of the
+// steps its plan needs that this tag lacks, since its rows may be under a
+// codec this build cannot decode, else absent for a table the file does
+// not store, which a read-only open never creates.
+func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tableDef) (absent bool, err error), error) {
+	c, created, err := runComparison(tx, s, stored)
+	if err != nil {
 		return nil, err
 	}
-	return c.plan(created)
+	ce := c.contractError()
+	blocked := map[string][]blockedStep{}
+	for _, b := range c.blocked {
+		blocked[b.table] = append(blocked[b.table], b)
+	}
+	return func(d *tableDef) (bool, error) {
+		if ce != nil && slices.ContainsFunc(ce.Differences, func(df Difference) bool {
+			return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
+		}) {
+			return false, ce.clone()
+		}
+		if steps := blocked[d.id]; len(steps) > 0 {
+			return false, blockedError(steps)
+		}
+		return slices.Contains(created, d), nil
+	}, nil
 }
 
 // compareNamespace finds a declared namespace's own differences: its ID
@@ -496,12 +541,33 @@ func (c *comparison) add(at Difference, r FindingReason, declaration string) {
 }
 
 func (c *comparison) block(d *tableDef, step string) {
-	c.blocked = append(c.blocked, fmt.Sprintf("table %q: %s is a step this tag lacks", d.id, step))
+	c.blocked = append(c.blocked, blockedStep{table: d.id, step: step})
+}
+
+// blockedError is the ErrUpgradeBlocked refusal naming each step.
+func blockedError(steps []blockedStep) error {
+	parts := make([]string, 0, len(steps))
+	for _, b := range steps {
+		parts = append(parts, fmt.Sprintf("table %q: %s is a step this tag lacks", b.table, b.step))
+	}
+	return fmt.Errorf("%w: %s", ErrUpgradeBlocked, strings.Join(parts, "; "))
 }
 
 // refusal answers the *ContractError over every finding, else the
 // ErrUpgradeBlocked refusal of every step the tag lacks, else nil.
 func (c *comparison) refusal() error {
+	if ce := c.contractError(); ce != nil {
+		return ce
+	}
+	if len(c.blocked) > 0 {
+		return blockedError(c.blocked)
+	}
+	return nil
+}
+
+// contractError is the *ContractError over every finding, nil when there
+// is none.
+func (c *comparison) contractError() *ContractError {
 	if len(c.diffs) > 0 {
 		ce := &ContractError{StoredBuild: string(c.tx.Bucket(libraryBucket).Get(buildKeyName))}
 		for _, td := range c.diffs {
@@ -514,9 +580,6 @@ func (c *comparison) refusal() error {
 			return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 		})
 		return ce
-	}
-	if len(c.blocked) > 0 {
-		return fmt.Errorf("%w: %s", ErrUpgradeBlocked, strings.Join(c.blocked, "; "))
 	}
 	return nil
 }

@@ -487,11 +487,13 @@ type CorruptError struct {
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
 	Key       string      // fingerprint of the stored key; empty when no key or no file applies
+	Subject   Subject     // the row's key for CorruptRowValue, for Table.Key and DeleteDamaged; never formatted
 	What      CorruptWhat // which fault was found; never data
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
-    that contradicts its rows. It matches ErrCorrupt. It carries no stored bytes
-    and does not wrap the codec's error.
+    that contradicts its rows. It matches ErrCorrupt. Its text and every field
+    but Subject carry no stored bytes; Subject holds the row's prefix and stored
+    key and is never formatted. It does not wrap the codec's error.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.
@@ -704,6 +706,46 @@ type Index[K, V any] struct {
 	// Has unexported fields.
 }
     Index is a declared index of a table whose keys are K and values V.
+
+func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found bool, err error)
+    Lookup returns the entry under key in a unique index. found is false,
+    with a nil error, only when the index holds no entry under key.
+    Lookup reads no row, so a hit may name a row that is not stored, or one
+    that no longer produces the entry; Row reports each as a *CorruptError
+    (CorruptIndexDangling, CorruptIndexStale). An entry that does not split,
+    or a nested bucket at key, answers a *CorruptError CorruptIndexEntry,
+    and a row key that does not parse CorruptIndexRowKey. On a non-unique index
+    it answers ErrMisuse.
+
+func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error)
+    Row returns the row hit names, decoded as Get decodes it, only when hit's
+    entry still stands in r and the row still produces it. An entry gone,
+    or naming another row, answers found false with a nil error (a write
+    in r moved it); an entry whose row is absent answers a *CorruptError
+    CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
+    A unique entry that does not split, or a nested bucket at the entry's key,
+    answers CorruptIndexEntry, a row key that does not parse CorruptIndexRowKey,
+    a row that does not decode Get's *CorruptError, and a failing or panicking
+    extractor a *CallbackError.
+
+func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error
+    Scan calls fn for each entry whose index key falls in rg, in index-key
+    order and, within one key of a non-unique index, in row-key order, until fn
+    returns false or an error. It never reads rows, so an entry whose row is
+    not stored, or no longer produces it, is yielded as a hit; Row reports it.
+    An entry that does not split, or a nested bucket at an entry key,
+    stops the scan with a *CorruptError CorruptIndexEntry, and a row key that
+    does not parse with CorruptIndexRowKey. Errors and writes inside fn follow
+    Table.Scan. An fn that rewrites a row so that its entry moves ahead in the
+    scan's direction meets that entry again.
+
+type IndexHit[K any] struct {
+	IndexKey []byte // the entry's index key, as Entry.Key held it
+	RowKey   K      // the key of the row the entry belongs to
+	Proj     []byte // the entry's projection; nil when it is empty
+}
+    IndexHit is one index entry as a read returns it. Its slices are the
+    caller's own copies.
 
 type IndexOptions struct {
 	Unique   bool   // each index key names at most one row
@@ -978,6 +1020,25 @@ func (p Path) String() string
     Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
     prints "meta.hold" in quotes, one segment.
 
+type Range struct {
+	Prefix  []byte
+	From    []byte
+	To      []byte
+	Reverse bool
+}
+    Range selects stored keys that start with Prefix, are at or above From and
+    below To (a nil bound is none), in byte order or, with Reverse, in reverse.
+    A table compares encoded keys, an index index keys; a non-unique index
+    visits one key's rows in row-key order. The zero Range selects all; an empty
+    one visits nothing, with no error. Reads copy the bounds. A scan resumes
+    exactly after a visited key (From = key+0x00, or To = key with Reverse) only
+    when each key names one row: a table, a unique index, or a non-unique index
+    whose keys are unique per row.
+
+func Exact(key []byte) Range
+    Exact selects exactly key: a table's one row, or every entry of one index
+    key. It copies key.
+
 type ReadDB struct {
 	// Has unexported fields.
 }
@@ -1115,6 +1176,10 @@ func (StringKey) ParseKey(b []byte) (string, error)
 func (StringKey) Revision() string
     Revision answers "1".
 
+type Subject []byte
+    Subject names one row in the change log: a non-silent table's prefix byte
+    followed by the row's stored key bytes.
+
 type Table[K, V any] struct {
 	// Has unexported fields.
 }
@@ -1136,6 +1201,24 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error)
     and so does a cascade's child row that does not decode or a via entry that
     names no row producing it, with nothing deleted.
 
+func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
+    Get returns the row at k. found is false, with a nil error, only when no row
+    is stored at k. A stored row that does not decode, or a nested bucket at k,
+    answers its *CorruptError. v is decoded into a fresh value from a copy of
+    the stored bytes.
+
+func (t *Table[K, V]) Key(s Subject) (K, error)
+    Key turns a subject of t back into its key, the pure inverse of Subject.
+    A subject of another table or an empty one answers ErrMisuse; a remainder
+    the key codec refuses answers a *CorruptError with What CorruptRowKey naming
+    t and an empty Key fingerprint, because no file applies. A remainder changed
+    into another valid key parses to that key: no parse can tell it apart.
+
+func (t *Table[K, V]) KeyIn(r *ReadTx, s Subject) (K, error)
+    KeyIn is Key for a subject read from r's file (a change-log entry):
+    a refused remainder's *CorruptError carries the key fingerprint of r's file,
+    so the damage is located in the file it came from.
+
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
     Put writes v at k, replacing a stored row (an upsert), with every derived
     effect of the table in the same transaction. A byte-identical row is
@@ -1147,6 +1230,19 @@ func (t *Table[K, V]) Remove(r Removal) error
     the declaration ID rules, or a Revision that is empty or outside the
     declared-revision rules; the seal answers ErrMisuse for one Removal declared
     twice.
+
+func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error
+    Scan calls fn for each row in rg, in rg's order, until fn returns false
+    or an error, and returns fn's error as is. fn receives the row's key and a
+    value decoded into a fresh V, which fn may keep. A key that does not parse,
+    a value that does not decode or a nested bucket at a key stops the scan with
+    its *CorruptError. Inside a write transaction fn may write: the scan goes on
+    after the last key it visited, in the transaction's current state.
+
+func (t *Table[K, V]) Subject(k K) (Subject, error)
+    Subject returns the change-log subject naming k's row in t: t's prefix
+    followed by k's stored key bytes. A key the key codec refuses answers its
+    error. Table.Key is its inverse.
 
 type TableInfo struct {
 	ID         string // its declaration ID

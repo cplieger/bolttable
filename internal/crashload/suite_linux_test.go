@@ -243,8 +243,14 @@ func privateDir(t *testing.T) string {
 
 func runSuite(t *testing.T, ctx context.Context, work string) (int, string) {
 	t.Helper()
+	return runSections(t, ctx, work, sections{})
+}
+
+// runSections is runSuite over the sections sel selects.
+func runSections(t *testing.T, ctx context.Context, work string, sel sections) (int, string) {
+	t.Helper()
 	var out bytes.Buffer
-	rc := suite(ctx, work, &out)
+	rc := suite(ctx, work, sel, &out)
 	return rc, out.String()
 }
 
@@ -369,6 +375,57 @@ func TestSuiteFailsARedControlThatPassesEveryImage(t *testing.T) {
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the suite left %v", s)
+	}
+}
+
+func TestSuiteRunsTheSectionsItsFlagsSelect(t *testing.T) {
+	undetected := "::error title=crashload suite::red control -red-test passed every image"
+	for _, c := range []struct {
+		name   string
+		sel    sections
+		points map[int64]int // the points each seed replays
+		red    bool          // the control ran, so its undetected run fails
+	}{
+		{name: "no flag runs the controls and every seed", points: map[int64]int{1: 12, 2: 6}, red: true},
+		{name: "-seed 2 runs seed 2 alone", sel: sections{seed: 2, oneSeed: true}, points: map[int64]int{1: 0, 2: 6}},
+		{name: "-seed 1 runs seed 1 alone", sel: sections{seed: 1, oneSeed: true}, points: map[int64]int{1: 6, 2: 0}},
+		{name: "-controls-only runs the controls alone", sel: sections{controlsOnly: true}, points: map[int64]int{1: 6, 2: 0}, red: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asChild(t, "open-1;start-0;ack-0")
+			withAllPhases(t)
+			withRedControl(t)
+			f := newFakeHost(t)
+			rc, out := runSections(t, t.Context(), privateDir(t), c.sel)
+			if wantRC := map[bool]int{false: 0, true: 1}[c.red]; rc != wantRC {
+				t.Errorf("rc %d, want %d:\n%s", rc, wantRC, out)
+			}
+			if got := slices.Contains(errorLines(out), undetected); got != c.red {
+				t.Errorf("the control's failure reported %v, want %v:\n%s", got, c.red, out)
+			}
+			for seed, n := range c.points {
+				if got := strings.Count(out, fmt.Sprintf("point seed=%d entry=", seed)); got != n {
+					t.Errorf("seed %d replayed %d points, want %d:\n%s", seed, got, n, out)
+				}
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
+	}
+}
+
+func TestSuiteVerbRefusesBadSelections(t *testing.T) {
+	for _, args := range [][]string{
+		{"suite", "-work", t.TempDir(), "-seed", "1", "-controls-only"},
+		{"suite", "-work", t.TempDir(), "-controls-only", "-seed", "2"},
+		{"suite", "-work", t.TempDir(), "-seed", "3"},
+		{"suite", "-work", t.TempDir(), "-seed", "0"},
+	} {
+		var stderr bytes.Buffer
+		if rc := realMain(args, nil, &bytes.Buffer{}, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("%q = %d, %q, want 2 with the usage", args, rc, stderr.String())
+		}
 	}
 }
 

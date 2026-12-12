@@ -120,6 +120,7 @@ type handle struct {
 	// keeps its deadline.
 	closing  chan struct{}
 	closeErr error
+	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
 	name     string
 	mu       sync.Mutex
 	inFlight int
@@ -182,6 +183,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
 		return engineFault("begin a read transaction", err)
 	}
 	r := newReadTx(tx, h.schema)
+	r.refused = h.refused
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

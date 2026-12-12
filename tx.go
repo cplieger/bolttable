@@ -28,6 +28,9 @@ type ReadTx struct {
 	tx     *bbolt.Tx
 	schema *Schema
 	done   *atomic.Bool // shared with the Tx it belongs to
+	// refused, set on a read-only open, answers a read of a table the
+	// open did not admit, or absent for one the file does not hold.
+	refused func(d *tableDef) (absent bool, err error)
 }
 
 func newTx(p *physical, s *Schema) *Tx {

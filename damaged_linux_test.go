@@ -56,14 +56,6 @@ func init() {
 			_, err := totalErr(t, f.db, f.count)
 			return undecodable(t, f, 8), err
 		}},
-		corruptProducerCase{name: "DeleteDamaged over a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(2)) }); err != nil {
-				t.Fatal(err)
-			}
-			_, err := deleteDamaged(t, f.db, f.users, 2)
-			return undecodable(t, f, 2), err
-		}},
 		corruptProducerCase{name: "Counter.Total of a flagged counter over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			db, _, tb, c := emptiesStore(t)
 			if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -245,6 +237,47 @@ func TestDeleteDamagedRemovesEveryEntry(t *testing.T) {
 			t.Errorf("drift.flagged = %v %v, want warn with table_id app.users and code delete_damaged", lines[0].Level, a)
 		}
 	})
+}
+
+func TestDeleteDamagedRemovesANestedBucket(t *testing.T) {
+	rec, l := newRecorder()
+	o := storeOptions()
+	o.Logger = l
+	f := fixtureWith(t, o)
+	seedUsers(t, f)
+	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(1)) }); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := getUser(t, f, 1)
+	wantCorrupt(t, "Get over the nested bucket", err, bolttable.CorruptRowValue, "", fingerprintIn(t, f.db, u64(1)))
+	if deleted, err := deleteDamaged(t, f.db, f.users, 1); err != nil || !deleted {
+		t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
+	}
+	if _, found, err := getUser(t, f, 1); err != nil || found {
+		t.Errorf("Get after DeleteDamaged = %v, %v, want not found", found, err)
+	}
+	if got, want := indexStored(t, f.db, f.byEmail), []bolttable.StoredEntry{uniqueEntry("b@x", 2, "b")}; !slices.EqualFunc(got, want, sameEntry) {
+		t.Errorf("by_email holds %x, want %x", got, want)
+	}
+	if got, want := indexStored(t, f.db, f.byTag), []bolttable.StoredEntry{tagEntry("t2", 2)}; !slices.EqualFunc(got, want, sameEntry) {
+		t.Errorf("by_tag holds %x, want %x", got, want)
+	}
+	for _, n := range []string{"x", "y"} {
+		if _, ok := storedRow(t, f.db, f.notes, append(u64(1), n...)); ok {
+			t.Errorf("the cascade left note %s of the nested bucket's key", n)
+		}
+	}
+	if _, ok := storedRow(t, f.db, f.notes, append(u64(2), 'z')); !ok {
+		t.Error("the cascade removed another row's note")
+	}
+	for _, c := range []*bolttable.Counter[uint64, user]{f.count, f.tags} {
+		if !flagged(t, f.db, c) {
+			t.Error("a counter of the nested bucket's table has no drift flag")
+		}
+	}
+	if n := len(driftLines(rec)); n != 1 {
+		t.Errorf("%d drift.flagged lines, want 1", n)
+	}
 }
 
 // counterOf answers notes' counter count, which the fixture keeps no

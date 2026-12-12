@@ -501,7 +501,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	}
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
-		if err = w.wrote(countersBucket, err); err != nil {
+		if err = w.tx.wrote(countersBucket, err); err != nil {
 			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, What: CorruptTotal}, "write a counter total", err)
 		}
 	}
@@ -662,7 +662,7 @@ func (w *rowWrite) apply() error {
 	} else {
 		err = rows.Put(w.key, w.value)
 	}
-	if err = w.wrote(rowsBucket, err); err != nil {
+	if err = w.tx.wrote(rowsBucket, err); err != nil {
 		return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Key: w.fingerprint(), What: CorruptRowValue}, "write a row", err)
 	}
 	for _, e := range w.writes {
@@ -672,7 +672,7 @@ func (w *rowWrite) apply() error {
 		} else {
 			err = ib.Put(e.key, e.value)
 		}
-		if err = w.wrote(e.ix.bucket, err); err != nil {
+		if err = w.tx.wrote(e.ix.bucket, err); err != nil {
 			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
 		}
 	}
@@ -683,8 +683,8 @@ func (w *rowWrite) apply() error {
 }
 
 // wrote counts one engine bucket write that answered err.
-func (w *rowWrite) wrote(bucket []byte, err error) error {
-	w.tx.phys.writes++
+func (tx *Tx) wrote(bucket []byte, err error) error {
+	tx.phys.writes++
 	if bucketWriteHook != nil {
 		bucketWriteHook(string(bucket))
 	}

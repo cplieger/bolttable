@@ -19,25 +19,34 @@ import (
 // counter of the table gets its drift flag, since the row's weights cannot
 // be computed, and the commit logs bolttable.drift.flagged.
 func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
-	d := t.table()
-	if refused := tx.admit(d, false); refused != nil {
-		return false, refused
-	}
-	key, err := t.encodeKey(k)
-	if err != nil {
-		return false, nil // a key that can hold no row is absent; the key is the caller's untrusted input
-	}
-	w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
-	return w.deleteDamaged()
+	err = tx.mutate(func() error {
+		d := t.table()
+		if refused := tx.admit(d, false); refused != nil {
+			return refused
+		}
+		key, keyErr := t.encodeKey(k)
+		if keyErr != nil {
+			return nil // a key that can hold no row is absent; the key is the caller's untrusted input
+		}
+		w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
+		var runErr error
+		deleted, runErr = w.deleteDamaged()
+		return runErr
+	})
+	return deleted, err
 }
 
 // deleteDamaged is DeleteDamaged's damaged path: it plans every removal
-// before its first write.
+// before its first write. A nested bucket at the key, which no table
+// holds, answers the row's *CorruptError, as a write over it does.
 func (w *rowWrite) deleteDamaged() (bool, error) {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
-	stored, ok := seekExact(w.tb.Bucket(rowsBucket), w.key)
-	if !ok {
+	stored, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
+	if nested {
+		return false, d.undecodable(w.key, w.fingerprint())
+	}
+	if !found {
 		return false, nil
 	}
 	if _, err := d.decode(stored); err == nil {
@@ -113,7 +122,7 @@ func (w *rowWrite) flagCounters(code string) error {
 	cb := w.tb.Bucket(countersBucket)
 	for _, c := range w.d.counters {
 		err := cb.Put(c.flagKey(), []byte{})
-		if err = w.wrote(countersBucket, err); err != nil {
+		if err = w.tx.wrote(countersBucket, err); err != nil {
 			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: c.name, What: CorruptTotal}, "write a drift flag", err)
 		}
 	}
@@ -189,7 +198,7 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 			continue
 		}
 		if _, err := d.decode(bytes.Clone(v)); err != nil {
-			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: tx.read.fingerprint(k), What: CorruptRowValue}
+			return 0, d.undecodable(k, tx.read.fingerprint(k))
 		}
 	}
 	if len(bad) == 0 {
@@ -240,7 +249,7 @@ func (tx *Tx) rebuildRow(d *tableDef, tb *bbolt.Bucket, rowKey, value []byte, su
 	}
 	cv, err := d.decode(value)
 	if err != nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowValue}
+		return d.undecodable(rowKey, fp())
 	}
 	for _, ix := range d.indexes {
 		if err := tx.reindex(d, tb.Bucket(ix.bucket), ix, ck, cv, rowKey, fp); err != nil {

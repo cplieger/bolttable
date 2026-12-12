@@ -57,6 +57,16 @@ func init() {
 			_, err := scanIndex(t, f, f.byTag, bolttable.Range{})
 			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
 		}},
+		corruptProducerCase{name: "Index.Scan over a nested bucket at a non-unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := newFixture(t)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error {
+				return bolttable.PutNestedIndexBucket(tx, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), u64(1)))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := scanIndex(t, f, f.byTag, bolttable.Range{})
+			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
+		}},
 		corruptProducerCase{name: "Index.Scan over an entry whose row key does not parse", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)
 			plantRawEntry(t, f, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), []byte{1, 2, 3}), []byte{})

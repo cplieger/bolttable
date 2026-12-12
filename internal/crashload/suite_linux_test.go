@@ -415,10 +415,12 @@ func TestSuiteRunsTheSectionsItsFlagsSelect(t *testing.T) {
 	}
 }
 
-func TestSuiteVerbRefusesBothSelections(t *testing.T) {
+func TestSuiteVerbRefusesBadSelections(t *testing.T) {
 	for _, args := range [][]string{
 		{"suite", "-work", t.TempDir(), "-seed", "1", "-controls-only"},
 		{"suite", "-work", t.TempDir(), "-controls-only", "-seed", "2"},
+		{"suite", "-work", t.TempDir(), "-seed", "3"},
+		{"suite", "-work", t.TempDir(), "-seed", "0"},
 	} {
 		var stderr bytes.Buffer
 		if rc := realMain(args, nil, &bytes.Buffer{}, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {

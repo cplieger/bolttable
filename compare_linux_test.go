@@ -504,6 +504,11 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 			}
 			_, _, err := tables["app.t"].Get(r, 1)
 			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
+			// An edit of one answer reaches no later read's answer.
+			if ce, ok := errors.AsType[*bolttable.ContractError](err); ok {
+				ce.StoredBuild = "edited"
+				ce.Differences[0].Findings[0].Declaration = "edited"
+			}
 			err = tables["app.t"].Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) { return true, nil })
 			wantContractBy(t, err, "build-a", diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))
 		})

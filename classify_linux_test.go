@@ -330,6 +330,7 @@ func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
 			Main: app, Deps: []*debug.Module{{Path: "example.com/other", Version: "v1.2.3"}, {Path: module, Version: "v2.0.0-dev.3"}},
 		}},
 		{name: "(devel)", ok: true, want: "this build of bolttable lacks", info: &debug.BuildInfo{Main: debug.Module{Path: module, Version: "(devel)"}}},
+		{name: "the main module at a tag", ok: true, want: "bolttable v2.0.0-dev.5 lacks", info: &debug.BuildInfo{Main: debug.Module{Path: module, Version: "v2.0.0-dev.5"}}},
 		{name: "no build info", want: "this build of bolttable lacks"},
 		{name: "a dependency replaced by a directory", ok: true, want: "this build of bolttable lacks", info: &debug.BuildInfo{
 			Main: app, Deps: []*debug.Module{{Path: module, Version: "v2.0.0-dev.3", Replace: &debug.Module{Path: "../bolttable"}}},

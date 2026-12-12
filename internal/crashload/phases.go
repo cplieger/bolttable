@@ -110,19 +110,25 @@ func engineSyncsOff() (restore func()) {
 
 // workload is one run of the workload over the directory dir.
 type workload struct {
-	out  io.Writer
-	in   *bufio.Reader
-	dir  string
-	seed int64
-	ops  uint64 // the last operation started
+	out io.Writer
+	// hookErr holds the marks the commit hooks failed to write.
+	hookErr error
+	in      *bufio.Reader
+	dir     string
+	seed    int64
+	ops     uint64 // the last operation started
 	// opens counts the run's writable opens and creations, the n of open-<n>.
 	opens int
 	// clockBack sets each operation's Op.Now this far behind the clock.
 	clockBack time.Duration
-	sync      bool
+	// failOp and fenceOp name the operation Faults.Commit fails and the
+	// one Faults.AfterMeta fences, 0 for none; set only between calls.
+	failOp, fenceOp uint64
 	// mu holds one request and its answer together, so concurrent marks
 	// never read each other's answers.
-	mu sync.Mutex
+	mu     sync.Mutex
+	hookMu sync.Mutex
+	sync   bool
 }
 
 // commands are the lines the suite reads as requests, never as marks.
@@ -142,6 +148,9 @@ func (w *workload) mark(line string) error {
 
 // markOpen writes the next open's open-<n> mark.
 func (w *workload) markOpen() error {
+	if err := w.hookError(); err != nil {
+		return err
+	}
 	w.opens++
 	return w.mark("open-" + strconv.Itoa(w.opens))
 }

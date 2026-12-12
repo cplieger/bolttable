@@ -211,13 +211,13 @@ func answeredAs(marks []string, i uint64, answer string) []string {
 func sharedAttempt(t *testing.T, marks []string) (ops []uint64, member uint64) {
 	t.Helper()
 	as := attemptMarks(t, marks)
-	for k := len(as) - 1; k >= 0; k-- {
-		if as[k].verb != "attempt" || len(as[k].ops) < 2 {
+	for _, a := range slices.Backward(as) {
+		if a.verb != "attempt" || len(a.ops) < 2 {
 			continue
 		}
-		for _, i := range as[k].ops {
+		for _, i := range a.ops {
 			if d := i + 5; deletes(d, !inGroup(d)) != i {
-				return as[k].ops, i
+				return a.ops, i
 			}
 		}
 	}
@@ -246,6 +246,46 @@ func TestRowsOracleJudgesPresenceByTheLog(t *testing.T) {
 		{name: "an unknown operation's log row without its row", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
 			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { _, err := tb.rows.Delete(tx, last); return err })
 			return withMarks(img, func(m []string) []string { return answeredAs(m, last, markUnknown) })
+		}},
+		{name: "an unknown operation's row without its log row", want: fmt.Sprintf("operation %d", last), change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				k, _, err := logKeyOf(tx, tb, last)
+				if err == nil {
+					_, err = tb.log.Delete(tx, k)
+				}
+				return err
+			})
+			return withMarks(img, func(m []string) []string { return answeredAs(m, last, markUnknown) })
+		}},
+		{name: "two log rows of one operation", want: "both hold", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				_, r, err := logKeyOf(tx, tb, last)
+				if err == nil {
+					err = putLog(tx, tb, &r)
+				}
+				return err
+			})
+			return img
+		}},
+		{name: "a deleted row stored whole again", want: "outlives", change: func(t *testing.T, img image) image {
+			gone := uint64(0)
+			for i := uint64(last); i > 5 && gone == 0; i-- {
+				gone = deletes(i, !inGroup(i))
+			}
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				p := payload(1, gone, payloadSize(gone))
+				if err := tb.rows.Put(tx, gone, &p); err != nil {
+					return err
+				}
+				for _, k := range partKeys(gone) {
+					part := p[:tagSize]
+					if err := tb.parts.Put(tx, k, &part); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			return img
 		}},
 		{name: "an attempt's operations split", want: "attempt", change: func(t *testing.T, img image) image {
 			ops, member := sharedAttempt(t, img.marks)

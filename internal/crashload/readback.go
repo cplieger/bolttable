@@ -17,24 +17,41 @@ import (
 )
 
 // stored is what the read-back reads of an image's store: the operations
-// whose row is stored and count's total.
+// whose row is stored, the operations a log row holds with that row, and
+// count's total.
 type stored struct {
-	rows  map[uint64]bool
-	total int64
+	rows    map[uint64]bool
+	present map[uint64]logged
+	total   int64
+}
+
+// logged is a present operation's log row: its key and its stamp in Unix
+// milliseconds.
+type logged struct {
+	key, stamp uint64
 }
 
 // marked is the marks' record of the operations: each one started, its
-// answer ("ack", "unknown" or "failed"; absent while unanswered), and the
-// last one started.
+// answer ("ack", "unknown" or "failed"; absent while unanswered), each
+// attempt mark's operations in join order, and the last one started.
 type marked struct {
-	started map[uint64]bool
-	answer  map[uint64]string
-	last    uint64
+	started   map[uint64]bool
+	answer    map[uint64]string
+	attempted map[uint64]bool
+	attempts  [][]uint64
+	last      uint64
 }
 
 func markedOf(marks []string) marked {
-	m := marked{started: map[uint64]bool{}, answer: map[uint64]string{}}
+	m := marked{started: map[uint64]bool{}, answer: map[uint64]string{}, attempted: map[uint64]bool{}}
 	for _, line := range marks {
+		if rest, ok := strings.CutPrefix(line, "attempt "); ok {
+			m.attempts = append(m.attempts, attemptOps(rest))
+			for _, i := range m.attempts[len(m.attempts)-1] {
+				m.attempted[i] = true
+			}
+			continue
+		}
 		kind, num, ok := strings.Cut(line, "-")
 		i, err := strconv.ParseUint(num, 10, 64)
 		if !ok || err != nil {
@@ -51,11 +68,22 @@ func markedOf(marks []string) marked {
 	return m
 }
 
-// checkRows is the read-back check of a read-only open, checks 4 and 5
-// over the rows and the deletion schedule. Operation i is present when
-// row i is stored. When its scheduled deleter is stored, row i is gone
-// whether or not i ever committed, so i may be either: the rows alone
-// cannot tell a deleted operation from a failed one.
+// attemptOps reads the operations an attempt mark's labels name, after
+// its ordinal; a library attempt names none.
+func attemptOps(rest string) []uint64 {
+	var ops []uint64
+	for _, label := range strings.Fields(rest)[1:] {
+		if i, err := strconv.ParseUint(strings.TrimPrefix(label, "op-"), 10, 64); err == nil && strings.HasPrefix(label, "op-") {
+			ops = append(ops, i)
+		}
+	}
+	return ops
+}
+
+// checkRows is the read-back check of a read-only open, checks 4 and 5:
+// an operation is present when a log row holds its number, the marks'
+// answer and attempt rules hold over the present set, and every present
+// operation is whole and every absent one wholly absent.
 func checkRows(img image) error {
 	if _, err := os.Lstat(storePath(img.dir)); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -82,6 +110,9 @@ func readBack(img image) (stored, error) {
 	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
 		got, err = t.readRows(r, img.seed)
 		if err == nil {
+			got.present, err = t.readLog(r)
+		}
+		if err == nil {
 			err = t.leftovers(r, got)
 		}
 		return err
@@ -92,7 +123,28 @@ func readBack(img image) (stored, error) {
 	if err == nil {
 		err = answered(markedOf(img.marks), got)
 	}
+	if err == nil {
+		err = got.whole()
+	}
 	return got, err
+}
+
+// readLog reads every log row as the operation it holds; a row of
+// another length or a second row of one operation fails the read.
+func (t *tables) readLog(r *bolttable.ReadTx) (map[uint64]logged, error) {
+	present := map[uint64]logged{}
+	err := t.log.Scan(r, bolttable.Range{}, func(k uint64, v *[]byte) (bool, error) {
+		if len(*v) != logRowSize {
+			return false, fmt.Errorf("log row %d holds %d bytes, want %d", k, len(*v), logRowSize)
+		}
+		i := binary.BigEndian.Uint64(*v)
+		if prev, dup := present[i]; dup {
+			return false, fmt.Errorf("log rows %d and %d both hold operation %d", prev.key, k, i)
+		}
+		present[i] = logged{key: k, stamp: binary.BigEndian.Uint64((*v)[8:16])}
+		return true, nil
+	})
+	return present, err
 }
 
 // readRows reads every stored row and checks that it is whole: its exact
@@ -166,34 +218,99 @@ func (t *tables) leftovers(r *bolttable.ReadTx, got stored) error {
 	})
 }
 
-// answered applies the answer rules to the rows present: every
-// acknowledged operation present, no failed one, none present that never
-// started, and at most the last step unanswered.
+// answered applies check 4's rules to the present operations: every
+// acknowledged one present and no failed one, none present that never
+// started or that no attempt mark names, at most the last step
+// unanswered, each attempt's operations all present or all absent, and,
+// in attempt order and join order, log keys rising and stamps never
+// falling.
 func answered(m marked, got stored) error {
-	for _, i := range slices.Sorted(maps.Keys(got.rows)) {
+	for _, i := range slices.Sorted(maps.Keys(got.present)) {
 		switch {
 		case !m.started[i]:
 			return fmt.Errorf("operation %d is present with no start mark", i)
 		case m.answer[i] == markFailed:
 			return fmt.Errorf("operation %d answered failed but is present", i)
+		case !m.attempted[i]:
+			return fmt.Errorf("operation %d is present and no attempt mark names it", i)
 		}
 	}
 	first, _ := groupOf(m.last)
 	for _, i := range slices.Sorted(maps.Keys(m.started)) {
+		_, present := got.present[i]
 		switch {
-		case m.answer[i] == markAcked && !got.rows[i] && !deletedBy(got, i):
+		case m.answer[i] == markAcked && !present:
 			return fmt.Errorf("operation %d was acknowledged but is absent", i)
 		case m.answer[i] == "" && i < first:
 			return fmt.Errorf("operation %d is unanswered and not in the last step", i)
 		}
 	}
+	return commitOrder(m.attempts, got.present)
+}
+
+// commitOrder checks each attempt is all present or all absent, and that
+// the present operations' log keys rise and stamps never fall in commit
+// order.
+func commitOrder(attempts [][]uint64, present map[uint64]logged) error {
+	var prev logged
+	var prevOp uint64
+	for _, ops := range attempts {
+		if n := presentOf(ops, present); n != 0 && n != len(ops) {
+			return fmt.Errorf("the attempt of operations %v is %d of %d present", ops, n, len(ops))
+		}
+		for _, i := range ops {
+			l, ok := present[i]
+			switch {
+			case !ok:
+				continue
+			case prevOp != 0 && l.key <= prev.key:
+				return fmt.Errorf("operation %d's log key %d is not above operation %d's %d, committed before it", i, l.key, prevOp, prev.key)
+			case prevOp != 0 && l.stamp < prev.stamp:
+				return fmt.Errorf("operation %d's stamp %d falls below operation %d's %d, committed before it", i, l.stamp, prevOp, prev.stamp)
+			}
+			prev, prevOp = l, i
+		}
+	}
 	return nil
 }
 
-// deletedBy reports whether operation i's scheduled deleter is stored.
-// A deleter's own row is never deleted, since no operation five above a
-// multiple of seven is one.
-func deletedBy(got stored, i uint64) bool {
+// presentOf counts the present operations of ops.
+func presentOf(ops []uint64, present map[uint64]logged) int {
+	n := 0
+	for _, i := range ops {
+		if _, ok := present[i]; ok {
+			n++
+		}
+	}
+	return n
+}
+
+// whole is check 5 over the present set: a present operation's row is
+// stored unless its scheduled deleter is present, when it is gone, and an
+// absent operation's row is never stored. That a stored row is whole and
+// leaves nothing behind is readRows' and leftovers'.
+func (got stored) whole() error {
+	for _, i := range slices.Sorted(maps.Keys(got.rows)) {
+		if _, ok := got.present[i]; !ok {
+			return fmt.Errorf("operation %d is absent but its row is stored", i)
+		}
+	}
+	for _, i := range slices.Sorted(maps.Keys(got.present)) {
+		switch d, gone := got.deletedBy(i); {
+		case gone && got.rows[i]:
+			return fmt.Errorf("operation %d's row outlives its deletion by operation %d", i, d)
+		case !gone && !got.rows[i]:
+			return fmt.Errorf("operation %d is present but its row is absent", i)
+		}
+	}
+	return nil
+}
+
+// deletedBy answers operation i's scheduled deleter and whether it is
+// present. A deleter's own row is never deleted, since no operation five
+// above a multiple of seven is one.
+func (got stored) deletedBy(i uint64) (uint64, bool) {
 	d := i + 5
-	return deletes(d, !grouped(d)) == i && got.rows[d]
+	_, present := got.present[d]
+	return d, deletes(d, !grouped(d)) == i && present
 }

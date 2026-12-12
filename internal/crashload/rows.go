@@ -115,6 +115,8 @@ const (
 	unknown
 )
 
+func (o outcome) String() string { return [...]string{markAcked, markFailed, markUnknown}[o] }
+
 // The answer marks' kinds, each followed by "-<i>".
 const (
 	markAcked   = "ack"
@@ -134,7 +136,7 @@ func (w *workload) open() (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, storeOptions())
+	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, w.options())
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +195,9 @@ func (w *workload) answer(i uint64, err error) (outcome, error) {
 	default:
 		return o, fmt.Errorf("operation %d: %w", i, err)
 	}
+	if err := w.hookError(); err != nil {
+		return o, err
+	}
 	return o, w.mark(fmt.Sprintf("%s-%d", mark, i))
 }
 
@@ -203,7 +208,7 @@ func (w *workload) update(s *store, size int) (outcome, error) {
 	if err := w.mark(fmt.Sprintf("start-%d", i)); err != nil {
 		return acked, err
 	}
-	return w.answer(i, s.db.Update(context.Background(), w.write(s.t, i, size, true)))
+	return w.answer(i, s.db.Update(opContext(i), w.write(s.t, i, size, true)))
 }
 
 // group runs the next groupSize operations as concurrent Batch calls and
@@ -220,7 +225,7 @@ func (w *workload) group(s *store) error {
 	var wg sync.WaitGroup
 	for k := range errs {
 		i := first + uint64(k)
-		wg.Go(func() { errs[k] = s.db.Batch(context.Background(), w.write(s.t, i, payloadSize(i), false)) })
+		wg.Go(func() { errs[k] = s.db.Batch(opContext(i), w.write(s.t, i, payloadSize(i), false)) })
 	}
 	wg.Wait()
 	for k, callErr := range errs {
@@ -385,25 +390,40 @@ func checkRecovery(img image) error {
 	if err := copyStoreSet(img.dir, tmp); err != nil {
 		return fmt.Errorf("copy the image's store: %w", err)
 	}
-	for _, which := range []string{"the recovery", "a second"} {
-		w := &workload{out: io.Discard, dir: tmp}
-		s, err := w.open()
-		if err != nil {
-			return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
-		}
-		if cerr := closing(s, nil); cerr != nil {
-			return fmt.Errorf("%s writable open's close: %w", which, cerr)
-		}
-		if which != "the recovery" || foundErr != nil {
-			continue
-		}
+	if err := reopenCopy(tmp, "the recovery"); err != nil {
+		return err
+	}
+	if foundErr == nil {
 		recovered, err := readBack(image{dir: tmp, marks: img.marks, seed: img.seed})
-		switch {
-		case err != nil:
+		if err != nil {
 			return fmt.Errorf("the recovered copy: %w", err)
-		case !maps.Equal(recovered.rows, found.rows) || recovered.total != found.total:
-			return fmt.Errorf("recovery holds %d operations and a total of %d, the image %d and %d", len(recovered.rows), recovered.total, len(found.rows), found.total)
 		}
+		if err := recoveredAs(found, recovered); err != nil {
+			return err
+		}
+	}
+	return reopenCopy(tmp, "a second")
+}
+
+// reopenCopy opens the image's copy in dir for writing and closes it;
+// which names the open in its failure.
+func reopenCopy(dir, which string) error {
+	w := &workload{out: io.Discard, dir: dir}
+	s, err := w.open()
+	if err != nil {
+		return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
+	}
+	if err := closing(s, nil); err != nil {
+		return fmt.Errorf("%s writable open's close: %w", which, err)
+	}
+	return nil
+}
+
+// recoveredAs is check 8's comparison: recovery neither lost nor invented
+// an operation, nor changed a log row or count's total.
+func recoveredAs(found, recovered stored) error {
+	if !maps.Equal(recovered.present, found.present) || recovered.total != found.total {
+		return fmt.Errorf("recovery holds %d operations and a total of %d, the image %d and %d", len(recovered.present), recovered.total, len(found.present), found.total)
 	}
 	return nil
 }

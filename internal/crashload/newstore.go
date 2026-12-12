@@ -46,7 +46,7 @@ func runDirectoryCreate(w *workload) error {
 	if err != nil {
 		return err
 	}
-	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, storeOptions())
+	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, w.options())
 	if !errors.Is(err, fs.ErrNotExist) {
 		if db != nil {
 			_ = closeStore(db)
@@ -66,7 +66,7 @@ func runCreate(w *workload) error {
 	if err != nil {
 		return err
 	}
-	db, err := bolttable.Create(context.Background(), storePath(w.dir), s, storeOptions(), nil)
+	db, err := bolttable.Create(context.Background(), storePath(w.dir), s, w.options(), nil)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func runReopen(w *workload) error {
 	if err != nil {
 		return err
 	}
-	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, storeOptions())
+	db, err := bolttable.Open(context.Background(), storePath(w.dir), s, w.options())
 	if err != nil {
 		return err
 	}

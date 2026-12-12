@@ -241,7 +241,7 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(len(storedRows(lastOp))); total != want {
+	if want := int64(len(storedRows(lastOp, fenceFirst+9, fenceFirst+19, fenceFirst+29))); total != want {
 		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
 	}
 	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)
@@ -260,11 +260,15 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 }
 
 // storedRows answers the operations of 1 to last whose row the deletion
-// schedule leaves, every operation's Update deleting as deletes says.
-func storedRows(last uint64) []uint64 {
+// schedule leaves, every operation but the failed ones committing and
+// its Update deleting as deletes says.
+func storedRows(last uint64, failed ...uint64) []uint64 {
 	gone := map[uint64]bool{}
+	for _, i := range failed {
+		gone[i] = true
+	}
 	for i := uint64(1); i <= last; i++ {
-		if d := deletes(i, !inGroup(i)); d != 0 {
+		if d := deletes(i, !inGroup(i)); d != 0 && !slices.Contains(failed, i) {
 			gone[d] = true
 		}
 	}
@@ -426,6 +430,27 @@ func TestRecoveryOracleKeepsThePresentOperations(t *testing.T) {
 		return slices.DeleteFunc(m, func(s string) bool { return s == fmt.Sprintf("ack-%d", lastOp) })
 	})); err != nil {
 		t.Errorf("an unanswered last operation fails recovery: %v", err)
+	}
+}
+
+func TestRecoveryKeepsThePresentSetAndTotal(t *testing.T) {
+	found := stored{present: map[uint64]logged{1: {key: 1, stamp: 10}, 2: {key: 2, stamp: 11}}, total: 2}
+	for _, c := range []struct {
+		recovered stored
+		name      string
+		fails     bool
+	}{
+		{name: "the same", recovered: stored{present: map[uint64]logged{1: {key: 1, stamp: 10}, 2: {key: 2, stamp: 11}}, total: 2}},
+		{name: "an operation lost", fails: true, recovered: stored{present: map[uint64]logged{1: {key: 1, stamp: 10}}, total: 2}},
+		{name: "an operation invented", fails: true, recovered: stored{present: map[uint64]logged{1: {key: 1, stamp: 10}, 2: {key: 2, stamp: 11}, 3: {key: 3, stamp: 12}}, total: 2}},
+		{name: "a log row moved", fails: true, recovered: stored{present: map[uint64]logged{1: {key: 1, stamp: 10}, 2: {key: 3, stamp: 11}}, total: 2}},
+		{name: "another total", fails: true, recovered: stored{present: map[uint64]logged{1: {key: 1, stamp: 10}, 2: {key: 2, stamp: 11}}, total: 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := recoveredAs(found, c.recovered); (err != nil) != c.fails {
+				t.Errorf("recoveredAs = %v, want a failure %v", err, c.fails)
+			}
+		})
 	}
 }
 

@@ -17,7 +17,6 @@ import (
 )
 
 func init() {
-	eventRows["bolttable.drift.flagged"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"table_id", "code"}}
 	writePaths = append(writePaths, writePath{name: "DeleteDamaged", run: func(t *testing.T, f *fixture) {
 		plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
 		if deleted, err := deleteDamaged(t, f.db, f.users, 2); err != nil || !deleted {

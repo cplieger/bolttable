@@ -52,3 +52,9 @@ func CounterNamed[K, V any](t *Table[K, V], name string) *Counter[K, V] {
 	}
 	return nil
 }
+
+// SetDriftFlag sets c's drift flag in its table's counters bucket.
+func SetDriftFlag[K, V any](tx *Tx, c *Counter[K, V]) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, c.def.table).Bucket(countersBucket).Put(c.def.flagKey(), []byte{})
+}

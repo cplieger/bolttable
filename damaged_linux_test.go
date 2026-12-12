@@ -13,6 +13,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func init() {
@@ -62,6 +63,39 @@ func init() {
 			}
 			_, err := deleteDamaged(t, f.db, f.users, 2)
 			return undecodable(t, f, 2), err
+		}},
+		corruptProducerCase{name: "Counter.Total of a flagged counter over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			db, _, tb, c := emptiesStore(t)
+			if err := update(t, db, func(tx *bolttable.Tx) error {
+				if err := bolttable.SetDriftFlag(tx, c); err != nil {
+					return err
+				}
+				return bolttable.PutNestedBucket(tx, tb, u64(1))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := totalErr(t, db, c)
+			return emptiesUndecodable(t, db, 1), err
+		}},
+		corruptProducerCase{name: "DeleteUnparsableRows over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			db, path, tb, _ := emptiesStore(t)
+			if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
+				t.Fatal(err)
+			}
+			want := emptiesUndecodable(t, db, 1)
+			closeDB(t, db)
+			_, err := bolttable.DeleteUnparsableRows(t.Context(), path, emptiesSchema(t), lockedOptions(t, path), "app.empties")
+			return want, err
+		}},
+		corruptProducerCase{name: "a Put whose counter total write meets a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			s := newPoisonStore(t)
+			err := update(t, s.db, func(tx *bolttable.Tx) error {
+				// The Put's fourth bucket write is weight's total: after
+				// the row, its by_email entry and the sequence raise.
+				defer bolttable.SetBucketWriteFault(4, bolterrors.ErrIncompatibleValue)()
+				return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
+			})
+			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "weight", What: bolttable.CorruptTotal}, err
 		}},
 		corruptProducerCase{name: "DeleteUnparsableRows over a row that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			path, s, _ := unparsableStore(t)
@@ -672,4 +706,43 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	}
 	wantContract(diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))(t, err)
 	sameTree(t, dir, before)
+}
+
+// emptiesSchema declares the table app.empties under emptyCodec, with
+// the counter rows.
+func emptiesSchema(t *testing.T) *bolttable.Schema {
+	t.Helper()
+	s, _, _ := declareEmpties(t)
+	return s
+}
+
+func declareEmpties(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, user], *bolttable.Counter[uint64, user]) {
+	t.Helper()
+	s := mustSchema(t, "app")
+	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
+	tb := bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+	c := defineCounter(t, tb, "rows", func(uint64, *user) (int64, error) { return 1, nil })
+	return s, tb, c
+}
+
+// emptiesStore creates a store of emptiesSchema at path.
+func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Table[uint64, user], c *bolttable.Counter[uint64, user]) {
+	t.Helper()
+	s, tb, c := declareEmpties(t)
+	path = filepath.Join(t.TempDir(), "x.db")
+	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	return db, path, tb, c
+}
+
+// emptiesUndecodable is the *CorruptError of app.empties' row k.
+func emptiesUndecodable(t *testing.T, db *bolttable.DB, k uint64) bolttable.CorruptError {
+	t.Helper()
+	return bolttable.CorruptError{
+		Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(k)), What: bolttable.CorruptRowValue,
+		Subject: append(bolttable.Subject("e"), u64(k)...),
+	}
 }

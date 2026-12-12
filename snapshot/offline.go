@@ -106,14 +106,14 @@ type OfflineConfig struct {
 // set it.
 var keyFileWait = 2 * time.Second
 
-// OpenOffline checks c as New checks Config.Offline, Producer apart, and
-// answers an error matching bolttable.ErrMisuse naming each refused field.
-// It takes bolttable.TryLockPath on each part's live path in part order,
-// making a missing parent at 0700, and opens the key file within
-// keyFileWait; a held lease answers bolttable.ErrLocked naming its path.
-// Then it finishes an interrupted install by its marker, or abandons one
-// that had not committed (Finished), refuses a damaged marker with
-// ErrDamaged naming both copies, and empties work/. An error frees all.
+// OpenOffline checks c as New checks Config.Offline, Producer apart,
+// answering bolttable.ErrMisuse naming each refused field. It takes
+// bolttable.TryLockPath on each part's live path in part order, making a
+// missing parent at 0700, and opens the key file within keyFileWait; a
+// held lease answers bolttable.ErrLocked naming its path. Then it finishes
+// or abandons an interrupted install (Finished), answering ErrDamaged for
+// a damaged marker (naming both copies) or a staged entry that is no
+// regular file, and empties work/. An error frees all.
 //
 //nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
@@ -471,10 +471,10 @@ func agreed(records [2][]byte, stands [2]bool) (marker, error) {
 	return decodeMarker(records[1])
 }
 
-// finish renames each staged file m names that is still in its part's
-// work/ over the live path, in part order, removes each live file m's
-// remove names, then clears the marker, accounts' copy first. Each step
-// is idempotent, so a crash inside it is finished by the next command.
+// finish installs each staged file m names over its part's live path, in
+// part order, removes each live file m's remove names, then clears the
+// marker, accounts' copy first. Each step is idempotent, so a crash
+// inside it is finished by the next command.
 func (o *Offline) finish(m *marker) error {
 	for _, p := range o.parts {
 		if name, ok := m.Files[p.part]; ok {
@@ -498,21 +498,21 @@ func (o *Offline) finish(m *marker) error {
 	return nil
 }
 
-// installStaged renames p's staged file name over its live path, unless
-// a rename before the crash already moved it out of work/. A staged name
-// that is no regular file is damaged.
-func installStaged(p offlinePart, name string) error {
-	staged := filepath.Join(privateDirOf(p.path), "work", name)
-	fi, err := ops.lstat(staged)
+// installStaged installs p's staged file base over its live path through
+// Install, which judges what work/ holds. A base work/ no longer holds
+// was renamed before the crash. With no DB open and base of WorkFile's
+// form, Install's ErrMisuse can only mean a work/ entry that is no
+// regular file: damage, not a caller's misuse.
+func installStaged(p offlinePart, base string) error {
+	err := ops.install(p.lock, base)
+	var fe *bolttable.FileError
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.As(err, &fe) && fe.Check == bolttable.FileReplace && errors.Is(err, fs.ErrNotExist):
 		return nil
-	case err != nil:
-		return fmt.Errorf("%w: staged file %s: %w", ErrDamaged, staged, err)
-	case !fi.Mode().IsRegular():
-		return fmt.Errorf("%w: staged file %s is not a regular file", ErrDamaged, staged)
+	case errors.Is(err, bolttable.ErrMisuse):
+		return fmt.Errorf("%w: %s's staged file %s: %v", ErrDamaged, p.part, base, err)
 	}
-	return ops.install(p.lock, staged)
+	return err
 }
 
 // abandon clears the marker of an install that had not committed,
@@ -526,9 +526,8 @@ func (o *Offline) abandon() error {
 	return nil
 }
 
-// privateDirOf and markerAt are section 7's names beside the live path.
-func privateDirOf(path string) string {
-	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable")
+// markerAt names path's install marker copy, which a damaged marker's
+// refusal names.
+func markerAt(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable", "install.mark")
 }
-
-func markerAt(path string) string { return filepath.Join(privateDirOf(path), "install.mark") }

@@ -17,9 +17,8 @@ type fileOps interface {
 	// a new host's empty volume can take its lease.
 	makeParent(dir string) error
 	tryLock(path string) (*bolttable.Lock, error)
-	lstat(path string) (fs.FileInfo, error)
 	installMark(l *bolttable.Lock) (record []byte, ok bool, err error)
-	install(l *bolttable.Lock, name string) error
+	install(l *bolttable.Lock, base string) error
 	// removeLive removes the live file at path and syncs its directory; a
 	// file already gone counts as removed.
 	removeLive(path string) error
@@ -41,15 +40,13 @@ func (osOps) makeParent(dir string) error {
 	return err
 }
 
-func (osOps) lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
-
 func (osOps) tryLock(path string) (*bolttable.Lock, error) { return bolttable.TryLockPath(path) }
 
 func (osOps) installMark(l *bolttable.Lock) (record []byte, ok bool, err error) {
 	return l.InstallMark()
 }
 
-func (osOps) install(l *bolttable.Lock, name string) error { return l.Install(name) }
+func (osOps) install(l *bolttable.Lock, base string) error { return l.Install(base) }
 
 func (osOps) removeLive(path string) error {
 	dir := filepath.Dir(path)

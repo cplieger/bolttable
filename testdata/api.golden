@@ -2819,13 +2819,13 @@ type Offline struct {
 
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error)
     OpenOffline checks c as New checks Config.Offline, Producer apart,
-    and answers an error matching bolttable.ErrMisuse naming each refused field.
-    It takes bolttable.TryLockPath on each part's live path in part order,
-    making a missing parent at 0700, and opens the key file within keyFileWait;
+    answering bolttable.ErrMisuse naming each refused field. It takes
+    bolttable.TryLockPath on each part's live path in part order, making
+    a missing parent at 0700, and opens the key file within keyFileWait;
     a held lease answers bolttable.ErrLocked naming its path. Then it finishes
-    an interrupted install by its marker, or abandons one that had not committed
-    (Finished), refuses a damaged marker with ErrDamaged naming both copies,
-    and empties work/. An error frees all.
+    or abandons an interrupted install (Finished), answering ErrDamaged for a
+    damaged marker (naming both copies) or a staged entry that is no regular
+    file, and empties work/. An error frees all.
 
 func (o *Offline) Close() error
     Close closes the key file and releases both leases. A second Close returns

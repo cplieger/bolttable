@@ -174,6 +174,35 @@ func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 	if err := f.db.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("View after the allowed Close = %v, want ErrClosed", err)
 	}
+	t.Run("from a delivery", waitingCallsFromDelivery)
+}
+
+// waitingCallsFromDelivery is TestWaitingCallsFromInsideAreReentrant's
+// arm over the contexts OnCommit and AfterCommit receive.
+func waitingCallsFromDelivery(t *testing.T) {
+	var db *bolttable.DB
+	var got events
+	closeFrom := func(hook string, ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := db.Close(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), "Close") {
+			got.add("Close from %s = %v", hook, err)
+		}
+	}
+	o := storeOptions()
+	o.OnCommit = func(ctx context.Context, _ bolttable.Change) { closeFrom("OnCommit", ctx) }
+	db, users := callbackStore(t, o)
+	returnsWithin(t, "Close from a delivery", func() {
+		if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) })); err != nil {
+			t.Error(err)
+		}
+	})
+	if g := got.all(); len(g) != 0 {
+		t.Errorf("%q, want ErrReentrant naming Close", g)
+	}
+	if err := db.View(t.Context(), viewNothing); err != nil {
+		t.Errorf("View after the refused Closes = %v, want the store still open", err)
+	}
 }
 
 // aliasPath answers a path to the same store through a symlink to its

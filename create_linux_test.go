@@ -1,12 +1,14 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -172,6 +174,48 @@ func TestCreateInit(t *testing.T) {
 		}
 		closeDB(t, db)
 		wantInitRow(t, path)
+	})
+	t.Run("the birth commit runs BeforeCommit and delivers nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s, users := storeTables(t)
+		var before, delivered atomic.Int64
+		o := storeOptions()
+		o.BeforeCommit = func(_ *bolttable.Tx, p *bolttable.Pending) ([]bolttable.Subject, error) {
+			before.Add(1)
+			return p.Touched, nil
+		}
+		o.OnCommit = func(context.Context, bolttable.Change) { delivered.Add(1) }
+		db, err := bolttable.Create(t.Context(), path, s, o, writeInitRow(users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		view(t, db, func(r *bolttable.ReadTx) {
+			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 1 || !slices.Equal(revs, []uint64{1}) {
+				t.Errorf("head %d, log %v (%v), want the birth's row logged at revision 1", head, revs, err)
+			}
+		})
+		closeDB(t, db)
+		if before.Load() != 1 || delivered.Load() != 0 {
+			t.Errorf("BeforeCommit ran %d times and OnCommit %d, want once and never", before.Load(), delivered.Load())
+		}
+		wantInitRow(t, path)
+	})
+	t.Run("an AfterCommit in init", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		var ran atomic.Bool
+		var answered error
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(tx *bolttable.Tx) error {
+			answered = tx.AfterCommit(func(context.Context) { ran.Store(true) })
+			return answered
+		})
+		closeIfOpen(t, db)
+		if !errors.Is(answered, bolttable.ErrMisuse) || err != answered {
+			t.Errorf("AfterCommit in init = %v and Create = %v, want ErrMisuse answered by Create", answered, err)
+		}
+		wantNoDataFile(t, path)
+		if ran.Load() {
+			t.Error("init's AfterCommit function ran")
+		}
 	})
 }
 

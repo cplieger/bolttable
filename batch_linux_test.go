@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,7 +19,6 @@ import (
 func init() {
 	childActions["batch-commit-past-fsize"] = func(path string) error { return batchCommitPastFileSizeLimit(path, false) }
 	childActions["batch-commit-past-fsize-rerun"] = func(path string) error { return batchCommitPastFileSizeLimit(path, true) }
-	eventRows["bolttable.callback.panicked"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"code", "rev", "label", "trace"}}
 	diagnosticsCases = append(diagnosticsCases, diagnosticsCase{name: "Batch member panic hidden by its solo run", run: batchPanicDiagnostics})
 }
 

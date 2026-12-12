@@ -179,7 +179,7 @@ func checkValueCodec[V any](v Codec[V]) string {
 		if r := checkRevision(c.revision); r != "" {
 			return fmt.Sprintf("value codec revision %q: %s", c.revision, r)
 		}
-		members, _ := jsonMembers(reflect.TypeFor[V]())
+		members, _ := decodeD1([]byte(c.desc.bytes))
 		return checkDropped(members, c.Revision(), c.dropped)
 	}
 	if v.Schema() == (Descriptor{}) {

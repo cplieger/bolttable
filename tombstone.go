@@ -116,8 +116,7 @@ func checkDropped(members []member, revision string, drops []Dropped) string {
 		}
 		prefix := segs[:len(segs)-1]
 		kind, _ := declaredKind(members, prefix, false)
-		holder := slices.Contains([]string{"object", "array", "map"}, strings.TrimPrefix(kind, "?"))
-		if !holder && !slices.ContainsFunc(drops, func(o Dropped) bool {
+		if !composite(kind) && !slices.ContainsFunc(drops, func(o Dropped) bool {
 			return o.Revision == revision && slices.Equal(o.Path.segments(), prefix)
 		}) {
 			return fmt.Sprintf("Dropped %s: its prefix names no object, slice or map of the build's type and no other Dropped of revision %q", dr.Path, revision)

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.etcd.io/bbolt"
 )
 
 // passRowHook, when set, is called for every row the decode pass reads.
@@ -38,27 +40,7 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) {
 			p.exempt = append(p.exempt, dr.Path)
 		}
 	}
-	var found []Finding
-	cur := tableBucket(c.tx, d).Bucket(rowsBucket).Cursor()
-	for key, v := cur.First(); key != nil; key, v = cur.Next() {
-		if passRowHook != nil {
-			passRowHook()
-		}
-		if v == nil {
-			continue // a nested bucket at a row key is damage
-		}
-		decls, _ := roundTripRow(p, v)
-		for _, decl := range decls {
-			i := slices.IndexFunc(found, func(f Finding) bool { return f.Declaration == decl })
-			if i < 0 {
-				found = append(found, Finding{Reason: FindingDescriptor, Declaration: decl})
-				i = len(found) - 1
-			}
-			if len(found[i].Keys) < maxFindingKeys {
-				found[i].Keys = append(found[i].Keys, k.of(key))
-			}
-		}
-	}
+	found := p.rows(tableBucket(c.tx, d).Bucket(rowsBucket))
 	for _, f := range found {
 		if c.clearableBoth(d) {
 			c.block(d, stepClearDescriptor, f.Declaration)
@@ -91,6 +73,34 @@ type passTable struct {
 	fp            func([]byte) string // a stored name's printed form
 	stored, built descTree
 	exempt        []Path // the stored paths a discard is authorised at or below
+}
+
+// rows runs the round trip over every row of rows in key order and
+// answers a finding per declaration, each with the fingerprints of its
+// first rows.
+func (p *passTable) rows(rows *bbolt.Bucket) []Finding {
+	var found []Finding
+	cur := rows.Cursor()
+	for key, v := cur.First(); key != nil; key, v = cur.Next() {
+		if passRowHook != nil {
+			passRowHook()
+		}
+		if v == nil {
+			continue // a nested bucket at a row key is damage
+		}
+		decls, _ := roundTripRow(p, v)
+		for _, decl := range decls {
+			i := slices.IndexFunc(found, func(f Finding) bool { return f.Declaration == decl })
+			if i < 0 {
+				found = append(found, Finding{Reason: FindingDescriptor, Declaration: decl})
+				i = len(found) - 1
+			}
+			if len(found[i].Keys) < maxFindingKeys {
+				found[i].Keys = append(found[i].Keys, p.fp(key))
+			}
+		}
+	}
+	return found
 }
 
 func newPassTable(stored []member, built map[string]builtMember) *passTable {
@@ -135,11 +145,11 @@ func (t descTree) child(at string, inTree bool, name string, elem bool) (path st
 	}
 	p := Path{segs: at}
 	switch k := strings.TrimPrefix(t.kinds[at], "?"); {
-	case elem && k == "array":
+	case elem && k == kindArray:
 		p, seg = p.Elem(), segElem
-	case !elem && k == "map":
+	case !elem && k == kindMap:
 		p, seg = p.MapValue(), segMap
-	case !elem && k == "object":
+	case !elem && k == kindObject:
 		p, seg = p.Member(name), segName
 	default:
 		return "", 0, false
@@ -250,18 +260,7 @@ func (r *roundTrip) keep(at passPos, s, re jsonNode) {
 			r.report(at, passNotKept)
 		}
 	case s.kind == '{' && re.kind == '{':
-		seen := map[string]int{}
-		for _, m := range s.members {
-			child := p.step(at, m.name, false)
-			v, ok := re.nth(m.name, seen[m.name])
-			seen[m.name]++
-			switch {
-			case ok:
-				r.keep(child, m.value, v)
-			case !p.exempted(child) && !p.omitted(child, m.value):
-				r.report(child, passNotKept)
-			}
-		}
+		r.keepMembers(at, s, re)
 	case s.kind == '[' && re.kind == '[':
 		for i, e := range s.elems {
 			child := p.step(at, "", true)
@@ -277,12 +276,29 @@ func (r *roundTrip) keep(at passPos, s, re jsonNode) {
 	}
 }
 
+// keepMembers is keep over two objects: each stored member matches the
+// re-encoding's member of its name and occurrence.
+func (r *roundTrip) keepMembers(at passPos, s, re jsonNode) {
+	byName, seen := re.byName(), map[string]int{}
+	for _, m := range s.members {
+		child := r.p.step(at, m.name, false)
+		positions, n := byName[m.name], seen[m.name]
+		seen[m.name]++
+		switch {
+		case n < len(positions):
+			r.keep(child, m.value, re.members[positions[n]].value)
+		case !r.p.exempted(child) && !r.p.omitted(child, m.value):
+			r.report(child, passNotKept)
+		}
+	}
+}
+
 // lossy reports each deepest member at or below at, of value v, that the
 // decode refuses alone in the document wrap builds around it; at itself
 // when none is.
 func (r *roundTrip) lossy(at passPos, v jsonNode, wrap func([]byte) []byte) {
 	reported := false
-	if k := r.p.builtKind(at); k == "object" || k == "map" || k == "array" {
+	if composite(r.p.builtKind(at)) {
 		for _, m := range v.members {
 			name := m.name
 			reported = r.lossyIn(r.p.step(at, name, false), m.value, func(inner []byte) []byte {
@@ -291,11 +307,11 @@ func (r *roundTrip) lossy(at passPos, v jsonNode, wrap func([]byte) []byte) {
 			}) || reported
 		}
 		for i, e := range v.elems {
+			if m := r.p.types[at.built]; m.fixed && i >= m.length {
+				break // the decode skips elements past a fixed array's length
+			}
 			reported = r.lossyIn(r.p.step(at, "", true), e, func(inner []byte) []byte {
-				// null leaves an element as it is, so element i is the only
-				// value the decode reads.
-				b := append([]byte{'['}, bytes.Repeat([]byte("null,"), i)...)
-				return wrap(append(append(b, inner...), ']'))
+				return wrap(append(append([]byte{'['}, inner...), ']'))
 			}) || reported
 		}
 	}
@@ -389,10 +405,10 @@ func (p *passTable) sameLeaf(at passPos, s, re jsonNode) bool {
 // jsonNode is one JSON value, its object members kept in order with
 // every repeated name.
 type jsonNode struct {
+	text    string // a string's unescaped text, a number's literal
 	members []jsonMember
 	elems   []jsonNode
-	text    string // a string's unescaped text, a number's literal
-	kind    byte   // '{', '[', '"', '0' for a number, 't', 'f' or 'n'
+	kind    byte // '{', '[', '"', '0' for a number, 't', 'f' or 'n'
 }
 
 type jsonMember struct {
@@ -411,7 +427,10 @@ func readNode(dec *json.Decoder) jsonNode {
 	tok, _ := dec.Token()
 	switch t := tok.(type) {
 	case json.Delim:
-		n := jsonNode{kind: byte(t)}
+		n := jsonNode{kind: '['}
+		if t == '{' {
+			n.kind = '{'
+		}
 		for dec.More() {
 			if n.kind == '[' {
 				n.elems = append(n.elems, readNode(dec))
@@ -474,18 +493,13 @@ func appendJSONString(b []byte, s string) []byte {
 	return append(b, q...)
 }
 
-// nth answers the value of the occurrence'th member named name.
-func (n *jsonNode) nth(name string, occurrence int) (jsonNode, bool) {
-	for _, m := range n.members {
-		if m.name != name {
-			continue
-		}
-		if occurrence == 0 {
-			return m.value, true
-		}
-		occurrence--
+// byName answers the positions of an object's members by name, in order.
+func (n *jsonNode) byName() map[string][]int {
+	out := make(map[string][]int, len(n.members))
+	for i, m := range n.members {
+		out[m.name] = append(out[m.name], i)
 	}
-	return jsonNode{}, false
+	return out
 }
 
 // equal compares two JSON values: strings by their text, numbers as
@@ -496,11 +510,11 @@ func (n *jsonNode) equal(o jsonNode) bool {
 	}
 	switch n.kind {
 	case '{':
-		seen := map[string]int{}
+		byName, seen := o.byName(), map[string]int{}
 		for _, m := range n.members {
-			v, ok := o.nth(m.name, seen[m.name])
+			positions, i := byName[m.name], seen[m.name]
 			seen[m.name]++
-			if !ok || !m.value.equal(v) {
+			if i >= len(positions) || !m.value.equal(o.members[positions[i]].value) {
 				return false
 			}
 		}

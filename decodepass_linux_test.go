@@ -65,6 +65,10 @@ type (
 	nField struct {
 		N int `json:"n"`
 	}
+	nmField struct {
+		N int `json:"n"`
+		M int `json:"m"`
+	}
 	// caseTwinA has a field for each spelling; caseTwinB keeps Foo only.
 	caseTwinA struct {
 		Foo  string `json:"Foo,omitempty"`
@@ -261,11 +265,11 @@ func TestDecodePassRoundTrip(t *testing.T) {
 	base := storedPair()
 	type roundTrip struct {
 		stored, build valueDef
-		want          func(path string, key string) []bolttable.Finding
+		want          func(path, key string) []bolttable.Finding
 		name, value   string
 	}
 	at := func(f func(path string, keys ...string) bolttable.Finding, member string) func(string, string) []bolttable.Finding {
-		return func(_ string, key string) []bolttable.Finding { return []bolttable.Finding{f(member, key)} }
+		return func(_, key string) []bolttable.Finding { return []bolttable.Finding{f(member, key)} }
 	}
 	below := func(t *testing.T) func(prefix, name string) func(string, string) []bolttable.Finding {
 		return func(prefix, name string) func(string, string) []bolttable.Finding {
@@ -303,6 +307,10 @@ func TestDecodePassRoundTrip(t *testing.T) {
 			{jsonValue[atOmitZero](), jsonValue[atOmitZeroPlus](), none, "an omitzero time.Time stored as its zero", `{"at":"0001-01-01T00:00:00Z"}`},
 			{jsonValue[wordOmit](), jsonValue[wordOmitPlus](), none, "an omitzero leaf its IsZero calls zero", `{"w":"none"}`},
 			{jsonValue[onlyV[nField]](), jsonValue[plusV[nField]](), at(lossy, `"v"."n"`), "a string in a nested int", `{"v":{"n":"s"}}`},
+			{
+				jsonValue[onlyV[[1]nmField]](), jsonValue[plusV[[1]nmField]](), at(lossy, `"v".[]."n"`),
+				"a lossy element and one past a fixed array's length", `{"v":[{"n":"s"},{"m":"t"}]}`,
+			},
 			{jsonValue[onlyV[*int]](), jsonValue[plusV[*int]](), none, "a nullable member holding null", `{"v":null}`},
 		}
 	}

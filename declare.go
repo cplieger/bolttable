@@ -109,7 +109,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 			val := new(V)
 			return val, v.Decode(b, val)
 		},
-		encode: func(val any) ([]byte, error) { return v.Append(nil, val.(*V)) },
+		encode: func(val any) ([]byte, error) { vv, _ := val.(*V); return v.Append(nil, vv) },
 	}
 	if c, ok := any(v).(jsonCodec[V]); ok {
 		d.dropped, d.built = c.dropped, c.built

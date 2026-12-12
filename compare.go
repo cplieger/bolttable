@@ -19,8 +19,8 @@ import (
 // so its tables run the decode pass.
 var knownFormats = map[byte]bool{descriptorD1: false}
 
-// newestFormat is the format the commit point records every descriptor
-// it writes in (2.5 rule 4).
+// newestFormat is the descriptor format a commit records for every table
+// of a manifest it writes.
 var newestFormat = descriptorD1
 
 // storedTable is a table entry of a stored manifest with its record.
@@ -363,7 +363,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) (cleared bool, e
 		return c.trigger(d, st.m, FindingMemberKind, kinds...), nil
 	}
 	if d.built != nil && (superseded || !slices.EqualFunc(stored, built, func(a, b member) bool { return a.path == b.path })) {
-		c.decodePass(d, st, stored)
+		return false, c.decodePass(d, st, stored)
 	}
 	return false, nil
 }

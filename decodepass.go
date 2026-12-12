@@ -29,8 +29,15 @@ const (
 // decodePass runs the round trip over every row of d, whose stored
 // descriptor's members are stored, in key order: a finding refuses the
 // open, or is the clear on a table clearable on both sides. Damaged rows
-// are skipped.
-func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) {
+// are skipped; a missing rows bucket answers its *CorruptError.
+func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) error {
+	var rows *bbolt.Bucket
+	if tb := tableBucket(c.tx, d); tb != nil {
+		rows = tb.Bucket(rowsBucket)
+	}
+	if rows == nil {
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	}
 	var k fingerprintKey
 	copy(k[:], c.tx.Bucket(libraryBucket).Get(fpKeyName))
 	p := newPassTable(stored, d.built)
@@ -40,7 +47,7 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) {
 			p.exempt = append(p.exempt, dr.Path)
 		}
 	}
-	found := p.rows(tableBucket(c.tx, d).Bucket(rowsBucket))
+	found := p.rows(rows)
 	for _, f := range found {
 		if c.clearableBoth(d) {
 			c.block(d, stepClearDescriptor, f.Declaration)
@@ -51,6 +58,7 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) {
 	if len(found) > 0 && !c.clearableBoth(d) {
 		c.keptSide(d, st.m)
 	}
+	return nil
 }
 
 // storedDrops answers the member reservations e records.

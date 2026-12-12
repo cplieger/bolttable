@@ -3,7 +3,9 @@ package bolttable_test
 import (
 	"errors"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -310,4 +312,42 @@ func TestClassificationOfTheFile(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestBlockedRefusalNamesTheLinkedVersion opens a file whose plan needs a
+// step this tag lacks under each build-info answer: the refusal names the
+// bolttable version the build links, or this build when that is unknown.
+func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
+	const module = "github.com/cplieger/bolttable/v2"
+	app := debug.Module{Path: "example.com/app", Version: "(devel)"}
+	for _, c := range []struct {
+		info *debug.BuildInfo
+		name string
+		want string
+		ok   bool
+	}{
+		{name: "a dev tag", ok: true, want: "bolttable v2.0.0-dev.3 lacks", info: &debug.BuildInfo{
+			Main: app, Deps: []*debug.Module{{Path: "example.com/other", Version: "v1.2.3"}, {Path: module, Version: "v2.0.0-dev.3"}},
+		}},
+		{name: "(devel)", ok: true, want: "this build of bolttable lacks", info: &debug.BuildInfo{Main: debug.Module{Path: module, Version: "(devel)"}}},
+		{name: "no build info", want: "this build of bolttable lacks"},
+		{name: "a dependency replaced by a directory", ok: true, want: "this build of bolttable lacks", info: &debug.BuildInfo{
+			Main: app, Deps: []*debug.Module{{Path: module, Version: "v2.0.0-dev.3", Replace: &debug.Module{Path: "../bolttable"}}},
+		}},
+		{name: "a dependency replaced by another version", ok: true, want: "bolttable v2.0.0-dev.4 lacks", info: &debug.BuildInfo{
+			Main: app, Deps: []*debug.Module{{Path: module, Version: "v2.0.0-dev.3", Replace: &debug.Module{Path: "example.com/fork", Version: "v2.0.0-dev.4"}}},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Cleanup(bolttable.SetBuildInfo(c.info, c.ok))
+			base := storedPair().kind("app", true)
+			path := createContract(t, base)
+			refusedUnchanged(t, path, base.with("app.t", func(d *ctable) { d.rev = "b" }), func(t *testing.T, err error) {
+				t.Helper()
+				if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("err = %v, want ErrUpgradeBlocked naming %q", err, c.want)
+				}
+			})
+		})
+	}
 }

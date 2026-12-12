@@ -354,7 +354,7 @@ func finding(r bolttable.FindingReason, declaration string) bolttable.Finding {
 }
 
 // wantBlocked requires err to be the dev tag's ErrUpgradeBlocked refusal
-// naming the tag, step and table, and no *ContractError.
+// naming this build, the step and the table, and no *ContractError.
 func wantBlocked(step, table string) func(t *testing.T, err error) {
 	return wantBlockedFor(step, table, "")
 }
@@ -370,7 +370,7 @@ func wantBlockedFor(step, table, declaration string) func(t *testing.T, err erro
 		if _, ok := errors.AsType[*bolttable.ContractError](err); ok {
 			t.Errorf("err = %v is a *ContractError", err)
 		}
-		for _, n := range []string{"v2.0.0-dev.1", step, `"` + table + `"`, declaration} {
+		for _, n := range []string{"this build of bolttable", step, `"` + table + `"`, declaration} {
 			if !strings.Contains(err.Error(), n) {
 				t.Errorf("%q does not name %q", err, n)
 			}

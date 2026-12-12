@@ -18,7 +18,7 @@ const installID = "0123456789abcdef0123456789abcdef"
 
 var installStarted = time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
 
-// markPath and workPath are section 7's names in path's private
+// markPath and workPath name the marker copy and work/ in path's private
 // directory.
 func markPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable", "install.mark")
@@ -28,7 +28,7 @@ func workPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable", "work")
 }
 
-// markerJSON is section 7's marker record.
+// markerJSON is the install marker's record.
 func markerJSON(t *testing.T, op string, files map[Part]string, remove []Part) []byte {
 	t.Helper()
 	if remove == nil {
@@ -154,16 +154,38 @@ func wantFinished(t *testing.T, o *Offline, abandoned bool, op Op, parts ...Part
 	}
 }
 
+// wantFinishCalls checks the Staged and Install calls r recorded, in
+// order, and that no recorded call names a path inside a private
+// directory: the finish names a staged file only by the base name Staged
+// listed.
+func wantFinishCalls(t *testing.T, r *recordingOps, want ...string) {
+	t.Helper()
+	var got []string
+	for _, c := range r.recorded() {
+		if c == "staged" || strings.HasPrefix(c, "install ") {
+			got = append(got, c)
+		}
+		if strings.Contains(c, ".bolttable") {
+			t.Errorf("call %q names a private-directory path", c)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("finish calls %q, want %q", got, want)
+	}
+}
+
 func TestOpenOfflineFinishesInstall(t *testing.T) {
 	t.Run("no marker: nothing finished, work emptied", func(t *testing.T) {
 		c := validConfig(t)
 		plant(t, c.Accounts.Path, install{live: "old accounts", staged: "left by a crash"})
+		rec := recordOps(t)
 		o := openOffline(t, c)
 		if out, ok := o.Finished(); ok {
 			t.Errorf("Finished() = %+v, true with no marker", out)
 		}
 		wantFile(t, c.Accounts.Path, "old accounts")
 		wantEmptyWork(t, c.Accounts.Path)
+		wantFinishCalls(t, rec)
 	})
 
 	t.Run("both copies stand: every staged file installed, the marker cleared", func(t *testing.T) {
@@ -181,10 +203,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantAbsent(t, markPath(c.Product.Path))
 		wantEmptyWork(t, c.Accounts.Path)
 		wantEmptyWork(t, c.Product.Path)
-		calls := rec.recorded()
-		if i, j := slices.Index(calls, "install "+a), slices.Index(calls, "install "+p); i < 0 || j < i {
-			t.Errorf("calls %v: want accounts' install before product's", calls)
-		}
+		wantFinishCalls(t, rec, "staged", "install "+a, "staged", "install "+p)
 	})
 
 	t.Run("a staged file already renamed is not installed again", func(t *testing.T) {
@@ -193,11 +212,13 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
 		plant(t, c.Accounts.Path, install{live: "new accounts", mark: mark})
 		plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
+		rec := recordOps(t)
 		o := openOffline(t, c)
 		wantFinished(t, o, false, OpRestore, PartAccounts, PartProduct)
 		wantFile(t, c.Accounts.Path, "new accounts")
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Accounts.Path))
+		wantFinishCalls(t, rec, "staged", "staged", "install "+p)
 	})
 
 	t.Run("a removal the marker names is made", func(t *testing.T) {
@@ -206,11 +227,13 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		mark := markerJSON(t, "reset", map[Part]string{PartAccounts: a}, []Part{PartProduct})
 		plantNamed(t, c.Accounts.Path, a, "empty accounts", "old accounts", mark)
 		plant(t, c.Product.Path, install{live: "old product", mark: mark})
+		rec := recordOps(t)
 		o := openOffline(t, c)
 		wantFinished(t, o, false, OpReset, PartAccounts, PartProduct)
 		wantFile(t, c.Accounts.Path, "empty accounts")
 		wantAbsent(t, c.Product.Path)
 		wantAbsent(t, markPath(c.Product.Path))
+		wantFinishCalls(t, rec, "staged", "install "+a)
 	})
 
 	t.Run("product's copy alone is finished by clearing it", func(t *testing.T) {
@@ -219,11 +242,13 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
 		plant(t, c.Accounts.Path, install{live: "new accounts"})
 		plant(t, c.Product.Path, install{live: "new product", mark: mark})
+		rec := recordOps(t)
 		o := openOffline(t, c)
 		wantFinished(t, o, false, OpRestore, PartAccounts, PartProduct)
 		wantFile(t, c.Accounts.Path, "new accounts")
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Product.Path))
+		wantFinishCalls(t, rec, "staged", "staged")
 	})
 
 	t.Run("accounts' copy alone is abandoned with nothing installed", func(t *testing.T) {
@@ -232,6 +257,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
 		plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
 		plantNamed(t, c.Product.Path, p, "new product", "old product", nil)
+		rec := recordOps(t)
 		o := openOffline(t, c)
 		wantFinished(t, o, true, OpRestore, PartAccounts, PartProduct)
 		wantFile(t, c.Accounts.Path, "old accounts")
@@ -239,6 +265,7 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantAbsent(t, markPath(c.Accounts.Path))
 		wantEmptyWork(t, c.Accounts.Path)
 		wantEmptyWork(t, c.Product.Path)
+		wantFinishCalls(t, rec)
 	})
 
 	damaged := []struct {
@@ -375,6 +402,7 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 		// reset plants a reset that stages accounts and removes product.
 		reset, beforeClear bool
 	}{
+		{"listing work", func(OfflineConfig, string, string) string { return "staged" }, PartAccounts, false, true},
 		{"accounts' install", func(_ OfflineConfig, a, _ string) string { return "install " + a }, PartAccounts, false, true},
 		{"product's install", func(_ OfflineConfig, _, p string) string { return "install " + p }, PartProduct, false, true},
 		{"product's removal", func(c OfflineConfig, _, _ string) string { return "removeLive " + c.Product.Path }, "", true, true},

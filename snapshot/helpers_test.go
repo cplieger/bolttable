@@ -66,11 +66,18 @@ func (r *recordingOps) installMark(l *bolttable.Lock) ([]byte, bool, error) {
 	return r.real.installMark(l)
 }
 
-func (r *recordingOps) install(l *bolttable.Lock, name string) error {
-	if err := r.record("install " + filepath.Base(name)); err != nil {
+func (r *recordingOps) staged(l *bolttable.Lock) ([]string, error) {
+	if err := r.record("staged"); err != nil {
+		return nil, err
+	}
+	return r.real.staged(l)
+}
+
+func (r *recordingOps) install(l *bolttable.Lock, base string) error {
+	if err := r.record("install " + base); err != nil {
 		return err
 	}
-	return r.real.install(l, name)
+	return r.real.install(l, base)
 }
 
 func (r *recordingOps) removeLive(path string) error {

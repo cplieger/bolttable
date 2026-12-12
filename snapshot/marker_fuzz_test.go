@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// stageForm is WorkFile("stage")'s base name form (core 1.18), and
-// idForm an operation ID's (section 7).
+// stageForm is WorkFile("stage")'s base name form, and idForm an
+// operation ID's.
 var (
 	stageForm = regexp.MustCompile(`^stage-[0-9a-f]{16}$`)
 	idForm    = regexp.MustCompile(`^[0-9a-f]{32}$`)

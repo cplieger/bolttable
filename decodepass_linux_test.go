@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -361,12 +362,27 @@ func TestDecodePassSkipsDamagedRows(t *testing.T) {
 	path := createContract(t, valued(base, jsonValue[metaHold]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"meta":{"x":1}}`, 2: `{"meta":`, 3: `{"meta":{"x":3}} {}`, 4: `{"meta":{"x":4}}`})
 	build := valued(base, jsonValue[metaX]())
-	opensUnder(t, path, build, "build-b")
+	var damaged []bolttable.DamagedRows
+	withTable(t, path, build, "build-b", "app.t", func(db *bolttable.DB, _ *bolttable.Table[uint64, metaX]) {
+		damaged = db.UpgradeReport().Damaged
+		r, err := db.Report(t.Context())
+		if err != nil || !reflect.DeepEqual(r.Upgrade.Damaged, damaged) {
+			t.Errorf("Report = %+v, %v; want its Upgrade.Damaged %+v", r, err, damaged)
+		}
+	})
+	if len(damaged) != 1 || damaged[0].Namespace != "app" || damaged[0].Table != "app.t" || damaged[0].Count != 2 || len(damaged[0].Keys) != 2 {
+		t.Fatalf("the open report's damaged rows = %+v, want rows 2 and 3 of app.t", damaged)
+	}
 	wantManifestOf(t, path, build, "app", nil)
 	withTable(t, path, build, "build-c", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, metaX]) {
 		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tb.Put(tx, 2, &metaX{}) })
 		if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRowValue {
 			t.Errorf("Put over the damaged row: %v, want a *CorruptError CorruptRowValue", err)
+		} else if !slices.Contains(damaged[0].Keys, ce.Key) {
+			t.Errorf("the damaged row's fingerprint %q is not among the report's %q", ce.Key, damaged[0].Keys)
+		}
+		if len(db.UpgradeReport().Damaged) != 0 {
+			t.Errorf("an open whose pass did not run reports %+v", db.UpgradeReport().Damaged)
 		}
 		var deleted bool
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) (err error) {

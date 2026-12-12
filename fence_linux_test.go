@@ -313,6 +313,7 @@ func TestFenceErrorTypes(t *testing.T) {
 }
 
 func TestFenceIdentity(t *testing.T) {
+	t.Run("Live.Err", liveErrIsTheOpensFence)
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 	var f metaFault
 	db, users, _ := fencedStore(t, &f, nil)
@@ -486,6 +487,7 @@ func TestFencedCloseFailure(t *testing.T) {
 			closeDB(t, reopened)
 		})
 	}
+	t.Run("Live.Reopen", fencedCloseFailureLive)
 }
 
 // extendedSchema is the tests' store schema with one more table,

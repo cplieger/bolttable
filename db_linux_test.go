@@ -263,6 +263,14 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 			{"Create", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
 				return bolttable.Create(ctx, path, s, o, nil)
 			}},
+			{"NewLive", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
+				l, err := bolttable.NewLive(ctx, path, s, o)
+				if l != nil {
+					_ = l.Close(closeContext(t))
+					return nil, errors.New("NewLive answered a Live")
+				}
+				return nil, err
+			}},
 		} {
 			t.Run(c.name+" "+call.name, func(t *testing.T) {
 				dir := t.TempDir()
@@ -508,6 +516,17 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			closeIt()
 		})
 	}
+	t.Run("Live reopen", func(t *testing.T) {
+		l, _, _ := openLive(t, storeOptions())
+		opts := recordEngineOptions(t)
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		if len(*opts) != 1 {
+			t.Fatalf("%d engine opens at the reopen, want 1", len(*opts))
+		}
+		wantFixedOptions(t, "Live reopen", (*opts)[0], false)
+	})
 }
 
 // TestNoSyncSwitchTurnsEngineSyncsOff pins internal/nosync's switch, the
@@ -850,8 +869,10 @@ func TestCloseWaitsForCallsInFlight(t *testing.T) {
 	<-entered
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := db.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Close while a View runs = %v, want context.DeadlineExceeded", err)
+	err := db.Close(ctx)
+	de, ok := errors.AsType[*bolttable.DrainError](err)
+	if !ok || de.Op != "close" || !errors.Is(err, context.DeadlineExceeded) || len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderView {
+		t.Errorf("Close while a View runs = %v, want a *DrainError of close naming the View, matching context.DeadlineExceeded", err)
 	}
 	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }); err != nil {
 		t.Errorf("a View after the expired Close: %v, want the handle still serving", err)
@@ -890,6 +911,17 @@ func TestDrainNeedsDeadline(t *testing.T) {
 	}
 	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }); err != nil {
 		t.Errorf("a View after the refused Close: %v", err)
+	}
+	l, _, _ := openLive(t, storeOptions())
+	epoch := l.Epoch()
+	if err := l.Reopen(context.Background()); !errors.Is(err, bolttable.ErrMisuse) {
+		t.Errorf("Live.Reopen with no deadline = %v, want ErrMisuse", err)
+	}
+	if err := l.Close(context.Background()); !errors.Is(err, bolttable.ErrMisuse) {
+		t.Errorf("Live.Close with no deadline = %v, want ErrMisuse", err)
+	}
+	if err := l.View(t.Context(), viewNothing); err != nil || l.Epoch() != epoch {
+		t.Errorf("a View after the refused calls = %v with epoch %x, want the same open %x serving", err, l.Epoch(), epoch)
 	}
 }
 

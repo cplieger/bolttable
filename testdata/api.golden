@@ -904,8 +904,7 @@ func (l *Lock) Release() error
 func (l *Lock) Staged() ([]string, error)
     Staged lists, sorted, the base names of WorkFile's form that work/ holds
     as regular files, the names Install takes. It creates or checks the private
-    directory as WorkFile does; a work/ that cannot be read answers a *FileError
-    with FileCleanup.
+    directory as WorkFile does, answering that check's *FileError.
 
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     TakeCopy copies the lock's live file, opened read-only under this Lock, and

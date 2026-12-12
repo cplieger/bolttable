@@ -351,6 +351,7 @@ func TestLockInstall(t *testing.T) {
 		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Install of a missing name = %v, want fs.ErrNotExist and no ErrMisuse", err)
 		}
+		fileErr(t, err, bolttable.FileReplace, missing)
 		sameTree(t, filepath.Dir(path), before)
 	})
 	t.Run("Staged lists the names work/ holds", func(t *testing.T) {

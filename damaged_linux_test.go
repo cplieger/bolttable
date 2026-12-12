@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
@@ -17,6 +18,10 @@ import (
 )
 
 func init() {
+	txDoneCases = append(txDoneCases, txDoneCase{name: "DeleteDamaged", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+		_, err := f.users.DeleteDamaged(tx, 1)
+		return err
+	}})
 	writePaths = append(writePaths, writePath{name: "DeleteDamaged", run: func(t *testing.T, f *fixture) {
 		plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
 		if deleted, err := deleteDamaged(t, f.db, f.users, 2); err != nil || !deleted {
@@ -319,6 +324,69 @@ func TestDeleteDamagedRolledBackLogsNothing(t *testing.T) {
 	}
 	if _, ok := storedRow(t, f.db, f.users, u64(1)); !ok {
 		t.Error("a rolled-back DeleteDamaged removed the row")
+	}
+}
+
+// TestDriftLineAndStampCommitTogether runs an Update that stamps and
+// flags the table's counters: a commit keeps the stamp record and logs
+// one drift.flagged line, and a rollback or a failed commit does neither
+// and leaves the next stamp above the last committed one.
+func TestDriftLineAndStampCommitTogether(t *testing.T) {
+	rec, l := newRecorder()
+	o := storeOptions()
+	o.Logger = l
+	f := fixtureWith(t, o)
+	seedUsers(t, f)
+	for k := range uint64(3) {
+		plantRow(t, f.db, f.users, u64(k+1), []byte("{not json"))
+	}
+	last := stampOnce(t, f.db, stampBase)
+	stampAndDelete := func(k uint64, now time.Time, answer error) (time.Time, error) {
+		var at time.Time
+		err := update(t, f.db, func(tx *bolttable.Tx) error {
+			if err := tx.SetOp(bolttable.Op{Now: now}); err != nil {
+				return err
+			}
+			var err error
+			if at, err = tx.Stamp(); err != nil {
+				return err
+			}
+			if _, err := f.users.DeleteDamaged(tx, k); err != nil {
+				return err
+			}
+			return answer
+		})
+		return at, err
+	}
+	stop := errors.New("stop")
+	if _, err := stampAndDelete(1, stampBase.Add(time.Hour), stop); !errors.Is(err, stop) {
+		t.Fatalf("the rolled-back Update = %v, want fn's error", err)
+	}
+	errCommit := errors.New("the engine commit fails")
+	restore := bolttable.SetCommitHook(func(func() error) error { return errCommit })
+	t.Cleanup(restore)
+	_, err := stampAndDelete(2, stampBase.Add(2*time.Hour), nil)
+	restore()
+	if !errors.Is(err, bolttable.ErrCommit) {
+		t.Fatalf("the Update whose commit fails = %v, want ErrCommit", err)
+	}
+	if n := len(driftLines(rec)); n != 0 {
+		t.Errorf("a rollback and a failed commit logged %d drift.flagged lines, want none", n)
+	}
+	wantRecord(t, f.db, last)
+	if flagged(t, f.db, f.count) {
+		t.Error("an Update that did not commit left a drift flag")
+	}
+	at, err := stampAndDelete(3, stampBase.Add(-time.Hour), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := last.Add(time.Millisecond); !at.Equal(want) {
+		t.Errorf("the stamp after two uncommitted ones = %v, want %v", at, want)
+	}
+	wantRecord(t, f.db, at)
+	if lines := driftLines(rec); len(lines) != 1 || attrs(lines[0])["table_id"].String() != "app.users" {
+		t.Errorf("the committed Update logged %d drift.flagged lines, want one for app.users", len(lines))
 	}
 }
 

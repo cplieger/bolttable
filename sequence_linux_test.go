@@ -13,6 +13,19 @@ import (
 )
 
 func init() {
+	txDoneCases = append(txDoneCases,
+		txDoneCase{name: "NextID", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+			_, err := f.users.NextID(tx)
+			return err
+		}},
+		txDoneCase{name: "RaiseSequence", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+			return f.users.RaiseSequence(tx, 100)
+		}},
+		txDoneCase{name: "Sequence", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			_, err := f.users.Sequence(r)
+			return err
+		}},
+	)
 	laterMutations = append(laterMutations,
 		laterMutation{name: "NextID", call: func(s *poisonStore, tx *bolttable.Tx) error {
 			_, err := s.users.NextID(tx)

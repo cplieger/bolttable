@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,94 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	}
 }
 
+// TestViewEndWaitsForReadsInProgress leaks a View's ReadTx to a
+// goroutine whose read is inside its engine access when fn returns: View
+// answers only after that read, which answers what the snapshot holds.
+func TestViewEndWaitsForReadsInProgress(t *testing.T) {
+	hit := bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1}
+	for _, c := range []struct {
+		read func(f *fixture, r *bolttable.ReadTx) error
+		name string
+	}{
+		{name: "Get", read: func(f *fixture, r *bolttable.ReadTx) error {
+			if v, found, err := f.users.Get(r, 1); err != nil || !found || v.Name != "a" {
+				return fmt.Errorf("Get = %+v, %v, %w", v, found, err)
+			}
+			return nil
+		}},
+		{name: "Table.Scan", read: func(f *fixture, r *bolttable.ReadTx) error {
+			n := 0
+			err := f.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { n++; return true, nil })
+			if err != nil || n != 1 {
+				return fmt.Errorf("Scan visited %d rows: %w", n, err)
+			}
+			return nil
+		}},
+		{name: "Index.Scan", read: func(f *fixture, r *bolttable.ReadTx) error {
+			n := 0
+			err := f.byTag.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { n++; return true, nil })
+			if err != nil || n != 1 {
+				return fmt.Errorf("Index.Scan visited %d entries: %w", n, err)
+			}
+			return nil
+		}},
+		{name: "Lookup", read: func(f *fixture, r *bolttable.ReadTx) error {
+			if got, found, err := f.byEmail.Lookup(r, hit.IndexKey); err != nil || !found || got.RowKey != 1 {
+				return fmt.Errorf("Lookup = %+v, %v, %w", got, found, err)
+			}
+			return nil
+		}},
+		{name: "Index.Row", read: func(f *fixture, r *bolttable.ReadTx) error {
+			if v, found, err := f.byEmail.Row(r, hit); err != nil || !found || v.Name != "a" {
+				return fmt.Errorf("Index.Row = %+v, %v, %w", v, found, err)
+			}
+			return nil
+		}},
+		{name: "Sequence", read: func(f *fixture, r *bolttable.ReadTx) error {
+			if n, err := f.users.Sequence(r); err != nil || n != 1 {
+				return fmt.Errorf("Sequence = %d, %w", n, err)
+			}
+			return nil
+		}},
+		{name: "Counter.Total", read: func(f *fixture, r *bolttable.ReadTx) error {
+			if n, err := f.count.Total(r); err != nil || n != 1 {
+				return fmt.Errorf("Total = %d, %w", n, err)
+			}
+			return nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			mustPut(t, f, 1, user{Name: "a", Email: "a@x", Tags: []string{"t"}})
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			t.Cleanup(bolttable.SetEngineReadFault(func() { once.Do(func() { close(entered); <-release }) }))
+			readErr, answered := make(chan error, 1), make(chan error, 1)
+			go func() {
+				answered <- f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+					go func() { readErr <- c.read(f, r) }()
+					<-entered
+					return nil
+				})
+			}()
+			select {
+			case err := <-answered:
+				// The read stays held: released after its View ended, it
+				// would read an engine transaction rolled back under it.
+				t.Fatalf("View answered %v while the leaked %s on its ReadTx was in progress", err, c.name)
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(release)
+			if err := <-readErr; err != nil {
+				t.Errorf("the leaked read: %v", err)
+			}
+			if err := <-answered; err != nil {
+				t.Errorf("View = %v", err)
+			}
+		})
+	}
+}
+
 func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	f := newFixture(t)
 	var kept *bolttable.Tx
@@ -227,7 +316,28 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	})
 }
 
+// TestLeakedReadTxNeverReadsReleasedMemory reads through a View's ReadTx
+// from a goroutine that outlives the View while commits grow the mapping:
+// each read answers the snapshot's value until the end, then ErrTxDone.
 func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
+	for _, c := range []struct {
+		read func(f *fixture, r *bolttable.ReadTx) (bool, error) // true when the snapshot's value
+		name string
+	}{
+		{name: "Counter.Total", read: func(f *fixture, r *bolttable.ReadTx) (bool, error) {
+			n, err := f.count.Total(r)
+			return n == 50, err
+		}},
+		{name: "Get", read: func(f *fixture, r *bolttable.ReadTx) (bool, error) {
+			v, found, err := f.users.Get(r, 50)
+			return found && v.Name == "seed", err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) { leakRead(t, c.read) })
+	}
+}
+
+func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, error)) {
 	f := newFixture(t)
 	for k := range uint64(50) {
 		mustPut(t, f, k+1, user{Name: "seed"})
@@ -245,9 +355,9 @@ func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
 			if r == nil {
 				continue
 			}
-			n, err := f.count.Total(r)
+			ok, err := read(f, r)
 			switch {
-			case err == nil && n == 50:
+			case err == nil && ok:
 				reads.Add(1)
 			case errors.Is(err, bolttable.ErrTxDone):
 				if done.Add(1) >= 200 {
@@ -255,7 +365,7 @@ func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
 				}
 			default:
 				mu.Lock()
-				other = errors.Join(other, err)
+				other = errors.Join(other, fmt.Errorf("value %v, %w", ok, err))
 				mu.Unlock()
 			}
 			select {
@@ -279,7 +389,7 @@ func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
 		t.Fatal("the leaked reader never saw ErrTxDone")
 	}
 	if other != nil {
-		t.Errorf("the leaked reader saw %v, want only the snapshot's total and then ErrTxDone", other)
+		t.Errorf("the leaked reader saw %v, want only the snapshot's value and then ErrTxDone", other)
 	}
 	if reads.Load() == 0 {
 		t.Error("the leaked reader saw no result during the View")

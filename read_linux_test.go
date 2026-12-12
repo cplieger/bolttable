@@ -14,6 +14,38 @@ import (
 )
 
 func init() {
+	txDoneCases = append(txDoneCases,
+		txDoneCase{name: "Get", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			_, _, err := f.users.Get(r, 1)
+			return err
+		}},
+		txDoneCase{name: "Get through Tx.Read", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+			_, _, err := f.users.Get(tx.Read(), 1)
+			return err
+		}},
+		txDoneCase{name: "Table.Scan", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			return f.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil })
+		}},
+		txDoneCase{name: "Index.Scan", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			return f.byTag.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil })
+		}},
+		txDoneCase{name: "Lookup", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			_, _, err := f.byEmail.Lookup(r, []byte("a@x"))
+			return err
+		}},
+		txDoneCase{name: "Index.Row", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			_, _, err := f.byEmail.Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+			return err
+		}},
+		txDoneCase{name: "KeyIn", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			s, err := f.users.Subject(1)
+			if err != nil {
+				return err
+			}
+			_, err = f.users.KeyIn(r, s)
+			return err
+		}},
+	)
 	corruptProducerCases = append(corruptProducerCases,
 		corruptProducerCase{name: "Get over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			f := newFixture(t)

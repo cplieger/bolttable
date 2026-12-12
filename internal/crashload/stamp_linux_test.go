@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/binary"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
 )
 
@@ -59,15 +62,46 @@ func TestStampOracleRefusesALostOrDamagedRecord(t *testing.T) {
 	if err := stamp.check(image{dir: t.TempDir()}); err != nil {
 		t.Errorf("an image with no data file fails the stamp check: %v", err)
 	}
-	setStampRecord(t, img.dir, nil)
-	if err := stamp.check(image{dir: img.dir, marks: []string{"open-1", "start-1"}}); err != nil {
-		t.Errorf("an image with no acknowledged operation and no record fails the stamp check: %v", err)
+	fresh := runNewStore(t)
+	if err := stamp.check(withMarks(fresh, func(m []string) []string { return append(m, "open-2", "start-1") })); err != nil {
+		t.Errorf("an image with no acknowledged operation, no log row and no record fails the stamp check: %v", err)
 	}
-	if err := stamp.check(img); err == nil {
-		t.Error("an image with acknowledged operations and no stamp record passes the stamp check")
-	}
-	setStampRecord(t, img.dir, make([]byte, 7))
-	if err := stamp.check(img); err == nil {
-		t.Error("an image with a 7-byte stamp record passes the stamp check")
+	for _, c := range []struct {
+		change func(t *testing.T, img image) image
+		want   string // a part of the failure
+		name   string
+	}{
+		{name: "no stamp record", want: "no stamp record", change: func(t *testing.T, img image) image {
+			setStampRecord(t, img.dir, nil)
+			return img
+		}},
+		{name: "no stamp record and no acknowledged operation", want: "log row", change: func(t *testing.T, img image) image {
+			setStampRecord(t, img.dir, nil)
+			return withMarks(img, func(m []string) []string {
+				return slices.DeleteFunc(m, func(s string) bool { return strings.HasPrefix(s, "ack-") })
+			})
+		}},
+		{name: "a 7-byte stamp record", want: "stamp head", change: func(t *testing.T, img image) image {
+			setStampRecord(t, img.dir, make([]byte, 7))
+			return img
+		}},
+		{name: "a record below a log row's stamp", want: "log row", change: func(t *testing.T, img image) image {
+			setStampRecord(t, img.dir, binary.BigEndian.AppendUint64(nil, 1))
+			return img
+		}},
+		{name: "a log row that holds no stamp", want: "log row 9999", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				short := binary.BigEndian.AppendUint64(nil, 9999)
+				return tb.log.Put(tx, 9999, &short)
+			})
+			return img
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := stamp.check(c.change(t, runWorkload(t)))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("the stamp check = %v, want a failure naming %q", err, c.want)
+			}
+		})
 	}
 }

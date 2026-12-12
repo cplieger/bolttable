@@ -331,7 +331,7 @@ func TestRowsOracleJudgesPresenceAndWholeness(t *testing.T) {
 	if err := rows.check(image{dir: t.TempDir(), seed: 1}); err != nil {
 		t.Errorf("an image with no data file fails the rows check: %v", err)
 	}
-	const last = 485
+	const last = 485 + sequenceOps
 	for _, c := range []struct {
 		change func(t *testing.T, img image) image
 		want   string // a part of the failure; empty for a pass

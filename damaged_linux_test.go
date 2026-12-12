@@ -23,6 +23,59 @@ func init() {
 			t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
 		}
 	}})
+	laterMutations = append(laterMutations, laterMutation{name: "DeleteDamaged", call: func(s *poisonStore, tx *bolttable.Tx) error {
+		_, err := s.users.DeleteDamaged(tx, 1)
+		return err
+	}})
+	poisonCases = append(poisonCases,
+		poisonCase{
+			name: "a corrupt cascade child under DeleteDamaged", want: wantCorruptWhat(bolttable.CorruptRowValue),
+			setup: func(t *testing.T, s *poisonStore) {
+				rawUser(t, s, u64(7), s.users)
+				rawUser(t, s, append(u64(7), 'x'), s.notes)
+			},
+			fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+				_, err := s.users.DeleteDamaged(tx, 7)
+				return err
+			},
+		},
+		poisonCase{name: "ErrMisuse from DeleteDamaged on a table of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			_, err := s.foreign.DeleteDamaged(tx, 1)
+			return err
+		}},
+	)
+	corruptProducerCases = append(corruptProducerCases,
+		corruptProducerCase{name: "Counter.Total of a flagged counter over a row that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := seeded(t)
+			plantRow(t, f.db, f.users, u64(7), []byte("{"))
+			if _, err := deleteDamaged(t, f.db, f.users, 7); err != nil {
+				t.Fatal(err)
+			}
+			plantRow(t, f.db, f.users, u64(8), []byte("{"))
+			_, err := totalErr(t, f.db, f.count)
+			return undecodable(t, f, 8), err
+		}},
+		corruptProducerCase{name: "DeleteDamaged over a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			f := seeded(t)
+			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(2)) }); err != nil {
+				t.Fatal(err)
+			}
+			_, err := deleteDamaged(t, f.db, f.users, 2)
+			return undecodable(t, f, 2), err
+		}},
+		corruptProducerCase{name: "DeleteUnparsableRows over a row that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			path, s, _ := unparsableStore(t)
+			o := lockedOptions(t, path)
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				return tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r")).Put(u64(2), []byte("{not json"))
+			})
+			_, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
+			return bolttable.CorruptError{
+				Namespace: "app", Table: "users", Key: fileFingerprint(t, path, u64(2)), What: bolttable.CorruptRowValue,
+				Subject: append(bolttable.Subject("u"), u64(2)...),
+			}, err
+		}},
+	)
 }
 
 func deleteDamaged[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) (bool, error) {

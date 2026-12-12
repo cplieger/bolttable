@@ -9,7 +9,45 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
+
+func init() {
+	laterMutations = append(laterMutations,
+		laterMutation{name: "NextID", call: func(s *poisonStore, tx *bolttable.Tx) error {
+			_, err := s.users.NextID(tx)
+			return err
+		}},
+		laterMutation{name: "RaiseSequence", call: func(s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.RaiseSequence(tx, 100)
+		}},
+	)
+	poisonCases = append(poisonCases,
+		poisonCase{
+			name: "ErrSequenceExhausted from NextID", want: wantIs(bolttable.ErrSequenceExhausted),
+			setup: func(t *testing.T, s *poisonStore) {
+				if err := update(t, s.db, func(tx *bolttable.Tx) error { return s.users.RaiseSequence(tx, math.MaxUint64) }); err != nil {
+					t.Fatal(err)
+				}
+			},
+			fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+				_, err := s.users.NextID(tx)
+				return err
+			},
+		},
+		poisonCase{name: "ErrMisuse from NextID on a table of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			_, err := s.foreign.NextID(tx)
+			return err
+		}},
+		poisonCase{name: "ErrMisuse from RaiseSequence on a table of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			return s.foreign.RaiseSequence(tx, 100)
+		}},
+		poisonCase{name: "ErrInternal from a sequence write the engine refuses", want: wantIs(bolttable.ErrInternal), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			defer bolttable.SetBucketWriteFault(1, bolterrors.ErrTxNotWritable)()
+			return s.users.RaiseSequence(tx, 100)
+		}},
+	)
+}
 
 // nextID allocates one ID of tb in its own committed Update.
 func nextID[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V]) uint64 {
@@ -187,8 +225,8 @@ func TestRolledBackIDsAreGivenBack(t *testing.T) {
 	wantNext(t, f.db, f.users, 2)
 }
 
-// TestBatchRerunGivesIDsBack is 1.7's rerun arm for IDs: a member whose
-// group reran keeps only the ID its last run allocated.
+// A Batch member whose group reran keeps only the ID its last run
+// allocated.
 func TestBatchRerunGivesIDsBack(t *testing.T) {
 	f := newFixture(t)
 	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))

@@ -16,7 +16,7 @@ var readBuildInfo = debug.ReadBuildInfo
 
 // linkedVersion names the bolttable the build links, read once: "bolttable
 // <version>", or "this build of bolttable" when bolttable is the main
-// module at (devel), a directory replaces it or the build has no info.
+// module, a directory replaces it or the build has no info.
 var linkedVersion = sync.OnceValue(linkedVersionOf)
 
 func linkedVersionOf() string {
@@ -25,18 +25,15 @@ func linkedVersionOf() string {
 	if !ok || info == nil {
 		return unknown
 	}
-	m := &info.Main
-	if m.Path != modulePath {
-		i := slices.IndexFunc(info.Deps, func(d *debug.Module) bool { return d.Path == modulePath })
-		if i < 0 {
-			return unknown
-		}
-		m = info.Deps[i]
-		if m.Replace != nil {
-			m = m.Replace
-		}
+	i := slices.IndexFunc(info.Deps, func(d *debug.Module) bool { return d.Path == modulePath })
+	if i < 0 {
+		return unknown // the main module is never in Deps
 	}
-	if m.Version == "" || m.Version == "(devel)" {
+	m := info.Deps[i]
+	if m.Replace != nil {
+		m = m.Replace
+	}
+	if m.Version == "" {
 		return unknown
 	}
 	return "bolttable " + m.Version

@@ -40,7 +40,6 @@ func init() {
 		}},
 	)
 	storedBytesCases = append(storedBytesCases, storedBytesCase{name: "a replaced stamp record holding marked bytes", run: markedStampRecord})
-	eventRows["bolttable.stamp.record_replaced"] = bolttable.LogEventRow{Level: slog.LevelWarn}
 }
 
 // stampMS is t as the stamp rule reads it: UTC, truncated to the

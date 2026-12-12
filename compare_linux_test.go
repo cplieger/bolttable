@@ -536,7 +536,13 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 		putStoredRow(t, path, "app", "app.u", `{"n":2}`)
 		readOnly(t, path, storedPair(), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
 			_, _, err := tables["app.t"].Get(r, 1)
-			wantContractBy(t, err, "build-a", diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(1)))))
+			want := diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(1))))
+			wantContractBy(t, err, "build-a", want)
+			if ce, ok := errors.AsType[*bolttable.ContractError](err); ok {
+				ce.Differences[0].Findings[0].Keys[0] = "edited"
+			}
+			_, _, err = tables["app.t"].Get(r, 1)
+			wantContractBy(t, err, "build-a", want)
 			if v, found, err := tables["app.u"].Get(r, 1); err != nil || !found || v.N != 2 {
 				t.Errorf("Get of the matching table = %+v, %v, %v, want {N:2}", v, found, err)
 			}

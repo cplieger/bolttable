@@ -371,6 +371,28 @@ func TestDecodePassSkipsDamagedRows(t *testing.T) {
 	})
 }
 
+func TestDecodePassOverAMissingRowsBucket(t *testing.T) {
+	base := storedPair()
+	path := createContract(t, valued(base, jsonValue[metaHold]()))
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("r"))
+	})
+	build := valued(base, jsonValue[metaX]())
+	want := func(t *testing.T, what string, err error) {
+		t.Helper()
+		ce, ok := errors.AsType[*bolttable.CorruptError](err)
+		if !ok || ce.What != bolttable.CorruptMissing || ce.Namespace != "app" || ce.Table != "app.t" {
+			t.Errorf("%s = %v, want a *CorruptError CorruptMissing naming app.t", what, err)
+		}
+	}
+	refusedUnchanged(t, path, build, func(t *testing.T, err error) { want(t, "Open", err) })
+	db, err := bolttable.OpenReadOnly(t.Context(), path, build.schema(t), bolttable.ReadOptions{})
+	if db != nil {
+		_ = db.Close(closeContext(t))
+	}
+	want(t, "OpenReadOnly", err)
+}
+
 func TestDecodePassBelowOpaqueAndAny(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, valued(base, jsonValue[opaqueMembers]()))

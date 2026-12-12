@@ -152,15 +152,16 @@ func (w *workload) open() (*store, error) {
 func (w *workload) write(t *tables, i uint64, size int, update bool) func(*bolttable.Tx) error {
 	p := payload(w.seed, i, size)
 	gone := deletes(i, update)
-	entry := logRow(i, w.opens)
-	back := w.clockBack
+	open, back := w.opens, w.clockBack
 	return func(tx *bolttable.Tx) error {
-		if err := stampFirst(tx, back); err != nil {
-			return err
+		stamp, stampErr := stampFirst(tx, back)
+		if stampErr != nil {
+			return stampErr
 		}
 		if err := t.rows.Put(tx, i, &p); err != nil {
 			return err
 		}
+		entry := logRow(i, stamp, open)
 		if err := putLog(tx, t, &entry); err != nil {
 			return err
 		}

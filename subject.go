@@ -41,6 +41,10 @@ func (t *Table[K, V]) Key(s Subject) (K, error) {
 // file, so the damage is located in the file it came from.
 func (t *Table[K, V]) KeyIn(r *ReadTx, s Subject) (K, error) {
 	var zero K
+	if r == nil || !r.state.enter() {
+		return zero, ErrTxDone
+	}
+	defer r.state.exit()
 	if _, err := r.admitRead(t.table(), "KeyIn"); err != nil {
 		return zero, err
 	}

@@ -15,6 +15,10 @@ import (
 // scan goes on after the last key it visited, in the transaction's current
 // state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
+	if r == nil || !r.state.enter() {
+		return ErrTxDone
+	}
+	defer r.state.exit()
 	d := t.table()
 	absent, err := r.admitRead(d, "Scan")
 	if err != nil || absent {
@@ -24,7 +28,11 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 		return fmt.Errorf("%w: Scan of a nil function", ErrMisuse)
 	}
 	lo, hi := rg.bounds(false)
-	c := &cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
+	return scanRows(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
+}
+
+// scanRows is Scan's walk of d's rows through c.
+func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error {
 	for {
 		s, err := c.next()
 		if err != nil || !s.ok {
@@ -32,11 +40,11 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 		}
 		k, err := d.parse(s.key)
 		if err != nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: r.fingerprint(s.key), What: CorruptRowKey}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: CorruptRowKey}
 		}
 		val, err := d.decode(s.value)
 		if err != nil || s.nested {
-			return d.undecodable(s.key, r.fingerprint(s.key))
+			return d.undecodable(s.key, c.r.fingerprint(s.key))
 		}
 		kk, _ := k.(K)
 		pv, _ := val.(*V)
@@ -56,6 +64,10 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 // follow Table.Scan. An fn that rewrites a row so that its entry moves
 // ahead in the scan's direction meets that entry again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
+	if r == nil || !r.state.enter() {
+		return ErrTxDone
+	}
+	defer r.state.exit()
 	def := ix.index()
 	absent, err := r.admitIndex(def, "Index.Scan")
 	if err != nil || absent {
@@ -65,7 +77,11 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 		return fmt.Errorf("%w: Index.Scan of a nil function", ErrMisuse)
 	}
 	lo, hi := rg.bounds(!def.unique)
-	c := &cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.entries(def) }}
+	return scanEntries(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.entries(def) }}, def, fn)
+}
+
+// scanEntries is Index.Scan's walk of def's entries through c.
+func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error {
 	for {
 		s, err := c.next()
 		if err != nil || !s.ok {
@@ -74,7 +90,7 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 		if s.nested {
 			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: CorruptIndexEntry}
 		}
-		hit, err := hitOf[K](r, def, s.key, s.value)
+		hit, err := hitOf[K](c.r, def, s.key, s.value)
 		if err != nil {
 			return err
 		}

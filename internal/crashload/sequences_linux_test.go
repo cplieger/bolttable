@@ -12,11 +12,7 @@ import (
 
 func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 	img := runWorkload(t)
-	open := slices.Index(img.marks, "open-7")
-	if open < 0 {
-		t.Fatalf("the workload wrote no open-7 mark")
-	}
-	steps := operationSteps(t, img.marks[open+1:], 486)
+	steps := operationSteps(t, between(t, img.marks, "open-7", "open-8"), 486)
 	if len(steps) != 30 || slices.ContainsFunc(steps, func(s []uint64) bool { return len(s) != 1 }) {
 		t.Errorf("the sequences phase ran %v, want 30 single operations", steps)
 	}
@@ -24,12 +20,12 @@ func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows != 515 {
-		t.Errorf("rows' sequence is %d, want 515, its highest explicit key", rows)
+	if rows != lastOp {
+		t.Errorf("rows' sequence is %d, want %d, its highest explicit key", rows, lastOp)
 	}
-	// Each of the 515 operations committed once and drew one log ID.
-	if log != 515 {
-		t.Errorf("log's sequence is %d, want 515, one ID per operation", log)
+	// Each operation committed once and drew one log ID.
+	if log != lastOp {
+		t.Errorf("log's sequence is %d, want %d, one ID per operation", log, lastOp)
 	}
 }
 

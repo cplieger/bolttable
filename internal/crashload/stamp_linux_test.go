@@ -14,19 +14,19 @@ import (
 func TestStampPhaseRisesAboveTheRecordAcrossAReopen(t *testing.T) {
 	start := time.Now()
 	img := runWorkload(t)
-	at := slices.Index(img.marks, "open-7")
+	at := slices.Index(img.marks, "open-8")
 	if at < 0 {
-		t.Fatalf("no open-7 mark for the stamp phase in %q", img.marks)
+		t.Fatalf("no open-8 mark for the stamp phase in %q", img.marks)
 	}
-	stamps := operationSteps(t, img.marks[at+1:], 486)
-	if len(stamps) != stampOps || slices.ContainsFunc(stamps, func(s []uint64) bool { return len(s) != 1 }) {
-		t.Errorf("the stamp phase ran %v, want %d single operations", stamps, stampOps)
+	steps := operationSteps(t, img.marks[at+1:], 486+sequenceOps)
+	if len(steps) != stampOps || slices.ContainsFunc(steps, func(s []uint64) bool { return len(s) != 1 }) {
+		t.Errorf("the stamp phase ran %v, want %d single operations", steps, stampOps)
 	}
-	head, ok, err := storedStampHead(img.dir)
-	if err != nil || !ok {
-		t.Fatalf("StampHead of the run's image = %v, %v, %v", head, ok, err)
+	st, err := storedStamps(img.dir)
+	if err != nil || !st.ok {
+		t.Fatalf("StampHead of the run's image = %v, %v, %v", st.head, st.ok, err)
 	}
-	if head.Before(start.Truncate(time.Millisecond)) {
+	if head := st.head; head.Before(start.Truncate(time.Millisecond)) {
 		t.Errorf("the stamp head %v is below the run's start %v: the stamp phase's clock an hour back set it", head, start)
 	}
 }

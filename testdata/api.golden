@@ -544,12 +544,13 @@ type DB struct {
     DB is one open of a bolttable file. Its methods are safe for concurrent use.
 
 func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
-    Batch is Update with concurrent Batch calls grouped into one physical
-    commit: a group runs when it holds 1,000 calls, or 10 ms after its first
-    call joined, whichever comes first. fn may run more than once: a member that
-    fails is rerun alone, as an Update. A call whose ctx ends before its group
-    runs leaves the group and answers ctx.Err(), storing nothing. Its answers
-    are Update's, each one of WriteOutcome's four outcomes.
+    Batch is Update with concurrent calls grouped into one physical commit, run
+    at 1,000 calls or 10 ms after the first joined. fn may run more than once,
+    each run on a fresh Tx, and only the committed run's effects stay: a member
+    whose fn fails, panics or poisons its Tx leaves the group, the rest run
+    again, and it then runs alone as an Update. A commit failure is never rerun.
+    A ctx that ends before the commit stores nothing and answers ctx.Err() with
+    no solo run, unless its run was poisoned. Its answers are Update's.
 
 func (db *DB) Close(ctx context.Context) error
     Close stops admission, waits for the calls in flight, bounded by ctx,
@@ -560,13 +561,14 @@ func (db *DB) Close(ctx context.Context) error
     the handle closed all the same.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
-    Update runs fn in a write transaction of its own and commits it.
-    It waits for the writer; a ctx that ends while it waits, or after fn and
-    before the commit, rolls back and answers ctx.Err(); the commit itself
-    never reads ctx. It returns fn's error as is, an error wrapping ErrCommit
-    or ErrCommitUnknown, ErrClosed or ErrMisuse (a nil fn); each is one of
-    WriteOutcome's four outcomes. ctx.Err(), ErrClosed and ErrMisuse are
-    answered at once. A panic in fn rolls back and reaches the caller.
+    Update runs fn in a write transaction of its own and commits it. It waits
+    for the writer; a ctx that ends there, or after fn and before the commit,
+    rolls back and answers ctx.Err(), and the commit never reads ctx. A poisoned
+    Tx rolls back whatever ctx did, answering the fault, or fn's error when it
+    matches it, else both joined. Other answers: fn's error as is, ErrCommit or
+    ErrCommitUnknown, and at once ErrClosed or ErrMisuse (a nil fn), each one
+    of WriteOutcome's four outcomes. A panic in fn rolls back and reaches the
+    caller.
 
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
@@ -1207,6 +1209,13 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error)
     answers its *CorruptError. v is decoded into a fresh value from a copy of
     the stored bytes.
 
+func (t *Table[K, V]) Insert(tx *Tx, k K, v *V) error
+    Insert writes v at k, which must hold no row yet, with every derived effect
+    of Put. A stored row, decodable or not, answers ErrExists wrapped with the
+    qualified table and the key's fingerprint, and nothing is written. Insert is
+    a clean refusal when it answers ErrExists or ErrConflict; the transaction
+    stays usable.
+
 func (t *Table[K, V]) Key(s Subject) (K, error)
     Key turns a subject of t back into its key, the pure inverse of Subject.
     A subject of another table or an empty one answers ErrMisuse; a remainder
@@ -1243,6 +1252,14 @@ func (t *Table[K, V]) Subject(k K) (Subject, error)
     Subject returns the change-log subject naming k's row in t: t's prefix
     followed by k's stored key bytes. A key the key codec refuses answers its
     error. Table.Key is its inverse.
+
+func (t *Table[K, V]) UpdateExisting(tx *Tx, k K, v *V) error
+    UpdateExisting replaces the row at k, which must exist, with every derived
+    effect of Put. No stored row, a key that can hold none (empty or over the
+    key limit) included, answers ErrNotFound wrapped with the qualified table
+    and the key's fingerprint, and the row is never created. A stored row that
+    does not decode answers its *CorruptError, a fault. A byte-identical value
+    is skipped as Put skips it.
 
 type TableInfo struct {
 	ID         string // its declaration ID
@@ -1302,6 +1319,12 @@ type Tx struct {
     Tx is a write transaction. It is valid only while the function it was passed
     to runs; afterwards every method that returns an error answers ErrTxDone,
     and Read answers the value it answered before.
+
+func (tx *Tx) Err() error
+    Err returns the first fault a mutation of the transaction returned,
+    nil while it has none. After a fault every later mutation does nothing
+    and returns this same value, reads keep working, and the transaction never
+    commits.
 
 func (tx *Tx) Read() *ReadTx
     Read returns a ReadTx over this transaction that sees its own writes.

@@ -1,4 +1,4 @@
 
-require github.com/cplieger/go/health/v2 v0.0.0
+require github.com/cplieger/go/health/v2 v2.0.0
 
 replace github.com/cplieger/go/health/v2 => ../fakes/health

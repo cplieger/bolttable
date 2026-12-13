@@ -1,7 +1,18 @@
 package bolttable_test
 
 import (
+	"go/ast"
+	"go/build"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -104,5 +115,192 @@ func TestReleaseLaneRules(t *testing.T) {
 // the export rule or the linux-only rule for x/sys/unix.
 func releaseLaneViolations(t *testing.T, files []sourceFile) []string {
 	t.Helper()
-	return nil
+	var out []string
+	for _, f := range files {
+		for _, spec := range f.ast.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case f.dir == "" && imp == engine && spec.Name != nil && spec.Name.Name != "bbolt":
+				out = append(out, f.path+" imports "+imp+" as "+spec.Name.Name+"; the core names it bbolt only")
+			case within(imp, xsysUnix) && !linuxOnly(t, f):
+				out = append(out, f.path+" imports "+imp+" in a file without the linux build constraint")
+			}
+		}
+		if constrained(t, f) {
+			for _, name := range exportedNames(f.ast) {
+				out = append(out, f.path+" has a build constraint and declares "+name+"; only files every build selects export")
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// sourceFile is a non-test Go file of the module.
+type sourceFile struct {
+	path string // slash-separated, relative to the module root
+	dir  string // the package's path inside the module, "" for the core
+	ast  *ast.File
+}
+
+// moduleFiles parses every non-test Go file of the module's packages,
+// whatever its build constraints.
+func moduleFiles(t *testing.T) []sourceFile {
+	t.Helper()
+	fset := token.NewFileSet()
+	var files []sourceFile
+	err := filepath.WalkDir(".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == "." {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			// The go command builds no package in these, and a directory
+			// with its own go.mod is another module.
+			if name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") ||
+			strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(p)
+		files = append(files, sourceFile{path: rel, dir: strings.TrimPrefix(path.Dir(rel), "."), ast: f})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// anyBuild is a build for no system and no architecture, which selects a
+// file whatever its name unless the name carries a system or architecture
+// suffix.
+var anyBuild = build.Context{GOOS: "none", GOARCH: "none", Compiler: "gc"}
+
+// constrained reports whether f has a build constraint: a build line, or a
+// file name suffix naming a system or an architecture.
+func constrained(t *testing.T, f sourceFile) bool {
+	t.Helper()
+	if len(buildLines(f.ast)) > 0 {
+		return true
+	}
+	return !matchFile(t, anyBuild, f)
+}
+
+// buildLines answers f's build constraint lines.
+func buildLines(f *ast.File) []string {
+	var lines []string
+	for _, g := range f.Comments {
+		if g.Pos() > f.Package {
+			break
+		}
+		for _, c := range g.List {
+			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+				lines = append(lines, c.Text)
+			}
+		}
+	}
+	return lines
+}
+
+func matchFile(t *testing.T, ctx build.Context, f sourceFile) bool {
+	t.Helper()
+	dir, name := filepath.Split(filepath.FromSlash(f.path))
+	selected, err := ctx.MatchFile(filepath.Join(".", dir), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selected
+}
+
+// linuxOnly reports whether f carries the linux build constraint: a _linux
+// or _linux_<arch> name, or a build line that holds only where linux does
+// (linux, or linux and other terms).
+func linuxOnly(t *testing.T, f sourceFile) bool {
+	t.Helper()
+	// The go command matches a name's GOOS suffix against GOARCH too, so a
+	// name is linux's when a linux build selects it and the same build for
+	// no system does not, on no architecture or the one the name ends in.
+	base := strings.TrimSuffix(path.Base(f.path), ".go")
+	for _, arch := range []string{"none", base[strings.LastIndex(base, "_")+1:]} {
+		if nameMatches(t, "linux", arch, f) && !nameMatches(t, "none", arch, f) {
+			return true
+		}
+	}
+	for _, line := range buildLines(f.ast) {
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			t.Fatalf("%s: %v", f.path, err)
+		}
+		if requiresLinux(expr) {
+			return true
+		}
+	}
+	return false
+}
+
+// nameMatches reports whether a goos and goarch build selects f by its name
+// alone.
+func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
+	t.Helper()
+	ctx := build.Context{
+		GOOS: goos, GOARCH: goarch, Compiler: "gc",
+		OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil },
+	}
+	return matchFile(t, ctx, f)
+}
+
+// requiresLinux reports whether expr is the linux tag or a conjunction with
+// it as one of its terms.
+func requiresLinux(expr constraint.Expr) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == "linux"
+	case *constraint.AndExpr:
+		return requiresLinux(e.X) || requiresLinux(e.Y)
+	}
+	return false
+}
+
+// exportedNames lists the exported names f declares, methods included.
+func exportedNames(f *ast.File) []string {
+	var names []string
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Name.IsExported() {
+				names = append(names, d.Name.Name)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if s.Name.IsExported() {
+						names = append(names, s.Name.Name)
+					}
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						if n.IsExported() {
+							names = append(names, n.Name)
+						}
+					}
+				}
+			}
+		}
+	}
+	return names
 }

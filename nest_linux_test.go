@@ -97,6 +97,45 @@ func TestNestedTxRefused(t *testing.T) {
 			})
 		})
 	})
+	t.Run("a delivery's context of an earlier open of a Live", func(t *testing.T) {
+		l, users, _ := openLive(t, storeOptions())
+		kept := make(chan context.Context, 1)
+		if err := l.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { kept <- ctx })); err != nil {
+			t.Fatal(err)
+		}
+		ctx := <-kept
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		db, release, err := l.Pin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		returnsWithin(t, "the writes from the kept context", func() {
+			viaLive := l.Update(ctx, putRow(users, 2, 2))
+			direct := db.Update(ctx, putRow(users, 2, 2))
+			for _, err := range []error{viaLive, direct} {
+				wantReentrant(t, err, "Update")
+				if err != nil && !strings.Contains(err.Error(), "of the same handle") {
+					t.Errorf("Update from an earlier open's delivery = %v, want the text to name the same handle", err)
+				}
+			}
+			if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
+				t.Errorf("Live.Update = %v, the new open's DB.Update = %v, want one answer", viaLive, direct)
+			}
+		})
+	})
+	t.Run("the texts name the handle", func(t *testing.T) {
+		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			for _, err := range []error{f.db.View(tx.Context(), viewNothing), f.db.Update(tx.Context(), putInner)} {
+				if err == nil || !strings.Contains(err.Error(), "inside a transaction of the same handle") {
+					t.Errorf("a nested call = %v, want the text to name a transaction of the same handle", err)
+				}
+			}
+			return nil
+		})
+	})
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		for _, k := range []uint64{1, 2} {
 			if _, ok := bolttable.StoredRow(r, f.users, u64(k)); !ok {

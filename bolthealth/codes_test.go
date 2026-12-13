@@ -185,6 +185,33 @@ func TestConditionCodes(t *testing.T) {
 			}
 		}
 	})
+	t.Run("reading", func(t *testing.T) {
+		// Each code's facts whose value moves while the code stands.
+		want := map[string][]string{
+			string(CodeStoreFull):               {"in_use_bytes"},
+			string(CodeStoreSpaceLow):           {"accounts_free_bytes", "product_free_bytes", "export_free_bytes"},
+			string(CodeStoreDrift):              {"accounts_findings_count", "product_findings_count"},
+			string(CodeExportFailed):            nil,
+			string(CodeExportFolderUnavailable): nil,
+			string(CodeExportFolderExposed):     nil,
+			string(CodeStoreUnavailable):        nil,
+		}
+		codes := Codes()
+		if len(codes) != len(want) {
+			t.Fatalf("Codes() holds %d codes, want %d", len(codes), len(want))
+		}
+		for _, c := range codes {
+			var got []string
+			for _, f := range c.Facts {
+				if f.Reading {
+					got = append(got, f.Name)
+				}
+			}
+			if !slices.Equal(got, want[c.Name]) {
+				t.Errorf("%s: reading facts %q, want %q", c.Name, got, want[c.Name])
+			}
+		}
+	})
 	t.Run("store_unavailable class values", func(t *testing.T) {
 		got, ok := factValues(Codes(), string(CodeStoreUnavailable), "class")
 		if !ok {

@@ -205,6 +205,25 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
+	t.Run("the finish calls no part's Op", func(t *testing.T) {
+		c := validConfig(t)
+		calls := 0
+		op := func() bolttable.Op {
+			calls++
+			return bolttable.Op{Now: time.Now()}
+		}
+		c.Accounts.Op, c.Product.Op = op, op
+		a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
+		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
+		plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+		plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
+		o := openOffline(t, c)
+		wantFinished(t, o, false, OpRestore, PartAccounts, PartProduct)
+		if calls != 0 {
+			t.Errorf("OpenOffline called a part's Op %d times; its finish opens no write transaction", calls)
+		}
+	})
+
 	t.Run("a staged file already renamed is not installed again", func(t *testing.T) {
 		c := validConfig(t)
 		a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)

@@ -35,10 +35,17 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if err := db.refuseNested(ctx, call, true); err != nil {
 		return nil, err
 	}
+	if db.pin.isReleased() {
+		return nil, closedError(db.name)
+	}
 	if f := db.fenced(); f != nil {
 		return nil, f.refuse(ctx)
 	}
-	c, ok := db.admit(ctx)
+	kind := HolderUpdate
+	if call == "Batch" {
+		kind = HolderBatch
+	}
+	c, ok := db.admit(ctx, kind, db.pin)
 	if !ok {
 		return nil, closedError(db.name)
 	}

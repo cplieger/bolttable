@@ -47,7 +47,11 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 			p.exempt = append(p.exempt, dr.Path)
 		}
 	}
-	found := p.rows(rows)
+	found, damaged := p.rows(rows)
+	if damaged.Count > 0 {
+		damaged.Namespace, damaged.Table = d.ns.id, d.id
+		c.damaged = append(c.damaged, damaged)
+	}
 	for _, f := range found {
 		if c.clearableBoth(d) {
 			c.block(d, stepClearDescriptor, f.Declaration)
@@ -85,30 +89,41 @@ type passTable struct {
 
 // rows runs the round trip over every row of rows in key order and
 // answers a finding per declaration, each with the fingerprints of its
-// first rows.
-func (p *passTable) rows(rows *bbolt.Bucket) []Finding {
-	var found []Finding
+// first rows, and the rows it skipped as damaged: their count and the
+// fingerprints of the first.
+func (p *passTable) rows(rows *bbolt.Bucket) (found []Finding, damaged DamagedRows) {
 	cur := rows.Cursor()
 	for key, v := cur.First(); key != nil; key, v = cur.Next() {
 		if passRowHook != nil {
 			passRowHook()
 		}
-		if v == nil {
-			continue // a nested bucket at a row key is damage
+		var decls []string
+		bad := v == nil // a nested bucket at a row key is damage
+		if !bad {
+			decls, bad = roundTripRow(p, v)
 		}
-		decls, _ := roundTripRow(p, v)
+		if bad {
+			damaged.Count++
+			damaged.Keys = appendKey(damaged.Keys, p.fp(key))
+		}
 		for _, decl := range decls {
 			i := slices.IndexFunc(found, func(f Finding) bool { return f.Declaration == decl })
 			if i < 0 {
 				found = append(found, Finding{Reason: FindingDescriptor, Declaration: decl})
 				i = len(found) - 1
 			}
-			if len(found[i].Keys) < maxFindingKeys {
-				found[i].Keys = append(found[i].Keys, p.fp(key))
-			}
+			found[i].Keys = appendKey(found[i].Keys, p.fp(key))
 		}
 	}
-	return found
+	return found, damaged
+}
+
+// appendKey appends fp to keys while they hold fewer than maxFindingKeys.
+func appendKey(keys []string, fp string) []string {
+	if len(keys) < maxFindingKeys {
+		keys = append(keys, fp)
+	}
+	return keys
 }
 
 func newPassTable(stored []member, built map[string]builtMember) *passTable {

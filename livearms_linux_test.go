@@ -154,7 +154,7 @@ func liveEntryPoints(t *testing.T, cases []entryPointCase) {
 	returnsWithin(t, "the calls inside a Live's View", func() {
 		if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
 			for _, c := range cases {
-				wantReentrant(t, c.call(r.Context(), pinned), "pinned "+c.name)
+				t.Run("pinned "+c.name, func(t *testing.T) { wantReentrant(t, c.call(r.Context(), pinned), c.name) })
 			}
 			for _, c := range forwarders {
 				wantReentrant(t, c.call(r.Context(), nil), c.name)

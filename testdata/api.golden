@@ -259,6 +259,12 @@ func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
     declarations.
 
+func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, error)
+    NewLive takes the exclusive lease on path for the handle's life: o.Lock when
+    set, which the handle adopts and never releases, otherwise one it takes,
+    waiting up to o.LockWait bounded by ctx, which Close releases. It checks o
+    as Open does and opens nothing: the handle is closed until Open opens it.
+
 func NewSchema(name string) (*Schema, error)
     NewSchema returns an empty schema. name identifies the kind of file
     ("grelot", "manade") and is recorded in the file at creation; an open of a
@@ -603,17 +609,28 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
     no solo run, unless its run was poisoned. Its answers are Update's.
 
 func (db *DB) Close(ctx context.Context) error
-    Close stops admission, waits for the calls in flight, bounded by ctx,
-    which must carry a deadline (a ctx with none answers ErrMisuse), closes the
-    file and releases the lease Open took; ctx ending first answers its error
-    and the handle keeps serving. A second Close returns nil. A failed engine
-    close answers an error wrapping ErrCloseFailed, the handle closed all the
-    same; a fenced open answers its *WriteFenceError, joined with that error.
-    A ctx of a transaction of this open answers ErrReentrant.
+    Close stops admission, waits for the calls, pins and callbacks in flight
+    within ctx, which must carry a deadline (else ErrMisuse), closes the file
+    and releases the lease Open took; ctx ending first answers a *DrainError and
+    the handle keeps serving. A second Close returns nil. A failed engine close
+    wraps ErrCloseFailed; a fenced open answers its *WriteFenceError, joined
+    with that error. A ctx of this open's transaction answers ErrReentrant;
+    a Live's open, pinned or a hook's, ErrMisuse.
+
+func (db *DB) Epoch() [16]byte
+    Epoch returns this open's epoch: 16 random bytes drawn when the open begins,
+    never stored. Every open draws a new one, so a reader holding a position
+    across opens learns the file under it may have changed.
 
 func (db *DB) Err() error
     Err reports the open's write fence: nil, or a *WriteFenceError, which
     matches ErrWriteFenced and holds its cause in Cause without wrapping it.
+    A released pinned DB answers ErrClosed.
+
+func (db *DB) Report(ctx context.Context) (Report, error)
+    Report returns this open's report, built now in one read transaction.
+    Its Cause is OpenStart; a Live's open names the Live's cause. It answers as
+    View does when the transaction cannot begin.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     Update runs fn in a write transaction of its own and commits it. A ctx that
@@ -626,6 +643,9 @@ func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and
     reaches the caller.
 
+func (db *DB) UpgradeReport() UpgradeReport
+    UpgradeReport returns what this open's upgrade did. The slices are copies.
+
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
@@ -634,7 +654,15 @@ func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     no transaction answers its *WriteFenceError.
 
 func (db *DB) WriteHealth() *WriteHealth
-    WriteHealth answers the open's write health, which starts empty.
+    WriteHealth answers the open's write health, which starts empty; a Live's
+    open answers the Live's.
+
+type DamagedRows struct {
+	Namespace, Table string
+	Keys             []string
+	Count            int
+}
+    DamagedRows is one table's rows the decode pass skipped.
 
 type DeclarationDigest struct {
 	Namespace string   // the namespace ID
@@ -672,6 +700,22 @@ type Difference struct {
     difference when Table and Name are empty: a namespace ID the file holds
     for something else, or an unknown feature section scoped to the namespace.
     A namespace's own findings are never repeated on its tables.
+
+type DrainError struct {
+	Err     error    // the context's error
+	Op      string   // "reopen" or "close"
+	Holders []Holder // every holder still in flight, oldest first
+}
+    DrainError reports that maintenance could not drain the handle before its
+    context ended. Nothing was closed and admission reopened. errors.Is(err,
+    ctx.Err()) holds.
+
+func (e *DrainError) Error() string
+    Error names the operation, each holder's kind and label, and the context's
+    error.
+
+func (e *DrainError) Unwrap() error
+    Unwrap returns Err.
 
 type Dropped struct {
 	// Path is the member's typed path, which SchemaGolden prints:
@@ -764,6 +808,29 @@ type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
     it called ended its goroutine through runtime.Goexit, which recover cannot
     see. Compare with pe.Value == bolttable.Goexit{}.
+
+type Holder struct {
+	Started time.Time
+	Kind    HolderKind
+	Label   string // the WithLabel label, or the caller's function name
+}
+    Holder is one call, transaction, pin, delivery or maintenance operation in
+    flight on a handle.
+
+type HolderKind string
+    HolderKind names what a Holder is.
+
+const (
+	HolderView        HolderKind = "view"
+	HolderUpdate      HolderKind = "update"
+	HolderBatch       HolderKind = "batch"
+	HolderPin         HolderKind = "pin"
+	HolderBackup      HolderKind = "backup" // a BackupTo copy
+	HolderVerify      HolderKind = "verify"
+	HolderDelivery    HolderKind = "delivery"    // OnCommit and AfterCommit functions running
+	HolderMaintenance HolderKind = "maintenance" // another Open, Reopen or Close, or a library goroutine
+)
+    The holder kinds.
 
 type Index[K, V any] struct {
 	// Has unexported fields.
@@ -889,6 +956,94 @@ func (e *LayoutError) Error() string
 func (*LayoutError) Is(target error) bool
     Is reports whether target is ErrNewerBuild.
 
+type Live struct {
+	// Has unexported fields.
+}
+    Live is the one handle to a live store file. Every store of the file holds
+    it, never a *DB, so a reopen serves all of them. Its methods are safe for
+    concurrent use.
+
+func (l *Live) Batch(ctx context.Context, fn func(*Tx) error) error
+    Batch is DB.Batch on the current open, or the handle's *ClosedError.
+
+func (l *Live) Close(ctx context.Context) error
+    Close drains, closes the current open and releases the lease the handle
+    took. It is final: every later call answers ErrClosed. ctx must carry a
+    deadline. A second Close returns nil. An adopted Options.Lock is held until
+    a terminal Close (nil, or the engine close's error) and not after, so its
+    Release then succeeds; a Close whose deadline passes in the drain answers
+    a *DrainError, keeps serving and keeps the Lock. A fenced open answers its
+    *WriteFenceError, joined with the close's error when the close failed.
+
+func (l *Live) Epoch() [16]byte
+    Epoch returns the current open's epoch, zero while no open exists.
+
+func (l *Live) Err() error
+    Err reports why the handle serves less than everything: nil while it is
+    open, admitting calls and not write-fenced; nil also while a Reopen or Close
+    holds admission closed (new calls answer ErrClosed at once), until that call
+    ends; the open's *WriteFenceError while it is fenced, during such a call
+    too; otherwise the error that closed it (a failed open, close or hook),
+    ErrClosed after Close, or an error saying the handle was never opened.
+
+func (l *Live) Name() string
+    Name returns o.Name, the app's declared part name, fixed at NewLive.
+
+func (l *Live) OnOpen(fn func(ctx context.Context, db *DB, r Report) error) error
+    OnOpen registers fn to run, in registration order, at every open of the
+    handle after its last step and before any call is admitted, with the open's
+    Report built once before the first hook. ctx carries a hook marker: writes
+    through db with it are admitted; Open, Reopen and Close of this handle
+    answer ErrReentrant, and db's Close ErrMisuse. A failed hook leaves the
+    handle closed and the next open runs every hook again, so fn must be safe
+    to rerun and must not keep db. A nil fn, or a call after the first open,
+    answers ErrMisuse.
+
+func (l *Live) Open(ctx context.Context) error
+    Open opens a handle that is not open: its first open, or one a failed open,
+    hook or close left closed. Its cause is OpenStart. It never creates the data
+    file: a missing one answers a *FileError (FileData) wrapping fs.ErrNotExist
+    and a zero-length or uninitialized one ErrInvalidFile, each leaving the
+    handle closed; Create makes a new file. On an open handle it answers
+    ErrMisuse; after Close, ErrClosed.
+
+func (l *Live) Path() string
+    Path returns the path the handle serves, fixed at NewLive.
+
+func (l *Live) Pin(ctx context.Context) (*DB, func(), error)
+    Pin returns a DB bound to the current open and its release,
+    for work spanning several transactions that must not cross a reopen.
+    Until release, the pin is a call in flight that Reopen and Close wait
+    for and name in a *DrainError. The pinned DB's Close answers ErrMisuse;
+    after release its calls answer ErrClosed and WriteHealth the open's value.
+    release is idempotent, and a pin leaves a drain when its last call returns.
+    Pin answers ErrClosed while admission is closed, ctx.Err() for a done ctx;
+    ctx's label names it. A dropped pin is logged and released.
+
+func (l *Live) Reopen(ctx context.Context) error
+    Reopen closes the handle's current open, if any, after draining it,
+    and opens the same path again with cause OpenReopen. It lifts a write fence
+    and ends the closed state a failed open, hook or close left. ctx must carry
+    a deadline. A drain whose ctx ends first answers a *DrainError and leaves
+    the open serving; a failed close answers an error wrapping ErrCloseFailed,
+    joined with the open's fence when it was fenced, and leaves the handle
+    closed. On a handle never opened it answers ErrMisuse; after Close,
+    ErrClosed.
+
+func (l *Live) Report(ctx context.Context) (Report, error)
+    Report returns the current open's report, built now in one read transaction.
+    A handle with no open answers its *ClosedError, which names no text of Err.
+
+func (l *Live) Update(ctx context.Context, fn func(*Tx) error) error
+    Update is DB.Update on the current open, or the handle's *ClosedError.
+
+func (l *Live) View(ctx context.Context, fn func(*ReadTx) error) error
+    View is DB.View on the current open, or the handle's *ClosedError.
+
+func (l *Live) WriteHealth() *WriteHealth
+    WriteHealth answers the handle's write health: one value for its life,
+    recorded by every open, whose Fenced reads the current open's fence.
+
 type Lock struct {
 	// Has unexported fields.
 }
@@ -936,7 +1091,11 @@ func (l *Lock) PruneCopies(keep int) error
 
 func (l *Lock) Release() error
     Release releases the lease. A second Release returns nil. While an open DB
-    runs under the Lock, Release answers ErrMisuse and the lease stays held.
+    runs under the Lock or a Live holds it, Release answers ErrMisuse and the
+    lease stays held. A Live holds an adopted Lock until its terminal Close
+    (one answering nil or the engine close's error) and holds nothing after it,
+    so Release then succeeds; a Close whose deadline passes in the drain (a
+    *DrainError) keeps the handle serving and the Lock held.
 
 func (l *Lock) Staged() ([]string, error)
     Staged lists, sorted, the base names of WorkFile's form that work/ holds
@@ -986,6 +1145,18 @@ type Op struct {
 }
     Op is one operation's context: one clock reading and the app's own value.
     Every call and callback of the operation sees the same Op.
+
+type OpenCause int
+    OpenCause says why an open happened.
+
+const (
+	OpenStart  OpenCause = iota + 1 // Live.Open, or a plain Open
+	OpenReopen                      // Live.Reopen of the same file: a fence lifted, a failed hook retried, an index rebuilt
+)
+    The open causes.
+
+func (c OpenCause) String() string
+    String returns "start" or "reopen".
 
 type Options struct {
 	// Logger receives the library's operator log lines, each with the
@@ -1171,6 +1342,9 @@ type ReadDB struct {
 func (db *ReadDB) Close(ctx context.Context) error
     Close is DB.Close on a read-only open, which holds no lease.
 
+func (db *ReadDB) Epoch() [16]byte
+    Epoch returns this read-only open's epoch, drawn as DB.Epoch's is.
+
 func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error
     View is DB.View on a read-only open.
 
@@ -1244,6 +1418,17 @@ type Removed struct {
 	Header bool   // Old is a header-only table's header
 }
     Removed is one row a library-started delete removed.
+
+type Report struct {
+	Upgrade UpgradeReport
+	// UndeclaredSealed names, by qualified name, each table the file stores
+	// Sealed that the build does not declare and that holds a row;
+	// storecmd's rotate-key refuses while one stands.
+	UndeclaredSealed []string
+	Epoch            [16]byte // the open's epoch
+	Cause            OpenCause
+}
+    Report says what an open found and did.
 
 type Reserved struct {
 	Kind ReservedKind
@@ -1608,6 +1793,14 @@ func (Uint64Key) ParseKey(b []byte) (uint64, error)
 func (Uint64Key) Revision() string
     Revision answers "1".
 
+type UpgradeReport struct {
+	// Damaged lists, per table, the rows the decode pass could not parse:
+	// table ID, count, up to 8 key fingerprints.
+	Damaged []DamagedRows
+}
+    UpgradeReport says what an open's upgrade did. Report, the open hook's and
+    Live.Report's, carries it.
+
 type WriteFenceError struct {
 	// Cause is the failure that fenced the open: an error wrapping
 	// ErrCommitUnknown, a failed remap's included (after it reads are
@@ -1634,10 +1827,11 @@ func (*WriteFenceError) Is(target error) bool
 type WriteHealth struct {
 	// Has unexported fields.
 }
-    WriteHealth is an open's write health, for a health check. The library owns
-    it and records each storage outcome in the commit step, under the writer; an
-    app only reads it. It is safe for concurrent use and satisfies health/v2's
-    Signal, so an app registers it once at start-up.
+    WriteHealth is an open's write health, or a Live's across its opens,
+    for a health check. The library owns it and records each storage outcome
+    in the commit step, under the writer; an app only reads it. It is safe for
+    concurrent use and satisfies health/v2's Signal, so an app registers it once
+    at start-up.
 
 func (h *WriteHealth) Healthy() bool
     Healthy reports that neither Failing nor Fenced is set.

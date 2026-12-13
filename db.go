@@ -28,7 +28,7 @@ func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, nil)
+	return openStore(ctx, path, s, &o, nil, openAs{})
 }
 
 // OpenReadOnly opens path for reading without a lease, under the data
@@ -68,10 +68,20 @@ func sealForOpen(s *Schema) error {
 // DB is one open of a bolttable file. Its methods are safe for concurrent
 // use.
 type DB struct {
-	lock   *Lock
-	hooks  hooks
-	writer writer
+	*dbOpen
+	pin *pinState // a pinned DB's pin; nil otherwise
+}
+
+// dbOpen is one writable open, which a Live's pinned DBs share.
+type dbOpen struct {
+	lock    *Lock
+	hooks   hooks
+	upgrade UpgradeReport
+	sealed  []sealedTable // the stored Sealed tables the build does not declare
+	writer  writer
 	handle
+	cause   OpenCause
+	epoch   [16]byte
 	ownLock bool // the open took the lease, so its close releases it
 }
 
@@ -79,6 +89,7 @@ type DB struct {
 // for concurrent use.
 type ReadDB struct {
 	handle
+	epoch [16]byte
 }
 
 // View runs fn in one read transaction over a consistent snapshot and
@@ -86,19 +97,27 @@ type ReadDB struct {
 // is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a
 // transaction of this open, and ErrClosed after Close; a fenced open whose
 // engine can begin no transaction answers its *WriteFenceError.
-func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error { return db.view(ctx, fn) }
+func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
+	return db.view(ctx, fn, db.pin)
+}
 
 // View is DB.View on a read-only open.
-func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error { return db.view(ctx, fn) }
+func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
+	return db.view(ctx, fn, nil)
+}
 
-// Close stops admission, waits for the calls in flight, bounded by ctx,
-// which must carry a deadline (a ctx with none answers ErrMisuse), closes
-// the file and releases the lease Open took; ctx ending first answers its
-// error and the handle keeps serving. A second Close returns nil. A failed
-// engine close answers an error wrapping ErrCloseFailed, the handle closed
-// all the same; a fenced open answers its *WriteFenceError, joined with
-// that error. A ctx of a transaction of this open answers ErrReentrant.
+// Close stops admission, waits for the calls, pins and callbacks in
+// flight within ctx, which must carry a deadline (else ErrMisuse), closes
+// the file and releases the lease Open took; ctx ending first answers a
+// *DrainError and the handle keeps serving. A second Close returns nil. A
+// failed engine close wraps ErrCloseFailed; a fenced open answers its
+// *WriteFenceError, joined with that error. A ctx of this open's
+// transaction answers ErrReentrant; a Live's open, pinned or a hook's,
+// ErrMisuse.
 func (db *DB) Close(ctx context.Context) error {
+	if db.live != nil {
+		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)
+	}
 	return db.close(ctx, func() {
 		if db.ownLock {
 			db.lock.unadopt()
@@ -119,13 +138,15 @@ func (db *ReadDB) Close(ctx context.Context) error { return db.close(ctx, func()
 type handle struct {
 	engine *bbolt.DB
 	schema *Schema
+	live   *Live         // the Live the open serves; nil otherwise
 	idle   chan struct{} // closed when the last call in flight leaves a closing handle
 	// closing holds one Close at a time, a channel so a waiting Close
-	// keeps its deadline.
+	// keeps its deadline; closer is the Close holding it.
 	closing  chan struct{}
+	closer   *holder
 	closeErr error
 	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
-	holders  map[*holder]struct{}                       // the calls in flight
+	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
 	file     *os.File                                   // the data-file descriptor the engine took
 	name     string
@@ -133,9 +154,6 @@ type handle struct {
 	draining bool
 	closed   bool
 }
-
-// holder is one call in flight, with its operation label.
-type holder struct{ label string }
 
 func newHandle(engine *bbolt.DB, s *Schema, name string) handle {
 	return handle{engine: engine, schema: s, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
@@ -146,40 +164,54 @@ func closedError(store string) *ClosedError {
 	return &ClosedError{Store: store, Class: ClassUnreadable}
 }
 
-// admit registers a call in flight under ctx's label; false once the
-// handle is closing or closed.
-func (h *handle) admit(ctx context.Context) (*holder, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.draining || h.closed {
+// admit registers a call of kind in flight under ctx's label, under pin
+// when it is a pinned DB's; false once the handle is closing or closed or
+// the pin is released.
+func (h *handle) admit(ctx context.Context, kind HolderKind, pin *pinState) (*holder, bool) {
+	c := newHolder(ctx, kind)
+	if pin != nil && !pin.enter() {
 		return nil, false
 	}
-	c := &holder{label: labelOf(ctx)}
-	h.holders[c] = struct{}{}
+	h.mu.Lock()
+	refused := h.draining || h.closed
+	if !refused {
+		c.pin = pin
+		h.holders[c] = struct{}{}
+	}
+	h.mu.Unlock()
+	if refused {
+		if pin != nil {
+			pin.exit()
+		}
+		return nil, false
+	}
 	return c, true
 }
 
-// hold registers a call in flight that serves admitted calls, a group's
-// runner, which admission never refuses.
-func (h *handle) hold() *holder {
+// hold registers library work in flight that admission never refuses: a
+// group's runner, or a delivery.
+func (h *handle) hold(kind HolderKind, label string) *holder {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c := &holder{}
+	c := &holder{kind: kind, label: label, started: time.Now()}
 	h.holders[c] = struct{}{}
 	return c
 }
 
 func (h *handle) leave(c *holder) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	delete(h.holders, c)
 	if len(h.holders) == 0 && h.idle != nil {
 		close(h.idle)
 		h.idle = nil
 	}
+	h.mu.Unlock()
+	if c.pin != nil {
+		c.pin.exit()
+	}
 }
 
-func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
+func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState) error {
 	if fn == nil {
 		return fmt.Errorf("%w: View of a nil function", ErrMisuse)
 	}
@@ -189,7 +221,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
 	if err := h.refuseNested(ctx, "View", false); err != nil {
 		return err
 	}
-	c, ok := h.admit(ctx)
+	c, ok := h.admit(ctx, HolderView, pin)
 	if !ok {
 		return closedError(h.name)
 	}
@@ -216,32 +248,28 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	if err := h.refuseWait(ctx, "Close"); err != nil {
 		return err
 	}
+	closer := newHolder(ctx, HolderMaintenance)
 	select {
 	case h.closing <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var held []Holder
+		if h.closer != nil {
+			held = append(held, h.closer.report())
+		}
+		return &DrainError{Op: "close", Holders: held, Err: ctx.Err()}
 	}
 	defer func() { <-h.closing }()
 	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
+	h.closer = closer
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
 		return nil
 	}
-	h.draining = true
-	idle := make(chan struct{})
-	if len(h.holders) == 0 {
-		close(idle)
-	} else {
-		h.idle = idle
-	}
-	h.mu.Unlock()
-	select {
-	case <-idle:
-	case <-ctx.Done():
-		h.mu.Lock()
-		h.draining, h.idle = false, nil
-		h.mu.Unlock()
-		return ctx.Err()
+	if err := h.drain(ctx, "close"); err != nil {
+		return err
 	}
 	h.mu.Lock()
 	h.closed = true

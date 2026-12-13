@@ -17,7 +17,7 @@ func releaseEngineFile(*os.File) {}
 
 func lockPath(context.Context, string, bool) (*Lock, error) { return nil, errUnsupportedPlatform }
 
-func openStore(context.Context, string, *Schema, *Options, *birth) (*DB, error) {
+func openStore(context.Context, string, *Schema, *Options, *birth, openAs) (*DB, error) {
 	return nil, errUnsupportedPlatform
 }
 

@@ -37,7 +37,9 @@ type plan struct {
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
-	generation    uint64 // the raised file generation; 0 when nothing is created
+	damaged       []DamagedRows // the rows the decode pass skipped, by table
+	sealed        []sealedTable // the stored Sealed tables the build does not declare
+	generation    uint64        // the raised file generation; 0 when nothing is created
 }
 
 func (p *plan) empty() bool { return len(p.manifests) == 0 && len(p.created) == 0 }
@@ -51,6 +53,29 @@ type comparison struct {
 	diffs   map[[2]string]*Difference // by namespace and table ID
 	removed map[string]bool           // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
+	damaged []DamagedRows
+}
+
+// sealedTable is a stored Sealed table the build does not declare.
+type sealedTable struct {
+	ns, id, name string // its namespace ID, table ID and qualified name
+}
+
+// undeclaredSealed answers the stored Sealed tables s does not declare,
+// by qualified name.
+func (c *comparison) undeclaredSealed() []sealedTable {
+	declared := map[string]bool{}
+	for _, d := range c.s.tables {
+		declared[d.id] = true
+	}
+	var out []sealedTable
+	for id, st := range c.tables {
+		if st.rec.sealed && !declared[id] {
+			out = append(out, sealedTable{ns: st.m.namespace, id: id, name: qualified(st.m.name, st.rec.name)})
+		}
+	}
+	slices.SortFunc(out, func(a, b sealedTable) int { return strings.Compare(a.name, b.name) })
+	return out
 }
 
 // compare decides the open's plan from the stored manifests and s, in tx,
@@ -562,7 +587,7 @@ func (c *comparison) contractError() *ContractError {
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
-	p := &plan{manifests: map[string][]byte{}, created: created}
+	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed()}
 	generations := map[string]uint64{}
 	if len(created) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))

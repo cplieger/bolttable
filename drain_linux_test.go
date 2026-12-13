@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -71,7 +72,7 @@ func TestDrainNamesHolders(t *testing.T) {
 	go func() { written <- l.Update(bolttable.WithLabel(t.Context(), "write"), putRow(users, 2, 2)) }()
 	<-inCommit
 	epoch := l.Epoch()
-	de := wantDrainError(t, l.Reopen(within(t, 100*time.Millisecond)), "reopen")
+	de := wantDrainError(t, l.Reopen(deadlineIn(t, 100*time.Millisecond)), "reopen")
 	for kind, label := range map[bolttable.HolderKind]string{bolttable.HolderView: "scan", bolttable.HolderPin: "export", bolttable.HolderUpdate: "write"} {
 		if h := holderOf(t, de, kind); h.Label != label || h.Started.Before(start) || h.Started.After(time.Now()) {
 			t.Errorf("the %s holder = %+v, want label %q and a start since the test began", kind, h, label)
@@ -100,6 +101,18 @@ func TestDrainNamesHolders(t *testing.T) {
 		t.Errorf("a second Reopen = %v, want it to proceed", err)
 	}
 	t.Run("a Reopen held in a hook", drainNamesMaintenance)
+	t.Run("an unlabelled holder names its caller", func(t *testing.T) {
+		l, _, _ := openLive(t, storeOptions())
+		_, release, err := l.Pin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		de := wantDrainError(t, l.Reopen(deadlineIn(t, 50*time.Millisecond)), "reopen")
+		if h := holderOf(t, de, bolttable.HolderPin); !strings.Contains(h.Label, "TestDrainNamesHolders") {
+			t.Errorf("the unlabelled pin's label = %q, want its caller's function name", h.Label)
+		}
+	})
 	t.Run("a pin taken and released in one function", func(t *testing.T) {
 		l, _, _ := openLive(t, storeOptions())
 		size := func() {
@@ -113,7 +126,7 @@ func TestDrainNamesHolders(t *testing.T) {
 			}
 		}
 		size()
-		if err := l.Reopen(within(t, time.Second)); err != nil {
+		if err := l.Reopen(deadlineIn(t, time.Second)); err != nil {
 			t.Errorf("Reopen after the pattern = %v, want no holder left", err)
 		}
 	})
@@ -140,7 +153,7 @@ func drainNamesMaintenance(t *testing.T) {
 	reopened := make(chan error, 1)
 	go func() { reopened <- l.Reopen(closeContext(t)) }()
 	<-inHook
-	de := wantDrainError(t, l.Close(within(t, 100*time.Millisecond)), "close")
+	de := wantDrainError(t, l.Close(deadlineIn(t, 100*time.Millisecond)), "close")
 	holderOf(t, de, bolttable.HolderMaintenance)
 	close(leaveHook)
 	if err := <-reopened; err != nil {

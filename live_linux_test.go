@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,8 +58,8 @@ func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Ta
 	return l, users, path
 }
 
-// within is a context that ends after d.
-func within(t *testing.T, d time.Duration) context.Context {
+// deadlineIn is a context that ends after d.
+func deadlineIn(t *testing.T, d time.Duration) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), d)
 	t.Cleanup(cancel)
@@ -102,7 +104,7 @@ func TestLiveServesItsOpen(t *testing.T) {
 	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
 		v, ok, err := users.Get(r, 1)
 		if ok {
-			got = *v
+			got = v
 		}
 		return err
 	}); err != nil || got.N != 7 {
@@ -161,6 +163,30 @@ func TestOnOpenRegistration(t *testing.T) {
 	}
 	if n := len(h.all()); n != 2 {
 		t.Errorf("the hook ran %d times, want once per open and the late one never", n)
+	}
+}
+
+// TestHookWritesAreAdmitted: an OnOpen hook's write through its db with
+// the hook's context commits before any call of the handle is admitted.
+func TestHookWritesAreAdmitted(t *testing.T) {
+	path, s, users := liveStore(t)
+	l := newLive(t, path, s, storeOptions())
+	mustOnOpen(t, l, func(ctx context.Context, db *bolttable.DB, _ bolttable.Report) error {
+		if err := l.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
+			t.Errorf("a call of the handle during the hook = %v, want ErrClosed", err)
+		}
+		return db.Update(ctx, putRow(users, 1, 9))
+	})
+	if err := l.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var got row
+	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+		v, _, err := users.Get(r, 1)
+		got = v
+		return err
+	}); err != nil || got.N != 9 {
+		t.Errorf("after the open the hook's row = %+v (%v), want 9", got, err)
 	}
 }
 
@@ -246,6 +272,42 @@ func TestFailedHookClosesHandle(t *testing.T) {
 				t.Errorf("a write after the reopen = %v, want it admitted", err)
 			}
 		})
+	}
+}
+
+// TestHookGoexitClosesHandle: a hook that ends its goroutine through
+// runtime.Goexit leaves the handle closed with Err a *CallbackError of
+// kind open over a *PanicError, the open closed, and a Reopen serves.
+func TestHookGoexitClosesHandle(t *testing.T) {
+	path, s, users := liveStore(t)
+	l := newLive(t, path, s, storeOptions())
+	var exiting atomic.Bool
+	exiting.Store(true)
+	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error {
+		if exiting.Load() {
+			runtime.Goexit()
+		}
+		return nil
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = l.Open(t.Context())
+	}()
+	<-done
+	ce, ok := errors.AsType[*bolttable.CallbackError](l.Err())
+	if _, isPanic := errors.AsType[*bolttable.PanicError](l.Err()); !ok || ce.Kind != bolttable.CallbackOpen || !isPanic {
+		t.Fatalf("Err() = %v, want a *CallbackError of kind open over a *PanicError", l.Err())
+	}
+	if n := descriptorsOn(t, path); n != 0 {
+		t.Errorf("%d descriptors of the data file after the hook's Goexit, want none", n)
+	}
+	exiting.Store(false)
+	if err := l.Reopen(closeContext(t)); err != nil {
+		t.Fatalf("Reopen after the Goexit = %v", err)
+	}
+	if err := l.Update(t.Context(), putRow(users, 1, 1)); err != nil {
+		t.Errorf("a write after the reopen = %v", err)
 	}
 }
 
@@ -383,6 +445,18 @@ func TestStateChecksUnderSlot(t *testing.T) {
 	})
 }
 
+// childFlocksOnce fails the test unless a child process takes the data
+// file's flock(LOCK_EX|LOCK_NB) on path, which it releases as it exits.
+func childFlocksOnce(t *testing.T, path string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), childEnv+"=flock", childEnv+"_PATH="+path)
+	out, err := cmd.Output()
+	if err != nil || string(out) != "ready\n" {
+		t.Errorf("the child's flock of %s answered %q, %v", path, out, err)
+	}
+}
+
 // waitDraining waits until l's admission is closed for a drain, so a
 // call answers ErrClosed.
 func waitDraining(t *testing.T, l *bolttable.Live) {
@@ -419,7 +493,7 @@ func TestLockReleaseAfterLiveClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := errors.AsType[*bolttable.DrainError](l.Close(within(t, 50*time.Millisecond))); !ok {
+	if _, ok := errors.AsType[*bolttable.DrainError](l.Close(deadlineIn(t, 50*time.Millisecond))); !ok {
 		t.Error("Close with a held pin did not answer a *DrainError")
 	}
 	if err := lock.Release(); !errors.Is(err, bolttable.ErrMisuse) {
@@ -469,7 +543,7 @@ func TestCloseReleasesLockOnEveryPath(t *testing.T) {
 			if n := descriptorsOn(t, path); n != 0 {
 				t.Errorf("the process holds %d descriptors of the data file after Close", n)
 			}
-			startChild(t, "flock", path)
+			childFlocksOnce(t, path)
 			other, err := bolttable.TryLockPath(path)
 			if err != nil {
 				t.Errorf("TryLockPath after Close = %v, want the lease released", err)
@@ -517,7 +591,7 @@ func TestFailedEngineCloseReopens(t *testing.T) {
 			if n := descriptorsOn(t, path); n != 0 {
 				t.Errorf("%d descriptors of the data file after the failed close, want none", n)
 			}
-			startChild(t, "flock", path)
+			childFlocksOnce(t, path)
 			if err := l.Reopen(closeContext(t)); err != nil {
 				t.Fatalf("the next Reopen = %v", err)
 			}
@@ -620,6 +694,21 @@ func TestDBReportNamesItsOpen(t *testing.T) {
 	if other.Epoch() == db.Epoch() {
 		t.Error("two opens drew one epoch")
 	}
+	path := newStore(t)
+	var epochs [][16]byte
+	for range 2 {
+		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		epochs = append(epochs, ro.Epoch())
+		if err := ro.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if epochs[0] == epochs[1] || epochs[0] == ([16]byte{}) {
+		t.Errorf("two read-only opens drew epochs %x and %x, want two nonzero different ones", epochs[0], epochs[1])
+	}
 }
 
 // liveWriteHealthAcrossReopen is TestWriteHealthCommitOrder's Live arm:
@@ -690,6 +779,23 @@ func TestWriteHealthAfterFence(t *testing.T) {
 	if r := h.Record(); r.Fenced {
 		t.Errorf("after Close %+v, want Fenced false with no open", r)
 	}
+	t.Run("a fenced open closed by Close", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		var f metaFault
+		l := newLive(t, path, s, bolttabletest.WithFaults(storeOptions(), f.faults()))
+		if err := l.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.armed.Store(true)
+		_ = l.Update(t.Context(), putRow(users, 1, 1))
+		f.armed.Store(false)
+		if err := l.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) {
+			t.Errorf("Close of the fenced open = %v, want its fence", err)
+		}
+		if r := l.WriteHealth().Record(); r.Fenced || !r.Failing {
+			t.Errorf("after Close %+v, want Fenced false with no open and Failing kept", r)
+		}
+	})
 }
 
 // liveErrIsTheOpensFence is TestFenceIdentity's Live.Err arm: a fenced

@@ -17,7 +17,7 @@ func TestDrainWaitsForPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch := l.Epoch()
-	de := wantDrainError(t, l.Reopen(within(t, 100*time.Millisecond)), "reopen")
+	de := wantDrainError(t, l.Reopen(deadlineIn(t, 100*time.Millisecond)), "reopen")
 	if len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderPin || de.Holders[0].Label != "export" {
 		t.Errorf("holders %+v, want the one pin labelled export", de.Holders)
 	}
@@ -66,6 +66,8 @@ func TestPinRelease(t *testing.T) {
 	if err := db.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("a View through the released pin = %v, want ErrClosed", err)
 	}
+	de := wantDrainError(t, l.Reopen(deadlineIn(t, 50*time.Millisecond)), "reopen")
+	holderOf(t, de, bolttable.HolderPin)
 	reopened := make(chan error, 1)
 	go func() { reopened <- l.Reopen(closeContext(t)) }()
 	select {
@@ -92,6 +94,9 @@ func TestPinRelease(t *testing.T) {
 	}
 	if _, err := db.Report(t.Context()); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("Report after release = %v, want ErrClosed", err)
+	}
+	if err := db.Err(); !errors.Is(err, bolttable.ErrClosed) {
+		t.Errorf("Err after release = %v, want ErrClosed", err)
 	}
 	if db.WriteHealth() == nil {
 		t.Error("WriteHealth after release is nil, want the open's value")
@@ -144,7 +149,7 @@ func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
 	if len(leaked) != 1 || leaked[0]["label"] != "leaky" || leaked[0]["age"] == "" {
 		t.Fatalf("pin.leaked lines %v, want one naming the label leaky with its age", leaked)
 	}
-	if err := l.Reopen(within(t, 2*time.Second)); err != nil {
+	if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
 		t.Errorf("Reopen after the dropped pin = %v, want it to drain", err)
 	}
 }

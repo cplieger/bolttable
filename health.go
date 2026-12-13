@@ -6,12 +6,13 @@ import (
 	"time"
 )
 
-// WriteHealth is an open's write health, for a health check. The library
-// owns it and records each storage outcome in the commit step, under the
-// writer; an app only reads it. It is safe for concurrent use and
-// satisfies health/v2's Signal, so an app registers it once at start-up.
+// WriteHealth is an open's write health, or a Live's across its opens,
+// for a health check. The library owns it and records each storage
+// outcome in the commit step, under the writer; an app only reads it. It
+// is safe for concurrent use and satisfies health/v2's Signal, so an app
+// registers it once at start-up.
 type WriteHealth struct {
-	fence *atomic.Pointer[fence]
+	fence atomic.Pointer[atomic.Pointer[fence]] // the current open's fence; nil while a Live has no open
 	rec   WriteRecord
 	mu    sync.Mutex
 }
@@ -32,7 +33,9 @@ func (h *WriteHealth) Record() WriteRecord {
 	h.mu.Lock()
 	r := h.rec
 	h.mu.Unlock()
-	r.Fenced = h.fence != nil && h.fence.Load() != nil
+	if f := h.fence.Load(); f != nil {
+		r.Fenced = f.Load() != nil
+	}
 	return r
 }
 
@@ -42,8 +45,9 @@ func (h *WriteHealth) Healthy() bool {
 	return !r.Failing && !r.Fenced
 }
 
-// WriteHealth answers the open's write health, which starts empty.
-func (db *DB) WriteHealth() *WriteHealth { return &db.ws.health }
+// WriteHealth answers the open's write health, which starts empty; a
+// Live's open answers the Live's.
+func (db *DB) WriteHealth() *WriteHealth { return db.ws.health }
 
 // succeeded records a physical commit that answers its calls nil.
 func (h *WriteHealth) succeeded() {

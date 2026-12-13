@@ -123,7 +123,7 @@ func checkVerb(fs *flag.FlagSet, args []string, stderr io.Writer) int {
 	return 0
 }
 
-var shardForm = regexp.MustCompile(`^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$`)
+var shardForm = regexp.MustCompile(`^([1-9]\d{0,3})/([1-9]\d{0,3})$`)
 
 // parseShard reads -shard's i/n, 1 <= i <= n.
 func parseShard(s string) (i, n int, ok bool) {

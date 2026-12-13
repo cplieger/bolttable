@@ -557,17 +557,10 @@ func (s *suiteRun) readLog(path string) (*writeLog, error) {
 // failed check. A red control's run checks every point and stops at its
 // first failed check, which is all it must show.
 func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (detected, ok bool) {
-	replayed := s.file("replay.img")
-	var img *os.File
-	if s.step("replay", func() (err error) {
-		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
-			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
-		}
-		return err
-	}) != nil {
+	img, ok := s.replayImage()
+	if !ok {
 		return false, false
 	}
-	s.push("close the replay files", func(context.Context) error { return img.Close() })
 	n := len(wl.entries)
 	for p := 0; p <= n; p++ {
 		if p > 0 && s.step("replay", func() error { return wl.apply(img, wl.entries[p-1]) }) != nil {
@@ -586,6 +579,22 @@ func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (det
 		detected = detected || failed
 	}
 	return detected, true
+}
+
+// replayImage opens a fresh copy of the baseline for the replay; ok is
+// false when a step failed.
+func (s *suiteRun) replayImage() (img *os.File, ok bool) {
+	replayed := s.file("replay.img")
+	if s.step("replay", func() (err error) {
+		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
+			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
+		}
+		return err
+	}) != nil {
+		return nil, false
+	}
+	s.push("close the replay files", func(context.Context) error { return img.Close() })
+	return img, true
 }
 
 // checkPoint checks the image at point p and prints its line; failed

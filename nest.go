@@ -83,15 +83,8 @@ func refuseNested(ctx context.Context, owns func(*marker) bool, path, call strin
 			outOfOrder = outOfOrder || write && m.kind == markWrite && path <= m.path
 			continue
 		}
-		switch {
-		case m.kind == markHook:
-		case m.kind == markDelivery && write:
-			return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
-		case m.kind == markDelivery:
-		case write:
-			return fmt.Errorf("%w: %s inside a transaction of the same handle", ErrReentrant, call)
-		default:
-			return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", ErrReentrant, call)
+		if err := refuseSameHandle(m, call, write); err != nil {
+			return err
 		}
 	}
 	switch {
@@ -101,6 +94,22 @@ func refuseNested(ctx context.Context, owns func(*marker) bool, path, call strin
 		return fmt.Errorf("%w: %s: transaction on another file inside a read", ErrReentrant, call)
 	case outOfOrder:
 		return fmt.Errorf("%w: %s: write on another file out of path order", ErrReentrant, call)
+	}
+	return nil
+}
+
+// refuseSameHandle answers a call's refusal under m, a marker of the
+// call's own handle, or nil when m admits it.
+func refuseSameHandle(m *marker, call string, write bool) error {
+	switch {
+	case m.kind == markHook:
+	case m.kind == markDelivery && write:
+		return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
+	case m.kind == markDelivery:
+	case write:
+		return fmt.Errorf("%w: %s inside a transaction of the same handle", ErrReentrant, call)
+	default:
+		return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", ErrReentrant, call)
 	}
 	return nil
 }

@@ -288,12 +288,8 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 	if !composite {
 		return nil
 	}
-	for _, f := range slices.Backward(w.stack) {
-		if f.t == t {
-			level := binary.AppendUvarint(nil, uint64(depth-f.depth)) //nolint:gosec // G115: an ancestor's depth is below depth
-			w.members = append(w.members, member{path: path.with(segCycle, string(level))})
-			return nil
-		}
+	if w.cycle(path, depth, t) {
+		return nil
 	}
 	w.stack = append(w.stack, frame{t: t, depth: depth})
 	defer func() { w.stack = w.stack[:len(w.stack)-1] }()
@@ -303,21 +299,39 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 	case reflect.Map:
 		return w.walk(path.MapValue(), depth+1, gopath+"{}", t.Elem(), member{})
 	default:
-		fields, bad := jsonFields(t)
-		if bad != nil {
-			return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
-		}
-		for _, f := range fields {
-			fpath := gopath + "." + f.goName
-			if f.quoted {
-				return fmt.Errorf("JSON cannot describe %s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", fpath)
-			}
-			if err := w.walk(path.Member(f.name), depth+1, fpath, f.typ, member{omitEmpty: f.omitEmpty, omitZero: f.omitZero}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return w.walkFields(path, depth, gopath, t)
 	}
+}
+
+// cycle records a cycle member at path and reports true when t is an
+// ancestor's type on the walk's stack.
+func (w *walker) cycle(path Path, depth int, t reflect.Type) bool {
+	for _, f := range slices.Backward(w.stack) {
+		if f.t == t {
+			level := binary.AppendUvarint(nil, uint64(depth-f.depth)) //nolint:gosec // G115: an ancestor's depth is below depth
+			w.members = append(w.members, member{path: path.with(segCycle, string(level))})
+			return true
+		}
+	}
+	return false
+}
+
+// walkFields walks each JSON field of the struct type t at path.
+func (w *walker) walkFields(path Path, depth int, gopath string, t reflect.Type) error {
+	fields, bad := jsonFields(t)
+	if bad != nil {
+		return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
+	}
+	for _, f := range fields {
+		fpath := gopath + "." + f.goName
+		if f.quoted {
+			return fmt.Errorf("JSON cannot describe %s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", fpath)
+		}
+		if err := w.walk(path.Member(f.name), depth+1, fpath, f.typ, member{omitEmpty: f.omitEmpty, omitZero: f.omitZero}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deref strips t's pointers and answers "?" when encoding/json writes the

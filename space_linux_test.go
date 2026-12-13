@@ -69,7 +69,7 @@ func fillUsers(t *testing.T, f *fixture, first, n uint64) {
 // deleteUsers deletes every second user from first to first+n-1 in tx.
 func deleteUsers(tx *bolttable.Tx, f *fixture, first, n uint64) error {
 	for k := first; k < first+n; k += 2 {
-		if err := f.users.Delete(tx, k); err != nil {
+		if _, err := f.users.Delete(tx, k); err != nil {
 			return err
 		}
 	}
@@ -368,7 +368,6 @@ func readView(t *testing.T, rdb *bolttable.ReadDB, fn func(r *bolttable.ReadTx))
 		t.Fatal(err)
 	}
 }
-
 
 // waitInFlight waits until db's registry holds n calls, failing the test
 // after 5 s.

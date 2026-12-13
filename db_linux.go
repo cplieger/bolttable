@@ -122,6 +122,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		db.admitRetired()
 		db.admitLogTrim()
 	}
+	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.engine.Info().PageSize}
 	return db
 }
 
@@ -310,6 +311,7 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	if err := op.startEngine(f); err != nil {
 		return false, err
 	}
+	b.data = &dataFile{f: f, path: joinRoot(op.priv.work, name), pageSize: op.engine.Info().PageSize}
 	if err := op.birth(b); err != nil {
 		return false, err
 	}
@@ -492,6 +494,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	}
 	db := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
 	db.refused, db.damage = refused, &logDamage{logger: logger}
+	db.data = &dataFile{f: f, path: abs, pageSize: e.Info().PageSize}
 	_, _ = rand.Read(db.epoch[:])
 	return db, nil
 }

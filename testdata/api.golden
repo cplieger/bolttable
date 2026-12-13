@@ -264,6 +264,14 @@ func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options
     its drift flag; cascade children stay. An undecodable row, or a unique key
     two kept rows produce, answers its *CorruptError, writing nothing.
 
+func FilesystemAt(d *os.File) (Filesystem, error)
+    FilesystemAt reads the filesystem holding d, a directory the caller opened
+    (O_DIRECTORY|O_NOFOLLOW), through fstatfs on its descriptor, never by a path
+    lookup. It belongs to no open, so Faults.Free does not answer it. snapshot's
+    ExportTo reads its export folder's free space with it on every run,
+    and CheckExportDir the folder's filesystem type, a warning when Enforced is
+    false, never a refusal.
+
 func FormatDigest(d [32]byte) string
     FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
     digits.
@@ -699,6 +707,13 @@ func (db *DB) Close(ctx context.Context) error
     joined with that error. A ctx of this open's transaction or callback answers
     ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
 
+func (db *DB) DiskFree() (int64, error)
+    DiskFree answers the bytes available to the process in the data file's
+    filesystem: statfs Bavail times the block size, from the free-space call
+    that the copy routine's preflight and *SpaceError use, or Faults.Free's
+    answer when it is set. It takes no transaction and waits for nothing.
+    After Close it answers ErrClosed.
+
 func (db *DB) Epoch() [16]byte
     Epoch returns this open's epoch: 16 random bytes drawn when the open begins,
     never stored. Every open draws a new one, so a reader holding a position
@@ -858,6 +873,13 @@ func (*FileError) Is(target error) bool
 
 func (e *FileError) Unwrap() error
     Unwrap returns Err.
+
+type Filesystem struct {
+	Type     string // the filesystem's type name; "unknown" when unmapped
+	Free     int64  // bytes available to the process, as DiskFree reads them
+	Enforced bool   // Type is a local filesystem that enforces POSIX owners and modes: ext4 (the one name for ext2 to ext4), xfs, btrfs, zfs, f2fs or tmpfs; never nfs, smb, cifs, fuse or unknown
+}
+    Filesystem is what FilesystemAt reads of a directory's filesystem.
 
 type Finding struct {
 	Reason FindingReason
@@ -1094,6 +1116,12 @@ func (l *Live) Close(ctx context.Context) error
     Release then succeeds; a Close whose deadline passes in the drain answers
     a *DrainError, keeps serving and keeps the Lock. A fenced open answers its
     *WriteFenceError, joined with the close's error when the close failed.
+
+func (l *Live) DiskFree() (int64, error)
+    DiskFree is DB.DiskFree on the current open, read without admission,
+    so a Reopen or Close draining it does not refuse it. While there is no
+    open it answers the handle's *ClosedError, which matches ErrClosed only;
+    the cause is in Err.
 
 func (l *Live) Epoch() [16]byte
     Epoch returns the current open's epoch, zero while no open exists.
@@ -1470,6 +1498,9 @@ type ReadDB struct {
 func (db *ReadDB) Close(ctx context.Context) error
     Close is DB.Close on a read-only open, which holds no lease.
 
+func (db *ReadDB) DiskFree() (int64, error)
+    DiskFree is DB.DiskFree on the read-only open's data file.
+
 func (db *ReadDB) Epoch() [16]byte
     Epoch returns this read-only open's epoch, drawn as DB.Epoch's is.
 
@@ -1516,6 +1547,15 @@ func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error)
     the log is damaged in the range (a hole or an entry that does not decode).
     limit below 1 answers ErrMisuse. To read on, call again with after set to
     the last returned Rev; pages read in one transaction agree.
+
+func (r *ReadTx) Space() (Space, error)
+    Space measures the data file in r's transaction: the size of the descriptor
+    the open locked, the high-water mark of r's own meta page, and the engine's
+    free and pending page counts as the open or the last write transaction to
+    close, committed or rolled back, set them. FreeBytes less PendingBytes is
+    the space reusable as sampled. It begins no transaction, takes no lock
+    the writer holds and waits for nothing, so a write may call it on itself.
+    After its transaction it answers ErrTxDone.
 
 func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     StampHead returns the last commit stamp the file holds, as this
@@ -1669,6 +1709,20 @@ type SchemaDescriber interface {
     encoding.TextUnmarshaler) used inside a JSON value. Its result names the
     type's encoding under OpaqueDescriptor's name rules; its members are opaque.
     JSON calls it on the zero value.
+
+type Space struct {
+	FileBytes    int64 // the data file's size, from Fstat of the open's locked descriptor
+	InUseBytes   int64 // the transaction's high-water mark, less FreeBytes
+	FreeBytes    int64 // free and pending pages times PageSize, at most the high-water mark
+	PendingBytes int64 // the part of FreeBytes not yet reusable (pages a read still open may see, and the newest commit's), at most FreeBytes
+	PageSize     int   // the open's page size
+}
+    Space is the data file's size, the bytes its pages hold and the bytes the
+    engine can reuse, as one transaction sees them. InUseBytes + FreeBytes is
+    the transaction's high-water mark, at most FileBytes; the rest is the tail
+    the engine grows the file by ahead of use. A write measures the file as
+    its snapshot found it, its own puts not counted until it commits; a read's
+    counts can come from commits made after it began, clamped to its mark.
 
 type SpaceError struct {
 	Err  error  // the write's ENOSPC or EDQUOT error; nil for a check's refusal
@@ -1949,6 +2003,10 @@ func (tx *Tx) SetOp(op Op) error
     the fault. A Batch rerun gets a new Tx with no Op bound, so fn calls SetOp
     again.
 
+func (tx *Tx) Space() (Space, error)
+    Space is tx.Read().Space(): the write's measure of the file it is writing,
+    which ceiling's Grow reads inside the write it guards.
+
 func (tx *Tx) Stamp() (time.Time, error)
     Stamp returns the commit stamp of the physical transaction tx runs in:
     the bound Op's Now in UTC, truncated to the millisecond, or 1 ms above the
@@ -2173,6 +2231,12 @@ type Faults struct {
 	// error is answered as the engine's close failure, wrapped in
 	// ErrCloseFailed.
 	Close func() error
+
+	// Free is asked by DiskFree in place of the filesystem's free-space
+	// call, with the data file's directory. Its answer is the bytes
+	// available; an error is answered as the call's own failure. nil asks
+	// the filesystem.
+	Free func(dir string) (int64, error)
 }
     Faults fail chosen commits, for tests of an app's write-fault handling.
     WithFaults sets them on Options before Open or Create. A group-wide failure
@@ -2372,6 +2436,7 @@ type Faults struct {
 	AfterMeta  func(c Commit) bool
 	BeforeMeta func(c Commit)
 	Close      func() error
+	Free       func(dir string) (int64, error)
 }
     Faults are bolttabletest.Faults as the core reads them; Commit
     describes one physical commit attempt to BeforeMeta and AfterMeta, with

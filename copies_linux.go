@@ -73,26 +73,6 @@ func (l *Lock) install(base string) error {
 	})
 }
 
-func (l *Lock) staged() (names []string, err error) {
-	err = l.private(func(p *privateDir, _ *slog.Logger) error {
-		entries, rerr := readDir(p.work)
-		if rerr != nil {
-			return &FileError{Path: p.work.Name(), Check: FileCleanup, Err: rerr}
-		}
-		for _, e := range entries {
-			if e.Type().IsRegular() && workFileName.MatchString(e.Name()) {
-				names = append(names, e.Name())
-			}
-		}
-		slices.Sort(names)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return names, nil
-}
-
 func (l *Lock) markInstall(record []byte) error {
 	return l.private(func(p *privateDir, lg *slog.Logger) error {
 		if _, err := p.root.Lstat(installMark); !errors.Is(err, fs.ErrNotExist) {

@@ -66,13 +66,6 @@ func (l *Lock) WorkFile(kind string) (string, error) {
 // stands at the path.
 func (l *Lock) Install(base string) error { return l.install(base) }
 
-// Staged lists, sorted, the base names of WorkFile's form that work/
-// holds as regular files, the names Install takes. It creates or checks
-// the private directory as WorkFile does, answering that check's
-// *FileError; a work/ that cannot be listed answers a *FileError with
-// FileCleanup.
-func (l *Lock) Staged() ([]string, error) { return l.staged() }
-
 // MarkInstall writes record, at most 4 KiB, as the path's install mark,
 // install.mark in its private directory, creating or checking that
 // directory. It first syncs work/, so every staged name the record names

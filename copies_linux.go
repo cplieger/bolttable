@@ -183,6 +183,9 @@ func (p *privateDir) markStands() error {
 
 func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err error) {
 	err = l.private(func(p *privateDir, lg *slog.Logger) error {
+		if l.adopted {
+			return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
+		}
 		e, oerr := openSource(ctx, l.anchor, l.path, lg)
 		if oerr != nil {
 			return oerr

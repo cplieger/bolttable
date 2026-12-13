@@ -25,8 +25,10 @@ const (
 	kInt64
 	kUint64
 	kTime
-	kinds
 )
+
+// kinds is the number of kinds.
+const kinds = int(kTime) + 1
 
 var kindNames = [kinds]string{"bytes", "string", "int64", "uint64", "time"}
 
@@ -160,7 +162,7 @@ func read(r *ordkey.Reader, call component) (component, error) {
 var every = func() []component {
 	var cs []component
 	for k := range kinds {
-		cs = append(cs, both(component{kind: k})...)
+		cs = append(cs, both(component{kind: kind(k)})...)
 	}
 	return cs
 }()

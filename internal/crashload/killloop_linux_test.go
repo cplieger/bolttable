@@ -18,7 +18,8 @@ const killLoopMarks = 2600
 // number of marks, and runs the check over the directory with every mark
 // the child wrote to its stdout pipe. It proves recovery from a process
 // crash only, never from power loss: the kernel keeps every write the
-// child made, synced or not.
+// child made, synced or not. The iterations run in parallel, each in its
+// own directory, to keep the race run under the go command's timeout.
 func TestProcessKillLoop(t *testing.T) {
 	if testing.Short() {
 		t.Skip("50 workload runs")
@@ -31,6 +32,7 @@ func TestProcessKillLoop(t *testing.T) {
 		seed := int64(i%2 + 1)
 		kill := rand.New(rand.NewPCG(1, uint64(i))).IntN(killLoopMarks) + 1
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			marks, killed := runUntilKilled(t, exe, dir, seed, kill)
 			t.Logf("seed %d, %d marks, killed %v", seed, len(marks), killed)

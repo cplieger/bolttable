@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1133,6 +1134,66 @@ func TestScanReturnsCallbackErrorAsIs(t *testing.T) {
 	}()
 	if _, found, err := getUser(t, f, 8); found || err != nil {
 		t.Errorf("the panicking Update's write = %v, %v, want rolled back", found, err)
+	}
+}
+
+func TestScanStopsWhenContextEnds(t *testing.T) {
+	f := newFixture(t)
+	if err := update(t, f.db, func(tx *bolttable.Tx) error {
+		for k := uint64(1); k <= 600; k++ {
+			if err := f.users.Put(tx, k, &user{Tags: []string{"t"}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []struct {
+		scan func(r *bolttable.ReadTx, visit func()) error
+		name string
+	}{
+		{name: "Table.Scan", scan: func(r *bolttable.ReadTx, visit func()) error {
+			return f.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) {
+				visit()
+				return true, nil
+			})
+		}},
+		{name: "Index.Scan", scan: func(r *bolttable.ReadTx, visit func()) error {
+			return f.byTag.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) {
+				visit()
+				return true, nil
+			})
+		}},
+	} {
+		t.Run(s.name+" cancelled during the scan", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls, atCancel int
+			err := f.db.View(ctx, func(r *bolttable.ReadTx) error {
+				return s.scan(r, func() {
+					calls++
+					if calls == 10 {
+						cancel()
+						atCancel = calls
+					}
+				})
+			})
+			if !errors.Is(err, context.Canceled) || calls-atCancel > 256 {
+				t.Errorf("%s = %v after %d calls (cancelled at %d), want context.Canceled within 256 entries", s.name, err, calls, atCancel)
+			}
+		})
+		t.Run(s.name+" ended before the first entry", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			var calls int
+			err := f.db.View(ctx, func(r *bolttable.ReadTx) error {
+				cancel()
+				return s.scan(r, func() { calls++ })
+			})
+			if !errors.Is(err, context.Canceled) || calls != 0 {
+				t.Errorf("%s = %v after %d calls, want context.Canceled before any entry", s.name, err, calls)
+			}
+		})
 	}
 }
 

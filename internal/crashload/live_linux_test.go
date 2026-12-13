@@ -300,6 +300,44 @@ func TestMetaFaultRunFailsAnotherAnswer(t *testing.T) {
 	}
 }
 
+func TestRedRunFencesWithoutTheMetaFault(t *testing.T) {
+	img := runNewStore(t)
+	withMetaExtents(t, []string{"2048+16"})
+	w := &workload{dir: img.dir, seed: 1, opens: 2}
+	t.Cleanup(w.applyControls([]string{"red"}))
+	f := newFakeSuite(t, w)
+	if err := runWriteFence(w); err != nil {
+		t.Fatalf("the write-fence phase under the engine's NoSync: %v", err)
+	}
+	lines := f.seen()
+	if i := slices.IndexFunc(lines, isCommandLine); i >= 0 {
+		t.Errorf("the -red run wrote the suite command %q, want no meta fault and no remount", lines[i])
+	}
+	if !slices.Contains(lines, fmt.Sprintf("unknown-%d", fencedOp)) {
+		t.Errorf("operation %d did not answer unknown under Faults.AfterMeta: %q", fencedOp, lines)
+	}
+}
+
+func TestOnlyTheEngineNoSyncControlDropsTheMetaFault(t *testing.T) {
+	for _, c := range []struct {
+		flags     []string
+		metaFault bool
+	}{
+		{flags: nil, metaFault: true},
+		{flags: []string{"red-publish"}, metaFault: true},
+		{flags: []string{"red"}, metaFault: false},
+	} {
+		w := &workload{sync: true}
+		w.applyControls(c.flags)()
+		if got := w.metaFault(); got != c.metaFault {
+			t.Errorf("a -sync run with the controls %q has metaFault %v, want %v", c.flags, got, c.metaFault)
+		}
+	}
+	if (&workload{}).metaFault() {
+		t.Error("a run without -sync has the meta fault, want Faults.AfterMeta")
+	}
+}
+
 func TestColdOpenFindsEveryAck(t *testing.T) {
 	img := runWorkload(t)
 	w := &workload{out: io.Discard, dir: img.dir, seed: 1}

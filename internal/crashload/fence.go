@@ -84,9 +84,8 @@ func (w *workload) commitFaults(s *store) error {
 	return nil
 }
 
-// fenceOne runs the fenced operation: under the meta-page fault, cleared
-// once it answers, when metaFault reports it, else with Faults.AfterMeta
-// fencing it.
+// fenceOne runs the fenced operation, fenced by the meta-page fault when
+// metaFault reports it, cleared once it answers, else by Faults.AfterMeta.
 // It must answer ErrCommitUnknown, and the open must then refuse writes.
 func (w *workload) fenceOne(s *store) error {
 	if w.metaFault() {

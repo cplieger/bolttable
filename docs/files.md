@@ -1,0 +1,38 @@
+# Files beside a store
+
+This page lists every file bolttable keeps beside a store, with its mode and who removes it. Read it before you back up, clean up or move a store's directory.
+
+## The files
+
+For a store at `/d/x.db`:
+
+| Path | What it is | Mode | Made by | Removed by |
+| --- | --- | --- | --- | --- |
+| `/d/x.db` | the data file | 0600 | `Create` of an absent path, built in `work/` and linked whole | never, though `(*Lock).Install` replaces it by rename |
+| `/d/x.db.lock` | the lock file | 0600 | the first `Open`, `Create`, `LockPath` or `TryLockPath` | never |
+| `/d/.x.db.bolttable/` | the private directory | 0700 | the first writable open, or the first `Lock` method that needs it | never |
+| `/d/.x.db.bolttable/work/` | disposable files only | 0700, files 0600 | each writable open | its contents, at every writable open and by `(*Lock).ClearWork` |
+| `/d/.x.db.bolttable/copies/` | the operator's copies of this store | 0700 | each writable open | never |
+| `/d/.x.db.bolttable/copies/old-<n>-<generation>` | the copy of the live file an install replaces | 0600 | `(*Lock).TakeCopy` | `(*Lock).PruneCopies` |
+| `/d/.x.db.bolttable/copies/old-<n>` | a copy an open takes before it deletes or rewrites rows | 0600 | no open in this development tag takes one | `(*Lock).PruneCopies` |
+| `/d/.x.db.bolttable/install.mark` | an install's mark | 0600 | `(*Lock).MarkInstall`, before the install's first rename | `(*Lock).ClearInstall`, once every rename is durable |
+
+Everything under `work/` is disposable, and nothing else is. You may delete `work/`'s contents and filesafe's temporary files while the store is closed. A writable open removes them itself.
+
+## Copies
+
+A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Copies` lists a store's copies newest first, and needs no lease. `PruneCopies` keeps the highest numbers and never removes a name that does not parse as a copy's. To free disk, prune the copies, or remove one by hand with the app stopped.
+
+## The lease
+
+`Open`, `Create`, `LockPath` and `TryLockPath` take an exclusive lease on the lock file. It excludes every other writable open and `LockPath` of the same path, in this process and in others. A read-only open takes no lease. It holds the data file's shared engine lock instead, so a writer that starts beside one answers `ErrLocked` at once.
+
+Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.
+
+While an install mark stands, every `Open` and `Create` of the path refuses with a `*FileError` whose check is `FileInstall`. The mark stays until the program that started the install finishes it with `ClearInstall`. A read-only open is not refused.
+
+## What is outside the contract
+
+- A store has one name. Renaming, linking or retargeting its paths while it is open is outside the contract, and bolttable does not detect a file replaced outside its API.
+- No store may be placed inside a private directory. A writable open, `LockPath` and `TryLockPath` refuse a path with a component of the form `.<name>.bolttable`, and a base name ending in `.lock`, with `ErrMisuse`.
+- A path is made absolute once, at the call, so a later `os.Chdir` does not move the store.

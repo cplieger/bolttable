@@ -67,7 +67,8 @@ func TestSequenceOracleRefusesASequenceBelowAnAck(t *testing.T) {
 	if err := sequences.check(image{dir: t.TempDir()}); err != nil {
 		t.Errorf("an image with no data file fails the sequences check: %v", err)
 	}
-	ahead := image{dir: img.dir, marks: append(slices.Clip(img.marks), "start-600", "ack-600")}
+	next := lastOp + 1
+	ahead := image{dir: img.dir, marks: append(slices.Clip(img.marks), fmt.Sprintf("start-%d", next), fmt.Sprintf("ack-%d", next))}
 	if err := sequences.check(ahead); err == nil || !strings.Contains(err.Error(), "table rows") {
 		t.Errorf("an acknowledged key above rows' sequence: %v, want the rows refusal", err)
 	}

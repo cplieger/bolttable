@@ -144,6 +144,59 @@ func TestLivePath(t *testing.T) {
 	check("after Close")
 }
 
+func TestLiveOpensItsLeasedPath(t *testing.T) {
+	path, s, users := liveStore(t)
+	t.Chdir(filepath.Dir(path))
+	l := newLive(t, filepath.Base(path), s, storeOptions())
+	if err := l.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Update(t.Context(), putRow(users, 1, 7)); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), ".other.bolttable")
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(elsewhere)
+	if err := l.Reopen(closeContext(t)); err != nil {
+		t.Fatalf("Reopen after a chdir into a private directory's name = %v, want the leased file reopened", err)
+	}
+	var got row
+	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+		v, ok, err := users.Get(r, 1)
+		if ok {
+			got = v
+		}
+		return err
+	}); err != nil || got.N != 7 {
+		t.Errorf("View after the reopen = %v with row %+v, want the leased file's row 1 holding 7", err, got)
+	}
+	if l.Path() != filepath.Base(path) {
+		t.Errorf("Path() = %q, want the given %q", l.Path(), filepath.Base(path))
+	}
+}
+
+func TestLiveAfterCloseWithAnEndedContext(t *testing.T) {
+	l, _, _ := openLive(t, storeOptions())
+	if err := l.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithTimeout(t.Context(), time.Hour)
+	cancel()
+	for i := range 100 {
+		if err := l.Close(ended); err != nil {
+			t.Fatalf("a second Close with an ended context = %v on try %d, want nil", err, i)
+		}
+		if err := l.Reopen(ended); !errors.Is(err, bolttable.ErrClosed) {
+			t.Fatalf("Reopen after Close with an ended context = %v on try %d, want ErrClosed", err, i)
+		}
+		if err := l.Open(ended); !errors.Is(err, bolttable.ErrClosed) {
+			t.Fatalf("Open after Close with an ended context = %v on try %d, want ErrClosed", err, i)
+		}
+	}
+}
+
 func TestOnOpenRegistration(t *testing.T) {
 	path, s, _ := liveStore(t)
 	l := newLive(t, path, s, storeOptions())
@@ -641,6 +694,49 @@ func TestAdmissionStates(t *testing.T) {
 			t.Errorf("Update after the reopen = %v, want it committed on the new open", err)
 		}
 	})
+	// errDuring answers Err read inside a Reopen's hook, or in a Close as it
+	// releases the lease, on an open fenced or not, and Err before the call.
+	errDuring := func(t *testing.T, call string, fenced bool) (during, before error) {
+		t.Helper()
+		path, s, users := liveStore(t)
+		var f metaFault
+		l := newLive(t, path, s, bolttabletest.WithFaults(storeOptions(), f.faults()))
+		mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
+			if r.Cause == bolttable.OpenReopen {
+				during = l.Err()
+			}
+			return nil
+		})
+		if err := l.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if fenced {
+			f.armed.Store(true)
+			_ = l.Update(t.Context(), putRow(users, 1, 1))
+			f.armed.Store(false)
+		}
+		before = l.Err()
+		if call == "reopen" {
+			if err := l.Reopen(closeContext(t)); err != nil {
+				t.Fatal(err)
+			}
+			return during, before
+		}
+		t.Cleanup(bolttable.SetCloseLeaseHook(func() { during = l.Err() }))
+		_ = l.Close(closeContext(t))
+		return during, before
+	}
+	for _, call := range []string{"reopen", "close"} {
+		t.Run("Err during a "+call, func(t *testing.T) {
+			if during, _ := errDuring(t, call, false); during != nil {
+				t.Errorf("Err() during the %s of an unfenced open = %v, want nil", call, during)
+			}
+			during, before := errDuring(t, call, true)
+			if _, ok := errors.AsType[*bolttable.WriteFenceError](before); !ok || during != before {
+				t.Errorf("Err() during the %s of a fenced open = %v, want its *WriteFenceError %v", call, during, before)
+			}
+		})
+	}
 	t.Run("closed by an unclassed hook error", func(t *testing.T) {
 		path, s, _ := liveStore(t)
 		l := newLive(t, path, s, storeOptions())

@@ -121,35 +121,73 @@ func TestPinRelease(t *testing.T) {
 }
 
 func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
-	rec, logger := newRecorder()
-	o := storeOptions()
-	o.Logger = logger
-	l, _, _ := openLive(t, o)
-	func() {
-		db, _, err := l.Pin(bolttable.WithLabel(t.Context(), "leaky"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.View(t.Context(), viewNothing); err != nil {
-			t.Fatal(err)
-		}
-	}()
-	var leaked []map[string]string
-	deadline := time.Now().Add(5 * time.Second)
-	for len(leaked) == 0 && time.Now().Before(deadline) {
-		runtime.GC()
+	leakedLines := func(rec *recorder) (leaked []map[string]string) {
 		for _, r := range rec.all() {
 			if r.Message == "bolttable.pin.leaked" {
 				a := attrs(r)
 				leaked = append(leaked, map[string]string{"label": a["label"].String(), "age": a["age"].String()})
 			}
 		}
-		time.Sleep(time.Millisecond)
+		return leaked
 	}
-	if len(leaked) != 1 || leaked[0]["label"] != "leaky" || leaked[0]["age"] == "" {
-		t.Fatalf("pin.leaked lines %v, want one naming the label leaky with its age", leaked)
-	}
-	if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
-		t.Errorf("Reopen after the dropped pin = %v, want it to drain", err)
-	}
+	t.Run("dropped with its release", func(t *testing.T) {
+		rec, logger := newRecorder()
+		o := storeOptions()
+		o.Logger = logger
+		l, _, _ := openLive(t, o)
+		func() {
+			db, _, err := l.Pin(bolttable.WithLabel(t.Context(), "leaky"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.View(t.Context(), viewNothing); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		var leaked []map[string]string
+		deadline := time.Now().Add(5 * time.Second)
+		for len(leaked) == 0 && time.Now().Before(deadline) {
+			runtime.GC()
+			leaked = leakedLines(rec)
+			time.Sleep(time.Millisecond)
+		}
+		if len(leaked) != 1 || leaked[0]["label"] != "leaky" || leaked[0]["age"] == "" {
+			t.Fatalf("pin.leaked lines %v, want one naming the label leaky with its age", leaked)
+		}
+		if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
+			t.Errorf("Reopen after the dropped pin = %v, want it to drain", err)
+		}
+	})
+	t.Run("its release kept", func(t *testing.T) {
+		rec, logger := newRecorder()
+		o := storeOptions()
+		o.Logger = logger
+		l, _, _ := openLive(t, o)
+		var release func()
+		func() {
+			db, rel, err := l.Pin(bolttable.WithLabel(t.Context(), "held"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.View(t.Context(), viewNothing); err != nil {
+				t.Fatal(err)
+			}
+			release = rel
+		}()
+		for range 200 {
+			runtime.GC()
+			time.Sleep(time.Millisecond)
+		}
+		if leaked := leakedLines(rec); len(leaked) != 0 {
+			t.Errorf("pin.leaked lines %v with the release held, want none", leaked)
+		}
+		de := wantDrainError(t, l.Reopen(deadlineIn(t, 100*time.Millisecond)), "reopen")
+		if h := holderOf(t, de, bolttable.HolderPin); h.Label != "held" {
+			t.Errorf("the drain names pin %q, want held", h.Label)
+		}
+		release()
+		if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
+			t.Errorf("Reopen after the release = %v, want it to drain", err)
+		}
+	})
 }

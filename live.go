@@ -50,6 +50,10 @@ func (as openAs) health() *WriteHealth {
 // starts waiting for the maintenance slot.
 var slotWaitHook func(op string)
 
+// closeLeaseHook, nil outside tests, is called as a Close, its open
+// closed, releases the lease.
+var closeLeaseHook func()
+
 // errNeverOpened is Err's answer on a handle never opened.
 var errNeverOpened = errors.New("bolttable: the handle was never opened")
 
@@ -178,6 +182,9 @@ func (l *Live) Close(ctx context.Context) error {
 			return err
 		}
 		_, answer = l.closeOpen(db)
+	}
+	if closeLeaseHook != nil {
+		closeLeaseHook()
 	}
 	l.lock.unadopt()
 	if l.ownLock {

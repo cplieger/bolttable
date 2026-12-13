@@ -894,6 +894,13 @@ func TestCloseWaitsForCallsInFlight(t *testing.T) {
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Errorf("a second Close = %v, want nil", err)
 	}
+	ended, cancel := context.WithTimeout(t.Context(), time.Hour)
+	cancel()
+	for i := range 100 {
+		if err := db.Close(ended); err != nil {
+			t.Fatalf("a second Close with an ended context = %v on try %d, want nil", err, i)
+		}
+	}
 	err = db.View(t.Context(), func(*bolttable.ReadTx) error {
 		t.Error("View ran after Close")
 		return nil

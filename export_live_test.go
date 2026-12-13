@@ -8,3 +8,12 @@ func SetSlotWaitHook(fn func(op string)) (restore func()) {
 	slotWaitHook = fn
 	return func() { slotWaitHook = prev }
 }
+
+// SetCloseLeaseHook makes fn run as a Live's Close, its open closed,
+// releases its lease, and answers the function that restores the hook
+// before.
+func SetCloseLeaseHook(fn func()) (restore func()) {
+	prev := closeLeaseHook
+	closeLeaseHook = fn
+	return func() { closeLeaseHook = prev }
+}

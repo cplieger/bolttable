@@ -31,7 +31,12 @@ func (l *Live) Pin(ctx context.Context) (*DB, func(), error) {
 	p := &pinState{h: &db.handle, holder: c, logger: db.writer.logger}
 	pinned := &DB{dbOpen: db.dbOpen, pin: p}
 	runtime.AddCleanup(pinned, (*pinState).leaked, p)
-	return pinned, p.release, nil
+	// release keeps pinned reachable, so a pin whose release is still held
+	// is never reported dropped.
+	return pinned, func() {
+		p.release()
+		runtime.KeepAlive(pinned)
+	}, nil
 }
 
 // pinState is one pin: its holder in the open's registry, which leaves

@@ -1008,7 +1008,8 @@ func (l *Live) Open(ctx context.Context) error
     ErrMisuse; after Close, ErrClosed.
 
 func (l *Live) Path() string
-    Path returns the path the handle serves, fixed at NewLive.
+    Path returns the path given to NewLive. Every open serves the file it named
+    then, whatever the working directory is later.
 
 func (l *Live) Pin(ctx context.Context) (*DB, func(), error)
     Pin returns a DB bound to the current open and its release,

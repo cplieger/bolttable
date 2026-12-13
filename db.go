@@ -142,7 +142,8 @@ type handle struct {
 	live   *Live         // the Live the open serves; nil otherwise
 	idle   chan struct{} // closed when the last call in flight leaves a closing handle
 	// closing holds one Close at a time, a channel so a waiting Close
-	// keeps its deadline; closer is the Close holding it.
+	// keeps its deadline; closer is the Close holding it while that Close
+	// closes the handle, nil once it returns.
 	closing  chan struct{}
 	closer   *holder
 	closeErr error
@@ -255,16 +256,26 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	case <-ctx.Done():
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if h.closed && h.closer == nil {
+			return nil
+		}
 		var held []Holder
 		if h.closer != nil {
 			held = append(held, h.closer.report())
 		}
 		return &DrainError{Op: "close", Holders: held, Err: ctx.Err()}
 	}
-	defer func() { <-h.closing }()
+	defer func() {
+		h.mu.Lock()
+		h.closer = nil
+		h.mu.Unlock()
+		<-h.closing
+	}()
 	h.mu.Lock()
-	h.closer = closer
 	closed := h.closed
+	if !closed {
+		h.closer = closer
+	}
 	h.mu.Unlock()
 	if closed {
 		return nil

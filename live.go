@@ -18,10 +18,14 @@ type Live struct {
 	slot   chan struct{} // the maintenance slot Open, Reopen and Close share
 	holder *holder       // the call holding the slot
 	open   *DB           // the current open; nil while there is none
-	hooks  []openHook
-	path   string
-	opts   Options
-	mu     sync.Mutex
+	// drained is the open a Reopen or Close closed, which Err reads
+	// until that call ends.
+	drained *DB
+	hooks   []openHook
+	path    string
+	abs     string // path made absolute at NewLive, the file the lease covers
+	opts    Options
+	mu      sync.Mutex
 	// admitting is set while the current open admits calls, cleared for
 	// a drain and while there is no open.
 	admitting bool
@@ -75,7 +79,7 @@ func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, err
 	if err != nil {
 		return nil, err
 	}
-	return &Live{schema: s, lock: lock, ownLock: owned, health: &WriteHealth{}, slot: make(chan struct{}, 1), path: path, opts: o}, nil
+	return &Live{schema: s, lock: lock, ownLock: owned, health: &WriteHealth{}, slot: make(chan struct{}, 1), path: path, abs: abs, opts: o}, nil
 }
 
 // Open opens a handle that is not open: its first open, or one a failed
@@ -193,7 +197,7 @@ func (l *Live) Close(ctx context.Context) error {
 		}
 	}
 	l.mu.Lock()
-	l.final = true
+	l.final, l.drained = true, nil
 	l.mu.Unlock()
 	return answer
 }
@@ -215,6 +219,8 @@ func (l *Live) Err() error {
 		return l.open.Err()
 	case l.err != nil:
 		return l.err
+	case l.drained != nil:
+		return l.drained.Err()
 	}
 	return errNeverOpened
 }
@@ -243,7 +249,8 @@ func (l *Live) Epoch() [16]byte {
 	return l.open.epoch
 }
 
-// Path returns the path the handle serves, fixed at NewLive.
+// Path returns the path given to NewLive. Every open serves the file it
+// named then, whatever the working directory is later.
 func (l *Live) Path() string { return l.path }
 
 // Name returns o.Name, the app's declared part name, fixed at NewLive.
@@ -310,7 +317,9 @@ func (l *Live) current() (*DB, error) {
 
 // takeSlot takes the maintenance slot within ctx and answers its release.
 // On expiry Open answers ctx's error, Reopen and Close a *DrainError
-// naming the slot's holder.
+// naming the slot's holder; a final handle, never maintained again,
+// answers a release of nothing instead, so the caller answers its final
+// state.
 func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	me := newHolder(ctx, HolderMaintenance)
 	if slotWaitHook != nil {
@@ -319,11 +328,14 @@ func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	select {
 	case l.slot <- struct{}{}:
 	case <-ctx.Done():
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.final {
+			return func() {}, nil
+		}
 		if op == "open" {
 			return nil, ctx.Err()
 		}
-		l.mu.Lock()
-		defer l.mu.Unlock()
 		var held []Holder
 		if l.holder != nil {
 			held = append(held, l.holder.report())
@@ -370,13 +382,14 @@ func (l *Live) closeOpen(db *DB) (ok bool, answer error) {
 		l.err = answer
 		return false, answer
 	}
+	l.drained = db
 	return true, answer
 }
 
 // openAndAdmit opens the path with cause, runs the hooks and admits
 // calls; a failure leaves the handle closed with Err the answer.
 func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
-	db, err := openStore(ctx, l.path, l.schema, &l.opts, nil, openAs{live: l, cause: cause})
+	db, err := openStore(ctx, l.abs, l.schema, &l.opts, nil, openAs{live: l, cause: cause})
 	if err == nil {
 		err = l.runHooks(ctx, db)
 	}
@@ -385,7 +398,7 @@ func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 		return err
 	}
 	l.mu.Lock()
-	l.open, l.admitting, l.err = db, true, nil
+	l.open, l.admitting, l.err, l.drained = db, true, nil, nil
 	l.mu.Unlock()
 	return nil
 }
@@ -394,7 +407,7 @@ func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 func (l *Live) failed(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.open, l.admitting, l.err = nil, false, err
+	l.open, l.admitting, l.err, l.drained = nil, false, err, nil
 	l.health.fence.Store(nil)
 }
 

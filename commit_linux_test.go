@@ -197,6 +197,54 @@ func TestMetaCheckClassifies(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a lost mapping", testLostMapping)
+}
+
+// testLostMapping is TestMetaCheckClassifies' lost-mapping arm. It rests
+// on two bbolt v1.5.1 facts a change of the pin re-checks: beginTx
+// answers ErrInvalidMapping when db.data is nil (db.go), and a remap
+// happens only before tx.write (tx.go), so a failed remap leaves the meta
+// check's read unable to begin.
+func testLostMapping(t *testing.T) {
+	var seen changes
+	o := storeOptions()
+	o.OnCommit = seen.onCommit
+	db, users, path := callbackStoreAt(t, o)
+	lost := false
+	t.Cleanup(bolttable.SetBeginHook(func() error {
+		if lost {
+			return bolterrors.ErrInvalidMapping
+		}
+		return nil
+	}))
+	restore := bolttable.SetCommitHook(func(func() error) error {
+		lost = true
+		return errors.New("remap failed")
+	})
+	err := db.Update(t.Context(), putRow(users, 1, 1))
+	restore()
+	wantUnknown(t, "the commit", err)
+	fe := fenceOf(t, db)
+	if got := seen.all(); len(got) != 1 || got[0].Reserved == nil || got[0].Reserved.Kind != bolttable.ReservedGap {
+		t.Errorf("OnCommit received %+v, want the gap change", got)
+	}
+	verr := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
+	if got, ok := errors.AsType[*bolttable.WriteFenceError](verr); !ok || got != fe || errors.Is(verr, bolttable.ErrInvalidFile) {
+		t.Errorf("View = %v, want the open's *WriteFenceError and never ErrInvalidFile", verr)
+	}
+	if class, ok := bolttable.OutageClass(verr); !ok || class != unwritable {
+		t.Errorf("OutageClass(View) = %v, %v; want unwritable", class, ok)
+	}
+	lost = false
+	cerr := db.Close(closeContext(t))
+	if got, ok := cerr.(*bolttable.WriteFenceError); !ok || got != fe { //nolint:errorlint // the fence alone is the answer
+		t.Errorf("Close = %v, want the *WriteFenceError alone", cerr)
+	}
+	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	if err != nil {
+		t.Fatalf("Open after the close = %v, want the lease released", err)
+	}
+	closeDB(t, reopened)
 }
 
 func TestEnginePanicInCommitIsClassified(t *testing.T) {

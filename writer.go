@@ -11,10 +11,10 @@ import (
 // that ends while it waits for the writer, or after fn and before the
 // commit, rolls back and answers ctx.Err(); the commit never reads ctx. A
 // poisoned Tx rolls back, answering the fault, fn's error matching it, or
-// both joined. Else: fn's error, ErrCommit or ErrCommitUnknown, or at once
-// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// ErrReentrant (a ctx of this open's transaction), all WriteOutcome's four
-// outcomes. A panic in fn rolls back and reaches the caller.
+// both joined. Else: fn's error, ErrCommit, ErrCommitUnknown or, on a
+// fenced open, its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil
+// fn, a Batch member's ctx on another file) or ErrReentrant (a ctx of this
+// open's transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and reaches the caller.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -35,6 +35,9 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if err := db.refuseNested(ctx, call, true); err != nil {
 		return nil, err
 	}
+	if f := db.fenced(); f != nil {
+		return nil, f.refuse(ctx)
+	}
 	c, ok := db.admit(ctx)
 	if !ok {
 		return nil, closedError(db.name)
@@ -46,14 +49,19 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 // logger. No code takes the group mutex and then the writer: the runner
 // takes the group mutex only while it holds the writer.
 type writer struct {
-	lock    chan struct{} // capacity one: a cancellable mutex held across each physical commit
+	lock    chan struct{}   // capacity one: a cancellable mutex held across each physical commit
+	tail    <-chan struct{} // closed once the chain's last delivery has finished; written under the writer
 	forming *group
 	logger  *slog.Logger
 	last    lastStamp
 	groupMu sync.Mutex
 }
 
-func newWriter(l *slog.Logger) writer { return writer{lock: make(chan struct{}, 1), logger: l} }
+func newWriter(l *slog.Logger) writer {
+	done := make(chan struct{})
+	close(done)
+	return writer{lock: make(chan struct{}, 1), tail: done, logger: l}
+}
 
 // acquire waits for the writer until ctx ends.
 func (w *writer) acquire(ctx context.Context) error {
@@ -88,29 +96,72 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if f := db.fenced(); f != nil {
+		held = false
+		db.writer.release()
+		return f.refuse(ctx)
+	}
 	p, err := db.beginWrite()
 	if err != nil {
 		return err
 	}
-	err = runUpdate(mark(ctx, &db.handle, batch), p, db.schema, fn)
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
+	if err = db.runUpdate(ctx, p, fn, batch); err != nil {
+		d := db.writer.waiting(db)
+		p.rollback()
+		held = false
+		db.writer.release()
+		d.run()
 		return err
 	}
-	err = db.commit(p)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	d, err := db.commit(p)
 	held = false
 	db.writer.release()
+	d.run()
 	return err
 }
 
-// runUpdate answers fn's run once the Tx has ended, so a fault from a
-// call a leaked goroutine still had in progress is part of the answer.
-func runUpdate(ctx context.Context, p *physical, s *Schema, fn func(*Tx) error) error {
-	t := newTx(ctx, p, s)
+// runUpdate runs fn in a Tx over p, ends the Tx, then runs its finish
+// step and the commit fault, so a call a leaked goroutine still had in
+// progress has finished, its fault and subjects part of the run; a run
+// that succeeded joins p's runs.
+func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
+	t := db.newRun(ctx, p, batch)
 	defer t.read.end()
 	err := fn(t)
 	t.read.end()
-	return t.answer(err)
+	if err == nil && t.fault == nil && ctx.Err() == nil {
+		err = db.finishRun(ctx, t)
+	}
+	if err = t.answer(err); err == nil {
+		p.runs = append(p.runs, t)
+	}
+	return err
+}
+
+// finishRun is a run's finish step, then Faults.Commit asked with the
+// call's ctx: its error fails the run as ErrCommit, a storage failure of
+// the open's write health.
+func (db *DB) finishRun(ctx context.Context, t *Tx) error {
+	if err := t.finish(db.hooks.before); err != nil {
+		return err
+	}
+	if db.ws.faults.Commit == nil {
+		return nil
+	}
+	if ferr := db.ws.faults.Commit(ctx); ferr != nil {
+		err := fmt.Errorf("%w: a commit fault: %w", ErrCommit, ferr)
+		db.ws.health.failed(err)
+		return err
+	}
+	return nil
+}
+
+// newRun is a run's Tx over p for the call whose context is ctx.
+func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
+	t := newTx(mark(ctx, &db.handle, batch), p, db.schema)
+	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
+	return t
 }

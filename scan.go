@@ -11,7 +11,8 @@ import (
 // an error, and returns fn's error as is. fn receives the row's key and a
 // value decoded into a fresh V, which fn may keep. A key that does not
 // parse, a value that does not decode or a nested bucket at a key stops the
-// scan with its *CorruptError. Inside a write transaction fn may write: the
+// scan with its *CorruptError. When r's context ends, Scan stops within
+// 256 rows and answers its error. Inside a write transaction fn may write: the
 // scan goes on after the last key it visited, in the transaction's current
 // state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
@@ -31,9 +32,16 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 	return scanRows(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
 }
 
+// scanContextRows is how many rows or entries a scan visits between two
+// reads of its transaction's context.
+const scanContextRows = 256
+
 // scanRows is Scan's walk of d's rows through c.
 func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error {
-	for {
+	for n := 0; ; n++ {
+		if err := c.contextEnded(n); err != nil {
+			return err
+		}
 		s, err := c.next()
 		if err != nil || !s.ok {
 			return err
@@ -60,8 +68,8 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 // is not stored, or no longer produces it, is yielded as a hit; Row reports
 // it. An entry that does not split, or a nested bucket at an entry key,
 // stops the scan with a *CorruptError CorruptIndexEntry, and a row key that
-// does not parse with CorruptIndexRowKey. Errors and writes inside fn
-// follow Table.Scan. An fn that rewrites a row so that its entry moves
+// does not parse with CorruptIndexRowKey. Errors, the context and writes
+// inside fn follow Table.Scan. An fn that rewrites a row so that its entry moves
 // ahead in the scan's direction meets that entry again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
@@ -82,7 +90,10 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 
 // scanEntries is Index.Scan's walk of def's entries through c.
 func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error {
-	for {
+	for n := 0; ; n++ {
+		if err := c.contextEnded(n); err != nil {
+			return err
+		}
 		s, err := c.next()
 		if err != nil || !s.ok {
 			return err
@@ -119,6 +130,15 @@ type visit struct {
 	key, value []byte
 	nested     bool
 	ok         bool
+}
+
+// contextEnded answers the transaction's context error before the
+// first step and after every scanContextRows steps, nil otherwise.
+func (s *cursor) contextEnded(n int) error {
+	if n%scanContextRows != 0 {
+		return nil
+	}
+	return s.r.ctx.Err()
 }
 
 func (s *cursor) next() (visit, error) {

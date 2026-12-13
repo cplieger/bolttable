@@ -130,8 +130,6 @@ func tagOf(_ uint64, p *[]byte) ([]bolttable.Entry, error) {
 	return []bolttable.Entry{{Key: (*p)[:tagSize]}}, nil
 }
 
-func storeOptions() bolttable.Options { return bolttable.Options{Name: "crash", Build: "crashload"} }
-
 func storePath(dir string) string { return filepath.Join(dir, storeName) }
 
 // closeStore closes db within a minute, the deadline Close needs.

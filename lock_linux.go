@@ -68,6 +68,17 @@ func openDataFile(dir *os.Root, name string, flag int) (*os.File, error) {
 	return f, nil
 }
 
+// releaseEngineFile unlocks and closes f, the descriptor an abandoned
+// engine took, so the next open can lock the file: the engine's close is
+// never called after its rollback panicked.
+func releaseEngineFile(f *os.File) {
+	if f == nil {
+		return
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	_ = f.Close()
+}
+
 // lockData takes the data file's engine lock on f without waiting,
 // exclusive for a writable open and shared for a read-only one; a lock
 // another descriptor holds answers ErrLocked naming path.

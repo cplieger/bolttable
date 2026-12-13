@@ -671,6 +671,19 @@ func fileBytes(t *testing.T, path string) []byte {
 }
 
 func TestDeleteUnparsableRows(t *testing.T) {
+	t.Run("logs the deleted rows' subjects", func(t *testing.T) {
+		path, s, _ := unparsableStore(t)
+		var seen changes
+		o := lockedOptions(t, path)
+		o.OnCommit = seen.onCommit
+		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil {
+			t.Fatal(err)
+		}
+		got := seen.all()
+		if len(got) != 1 || len(got[0].Subjects) != 1 || string(got[0].Subjects[0]) != "u"+string(u64(1)[:7]) {
+			t.Errorf("changes = %+v, want one naming the deleted row", got)
+		}
+	})
 	t.Run("deletes and repairs", func(t *testing.T) {
 		path, s, f := unparsableStore(t)
 		o := lockedOptions(t, path)

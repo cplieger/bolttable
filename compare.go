@@ -661,7 +661,7 @@ func commitPoint(h *handle, p *plan, build string) error {
 		return err
 	}
 	ph.writes++
-	return h.commit(ph)
+	return h.commit(ph, true)
 }
 
 func (p *plan) write(tx *bbolt.Tx, build string) error {

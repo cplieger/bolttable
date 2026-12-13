@@ -1,9 +1,12 @@
 package bolttable
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
 // Options configures Open and Create. Every zero value but Build's and
@@ -22,6 +25,33 @@ type Options struct {
 	// transaction's, and waits up to LockWait, bounded by ctx, when it is
 	// positive.
 	Lock *Lock
+
+	// BeforeCommit runs once per run that reserves a revision, before the
+	// engine commits, and returns the subjects the run's change records.
+	// It may read, write Silent tables, call NextID on them, Mark, Stamp
+	// and register AfterCommit functions; a write or NextID on a
+	// non-silent table, a cascade that reaches one, and Touch answer
+	// ErrMisuse, a fault. Its error fails the run and is returned as is.
+	// Each subject it returns names a row (Table.Subject).
+	BeforeCommit func(tx *Tx, p *Pending) ([]Subject, error)
+
+	// OnCommit receives each committed change, in commit order, after the
+	// commit is durable and before the change's AfterCommit functions
+	// run. It must be short and must not block. Its context carries the
+	// committing call's values, never its cancellation, and a delivery
+	// marker: a write or a waiting call of the same handle from it
+	// answers ErrReentrant.
+	OnCommit func(ctx context.Context, c Change)
+
+	// OnCallbackPanic receives each panic recovered from an OnCommit or
+	// AfterCommit function, with that item's delivery context, so a write
+	// of the same handle from it answers ErrReentrant. nil logs it
+	// through Logger at error level.
+	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
+
+	// faults are bolttabletest's test faults, set only through
+	// internal/seam.
+	faults seam.Faults
 
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.

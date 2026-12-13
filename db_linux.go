@@ -24,6 +24,8 @@ type opening struct {
 	priv   *privateDir
 	file   *os.File // the data or work file until the engine takes it
 	engine *bbolt.DB
+	ef     *os.File // the descriptor the engine took
+	ws     *writeState
 	abs    string
 	base   string
 	opts   Options
@@ -33,12 +35,15 @@ type opening struct {
 
 // openStore runs the open's file steps, with the new store's steps for
 // Create, then the planning read, for Open and Create alike.
-func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth) (db *DB, err error) {
+func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth) (db *DB, err error) {
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
 	}
-	op := &opening{ctx: ctx, schema: s, opts: o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name)}
+	op := &opening{
+		ctx: ctx, schema: s, opts: *o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name),
+		ws: newWriteState(o.faults),
+	}
 	opened := false
 	defer func() {
 		if err != nil || !opened {
@@ -74,8 +79,12 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 		return nil, err
 	}
 	opened = true
-	db = &DB{handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger)}
+	db = &DB{
+		handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
+	}
 	db.writer.last = op.last
+	db.ws, db.file = op.ws, op.ef
 	return db, nil
 }
 
@@ -83,6 +92,8 @@ func openStore(ctx context.Context, path string, s *Schema, o Options, b *birth)
 // which closes the descriptor it took, or the descriptor; the lease.
 func (op *opening) unwind() {
 	switch {
+	case op.engine != nil && op.ws.abandoned.Load():
+		releaseEngineFile(op.ef)
 	case op.engine != nil:
 		_ = engineClose(op.engine.Close)
 	case op.file != nil:
@@ -233,7 +244,7 @@ func (op *opening) startEngine(f *os.File) error {
 	if err != nil {
 		return err
 	}
-	op.engine = e
+	op.engine, op.ef = e, f
 	return step(op.ctx, "engine")
 }
 
@@ -333,7 +344,10 @@ func (op *opening) birth(b *birth) error {
 
 // planningRead is the open's planning step as far as this tag runs it: the
 // library bucket, the stamp record, every manifest and the comparison in
-// one read transaction, then the commit point.
+// one read transaction, then the commit point. A commit point classed
+// unknown fences the open before it admits a call, so the open closes as
+// a fenced close and answers that error, joined with ErrCloseFailed when
+// the engine's close failed.
 func (op *opening) planningRead() error {
 	var p *plan
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
@@ -351,7 +365,15 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	h := newHandle(op.engine, op.schema, op.opts.Name)
-	return commitPoint(&h, p, op.opts.Build)
+	h.ws, h.file = op.ws, op.ef
+	cpErr := commitPoint(&h, p, op.opts.Build)
+	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+		if cerr := h.closeEngine(); cerr != nil {
+			cpErr = errors.Join(cpErr, cerr)
+		}
+		op.engine = nil
+	}
+	return cpErr
 }
 
 // readLibrary runs read in one read transaction of e.

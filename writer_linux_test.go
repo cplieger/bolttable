@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -500,6 +501,34 @@ func TestUnchangedWriteCommitsNothing(t *testing.T) {
 	if n, _, _ := fsyncs.counts(); n != 0 || servedID(t, f.db) != idBefore {
 		t.Errorf("byte-identical Puts: %d engine Commit calls and transaction ID %d, want none and %d", n, servedID(t, f.db), idBefore)
 	}
+	t.Run("AfterCommit functions run in commit order", func(t *testing.T) {
+		var got events
+		var seen changes
+		o := storeOptions()
+		o.OnCommit = seen.onCommit
+		db := fixtureWith(t, o).db
+		after := func(name string) func(*bolttable.Tx) error {
+			return func(tx *bolttable.Tx) error {
+				return tx.AfterCommit(func(context.Context) { got.add("%s", name) })
+			}
+		}
+		if err := db.Update(t.Context(), after("update")); err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range joinInOrder(t, db, nil, after("m0"), after("m1"), after("m2")) {
+			if err := answer(t, ch, "a member"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if g := got.all(); !slices.Equal(g, []string{"update", "m0", "m1", "m2"}) || len(seen.all()) != 0 {
+			t.Errorf("ran %q with %d changes, want each once in commit order and no change", g, len(seen.all()))
+		}
+		view(t, db, func(r *bolttable.ReadTx) {
+			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 0 || len(revs) != 0 {
+				t.Errorf("head %d, log %v (%v), want nothing reserved", head, revs, err)
+			}
+		})
+	})
 }
 
 func noWrite(*bolttable.Tx) error { return nil }
@@ -577,6 +606,48 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 			t.Errorf("stored a %v, b %v, c %v; want the siblings' keys only", stored(t, db, "a"), stored(t, db, "b"), stored(t, db, "c"))
 		}
 		wantWriterFree(t, db)
+	})
+	t.Run("a group's first AfterCommit", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
+		var got panics
+		var seen changes
+		o := storeOptions()
+		o.OnCallbackPanic = got.report
+		o.OnCommit = seen.onCommit
+		db, users := callbackStore(t, o)
+		var leaver string
+		var rest atomic.Int64
+		chs := joinInOrder(t, db, nil,
+			afterCommit(users, 1, func(context.Context) {
+				leaver = callerName()
+				runtime.Goexit()
+			}),
+			afterCommit(users, 2, func(context.Context) { rest.Add(1) }),
+			afterCommit(users, 3, func(context.Context) { rest.Add(1) }),
+		)
+		for i, ch := range chs {
+			if err := answer(t, ch, "a member"); err != nil {
+				t.Errorf("member %d = %v, want nil", i, err)
+			}
+		}
+		if rest.Load() != 2 {
+			t.Errorf("%d of the delivery's later callbacks ran, want 2", rest.Load())
+		}
+		ps := got.all()
+		if len(ps) != 1 || ps[0].Hook != bolttable.HookAfterCommit || ps[0].Panic == nil || ps[0].Panic.Value != (bolttable.Goexit{}) {
+			t.Fatalf("reports = %+v, want one AfterCommit report with Value Goexit{}", ps)
+		}
+		if first, _, _ := strings.Cut(ps[0].Panic.Trace, "\n"); !strings.HasPrefix(first, leaver+" ") {
+			t.Errorf("Trace's first frame %q, want the AfterCommit function (%s)", first, leaver)
+		}
+		if err := db.Update(t.Context(), putRow(users, 4, 4)); err != nil {
+			t.Fatal(err)
+		}
+		if revs := seen.revs(); !slices.Equal(revs, []uint64{1, 2, 3, 4}) {
+			t.Errorf("OnCommit received %v, want the next commit's delivery too", revs)
+		}
+		wantWriterFree(t, db)
+		eventually(t, "the holder registry emptying", func() bool { return bolttable.CallsInFlight(db) == 0 })
 	})
 	t.Run("Update", func(t *testing.T) {
 		db := openStore(t, newStore(t))

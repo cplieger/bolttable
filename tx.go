@@ -16,10 +16,11 @@ import (
 // ErrTxDone, and Read, Context, Op and Err answer the values they answered
 // before.
 type Tx struct {
+	read    ReadTx
+	op      Op
 	fault   error // the first fault a mutation returned
 	phys    *physical
-	op      Op
-	read    ReadTx
+	run     runState
 	opBound bool
 	mutated bool // a mutation was called, so SetOp is refused
 }

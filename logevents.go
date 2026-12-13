@@ -19,6 +19,8 @@ const (
 	eventEngineFileReopened
 	eventDriftFlagged
 	eventStampRecordReplaced
+	eventPanicHandlerPanicked
+	eventFenceCauseDropped
 	eventCount
 )
 
@@ -37,12 +39,14 @@ const fieldCode = "code"
 // logEvents is every event's row; an event with no row has an empty name,
 // which the test refuses.
 var logEvents = [eventCount]logEventRow{
-	eventCallbackPanicked:    {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", "label", "trace"}},
-	eventEntryLeft:           {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventWorkSyncFailed:      {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
-	eventEngineFileReopened:  {name: "bolttable.engine.file_reopened", level: slog.LevelError},
-	eventDriftFlagged:        {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
-	eventStampRecordReplaced: {name: "bolttable.stamp.record_replaced", level: slog.LevelWarn},
+	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", "label", "trace"}},
+	eventEntryLeft:            {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
+	eventWorkSyncFailed:       {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
+	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
+	eventDriftFlagged:         {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
+	eventStampRecordReplaced:  {name: "bolttable.stamp.record_replaced", level: slog.LevelWarn},
+	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", "label", "trace"}},
+	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
 }
 
 // log writes the event with one value per field, in the table's order.

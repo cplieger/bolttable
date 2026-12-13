@@ -30,8 +30,17 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
 		}
 		<-m.done
 	}
+	if m.fence != nil {
+		return m.fence.refuse(ctx)
+	}
 	if m.solo {
+		if f := db.fenced(); f != nil {
+			return f.refuse(ctx)
+		}
 		return db.update(ctx, fn, true)
+	}
+	if m.wait != nil {
+		<-m.wait
 	}
 	return m.err
 }
@@ -69,6 +78,8 @@ type batchCall struct {
 	err      error
 	runErr   error // the last run's answer when it was poisoned
 	done     chan struct{}
+	wait     <-chan struct{} // the delivery a poisoning answer returns after, nil for none
+	fence    *fence          // the fence the runner found, which the call answers under its own ctx
 	solo     bool
 	poisoned bool
 }
@@ -141,10 +152,14 @@ type runner struct {
 	pending []*batchCall // the members still in the run, in join order
 	solo    []*batchCall // failed members, sent to run alone once the group ends
 	held    bool
+	// delivering is set once the group's delivery runs: a Goexit from then
+	// on is a callback's, whose delivery answers the members.
+	delivering bool
 }
 
-// run is a group's runner: with the writer held it fixes the members, runs
-// them in one engine transaction, reruns the rest after a failure and
+// run is a group's runner: with the writer held it fixes the members,
+// answers each the fence on a fenced open, runs them in one engine
+// transaction, reruns the rest after a failure and
 // commits once. Its one deferred clean-up tells a Goexit from a member's
 // fn, which recover cannot see, by the completion flag.
 func (db *DB) run(g *group, c *holder) {
@@ -155,7 +170,9 @@ func (db *DB) run(g *group, c *holder) {
 			if v := recover(); v != nil {
 				panic(v)
 			}
-			r.goexit(recoveredPanic(Goexit{}))
+			if !r.delivering {
+				r.goexit(recoveredPanic(Goexit{}))
+			}
 		}
 		db.leave(c)
 	}()
@@ -168,6 +185,16 @@ func (db *DB) run(g *group, c *holder) {
 	g.state = groupStarted
 	r.pending = g.members
 	db.writer.groupMu.Unlock()
+	if f := db.fenced(); f != nil {
+		r.release()
+		for _, m := range r.pending {
+			m.fence = f
+			m.answer(f.err)
+		}
+		r.pending = nil
+		completed = true
+		return
+	}
 	r.dropEnded()
 	r.runAll()
 	completed = true
@@ -202,9 +229,14 @@ func (r *runner) runAll() {
 			r.fail(failed)
 			continue
 		}
-		err = r.db.commit(p)
+		d, err := r.db.commit(p)
 		r.release()
-		r.answerPending(err)
+		d.then = func() {
+			r.answerPending(err)
+			r.sendSolo()
+		}
+		r.delivering = true
+		d.run()
 	}
 	r.release()
 	r.sendSolo()
@@ -248,7 +280,7 @@ func (r *runner) fail(m *batchCall) {
 	r.remove(m)
 	if err := m.ctx.Err(); err != nil {
 		if m.poisoned {
-			err = m.runErr
+			err, m.wait = m.runErr, r.db.writer.tail
 		}
 		m.answer(err)
 		return
@@ -306,7 +338,7 @@ func (r *runner) goexit(pe *PanicError) {
 // member's solo run may succeed and hide it, and repeated by that run in
 // its caller's goroutine; a Goexit passes on to the runner's clean-up.
 func (r *runner) runMember(m *batchCall) (failed bool) {
-	t := newTx(mark(m.ctx, &r.db.handle, true), r.phys, r.db.schema)
+	t := r.db.newRun(m.ctx, r.phys, true)
 	defer t.read.end()
 	returned := false
 	defer func() {
@@ -320,8 +352,14 @@ func (r *runner) runMember(m *batchCall) (failed bool) {
 	}()
 	err := m.fn(t)
 	t.read.end()
+	if err == nil && t.fault == nil && m.ctx.Err() == nil {
+		err = r.db.finishRun(m.ctx, t)
+	}
 	err = t.answer(err)
 	returned = true
 	m.poisoned, m.runErr = t.fault != nil, err
+	if err == nil {
+		r.phys.runs = append(r.phys.runs, t)
+	}
 	return err != nil
 }

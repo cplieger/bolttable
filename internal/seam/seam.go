@@ -4,7 +4,10 @@
 // assigns each one when it is initialised; nothing else assigns them.
 package seam
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // SetPublishFault is assigned by the core: while skip is true, every
 // directory sync of a publication is a no-op, the crash suite's red
@@ -67,3 +70,9 @@ type Commit struct {
 
 // SetFaults is assigned by the core: it sets f on o, a *bolttable.Options.
 var SetFaults func(o any, f Faults)
+
+// Crash is assigned by the core: it stops h, a *bolttable.DB or
+// *bolttable.Live, as bolttabletest.Crash describes, waiting up to wait for
+// the calls in flight; an error names what was still in flight or why h
+// cannot crash.
+var Crash func(h any, wait time.Duration) error

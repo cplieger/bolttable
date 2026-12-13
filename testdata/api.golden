@@ -1871,6 +1871,16 @@ what changed and the regeneration command.
 
 FUNCTIONS
 
+func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
+    Crash stops h as a process killed after its last durable commit would stop,
+    at a quiescent boundary: it admits no further call (each answers ErrClosed),
+    waits up to 10 s for the calls, pins and transactions in flight to end,
+    drops every OnCommit and AfterCommit delivery not yet started, then closes
+    the engine, the descriptors and the lease, which releases the locks as a
+    process exit does. Pending temporary files stay for the next writable open's
+    clean-up. A Live is left with no open and no lease. A wait that passes 10 s
+    fails the test naming each holder.
+
 func GoldenCounter[K, V any](t testing.TB, c *bolttable.Counter[K, V], path string, cases []IndexCase[K, V])
     GoldenCounter pins the weight a counter gives sample rows. It puts every
     case in a temporary store, reading each case's weight as the change of
@@ -1909,6 +1919,11 @@ func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases 
 func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type
     reflect.DeepEqual misjudges.
+
+func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string)
+    NewDB is NewStore for a plain DB: it creates a new store under t.TempDir()
+    with Create (no open creates a file) and closes it in t.Cleanup with a 10 s
+    context, returning the DB and its path.
 
 func SkipPublicationSyncs() (restore func())
     SkipPublicationSyncs makes every directory sync bolttable issues for a
@@ -1972,6 +1987,39 @@ type IndexCase[K, V any] struct {
 	Value V
 }
     IndexCase is one sample row for GoldenIndex, GoldenCounter and GoldenOwner.
+
+type Store struct {
+	Schema *bolttable.Schema
+	Live   *bolttable.Live // the current handle; Restart and Crash replace it
+	// Setup registers the app's OnOpen hooks on each Live the store
+	// creates, before that Live's first open; nil registers none.
+	Setup   func(l *bolttable.Live) error
+	Path    string
+	Options bolttable.Options // as given, with the kit's defaults set
+}
+    Store is a store the kit created under t.TempDir(), served by a Live.
+
+func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store
+    NewStore creates a store at a new path under t.TempDir() with s and o:
+    Create, closing the *DB it returns (no open of a Live creates a file),
+    then NewLive, then setup on that handle, then Live.Open, so the first open
+    already runs the app's hooks. It closes the current handle in t.Cleanup.
+    A failure, setup's included, fails the test. An empty o.Build or o.Name is
+    set to "bolttabletest" (both are required); NewDB does the same.
+
+func (st *Store) Crash(t testing.TB)
+    Crash is a restart after a kill: Crash on the current handle, then a fresh
+    handle as Restart builds one, whose open finds the file as the kill left it.
+
+func (st *Store) Reopen(t testing.TB)
+    Reopen reopens the same handle with Live.Reopen (cause OpenReopen), as an
+    app's own maintenance reopen does; the hooks registered on it run.
+
+func (st *Store) Restart(t testing.TB)
+    Restart is a clean process restart: Live.Close on the current handle, which
+    releases its lease, then a fresh handle as NewStore builds one (NewLive,
+    which takes the lease again, Setup, Live.Open with cause OpenStart).
+    Live then holds the fresh handle; the closed one answers ErrClosed.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/crashload
@@ -2074,6 +2122,12 @@ var CascadeOwner func(c, k, v any) (parent []byte, declared bool, err error)
     function answers ok false. declared is false, with nothing called, when the
     cascade has neither function. An error or a panic of the function answers a
     *bolttable.CallbackError of kind owner.
+
+var Crash func(h any, wait time.Duration) error
+    Crash is assigned by the core: it stops h, a *bolttable.DB or
+    *bolttable.Live, as bolttabletest.Crash describes, waiting up to wait for
+    the calls in flight; an error names what was still in flight or why h cannot
+    crash.
 
 var DescribeCascade func(c any) (d Declaration, ok bool)
     DescribeCascade is assigned by the core: it answers a *bolttable.Cascade's

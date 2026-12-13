@@ -82,7 +82,8 @@ type dbOpen struct {
 	handle
 	cause   OpenCause
 	epoch   [16]byte
-	ownLock bool // the open took the lease, so its close releases it
+	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
+	ownLock bool        // the open took the lease, so its close releases it
 }
 
 // ReadDB is one read-only open of a bolttable file. Its methods are safe

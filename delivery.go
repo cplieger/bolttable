@@ -87,9 +87,13 @@ func (db *DB) appendGap(runs []*Tx) *delivery {
 }
 
 // run runs the delivery on the committing goroutine once the delivery
-// before it has finished, then marks it finished and answers its calls.
+// before it has finished, then marks it finished and answers its calls. A
+// delivery a crash finds not yet started runs none of its calls.
 func (d *delivery) run() {
 	<-d.prev
+	if d.db.crashed.Load() {
+		d.calls = nil
+	}
 	if len(d.calls) > 0 {
 		h := d.db.hold(HolderDelivery, labelOf(d.calls[0].ctx))
 		defer d.db.leave(h)

@@ -115,8 +115,11 @@ type workload struct {
 	hookErr error
 	in      *bufio.Reader
 	dir     string
-	seed    int64
-	ops     uint64 // the last operation started
+	// acked are the operations answered nil, in order, which a cold open
+	// must find.
+	acked []uint64
+	seed  int64
+	ops   uint64 // the last operation started
 	// opens counts the run's writable opens and creations, the n of open-<n>.
 	opens int
 	// clockBack sets each operation's Op.Now this far behind the clock.

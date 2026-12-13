@@ -132,7 +132,7 @@ func TestFencedOperationIsFixedByItsNumber(t *testing.T) {
 	if deletes(fencedOp, false) != 0 {
 		t.Error("a Batch member numbered as the fenced operation deletes a row")
 	}
-	if d := fencedOp + 5; deletes(d, true) == fencedOp {
+	if d := uint64(fencedOp + 5); deletes(d, true) == fencedOp {
 		t.Errorf("operation %d deletes the fenced operation's row, so no image could show it whole", d)
 	}
 }

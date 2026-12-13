@@ -230,6 +230,53 @@ func isCommandLine(line string) bool {
 	return isCommand(verb)
 }
 
+func TestMetaFaultRunFindsALostAck(t *testing.T) {
+	img := runNewStore(t)
+	withMetaExtents(t, []string{"2048+16"})
+	w := &workload{dir: img.dir, seed: 1, opens: 2}
+	lost := uint64(fencedOp + 1)
+	lostErr := make(chan error, 1)
+	suiteR, workloadW := io.Pipe()
+	workloadR, suiteW := io.Pipe()
+	w.out, w.in, w.sync = workloadW, bufio.NewReader(workloadR), true
+	go func() {
+		// The remount finds a device that lost an acknowledged commit.
+		sc := bufio.NewScanner(suiteR)
+		for sc.Scan() {
+			switch sc.Text() {
+			case "fault-arm 2048+16":
+				w.fenceOp = fencedOp
+			case "fault-clear":
+				w.fenceOp = 0
+			case "remount":
+				lostErr <- loseOperation(img.dir, lost)
+			}
+			if _, err := io.WriteString(suiteW, "ok\n"); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = suiteW.Close(); _ = workloadW.Close() })
+	err := runWriteFence(w)
+	if lerr := <-lostErr; lerr != nil {
+		t.Fatalf("losing operation %d: %v", lost, lerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("operation %d", lost)) {
+		t.Errorf("a cold open missing acknowledged operation %d answered %v", lost, err)
+	}
+}
+
+// loseOperation removes operation i wholly from the closed store in dir,
+// as a device that lost its commit would.
+func loseOperation(dir string, i uint64) error {
+	w := &workload{out: io.Discard, dir: dir}
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	return closing(s, s.db.Update(context.Background(), func(tx *bolttable.Tx) error { return deleteOperation(tx, s.t, i) }))
+}
+
 func TestMetaFaultRunFailsAnotherAnswer(t *testing.T) {
 	img := runNewStore(t)
 	withMetaExtents(t, []string{"2048+16"})
@@ -248,8 +295,8 @@ func TestMetaFaultRunFailsAnotherAnswer(t *testing.T) {
 	}()
 	t.Cleanup(func() { _ = suiteW.Close(); _ = workloadW.Close() })
 	err := runWriteFence(w)
-	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(fencedOp)) {
-		t.Errorf("a meta fault whose operation was acknowledged answered %v, want a workload defect naming operation %d", err, fencedOp)
+	if want := fmt.Sprintf("operation %d's fenced commit answered %s", fencedOp, acked); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a meta fault whose operation was acknowledged answered %v, want a workload defect saying %q", err, want)
 	}
 }
 

@@ -17,9 +17,9 @@ type opKey struct{}
 
 func opLabel(i uint64) string { return "op-" + strconv.FormatUint(i, 10) }
 
-// opContext is operation i's call context, labelled op-<i>.
-func opContext(i uint64) context.Context {
-	return context.WithValue(bolttable.WithLabel(context.Background(), opLabel(i)), opKey{}, i)
+// opContext is operation i's call context from parent, labelled op-<i>.
+func opContext(parent context.Context, i uint64) context.Context {
+	return context.WithValue(bolttable.WithLabel(parent, opLabel(i)), opKey{}, i)
 }
 
 // errCommitFault is the workload's Faults.Commit failure.

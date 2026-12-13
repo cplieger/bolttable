@@ -14,7 +14,7 @@ import (
 // errors.Is(err, ctx.Err()) holds.
 type DrainError struct {
 	Err     error    // the context's error
-	Op      string   // "reopen" or "close"
+	Op      string   // "reopen", "close", or "crash" from bolttabletest.Crash
 	Holders []Holder // every holder still in flight, oldest first
 }
 

@@ -23,8 +23,8 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 
 // ErrReentrant reports a call refused inside the transaction or
 // callback it runs in: it would wait for it, or begin a second
-// transaction of the same open (View, Update or Batch with a context
-// that carries a transaction of the same open). Each refusal wraps it
+// transaction of the same handle (View, Update or Batch with a context
+// that carries a transaction of the same handle). Each refusal wraps it
 // with text naming the case.
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 

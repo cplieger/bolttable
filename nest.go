@@ -68,7 +68,7 @@ func (h *handle) refuseNested(ctx context.Context, call string, write bool) erro
 }
 
 // refuseNested checks ctx's markers before a read or a write call of the
-// handle owns recognises: a transaction of the same open waits on itself,
+// handle owns recognises: a transaction of the same handle waits on itself,
 // a write from a commit callback would wait for its own delivery, and a
 // write from a Batch member's run on another file would repeat when the
 // member's fn runs again. An open hook's context is admitted.
@@ -82,12 +82,12 @@ func refuseNested(ctx context.Context, owns func(*marker) bool, call string, wri
 		switch {
 		case m.hook:
 		case m.delivery && write:
-			return fmt.Errorf("%w: %s inside a commit callback of the same open", ErrReentrant, call)
+			return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
 		case m.delivery:
 		case write:
-			return fmt.Errorf("%w: %s inside a transaction of the same open", ErrReentrant, call)
+			return fmt.Errorf("%w: %s inside a transaction of the same handle", ErrReentrant, call)
 		default:
-			return fmt.Errorf("%w: %s inside a transaction of the same open; use tx.Read()", ErrReentrant, call)
+			return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", ErrReentrant, call)
 		}
 	}
 	if write && batch {

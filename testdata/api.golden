@@ -131,8 +131,8 @@ var ErrNotFound = errors.New("bolttable: row not found")
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
     ErrReentrant reports a call refused inside the transaction or callback it
     runs in: it would wait for it, or begin a second transaction of the same
-    open (View, Update or Batch with a context that carries a transaction of the
-    same open). Each refusal wraps it with text naming the case.
+    handle (View, Update or Batch with a context that carries a transaction of
+    the same handle). Each refusal wraps it with text naming the case.
 
 var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
     ErrSequenceExhausted reports a table whose sequence is at its maximum,
@@ -703,7 +703,7 @@ type Difference struct {
 
 type DrainError struct {
 	Err     error    // the context's error
-	Op      string   // "reopen" or "close"
+	Op      string   // "reopen", "close", or "crash" from bolttabletest.Crash
 	Holders []Holder // every holder still in flight, oldest first
 }
     DrainError reports that maintenance could not drain the handle before its

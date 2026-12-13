@@ -9,6 +9,7 @@
         {
           "name": "in_use_bytes",
           "kind": "number",
+          "reading": true,
           "meaning": "Bytes the store holds."
         },
         {
@@ -29,12 +30,14 @@
           "name": "accounts_free_bytes",
           "kind": "number",
           "optional": true,
+          "reading": true,
           "meaning": "Bytes free to the process in the part's filesystem."
         },
         {
           "name": "product_free_bytes",
           "kind": "number",
           "optional": true,
+          "reading": true,
           "meaning": "Bytes free to the process in the part's filesystem."
         },
         {
@@ -53,6 +56,7 @@
           "name": "export_free_bytes",
           "kind": "number",
           "optional": true,
+          "reading": true,
           "meaning": "Bytes free in the export folder's filesystem."
         },
         {
@@ -74,12 +78,14 @@
           "name": "accounts_findings_count",
           "kind": "number",
           "optional": true,
+          "reading": true,
           "meaning": "Findings of the part's newest finished verify."
         },
         {
           "name": "product_findings_count",
           "kind": "number",
           "optional": true,
+          "reading": true,
           "meaning": "Findings of the part's newest finished verify."
         }
       ],

@@ -2251,12 +2251,11 @@ const (
 	// nothing. A Status with an input read and none below its need clears
 	// it; one with no input read leaves it as it was.
 	CodeStoreSpaceLow ConditionCode = "store_space_low"
-	// CodeStoreDrift is one code over both parts. The app keeps each part's
-	// newest finished verify (the core's VerifyFacts, or the no-executor
-	// loop's snapshot.PartVerify); a part with no entry, its scan failed or
-	// cut short, keeps its last. Raised while any part's newest finished
-	// scan has Findings above 0; cleared once every part's newest finished
-	// scan is Complete with no finding.
+	// CodeStoreDrift is one code over both parts, read from each part's
+	// newest finished scan, as go/jobs' verify ends report it; a part with
+	// no entry, its scan failed or cut short, keeps its last. Raised while
+	// any part's newest finished scan has Findings above 0; cleared once
+	// every part's newest finished scan is Complete with no finding.
 	CodeStoreDrift ConditionCode = "store_drift"
 	// CodeExportFailed is raised while Status.LastExport is a failed end, or
 	// a timer start's skipped end, or Status.ExportStale is true, the last
@@ -2901,8 +2900,8 @@ type OfflinePart struct {
 	// no trust another part's install invalidates.
 	TrustReset TrustResetHook
 	// Verify is the part's own logical checks, report-only, which only
-	// store check and Snapshot.Verify run, after the core's Verify. nil:
-	// the part gets the core's Verify alone.
+	// store check and Snapshot.Verify, run by go/jobs' verify kind, run,
+	// after the core's Verify. nil: the part gets the core's Verify alone.
 	Verify VerifyHook
 	// HoldsUser answers whether the part's file holds a user, read in one
 	// View of its live file opened read-only under the held lease.
@@ -2917,6 +2916,14 @@ type OfflinePart struct {
 	Reseal map[string]func(db *bolttable.DB) sealed.ResealHook
 	// Path is the part's live path. Required, absolute.
 	Path string
+	// Op is this part's Op source, the one its live write wrapper uses (the
+	// product settingstore's Config.Op, or access/store's for accounts).
+	// The engine calls it once in each write transaction it opens on this
+	// part's files, a staged file's first among them, and binds the whole
+	// Op first, before the record step and the part's hooks, which read
+	// tx.Op() and bind none. Each part binds its own, since SetOp refuses
+	// another schema's Keep keys. nil is Op{Now: time.Now()}.
+	Op func() bolttable.Op
 	// IncludeClearable names, by ID, the clearable namespaces of Schema
 	// that every export carries; every other clearable namespace is left
 	// out, and restores empty. A durable namespace is always carried and
@@ -3007,13 +3014,14 @@ type PartOutcome struct {
     PartOutcome is what an install did to one part.
 
 type Record struct{}
-    Record is the published-export record's two tables in the accounts part: the
-    exports this installation published, keyed by base name, and the no-executor
-    loop's last attempt. Only snapshot reads or writes them.
+    Record is the published-export record's two tables in the accounts part:
+    the exports this installation published, keyed by base name, and the last
+    noted export attempt. Only snapshot reads or writes them.
 
 type RestoreHook func(ctx context.Context, in RestoreInput) (RestoreReport, error)
     RestoreHook is a part's restore hook. It runs in the staged file's first
-    write transaction, before the install marker, whether or not the current
+    write transaction, under the whole Op the engine bound first from the part's
+    OfflinePart.Op, before the install marker, whether or not the current
     file opens; its error rolls the transaction back and refuses with nothing
     installed. Every secret of the stage is already sealed under Sealer, or kept
     marked unreadable, by the part's restore rewrites. It writes what the part's
@@ -3021,7 +3029,7 @@ type RestoreHook func(ctx context.Context, in RestoreInput) (RestoreReport, erro
     storecmd implements none of a part's rules.
 
 type RestoreInput struct {
-	Tx *bolttable.Tx // the staged file's first write transaction
+	Tx *bolttable.Tx // the staged file's first write transaction, its Op bound
 	// Current is the part's live file, opened read-only while the command
 	// holds its lease; nil when there is none, it does not open, or the
 	// run is ExportTo's archive check or RestoreFresh.
@@ -3049,7 +3057,8 @@ type RestoreReport struct {
 type TrustResetHook func(ctx context.Context, tx *bolttable.Tx, installed Part) error
     TrustResetHook resets the trust a part holds when the other part, installed,
     is installed in the same install. It runs in the part's staged file's first
-    write transaction, after its RestoreHook when the part is chosen too;
+    write transaction, under the whole Op the engine bound first from the
+    part's OfflinePart.Op, after its RestoreHook when the part is chosen too;
     a part not chosen is staged from its current file for it. Its error refuses
     the install with nothing installed.
 

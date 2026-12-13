@@ -33,8 +33,8 @@ type OfflinePart struct {
 	// no trust another part's install invalidates.
 	TrustReset TrustResetHook
 	// Verify is the part's own logical checks, report-only, which only
-	// store check and Snapshot.Verify run, after the core's Verify. nil:
-	// the part gets the core's Verify alone.
+	// store check and Snapshot.Verify, run by go/jobs' verify kind, run,
+	// after the core's Verify. nil: the part gets the core's Verify alone.
 	Verify VerifyHook
 	// HoldsUser answers whether the part's file holds a user, read in one
 	// View of its live file opened read-only under the held lease.
@@ -49,6 +49,14 @@ type OfflinePart struct {
 	Reseal map[string]func(db *bolttable.DB) sealed.ResealHook
 	// Path is the part's live path. Required, absolute.
 	Path string
+	// Op is this part's Op source, the one its live write wrapper uses (the
+	// product settingstore's Config.Op, or access/store's for accounts).
+	// The engine calls it once in each write transaction it opens on this
+	// part's files, a staged file's first among them, and binds the whole
+	// Op first, before the record step and the part's hooks, which read
+	// tx.Op() and bind none. Each part binds its own, since SetOp refuses
+	// another schema's Keep keys. nil is Op{Now: time.Now()}.
+	Op func() bolttable.Op
 	// IncludeClearable names, by ID, the clearable namespaces of Schema
 	// that every export carries; every other clearable namespace is left
 	// out, and restores empty. A durable namespace is always carried and

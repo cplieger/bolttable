@@ -28,12 +28,11 @@ const (
 	// nothing. A Status with an input read and none below its need clears
 	// it; one with no input read leaves it as it was.
 	CodeStoreSpaceLow ConditionCode = "store_space_low"
-	// CodeStoreDrift is one code over both parts. The app keeps each part's
-	// newest finished verify (the core's VerifyFacts, or the no-executor
-	// loop's snapshot.PartVerify); a part with no entry, its scan failed or
-	// cut short, keeps its last. Raised while any part's newest finished
-	// scan has Findings above 0; cleared once every part's newest finished
-	// scan is Complete with no finding.
+	// CodeStoreDrift is one code over both parts, read from each part's
+	// newest finished scan, as go/jobs' verify ends report it; a part with
+	// no entry, its scan failed or cut short, keeps its last. Raised while
+	// any part's newest finished scan has Findings above 0; cleared once
+	// every part's newest finished scan is Complete with no finding.
 	CodeStoreDrift ConditionCode = "store_drift"
 	// CodeExportFailed is raised while Status.LastExport is a failed end, or
 	// a timer start's skipped end, or Status.ExportStale is true, the last
@@ -77,7 +76,7 @@ func Codes() health.Codes {
 		{
 			Name: string(CodeStoreFull), Level: health.LevelProblem, Urgent: true,
 			Facts: []health.FactSpec{
-				{Name: "in_use_bytes", Kind: number, Meaning: "Bytes the store holds."},
+				{Name: "in_use_bytes", Kind: number, Reading: true, Meaning: "Bytes the store holds."},
 				{Name: "max_bytes", Kind: number, Meaning: "The size the store may not pass."},
 			},
 			Meaning: "The store has reached its size ceiling and refuses writes that add data.",
@@ -85,11 +84,11 @@ func Codes() health.Codes {
 		{
 			Name: string(CodeStoreSpaceLow), Level: health.LevelWarning,
 			Facts: []health.FactSpec{
-				{Name: "accounts_free_bytes", Kind: number, Optional: true, Meaning: freeBytes},
-				{Name: "product_free_bytes", Kind: number, Optional: true, Meaning: freeBytes},
+				{Name: "accounts_free_bytes", Kind: number, Reading: true, Optional: true, Meaning: freeBytes},
+				{Name: "product_free_bytes", Kind: number, Reading: true, Optional: true, Meaning: freeBytes},
 				{Name: "accounts_need_bytes", Kind: number, Optional: true, Meaning: needBytes},
 				{Name: "product_need_bytes", Kind: number, Optional: true, Meaning: needBytes},
-				{Name: "export_free_bytes", Kind: number, Optional: true, Meaning: "Bytes free in the export folder's filesystem."},
+				{Name: "export_free_bytes", Kind: number, Reading: true, Optional: true, Meaning: "Bytes free in the export folder's filesystem."},
 				{Name: "export_need_bytes", Kind: number, Optional: true, Meaning: "Bytes the next export needs."},
 			},
 			Meaning: "A store file's disk or the export folder has less free space than the next compaction or export needs.",
@@ -97,8 +96,8 @@ func Codes() health.Codes {
 		{
 			Name: string(CodeStoreDrift), Level: health.LevelProblem,
 			Facts: []health.FactSpec{
-				{Name: "accounts_findings_count", Kind: number, Optional: true, Meaning: findings},
-				{Name: "product_findings_count", Kind: number, Optional: true, Meaning: findings},
+				{Name: "accounts_findings_count", Kind: number, Reading: true, Optional: true, Meaning: findings},
+				{Name: "product_findings_count", Kind: number, Reading: true, Optional: true, Meaning: findings},
 			},
 			Meaning: "A verify found stored data that disagrees with what the store records about it.",
 		},

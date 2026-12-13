@@ -33,7 +33,7 @@ func (e *WriteFenceError) Error() string {
 }
 
 // Is reports whether target is ErrWriteFenced.
-func (e *WriteFenceError) Is(target error) bool { return target == ErrWriteFenced }
+func (*WriteFenceError) Is(target error) bool { return target == ErrWriteFenced }
 
 // Err reports the open's write fence: nil, or a *WriteFenceError, which
 // matches ErrWriteFenced and holds its cause in Cause without wrapping it.

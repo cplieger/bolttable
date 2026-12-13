@@ -17,11 +17,10 @@ import (
 // metaFault is a Faults.AfterMeta that fences every commit while armed,
 // and records every attempt BeforeMeta and AfterMeta saw.
 type metaFault struct {
-	before   []bolttabletest.Commit
-	after    []bolttabletest.Commit
-	mu       sync.Mutex
-	armed    atomic.Bool
-	disarmed atomic.Bool // set by the first fenced commit, so later ones succeed
+	before []bolttabletest.Commit
+	after  []bolttabletest.Commit
+	mu     sync.Mutex
+	armed  atomic.Bool
 }
 
 func (f *metaFault) faults() bolttabletest.Faults {
@@ -152,7 +151,6 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 			})
 		}()
 		wait(t, inFn, "the failing commit's fn")
-		attempted := 0
 		var queued []<-chan error
 		for k := uint64(10); k < 12; k++ {
 			ch := make(chan error, 1)
@@ -168,7 +166,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		close(release)
 		wantUnknown(t, "the failing commit", answer(t, failed, "the failing commit"))
 		f.armed.Store(false)
-		attempted = servedID(t, db)
+		attempted := servedID(t, db)
 		for _, ch := range queued {
 			wantFenced(t, "a queued Update", answer(t, ch, "a queued Update"))
 		}

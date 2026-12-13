@@ -1628,7 +1628,7 @@ func (e *WriteFenceError) Error() string
     Error says that writes are fenced, that a restart or a reopen is required,
     and the cause.
 
-func (e *WriteFenceError) Is(target error) bool
+func (*WriteFenceError) Is(target error) bool
     Is reports whether target is ErrWriteFenced.
 
 type WriteHealth struct {

@@ -17,15 +17,14 @@ import (
 	"testing"
 )
 
-// TestReleaseLaneRules checks 1.1's release lane rules that are no import
-// rules over every non-test file of each package directory, whatever its
-// build constraint: the rename ban (a core file names the engine bbolt
-// only, so TestAPIGolden's deny line catches every engine type), the
-// export rule (a file with a build constraint exports nothing, so the host
-// build's API is every target's) and Platforms' rule that x/sys/unix is
-// imported only in files with the linux build constraint. The violations
-// case lays a module whose files break each rule beside files, a nested
-// module and the directories the go command skips, which it accepts.
+// TestReleaseLaneRules checks the release lane rules that are no import rules,
+// over every non-test file of each package directory whatever its build
+// constraint: a core file names the engine bbolt only, so TestAPIGolden's deny
+// line catches every engine type; a file with a build constraint exports
+// nothing, so the host build's API is every target's; and x/sys/unix is
+// imported only in files with the linux build constraint. The violations case
+// lays a module breaking each rule beside files, a nested module and skipped
+// directories, which it accepts.
 func TestReleaseLaneRules(t *testing.T) {
 	t.Run("module", func(t *testing.T) {
 		for _, v := range releaseLaneViolations(t, moduleFiles(t)) {

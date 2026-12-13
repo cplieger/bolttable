@@ -21,16 +21,14 @@ var ErrClosed = errors.New("bolttable: closed")
 // passed to returned, or passed to a call of another open.
 var ErrTxDone = errors.New("bolttable: transaction has ended")
 
-// ErrReentrant reports a call refused inside the transaction or
-// callback it runs in: it would wait for it, or begin a second
-// transaction of the same handle (View, Update or Batch with a context
-// that carries a transaction of the same handle, any open of a Live),
-// or begin a transaction on another file that could deadlock with it
-// (inside a read of a writable handle, or a write out of path order).
-// Each refusal wraps it with text naming the case ("View inside a
-// transaction of the same handle; use tx.Read()", "transaction on
-// another file inside a read", "write on another file out of path
-// order").
+// ErrReentrant reports a call refused inside the transaction or callback it
+// runs in: it would wait for it, or begin a second transaction of the same
+// handle (View, Update or Batch with a context that carries a transaction of
+// the same handle, any open of a Live), or begin a transaction on another file
+// that could deadlock with it (inside a read of a writable handle, or a write
+// out of path order). Each refusal wraps it with text naming the case ("View
+// inside a transaction of the same handle; use tx.Read()", "transaction on
+// another file inside a read", "write on another file out of path order").
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
 // ErrCommit wraps a failure of the engine to begin or commit a write

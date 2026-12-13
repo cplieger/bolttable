@@ -30,7 +30,7 @@ const (
 	apiGolden  = "testdata/api.golden"
 )
 
-// packageImports is 1.1's package table for the packages the module has,
+// packageImports is the module's package table for the packages the module has,
 // each row's Imports cell reduced to the module's own packages, as
 // importrules patterns. Rule 4 allows an edge only where a row names it,
 // and a package with no row fails TestImportGraph, so a new package or edge
@@ -59,7 +59,7 @@ var coveredModules = []string{firstParty + "httpwire", firstParty + "httpserver"
 
 func TestImportGraph(t *testing.T) { checkImports(t) }
 
-// checkImports checks the import rules of 1.1 on the module that holds the
+// checkImports checks the module's import rules on the module that holds the
 // working directory, reporting each violation with t.Errorf.
 func checkImports(t testing.TB) {
 	t.Helper()
@@ -85,7 +85,7 @@ func checkImports(t testing.TB) {
 	importrules.Check(t, importRules(packages, modules))
 }
 
-// importRules derives 1.1's rules from the tables above, the module's
+// importRules derives the import rules from the tables above, the module's
 // packages and its build list.
 func importRules(packages, modules []string) []importrules.Rule {
 	const (

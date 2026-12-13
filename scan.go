@@ -62,15 +62,14 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 	}
 }
 
-// Scan calls fn for each entry whose index key falls in rg, in index-key
-// order and, within one key of a non-unique index, in row-key order, until
-// fn returns false or an error. It never reads rows, so an entry whose row
-// is not stored, or no longer produces it, is yielded as a hit; Row reports
-// it. An entry that does not split, or a nested bucket at an entry key,
-// stops the scan with a *CorruptError CorruptIndexEntry, and a row key that
-// does not parse with CorruptIndexRowKey. Errors, the context and writes
-// inside fn follow Table.Scan. An fn that rewrites a row so that its entry moves
-// ahead in the scan's direction meets that entry again.
+// Scan calls fn for each entry whose index key falls in rg, in index-key order
+// and, within a key, row-key order, until fn returns false or an error. It
+// never reads rows, so it yields an entry whose row is gone or no longer
+// produces it, which Row reports. An entry that does not split, or a nested
+// bucket at an entry key, stops the scan with a *CorruptError
+// CorruptIndexEntry, and a row key that does not parse with
+// CorruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
+// an fn moving a row's entry ahead in the scan's direction meets it again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
 		return ErrTxDone

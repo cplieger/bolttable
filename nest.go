@@ -65,15 +65,14 @@ func (h *handle) refuseNested(ctx context.Context, call string, write bool) erro
 	return refuseNested(ctx, h.owns, h.path, call, write)
 }
 
-// refuseNested checks ctx's markers before a read or a write call on the
-// file at path of the handle owns recognises: a transaction of the same
-// handle waits on itself, and a write from a commit callback would wait
-// for its own delivery. On another file, a write from a Batch member's run
-// would repeat when the member's fn runs again; any transaction inside a
-// read of a writable handle, and a write inside a write on a file whose
-// path sorts after path, can deadlock with a commit growing the other
-// file's mapping, which waits for its reads. A ReadDB never commits, so a
-// read of one holds back no commit. An open hook's context is admitted.
+// refuseNested checks ctx's markers before a read or a write call on the file
+// at path of the handle owns recognises. A transaction of the same handle
+// waits on itself, and a write from a commit callback waits for its own
+// delivery. On another file, a Batch member's write would repeat when its fn
+// runs again; a transaction inside a read of a writable handle, or a write
+// inside a write on a file whose path sorts after path, can deadlock with a
+// commit growing the other file's mapping. A ReadDB never commits, and an open
+// hook's context is admitted.
 func refuseNested(ctx context.Context, owns func(*marker) bool, path, call string, write bool) error {
 	batch, inRead, outOfOrder := false, false, false
 	for m := markerOf(ctx); m != nil; m = m.prev {

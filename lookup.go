@@ -47,14 +47,13 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 }
 
 // Row returns the row hit names, decoded as Get decodes it, only when hit's
-// entry still stands in r and the row still produces it. An entry gone, or
-// naming another row, answers found false with a nil error (a write in r
-// moved it); an entry whose row is absent answers a *CorruptError
-// CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
-// A unique entry that does not split, or a nested bucket at the entry's
-// key, answers CorruptIndexEntry, a row key that does not parse
-// CorruptIndexRowKey, a row that does not decode Get's *CorruptError, and a
-// failing or panicking extractor a *CallbackError.
+// entry still stands in r and the row still produces it. An entry gone or
+// naming another row answers found false and a nil error: a write in r moved
+// it. A *CorruptError answers an absent row (CorruptIndexDangling), a row that
+// no longer produces the entry (CorruptIndexStale), a unique entry that does
+// not split or a nested bucket at its key (CorruptIndexEntry) and a row key
+// that does not parse (CorruptIndexRowKey). A row that does not decode answers
+// Get's *CorruptError, and a failing or panicking extractor a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
 		return v, false, ErrTxDone

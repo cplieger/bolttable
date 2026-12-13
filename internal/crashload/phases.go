@@ -141,8 +141,9 @@ type workload struct {
 }
 
 // applyControls sets the faults of the red controls flags names and
-// answers the function that restores them.
+// answers the function that restores them and w's syncsOff.
 func (w *workload) applyControls(flags []string) (restore func()) {
+	prev := w.syncsOff
 	var restores []func()
 	for _, r := range redControls {
 		if slices.Contains(flags, r.flag) {
@@ -154,6 +155,7 @@ func (w *workload) applyControls(flags []string) (restore func()) {
 		for _, restore := range restores {
 			restore()
 		}
+		w.syncsOff = prev
 	}
 }
 

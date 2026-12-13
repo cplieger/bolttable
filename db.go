@@ -156,6 +156,7 @@ type handle struct {
 	damage   *logDamage                                 // the change-log damage this open's reads met
 	path     string                                     // the data file's absolute path, which orders writes on two files
 	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
+	data     *dataFile
 	name     string
 	epoch    [16]byte // the open's, drawn as it begins
 	keep     uint64   // Options.retention, which each logged revision trims by; 0 on a read-only open, which logs none
@@ -241,7 +242,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.epoch = h.epoch
-	r.refused, r.damage = h.refused, h.damage
+	r.refused, r.damage, r.data = h.refused, h.damage, h.data
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

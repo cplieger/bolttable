@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"golang.org/x/sys/unix"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
+	"golang.org/x/sys/unix"
 )
 
 // freeFault is a Faults.Free that answers n, or err when it is set, and
@@ -105,6 +105,33 @@ func TestDiskFreeReadsFilesystem(t *testing.T) {
 		if n, err := l.DiskFree(); err != nil || n != 4242 {
 			t.Errorf("Live.DiskFree = %d, %v, want 4242, nil", n, err)
 		}
+		held, done := make(chan struct{}), make(chan struct{})
+		viewEnded := make(chan error, 1)
+		go func() {
+			viewEnded <- l.View(t.Context(), func(*bolttable.ReadTx) error {
+				close(held)
+				<-done
+				return nil
+			})
+		}()
+		<-held
+		closing := make(chan error, 1)
+		go func() { closing <- l.Reopen(closeContext(t)) }()
+		for deadline := time.Now().Add(5 * time.Second); !errors.Is(l.View(t.Context(), viewNothing), bolttable.ErrClosed); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the Reopen never closed admission")
+			}
+		}
+		if n, err := l.DiskFree(); err != nil || n != 4242 {
+			t.Errorf("Live.DiskFree while a Reopen drains the open = %d, %v, want 4242, nil", n, err)
+		}
+		close(done)
+		if err := <-viewEnded; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-closing; err != nil {
+			t.Fatal(err)
+		}
 		pinned, release, err := l.Pin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +182,7 @@ func TestFilesystemAtReadsFilesystem(t *testing.T) {
 	})
 	t.Run("tmpfs", func(t *testing.T) {
 		var st unix.Statfs_t
-		if err := unix.Statfs("/dev/shm", &st); err != nil || uint32(st.Type) != unix.TMPFS_MAGIC { //nolint:gosec // the magic number is 32 bits wide
+		if err := unix.Statfs("/dev/shm", &st); err != nil || uint32(st.Type) != unix.TMPFS_MAGIC {
 			t.Skipf("/dev/shm is not a tmpfs here (%v)", err)
 		}
 		dir, err := os.MkdirTemp("/dev/shm", "bolttable-fs-")
@@ -175,10 +202,18 @@ func TestFilesystemAtReadsFilesystem(t *testing.T) {
 			magic    int64
 			enforced bool
 		}{
-			{"ext4", 0xef53, true}, {"xfs", 0x58465342, true}, {"btrfs", 0x9123683e, true},
-			{"zfs", 0x2fc12fc1, true}, {"f2fs", 0xf2f52010, true}, {"tmpfs", 0x01021994, true},
-			{"nfs", 0x6969, false}, {"smb", 0x517b, false}, {"smb", 0xfe534d42, false},
-			{"cifs", 0xff534d42, false}, {"fuse", 0x65735546, false}, {"unknown", 0x12345678, false},
+			{"ext4", 0xef53, true},
+			{"xfs", 0x58465342, true},
+			{"btrfs", 0x9123683e, true},
+			{"zfs", 0x2fc12fc1, true},
+			{"f2fs", 0xf2f52010, true},
+			{"tmpfs", 0x01021994, true},
+			{"nfs", 0x6969, false},
+			{"smb", 0x517b, false},
+			{"smb", 0xfe534d42, false},
+			{"cifs", 0xff534d42, false},
+			{"fuse", 0x65735546, false},
+			{"unknown", 0x12345678, false},
 		} {
 			restore := bolttable.SetFstatfs(func(_ int, st *unix.Statfs_t) error {
 				*st = unix.Statfs_t{Type: c.magic, Bsize: 4096, Bavail: 3}

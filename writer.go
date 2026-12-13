@@ -175,5 +175,6 @@ func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t.read.epoch = db.epoch
 	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
 	t.read.damage = db.damage
+	t.read.data = db.data
 	return t
 }

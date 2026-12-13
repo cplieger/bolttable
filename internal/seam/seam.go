@@ -59,6 +59,7 @@ type Faults struct {
 	AfterMeta  func(c Commit) bool
 	BeforeMeta func(c Commit)
 	Close      func() error
+	Free       func(dir string) (int64, error)
 }
 
 // Commit is bolttabletest.Commit.

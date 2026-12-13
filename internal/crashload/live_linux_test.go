@@ -328,9 +328,14 @@ func TestOnlyTheEngineNoSyncControlDropsTheMetaFault(t *testing.T) {
 		{flags: []string{"red"}, metaFault: false},
 	} {
 		w := &workload{sync: true}
-		w.applyControls(c.flags)()
+		restore := w.applyControls(c.flags)
+		t.Cleanup(restore)
 		if got := w.metaFault(); got != c.metaFault {
 			t.Errorf("a -sync run with the controls %q has metaFault %v, want %v", c.flags, got, c.metaFault)
+		}
+		restore()
+		if !w.metaFault() {
+			t.Errorf("a -sync run whose controls %q were restored has no meta fault", c.flags)
 		}
 	}
 	if (&workload{}).metaFault() {

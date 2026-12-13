@@ -78,17 +78,13 @@ func runVerb(fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	var restores []func()
+	var on []string
 	for i, r := range redControls {
 		if *red[i] {
-			restores = append(restores, r.apply())
+			on = append(on, r.flag)
 		}
 	}
-	defer func() {
-		for _, restore := range restores {
-			restore()
-		}
-	}()
+	defer w.applyControls(on)()
 	if err := runPhases(w); err != nil {
 		fmt.Fprintln(stderr, "crashload run:", err)
 		return 1

@@ -10,12 +10,12 @@ import (
 )
 
 // The write-fence phase: Faults.Commit fails one operation in ten, then
-// one commit is fenced after its meta write, with -sync by the meta-page
-// fault and otherwise by Faults.AfterMeta. Live.Reopen lifts the fence
-// and liftedOps operations reuse the pages the fenced commit freed; with
-// -sync the workload then remounts and checks every acknowledged
-// operation through a cold open. The rows oracle's checks 4 and 5 judge
-// its images.
+// one commit is fenced after its meta write, by the meta-page fault with
+// -sync and the engine's syncs on, otherwise by Faults.AfterMeta.
+// Live.Reopen lifts the fence and liftedOps operations reuse the pages the
+// fenced commit freed; under the meta fault the workload then remounts and
+// checks every acknowledged operation through a cold open. The rows
+// oracle's checks 4 and 5 judge its images.
 func init() { register("write-fence", runWriteFence, nil) }
 
 const (
@@ -58,7 +58,7 @@ func runWriteFence(w *workload) error {
 	if err == nil {
 		err = w.runOps(s, liftedOps)
 	}
-	if err = closing(s, err); err != nil || !w.sync {
+	if err = closing(s, err); err != nil || !w.metaFault() {
 		return err
 	}
 	return w.coldOpen()
@@ -84,11 +84,12 @@ func (w *workload) commitFaults(s *store) error {
 	return nil
 }
 
-// fenceOne runs the fenced operation: with -sync under the meta-page
-// fault, cleared once it answers, else with Faults.AfterMeta fencing it.
+// fenceOne runs the fenced operation: under the meta-page fault, cleared
+// once it answers, when metaFault reports it, else with Faults.AfterMeta
+// fencing it.
 // It must answer ErrCommitUnknown, and the open must then refuse writes.
 func (w *workload) fenceOne(s *store) error {
-	if w.sync {
+	if w.metaFault() {
 		extents, err := metaExtents(storePath(w.dir))
 		if err != nil {
 			return fmt.Errorf("the meta pages' extents: %w", err)
@@ -100,7 +101,7 @@ func (w *workload) fenceOne(s *store) error {
 		w.fenceOp = fencedOp
 	}
 	o, err := w.update(s, payloadSize(fencedOp))
-	if w.sync {
+	if w.metaFault() {
 		if cerr := w.request("fault-clear"); err == nil {
 			err = cerr
 		}

@@ -200,12 +200,11 @@ func (op *opening) existing() error {
 	return op.startEngine(f)
 }
 
-// Test seams, nil outside tests: metaWriteHook runs before each write of
-// the durable-meta step and dataSyncHook before its sync; an error
-// replaces the call.
+// The durable-meta step's page write and its sync, which tests replace
+// to observe or fail the call itself.
 var (
-	metaWriteHook func(off int64, b []byte) error
-	dataSyncHook  func() error
+	metaWriteAt = (*os.File).WriteAt
+	metaSync    = unix.Fdatasync
 )
 
 // durableMeta is the durable-meta step: it writes both meta pages back
@@ -216,25 +215,11 @@ var (
 func durableMeta(f *os.File, pages *checkedPages, path string) error {
 	for _, m := range pages.metas {
 		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
-		var err error
-		if metaWriteHook != nil {
-			err = metaWriteHook(off, m.b)
-		}
-		if err == nil {
-			_, err = f.WriteAt(m.b, off)
-		}
-		if err != nil {
+		if _, err := metaWriteAt(f, m.b, off); err != nil {
 			return metaNotDurable(path, err)
 		}
 	}
-	var err error
-	if dataSyncHook != nil {
-		err = dataSyncHook()
-	}
-	if err == nil {
-		err = unix.Fdatasync(int(f.Fd()))
-	}
-	if err != nil {
+	if err := metaSync(int(f.Fd())); err != nil {
 		return metaNotDurable(path, err)
 	}
 	return nil

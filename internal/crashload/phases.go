@@ -92,7 +92,8 @@ func missingPhases() []string {
 // proving the suite detects what it controls; apply sets its fault in the
 // workload's process. The suite runs each before the real workload and
 // stops its replay at the first failing image. syncsOff marks a control
-// under which no commit syncs, so no meta write can fail at its sync.
+// under which no commit syncs its meta write, so the meta-page fault
+// cannot fail one at its sync.
 type redControl struct {
 	apply    func() (restore func())
 	flag     string
@@ -134,8 +135,8 @@ type workload struct {
 	mu     sync.Mutex
 	hookMu sync.Mutex
 	sync   bool
-	// syncsOff is set under a red control that turns the engine's syncs
-	// off.
+	// syncsOff is set under a red control under which no commit syncs its
+	// meta write.
 	syncsOff bool
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 func TestDrainWaitsForPin(t *testing.T) {
-	l, _, _ := openLive(t, storeOptions())
+	l, _ := openLive(t, storeOptions())
 	_, release, err := l.Pin(bolttable.WithLabel(t.Context(), "export"))
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestDrainWaitsForPin(t *testing.T) {
 }
 
 func TestPinRelease(t *testing.T) {
-	l, users, _ := openLive(t, storeOptions())
+	l, users := openLive(t, storeOptions())
 	db, release, err := l.Pin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
 		rec, logger := newRecorder()
 		o := storeOptions()
 		o.Logger = logger
-		l, _, _ := openLive(t, o)
+		l, _ := openLive(t, o)
 		func() {
 			db, _, err := l.Pin(bolttable.WithLabel(t.Context(), "leaky"))
 			if err != nil {
@@ -162,7 +162,7 @@ func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
 		rec, logger := newRecorder()
 		o := storeOptions()
 		o.Logger = logger
-		l, _, _ := openLive(t, o)
+		l, _ := openLive(t, o)
 		var release func()
 		func() {
 			db, rel, err := l.Pin(bolttable.WithLabel(t.Context(), "held"))

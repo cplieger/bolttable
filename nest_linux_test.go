@@ -98,7 +98,7 @@ func TestNestedTxRefused(t *testing.T) {
 		})
 	})
 	t.Run("a delivery's context of an earlier open of a Live", func(t *testing.T) {
-		l, users, _ := openLive(t, storeOptions())
+		l, users := openLive(t, storeOptions())
 		kept := make(chan context.Context, 1)
 		if err := l.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { kept <- ctx })); err != nil {
 			t.Fatal(err)

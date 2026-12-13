@@ -129,7 +129,7 @@ func onOpenDiagnostics(t *testing.T) ([]error, []string) {
 // DB and the Live's forwarders, inside a Live's View while a writer's
 // commit is held.
 func liveEntryPoints(t *testing.T, cases []entryPointCase) {
-	l, users, _ := openLive(t, storeOptions())
+	l, users := openLive(t, storeOptions())
 	pinned, release, err := l.Pin(t.Context())
 	if err != nil {
 		t.Fatal(err)

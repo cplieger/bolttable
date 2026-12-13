@@ -48,14 +48,14 @@ func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options
 }
 
 // openLive is a Live over a new store under o, opened.
-func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Table[uint64, row], string) {
+func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Table[uint64, row]) {
 	t.Helper()
 	path, s, users := liveStore(t)
 	l := newLive(t, path, s, o)
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	return l, users, path
+	return l, users
 }
 
 // deadlineIn is a context that ends after d.
@@ -93,7 +93,7 @@ func mustOnOpen(t *testing.T, l *bolttable.Live, fn func(context.Context, *boltt
 }
 
 func TestLiveServesItsOpen(t *testing.T) {
-	l, users, _ := openLive(t, storeOptions())
+	l, users := openLive(t, storeOptions())
 	if err := l.Update(t.Context(), putRow(users, 1, 7)); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestLiveOpensItsLeasedPath(t *testing.T) {
 }
 
 func TestLiveAfterCloseWithAnEndedContext(t *testing.T) {
-	l, _, _ := openLive(t, storeOptions())
+	l, _ := openLive(t, storeOptions())
 	if err := l.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestLiveOpenNeverCreates(t *testing.T) {
 
 func TestStateChecksUnderSlot(t *testing.T) {
 	t.Run("a Reopen queued behind Close", func(t *testing.T) {
-		l, _, _ := openLive(t, storeOptions())
+		l, _ := openLive(t, storeOptions())
 		pinned, release, err := l.Pin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -663,7 +663,7 @@ func TestFailedEngineCloseReopens(t *testing.T) {
 
 func TestAdmissionStates(t *testing.T) {
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		l, users, _ := openLive(t, storeOptions())
+		l, users := openLive(t, storeOptions())
 		inView, leave := make(chan struct{}), make(chan struct{})
 		viewed := make(chan error, 1)
 		go func() {

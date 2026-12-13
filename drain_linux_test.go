@@ -46,7 +46,7 @@ func TestDrainNamesHolders(t *testing.T) {
 			once.Do(func() { close(inCommit); <-leaveCommit })
 		}
 	}
-	l, users, _ := openLive(t, o)
+	l, users := openLive(t, o)
 	if err := l.Update(t.Context(), putRow(users, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestDrainNamesHolders(t *testing.T) {
 	}
 	t.Run("a Reopen held in a hook", drainNamesMaintenance)
 	t.Run("an unlabelled holder names its caller", func(t *testing.T) {
-		l, _, _ := openLive(t, storeOptions())
+		l, _ := openLive(t, storeOptions())
 		_, release, err := l.Pin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -114,7 +114,7 @@ func TestDrainNamesHolders(t *testing.T) {
 		}
 	})
 	t.Run("a pin taken and released in one function", func(t *testing.T) {
-		l, _, _ := openLive(t, storeOptions())
+		l, _ := openLive(t, storeOptions())
 		size := func() {
 			db, release, err := l.Pin(t.Context())
 			if err != nil {

@@ -517,7 +517,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 		})
 	}
 	t.Run("Live reopen", func(t *testing.T) {
-		l, _, _ := openLive(t, storeOptions())
+		l, _ := openLive(t, storeOptions())
 		opts := recordEngineOptions(t)
 		if err := l.Reopen(closeContext(t)); err != nil {
 			t.Fatal(err)
@@ -919,7 +919,7 @@ func TestDrainNeedsDeadline(t *testing.T) {
 	if err := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }); err != nil {
 		t.Errorf("a View after the refused Close: %v", err)
 	}
-	l, _, _ := openLive(t, storeOptions())
+	l, _ := openLive(t, storeOptions())
 	epoch := l.Epoch()
 	if err := l.Reopen(context.Background()); !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("Live.Reopen with no deadline = %v, want ErrMisuse", err)

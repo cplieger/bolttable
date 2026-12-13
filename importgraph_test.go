@@ -145,7 +145,7 @@ type tbRecorder struct {
 	errs []string
 }
 
-func (r *tbRecorder) Helper() {}
+func (*tbRecorder) Helper() {}
 
 func (r *tbRecorder) Error(args ...any) { r.errs = append(r.errs, fmt.Sprint(args...)) }
 

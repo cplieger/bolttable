@@ -18,36 +18,34 @@ func (tx *Tx) Context() context.Context { return tx.read.ctx }
 func (r *ReadTx) Context() context.Context { return r.ctx }
 
 // marker is the context value of every context the library hands to app
-// code: the open it names and whether it is a Batch member's run. A
-// marker is found by value, so a derived context keeps it, and prev is
-// the marker the context already held, from a transaction of another
-// file. open is nil for Create's birth transaction, which has no open
-// yet.
+// code: what it marks, of which open and file, and whether it is a Batch
+// member's run. A marker is found by value, so a derived context keeps
+// it, and prev is the marker the context already held, from a transaction
+// of another file. open is nil for Create's birth transaction, which has
+// no open yet.
 type marker struct {
-	open     *handle
-	prev     *marker
-	batch    bool
-	delivery bool // a commit callback's context: writes and waits are refused, reads admitted
-	hook     bool // an open hook's context: reads and writes admitted, waits refused
+	open  *handle
+	prev  *marker
+	path  string // the absolute path of the marked file
+	kind  markKind
+	batch bool
 }
+
+type markKind uint8
+
+const (
+	markWrite    markKind = iota // a write transaction
+	markRead                     // a read transaction
+	markDelivery                 // a commit callback's context: writes and waits are refused, reads admitted
+	markHook                     // an open hook's context: reads and writes admitted, waits refused
+)
 
 type markerKey struct{}
 
-func mark(ctx context.Context, open *handle, batch bool) context.Context {
-	prev, _ := ctx.Value(markerKey{}).(*marker)
-	return context.WithValue(ctx, markerKey{}, &marker{open: open, prev: prev, batch: batch})
-}
-
-// markDelivery is ctx with the delivery marker of open.
-func markDelivery(ctx context.Context, open *handle) context.Context {
-	prev, _ := ctx.Value(markerKey{}).(*marker)
-	return context.WithValue(ctx, markerKey{}, &marker{open: open, prev: prev, delivery: true})
-}
-
-// markHook is ctx with the open hook marker of open.
-func markHook(ctx context.Context, open *handle) context.Context {
-	prev, _ := ctx.Value(markerKey{}).(*marker)
-	return context.WithValue(ctx, markerKey{}, &marker{open: open, prev: prev, hook: true})
+// mark is ctx with m, whose prev it sets.
+func mark(ctx context.Context, m marker) context.Context {
+	m.prev, _ = ctx.Value(markerKey{}).(*marker)
+	return context.WithValue(ctx, markerKey{}, &m)
 }
 
 func markerOf(ctx context.Context) *marker {
@@ -64,34 +62,45 @@ func (h *handle) owns(m *marker) bool {
 // refuseNested checks ctx's markers before h admits call, a read or a
 // write.
 func (h *handle) refuseNested(ctx context.Context, call string, write bool) error {
-	return refuseNested(ctx, h.owns, call, write)
+	return refuseNested(ctx, h.owns, h.path, call, write)
 }
 
-// refuseNested checks ctx's markers before a read or a write call of the
-// handle owns recognises: a transaction of the same handle waits on itself,
-// a write from a commit callback would wait for its own delivery, and a
-// write from a Batch member's run on another file would repeat when the
-// member's fn runs again. An open hook's context is admitted.
-func refuseNested(ctx context.Context, owns func(*marker) bool, call string, write bool) error {
-	batch := false
+// refuseNested checks ctx's markers before a read or a write call on the
+// file at path of the handle owns recognises: a transaction of the same
+// handle waits on itself, and a write from a commit callback would wait
+// for its own delivery. On another file, a write from a Batch member's run
+// would repeat when the member's fn runs again; any transaction inside a
+// read of a writable handle, and a write inside a write on a file whose
+// path sorts after path, can deadlock with a commit growing the other
+// file's mapping, which waits for its reads. A ReadDB never commits, so a
+// read of one holds back no commit. An open hook's context is admitted.
+func refuseNested(ctx context.Context, owns func(*marker) bool, path, call string, write bool) error {
+	batch, inRead, outOfOrder := false, false, false
 	for m := markerOf(ctx); m != nil; m = m.prev {
 		if !owns(m) {
 			batch = batch || m.batch
+			inRead = inRead || m.kind == markRead && m.open.ws != nil
+			outOfOrder = outOfOrder || write && m.kind == markWrite && path <= m.path
 			continue
 		}
 		switch {
-		case m.hook:
-		case m.delivery && write:
+		case m.kind == markHook:
+		case m.kind == markDelivery && write:
 			return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
-		case m.delivery:
+		case m.kind == markDelivery:
 		case write:
 			return fmt.Errorf("%w: %s inside a transaction of the same handle", ErrReentrant, call)
 		default:
 			return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", ErrReentrant, call)
 		}
 	}
-	if write && batch {
+	switch {
+	case write && batch:
 		return fmt.Errorf("%w: %s on another file from a Batch member, whose fn may run again", ErrMisuse, call)
+	case inRead:
+		return fmt.Errorf("%w: %s: transaction on another file inside a read", ErrReentrant, call)
+	case outOfOrder:
+		return fmt.Errorf("%w: %s: write on another file out of path order", ErrReentrant, call)
 	}
 	return nil
 }

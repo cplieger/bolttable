@@ -168,7 +168,7 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
-	t := newTx(mark(ctx, &db.handle, batch), p, db.schema)
+	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
 	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
 	return t
 }

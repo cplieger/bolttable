@@ -34,16 +34,16 @@ type birth struct {
 	build  string
 }
 
-// write runs the birth in tx, which the caller commits or rolls back;
-// init's Tx context is ctx with a marker of no open.
-func (b *birth) write(ctx context.Context, tx *bbolt.Tx) error {
+// write runs the birth of the store at path in tx, which the caller
+// commits or rolls back; init's Tx context is ctx with a marker of no open.
+func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	if err := b.records(tx); err != nil {
 		return err
 	}
 	if b.init == nil {
 		return nil
 	}
-	t := newTx(mark(ctx, nil, false), &physical{tx: tx}, b.schema)
+	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx}, b.schema)
 	t.run.birth, t.run.removals = true, b.before != nil
 	defer t.read.end()
 	initErr := runInit(b.init, t)

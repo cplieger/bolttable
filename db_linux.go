@@ -92,7 +92,7 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
-		handle: newHandle(op.engine, op.schema, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
 		cause: OpenStart, epoch: epoch,
 	}}
@@ -324,7 +324,7 @@ func (op *opening) birth(b *birth) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := b.write(op.ctx, tx); err != nil {
+	if err := b.write(op.ctx, op.abs, tx); err != nil {
 		return err
 	}
 	committed = true
@@ -357,7 +357,7 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
-	h := newHandle(op.engine, op.schema, op.opts.Name)
+	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name)
 	h.ws, h.file = op.ws, op.ef
 	cpErr := commitPoint(&h, p, op.opts.Build)
 	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
@@ -444,7 +444,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		_ = engineClose(e.Close)
 		return nil, err
 	}
-	db := &ReadDB{handle: newHandle(e, s, "")}
+	db := &ReadDB{handle: newHandle(e, s, abs, "")}
 	db.refused = refused
 	_, _ = rand.Read(db.epoch[:])
 	return db, nil

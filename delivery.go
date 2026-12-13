@@ -45,7 +45,7 @@ func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
 	db.writer.tail = d.done
 	for _, t := range runs {
-		ctx := markDelivery(context.WithoutCancel(t.run.caller), &db.handle)
+		ctx := mark(context.WithoutCancel(t.run.caller), marker{open: &db.handle, path: db.path, kind: markDelivery})
 		var rev uint64
 		if c := t.run.change; c != nil {
 			rev = c.Rev
@@ -81,7 +81,7 @@ func (db *DB) appendGap(runs []*Tx) *delivery {
 		return d
 	}
 	c := Change{Rev: first, Reserved: &Reserved{Kind: ReservedGap, Through: last}}
-	ctx := markDelivery(context.Background(), &db.handle)
+	ctx := mark(context.Background(), marker{open: &db.handle, path: db.path, kind: markDelivery})
 	d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: first, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, c) }})
 	return d
 }

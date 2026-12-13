@@ -317,7 +317,6 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		})
 		close(release)
 		wg.Wait()
-		beforeB++
 	})
 	t.Run("the opposite-order wait", func(t *testing.T) {
 		// H holds B's writer until G answers and then reads A, so a G that
@@ -342,7 +341,6 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		})
 		close(answered)
 		wg.Wait()
-		beforeB++
 	})
 	t.Run("a Live forwarder", func(t *testing.T) {
 		l, users := openLive(t, storeOptions())
@@ -387,7 +385,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		}
 	})
 	if a2, b2 := servedID(t, a.db), servedID(t, b.db); a2 != beforeA || b2 != beforeB {
-		t.Errorf("served transaction IDs A %d to %d, B %d to %d, want only the outer writes' commits", beforeA, a2, beforeB, b2)
+		t.Errorf("served transaction IDs A %d to %d, B %d to %d, want no commit", beforeA, a2, beforeB, b2)
 	}
 	view(t, b.db, func(r *bolttable.ReadTx) {
 		if _, ok := bolttable.StoredRow(r, b.users, u64(90)); ok {

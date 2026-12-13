@@ -124,7 +124,7 @@ func (db *DB) dueLocked(g *group) {
 	if db.writer.forming == g {
 		db.writer.forming = nil
 	}
-	go db.run(g, db.hold())
+	go db.run(g, db.hold(HolderMaintenance, "batch group"))
 }
 
 // withdraw removes m from g unless g's runner has started it; a forming

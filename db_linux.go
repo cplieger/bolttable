@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,6 +27,8 @@ type opening struct {
 	engine *bbolt.DB
 	ef     *os.File // the descriptor the engine took
 	ws     *writeState
+	plan   *plan // the planning read's
+	live   *Live // the Live the open serves, whose lease it runs under
 	abs    string
 	base   string
 	opts   Options
@@ -34,15 +37,18 @@ type opening struct {
 }
 
 // openStore runs the open's file steps, with the new store's steps for
-// Create, then the planning read, for Open and Create alike.
-func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth) (db *DB, err error) {
+// Create, then the planning read, for Open and Create alike. The open's
+// epoch is drawn as it begins.
+func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth, as openAs) (db *DB, err error) {
+	var epoch [16]byte
+	_, _ = rand.Read(epoch[:])
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
 	}
 	op := &opening{
 		ctx: ctx, schema: s, opts: *o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name),
-		ws: newWriteState(o.faults),
+		ws: newWriteState(o.faults, as.health()), live: as.live,
 	}
 	opened := false
 	defer func() {
@@ -79,13 +85,26 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 		return nil, err
 	}
 	opened = true
-	db = &DB{
-		handle: newHandle(op.engine, s, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+	return op.newDB(as, epoch), nil
+}
+
+// newDB is the DB of the open op completed, serving as.
+func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
+	o := &op.opts
+	db := &DB{dbOpen: &dbOpen{
+		handle: newHandle(op.engine, op.schema, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
+		cause: OpenStart, epoch: epoch,
+	}}
+	if as.live != nil {
+		db.cause = as.cause
+	}
+	if op.plan != nil {
+		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
 	}
 	db.writer.last = op.last
-	db.ws, db.file = op.ws, op.ef
-	return db, nil
+	db.ws, db.file, db.live = op.ws, op.ef, as.live
+	return db
 }
 
 // unwind closes what a failed open holds, in reverse order: the engine,
@@ -99,7 +118,7 @@ func (op *opening) unwind() {
 	case op.file != nil:
 		closeDescriptor(op.file)
 	}
-	if op.lock == nil {
+	if op.lock == nil || op.live != nil {
 		return
 	}
 	op.lock.unadopt()
@@ -108,30 +127,18 @@ func (op *opening) unwind() {
 	}
 }
 
-// lease takes the lease through the anchor, or adopts Options.Lock.
+// lease runs the open under its Live's lease, or takes the lease through
+// the anchor, or adopts Options.Lock.
 func (op *opening) lease() error {
-	if l := op.opts.Lock; l != nil {
-		if err := l.adopt(op.abs); err != nil {
-			return err
-		}
-		op.lock = l
+	if op.live != nil {
+		op.lock = op.live.lock
 		return step(op.ctx, "lease")
 	}
-	ctx, wait := op.ctx, op.opts.LockWait > 0 && markerOf(op.ctx) == nil
-	if wait {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(op.ctx, op.opts.LockWait)
-		defer cancel()
-	}
-	l, err := lockPath(ctx, op.abs, wait)
+	l, owned, err := takeLease(op.ctx, op.abs, &op.opts)
 	if err != nil {
-		return leaseTriedOnce(op.ctx, err)
-	}
-	if err := l.adopt(op.abs); err != nil {
-		_ = l.Release()
 		return err
 	}
-	op.lock, op.owned = l, true
+	op.lock, op.owned = l, owned
 	return step(op.ctx, "lease")
 }
 
@@ -193,12 +200,11 @@ func (op *opening) existing() error {
 	return op.startEngine(f)
 }
 
-// Test seams, nil outside tests: metaWriteHook runs before each write of
-// the durable-meta step and dataSyncHook before its sync; an error
-// replaces the call.
+// The durable-meta step's page write and its sync, which tests replace
+// to observe or fail the call itself.
 var (
-	metaWriteHook func(off int64, b []byte) error
-	dataSyncHook  func() error
+	metaWriteAt = (*os.File).WriteAt
+	metaSync    = unix.Fdatasync
 )
 
 // durableMeta is the durable-meta step: it writes both meta pages back
@@ -209,25 +215,11 @@ var (
 func durableMeta(f *os.File, pages *checkedPages, path string) error {
 	for _, m := range pages.metas {
 		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
-		var err error
-		if metaWriteHook != nil {
-			err = metaWriteHook(off, m.b)
-		}
-		if err == nil {
-			_, err = f.WriteAt(m.b, off)
-		}
-		if err != nil {
+		if _, err := metaWriteAt(f, m.b, off); err != nil {
 			return metaNotDurable(path, err)
 		}
 	}
-	var err error
-	if dataSyncHook != nil {
-		err = dataSyncHook()
-	}
-	if err == nil {
-		err = unix.Fdatasync(int(f.Fd()))
-	}
-	if err != nil {
+	if err := metaSync(int(f.Fd())); err != nil {
 		return metaNotDurable(path, err)
 	}
 	return nil
@@ -364,6 +356,7 @@ func (op *opening) planningRead() error {
 	if err := step(op.ctx, "library"); err != nil {
 		return err
 	}
+	op.plan = p
 	h := newHandle(op.engine, op.schema, op.opts.Name)
 	h.ws, h.file = op.ws, op.ef
 	cpErr := commitPoint(&h, p, op.opts.Build)
@@ -453,6 +446,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	}
 	db := &ReadDB{handle: newHandle(e, s, "")}
 	db.refused = refused
+	_, _ = rand.Read(db.epoch[:])
 	return db, nil
 }
 

@@ -91,15 +91,18 @@ func missingPhases() []string {
 // redControl is a run whose images the check must fail on some point,
 // proving the suite detects what it controls; apply sets its fault in the
 // workload's process. The suite runs each before the real workload and
-// stops its replay at the first failing image.
+// stops its replay at the first failing image. syncsOff marks a control
+// under which no commit syncs its meta write, so the meta-page fault
+// cannot fail one at its sync.
 type redControl struct {
-	apply func() (restore func())
-	flag  string
+	apply    func() (restore func())
+	flag     string
+	syncsOff bool
 }
 
 var redControls = []redControl{
 	{flag: "red-publish", apply: bolttabletest.SkipPublicationSyncs},
-	{flag: "red", apply: engineSyncsOff},
+	{flag: "red", apply: engineSyncsOff, syncsOff: true},
 }
 
 // engineSyncsOff turns on bbolt's NoSync for every engine open of the run.
@@ -115,8 +118,11 @@ type workload struct {
 	hookErr error
 	in      *bufio.Reader
 	dir     string
-	seed    int64
-	ops     uint64 // the last operation started
+	// acked are the operations answered nil, in order, which a cold open
+	// must find.
+	acked []uint64
+	seed  int64
+	ops   uint64 // the last operation started
 	// opens counts the run's writable opens and creations, the n of open-<n>.
 	opens int
 	// clockBack sets each operation's Op.Now this far behind the clock.
@@ -129,7 +135,33 @@ type workload struct {
 	mu     sync.Mutex
 	hookMu sync.Mutex
 	sync   bool
+	// syncsOff is set under a red control under which no commit syncs its
+	// meta write.
+	syncsOff bool
 }
+
+// applyControls sets the faults of the red controls flags names and
+// answers the function that restores them and w's syncsOff.
+func (w *workload) applyControls(flags []string) (restore func()) {
+	prev := w.syncsOff
+	var restores []func()
+	for _, r := range redControls {
+		if slices.Contains(flags, r.flag) {
+			restores = append(restores, r.apply())
+			w.syncsOff = w.syncsOff || r.syncsOff
+		}
+	}
+	return func() {
+		for _, restore := range restores {
+			restore()
+		}
+		w.syncsOff = prev
+	}
+}
+
+// metaFault reports whether the write-fence phase fences through the
+// device's meta-page fault: with -sync and the engine's syncs on.
+func (w *workload) metaFault() bool { return w.sync && !w.syncsOff }
 
 // commands are the lines the suite reads as requests, never as marks.
 var commands = []string{"fault-arm", "fault-clear", "remount"}

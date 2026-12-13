@@ -139,6 +139,20 @@ func closeStore(db *bolttable.DB) error {
 	return db.Close(ctx)
 }
 
+// closeLive closes l within a minute, the deadline Close needs.
+func closeLive(l *bolttable.Live) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return l.Close(ctx)
+}
+
+// reopenLive reopens l within a minute, the deadline Reopen needs.
+func reopenLive(l *bolttable.Live) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return l.Reopen(ctx)
+}
+
 // closeReadDB closes a read-only open within a minute.
 func closeReadDB(db *bolttable.ReadDB) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

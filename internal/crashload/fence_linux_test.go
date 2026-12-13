@@ -11,15 +11,9 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The write-fence phase's schedule as the tests read it: 30 operations,
-// every tenth failed by Faults.Commit, one fenced by Faults.AfterMeta,
-// then the reopen's ten.
-const (
-	fenceFirst    = 486 + sequenceOps + stampOps
-	fenceFailures = 3
-	fenceOps      = 31
-	fenceTailOps  = 10
-)
+// The write-fence phase's schedule as the tests read it: Faults.Commit
+// fails every tenth of its first 30 operations.
+const fenceFailures = faultOps / faultEvery
 
 // attemptMark is one attempt or commit mark: its verb, the attempt's
 // ordinal and the operations its labels name, in join order.
@@ -59,16 +53,16 @@ func attemptMarks(t *testing.T, marks []string) []attemptMark {
 }
 
 func TestWriteFencePhaseFailsThenFencesThenLifts(t *testing.T) {
+	causes := recordCauses(t)
 	img := runWorkload(t)
 	phase := outcomes(between(t, img.marks, "open-9", "open-10"))
 	var want []string
-	for k := range uint64(fenceOps) {
-		i := fenceFirst + k
+	for i := uint64(fenceBase + 1); i <= fencedOp; i++ {
 		answer := markAcked
 		switch {
-		case k == fenceOps-1:
+		case i == fencedOp:
 			answer = markUnknown
-		case (k+1)%10 == 0:
+		case (i-fenceBase)%faultEvery == 0:
 			answer = markFailed
 		}
 		want = append(want, fmt.Sprintf("start-%d", i), fmt.Sprintf("%s-%d", answer, i))
@@ -76,32 +70,70 @@ func TestWriteFencePhaseFailsThenFencesThenLifts(t *testing.T) {
 	if !slices.Equal(phase, want) {
 		t.Errorf("the write-fence phase's marks %q, want %q", phase, want)
 	}
-	at := slices.Index(img.marks, "open-10")
-	if at < 0 {
-		t.Fatal("no open-10 mark: the fence was not lifted by a reopen")
+	if got := (*causes)[:2]; !slices.Equal(got, []bolttable.OpenCause{bolttable.OpenStart, bolttable.OpenReopen}) {
+		t.Errorf("the write-fence phase's opens had the causes %v, want a Live's Open, then the Reopen that lifts the fence", got)
 	}
-	tail := operationSteps(t, img.marks[at+1:], fenceFirst+fenceOps)
-	if len(tail) != fenceTailOps || slices.ContainsFunc(tail, func(s []uint64) bool { return len(s) != 1 }) {
-		t.Errorf("the reopen ran %v, want %d single acknowledged operations", tail, fenceTailOps)
+	tail := operationSteps(t, between(t, img.marks, "open-10", "open-11"), fencedOp+1)
+	if len(tail) != liftedOps || slices.ContainsFunc(tail, func(s []uint64) bool { return len(s) != 1 }) {
+		t.Errorf("the reopen ran %v, want %d single acknowledged operations", tail, liftedOps)
 	}
-	fenced := uint64(fenceFirst + fenceOps - 1)
 	var attempted, committed bool
 	for _, a := range attemptMarks(t, between(t, img.marks, "open-9", "open-10")) {
 		for _, i := range a.ops {
-			if (i-fenceFirst+1)%10 == 0 && i != fenced {
+			if (i-fenceBase)%faultEvery == 0 {
 				t.Errorf("%s %d names the operation %d that Faults.Commit failed before any attempt", a.verb, a.n, i)
 			}
-			if i == fenced {
+			if i == fencedOp {
 				attempted = attempted || a.verb == "attempt"
 				committed = committed || a.verb == "commit"
 			}
 		}
 	}
 	if !attempted || !committed {
-		t.Errorf("the fenced operation %d has attempt mark %v and commit mark %v, want both: its commit reached the file", fenced, attempted, committed)
+		t.Errorf("the fenced operation %d has attempt mark %v and commit mark %v, want both: its commit reached the file", fencedOp, attempted, committed)
+	}
+	got, err := readBack(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.present[fencedOp]; !ok || !got.rows[fencedOp] || got.rows[fencedDeletes] {
+		t.Errorf("the fenced operation %d present %v with its row %v, and the row %d it deletes %v: want the commit whole", fencedOp, ok, got.rows[fencedOp], fencedDeletes, got.rows[fencedDeletes])
 	}
 	if err := checkImage(img); err != nil {
 		t.Errorf("the run's own image fails: %v", err)
+	}
+}
+
+// TestFencedOperationIsFixedByItsNumber pins phase 5's schedule: its
+// operations are numbered from fenceBase in either mode, the fenced one
+// writes 16 bytes and deletes the phase's last 40 KiB row, and the
+// reopen's write 40 KiB each.
+func TestFencedOperationIsFixedByItsNumber(t *testing.T) {
+	if beforeFence >= fenceBase || maxSyncOps >= fenceBase {
+		t.Fatalf("the phases before the write fence reach operation %d (%d with -sync), not below fenceBase %d", beforeFence, maxSyncOps, fenceBase)
+	}
+	if got := payloadSize(fencedOp); got != 16 {
+		t.Errorf("the fenced operation writes %d bytes, want 16", got)
+	}
+	for i := uint64(fencedOp + 1); i <= fencedOp+liftedOps; i++ {
+		if got := payloadSize(i); got != 40<<10 {
+			t.Errorf("the reopen's operation %d writes %d bytes, want 40 KiB", i, got)
+		}
+	}
+	last := uint64(0)
+	for i := uint64(fenceBase + 1); i < fencedOp; i++ {
+		if payloadSize(i) == 40<<10 && (i-fenceBase)%faultEvery != 0 && deletes(i+5, true) != i {
+			last = i
+		}
+	}
+	if got := deletes(fencedOp, true); got != last || last == 0 {
+		t.Errorf("the fenced operation deletes row %d, want %d, the phase's last 40 KiB row present", got, last)
+	}
+	if deletes(fencedOp, false) != 0 {
+		t.Error("a Batch member numbered as the fenced operation deletes a row")
+	}
+	if d := uint64(fencedOp + 5); deletes(d, true) == fencedOp {
+		t.Errorf("operation %d deletes the fenced operation's row, so no image could show it whole", d)
 	}
 }
 
@@ -129,7 +161,7 @@ func TestEveryCommitIsMarked(t *testing.T) {
 			seen[i] = true
 		}
 	}
-	for i := uint64(1); i <= lastOp; i++ {
+	for _, i := range workloadOps() {
 		switch a := m.answer[i]; {
 		case a == markFailed && seen[i]:
 			t.Errorf("operation %d answered failed before the meta write, yet an attempt names it", i)
@@ -216,7 +248,7 @@ func sharedAttempt(t *testing.T, marks []string) (ops []uint64, member uint64) {
 			continue
 		}
 		for _, i := range a.ops {
-			if d := i + 5; deletes(d, !inGroup(d)) != i {
+			if d := i + 5; deletes(d, !inGroup(d)) != i && i != fencedDeletes {
 				return a.ops, i
 			}
 		}

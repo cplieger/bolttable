@@ -24,7 +24,7 @@ func TestSequencesPhaseDrawsALogIDPerOperation(t *testing.T) {
 		t.Errorf("rows' sequence is %d, want %d, its highest explicit key", rows, lastOp)
 	}
 	// Each committed operation drew one log ID; a failed one's rolled back.
-	if want := uint64(lastOp - fenceFailures); log != want {
+	if want := uint64(len(workloadOps()) - fenceFailures); log != want {
 		t.Errorf("log's sequence is %d, want %d, one ID per committed operation", log, want)
 	}
 }
@@ -67,7 +67,8 @@ func TestSequenceOracleRefusesASequenceBelowAnAck(t *testing.T) {
 	if err := sequences.check(image{dir: t.TempDir()}); err != nil {
 		t.Errorf("an image with no data file fails the sequences check: %v", err)
 	}
-	ahead := image{dir: img.dir, marks: append(slices.Clip(img.marks), "start-600", "ack-600")}
+	next := lastOp + 1
+	ahead := image{dir: img.dir, marks: append(slices.Clip(img.marks), fmt.Sprintf("start-%d", next), fmt.Sprintf("ack-%d", next))}
 	if err := sequences.check(ahead); err == nil || !strings.Contains(err.Error(), "table rows") {
 		t.Errorf("an acknowledged key above rows' sequence: %v, want the rows refusal", err)
 	}

@@ -477,11 +477,18 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 	})
 }
 
+// sealedStoredArms are TestSealedIsStored's arms over a file, appended
+// from the platform's test files.
+var sealedStoredArms = map[string]func(*testing.T){}
+
 func TestSealedIsStored(t *testing.T) {
 	s, _ := sealSchema(t)
 	for _, info := range s.Tables() {
 		if want := info.ID == "app.cache.secrets"; info.Sealed != want {
 			t.Errorf("%s: Sealed = %v, want %v", info.ID, info.Sealed, want)
 		}
+	}
+	for name, arm := range sealedStoredArms {
+		t.Run(name, arm)
 	}
 }

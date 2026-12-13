@@ -21,7 +21,7 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit})
+	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit}, openAs{})
 }
 
 // birth is a new store's birth transaction: the library bucket and the

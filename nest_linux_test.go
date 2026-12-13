@@ -97,6 +97,45 @@ func TestNestedTxRefused(t *testing.T) {
 			})
 		})
 	})
+	t.Run("a delivery's context of an earlier open of a Live", func(t *testing.T) {
+		l, users := openLive(t, storeOptions())
+		kept := make(chan context.Context, 1)
+		if err := l.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { kept <- ctx })); err != nil {
+			t.Fatal(err)
+		}
+		ctx := <-kept
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		db, release, err := l.Pin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		returnsWithin(t, "the writes from the kept context", func() {
+			viaLive := l.Update(ctx, putRow(users, 2, 2))
+			direct := db.Update(ctx, putRow(users, 2, 2))
+			for _, err := range []error{viaLive, direct} {
+				wantReentrant(t, err, "Update")
+				if err != nil && !strings.Contains(err.Error(), "of the same handle") {
+					t.Errorf("Update from an earlier open's delivery = %v, want the text to name the same handle", err)
+				}
+			}
+			if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
+				t.Errorf("Live.Update = %v, the new open's DB.Update = %v, want one answer", viaLive, direct)
+			}
+		})
+	})
+	t.Run("the texts name the handle", func(t *testing.T) {
+		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			for _, err := range []error{f.db.View(tx.Context(), viewNothing), f.db.Update(tx.Context(), putInner)} {
+				if err == nil || !strings.Contains(err.Error(), "inside a transaction of the same handle") {
+					t.Errorf("a nested call = %v, want the text to name a transaction of the same handle", err)
+				}
+			}
+			return nil
+		})
+	})
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		for _, k := range []uint64{1, 2} {
 			if _, ok := bolttable.StoredRow(r, f.users, u64(k)); !ok {
@@ -175,7 +214,19 @@ func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 		t.Errorf("View after the allowed Close = %v, want ErrClosed", err)
 	}
 	t.Run("from a delivery", waitingCallsFromDelivery)
+	for name, arm := range waitingArms {
+		t.Run(name, arm)
+	}
 }
+
+// waitingArms are TestWaitingCallsFromInsideAreReentrant's arms over the
+// waiting calls of other handles, appended from their test files.
+var waitingArms = map[string]func(*testing.T){}
+
+// leaseArms are TestLeaseWaitOnOwnPath's arms: each makes the lease calls
+// try with ctx, a context of a store holding path's lease, and fails
+// unless every one answers ErrLocked at once.
+var leaseArms []func(t *testing.T, ctx context.Context, path string)
 
 // waitingCallsFromDelivery is TestWaitingCallsFromInsideAreReentrant's
 // arm over the contexts OnCommit and AfterCommit receive.
@@ -244,6 +295,9 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 			db, err = bolttable.Create(ctx, p, readSchema(t), o, nil)
 			closeIfOpen(t, db)
 			wantOnce(t, "Create of "+what, err)
+			for _, arm := range leaseArms {
+				arm(t, ctx, p)
+			}
 			ro, err := bolttable.OpenReadOnly(ctx, p, readSchema(t), bolttable.ReadOptions{})
 			if ro != nil {
 				_ = ro.Close(closeContext(t))
@@ -276,7 +330,14 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 			return nil
 		})
 	})
+	for name, arm := range leaseContexts {
+		returnsWithin(t, "the lease calls from "+name, func() { arm(t, try) })
+	}
 }
+
+// leaseContexts are TestLeaseWaitOnOwnPath's arms over other marked
+// contexts: each runs try with such a context.
+var leaseContexts = map[string]func(t *testing.T, try func(*testing.T, context.Context)){}
 
 func TestBatchMemberRefusesWriteOnAnotherFile(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)

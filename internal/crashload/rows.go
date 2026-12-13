@@ -74,9 +74,16 @@ const (
 const tagSize = 8
 
 // payloadSize is operation i's payload size: 16 bytes, 3 KiB and 40 KiB
-// (overflow pages) in turn, and 1 MiB every fiftieth operation.
+// (overflow pages) in turn, and 1 MiB every fiftieth operation; the
+// write-fence phase's fenced operation writes 16 bytes and the reopen's
+// after it 40 KiB each.
 func payloadSize(i uint64) int {
-	if i%50 == 0 {
+	switch {
+	case i == fencedOp:
+		return 16
+	case i > fencedOp && i <= fencedOp+liftedOps:
+		return 40 << 10
+	case i%50 == 0:
 		return 1 << 20
 	}
 	return [...]int{16, 3 << 10, 40 << 10}[(i-1)%3]
@@ -97,10 +104,16 @@ func payload(seed int64, i uint64, size int) []byte {
 }
 
 // deletes is the row operation i deletes, 0 for none: an Update whose i is
-// a multiple of seven deletes row i - 5, and a Batch member nothing, so no
-// deletion shares a group with its target.
+// a multiple of seven deletes row i - 5, the fenced operation the row
+// fencedDeletes, and a Batch member nothing, so no deletion shares a group
+// with its target.
 func deletes(i uint64, update bool) uint64 {
-	if !update || i%7 != 0 || i <= 5 {
+	switch {
+	case !update:
+		return 0
+	case i == fencedOp:
+		return fencedDeletes
+	case i%7 != 0 || i <= 5:
 		return 0
 	}
 	return i - 5
@@ -124,10 +137,27 @@ const (
 	markFailed  = "failed"
 )
 
-// store is the workload's writable open with the tables it writes.
+// store is the workload's writable open with the tables it writes: a
+// plain open or a DB a Live hands out, or a Live.
 type store struct {
-	db *bolttable.DB
-	t  *tables
+	db   *bolttable.DB
+	live *bolttable.Live
+	t    *tables
+}
+
+// writer is what an operation writes through, a DB or a Live.
+type writer interface {
+	Update(ctx context.Context, fn func(*bolttable.Tx) error) error
+	Batch(ctx context.Context, fn func(*bolttable.Tx) error) error
+	Err() error
+}
+
+// writes answers s's Live, else its DB.
+func (s *store) writes() writer {
+	if s.live != nil {
+		return s.live
+	}
+	return s.db
 }
 
 // open opens the store for writing and writes its open mark.
@@ -198,17 +228,35 @@ func (w *workload) answer(i uint64, err error) (outcome, error) {
 	if err := w.hookError(); err != nil {
 		return o, err
 	}
+	if o == acked {
+		w.acked = append(w.acked, i)
+	}
 	return o, w.mark(fmt.Sprintf("%s-%d", mark, i))
 }
 
 // update runs the next operation as one Update of size bytes.
 func (w *workload) update(s *store, size int) (outcome, error) {
+	return w.updateIn(context.Background(), s, size)
+}
+
+// updateIn is update with its call's context derived from parent.
+func (w *workload) updateIn(parent context.Context, s *store, size int) (outcome, error) {
 	w.ops++
 	i := w.ops
 	if err := w.mark(fmt.Sprintf("start-%d", i)); err != nil {
 		return acked, err
 	}
-	return w.answer(i, s.db.Update(opContext(i), w.write(s.t, i, size, true)))
+	return w.answer(i, s.writes().Update(opContext(parent, i), w.write(s.t, i, size, true)))
+}
+
+// runOps runs n operations of the cycle's sizes, each acknowledged.
+func (w *workload) runOps(s *store, n int) error {
+	for range n {
+		if err := mustAck(w.update(s, payloadSize(w.ops+1))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // group runs the next groupSize operations as concurrent Batch calls and
@@ -225,7 +273,9 @@ func (w *workload) group(s *store) error {
 	var wg sync.WaitGroup
 	for k := range errs {
 		i := first + uint64(k)
-		wg.Go(func() { errs[k] = s.db.Batch(opContext(i), w.write(s.t, i, payloadSize(i), false)) })
+		wg.Go(func() {
+			errs[k] = s.writes().Batch(opContext(context.Background(), i), w.write(s.t, i, payloadSize(i), false))
+		})
 	}
 	wg.Wait()
 	for k, callErr := range errs {
@@ -246,7 +296,13 @@ func mustAck(o outcome, err error) error {
 
 // closing closes s and keeps the first error.
 func closing(s *store, err error) error {
-	if cerr := closeStore(s.db); err == nil {
+	var cerr error
+	if s.live != nil {
+		cerr = closeLive(s.live)
+	} else {
+		cerr = closeStore(s.db)
+	}
+	if err == nil {
 		err = cerr
 	}
 	return err

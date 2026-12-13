@@ -307,10 +307,13 @@ func (got stored) whole() error {
 }
 
 // deletedBy answers operation i's scheduled deleter and whether it is
-// present. A deleter's own row is never deleted, since no operation five
-// above a multiple of seven is one.
+// present: the operation five above it, or the fenced operation for the
+// row it deletes.
 func (got stored) deletedBy(i uint64) (uint64, bool) {
 	d := i + 5
+	if i == fencedDeletes {
+		d = fencedOp
+	}
 	_, present := got.present[d]
 	return d, deletes(d, !grouped(d)) == i && present
 }

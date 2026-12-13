@@ -122,6 +122,7 @@ func TestWriteHealthMemoryFaultCounts(t *testing.T) {
 }
 
 func TestWriteHealthCommitOrder(t *testing.T) {
+	t.Run("across a Live reopen", liveWriteHealthAcrossReopen)
 	commitErr := errors.New("commit fault")
 	failing := make(chan struct{})
 	faults := bolttabletest.Faults{Commit: func(ctx context.Context) error {

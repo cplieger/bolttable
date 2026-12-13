@@ -37,7 +37,11 @@ func (*WriteFenceError) Is(target error) bool { return target == ErrWriteFenced 
 
 // Err reports the open's write fence: nil, or a *WriteFenceError, which
 // matches ErrWriteFenced and holds its cause in Cause without wrapping it.
+// A released pinned DB answers ErrClosed.
 func (db *DB) Err() error {
+	if db.pin.isReleased() {
+		return closedError(db.name)
+	}
 	if f := db.fenced(); f != nil {
 		return f.err
 	}
@@ -75,14 +79,16 @@ func (f *fence) refuse(ctx context.Context) error {
 type writeState struct {
 	fence     atomic.Pointer[fence]
 	faults    seam.Faults
-	health    WriteHealth
+	health    *WriteHealth
 	attempts  uint64
 	abandoned atomic.Bool
 }
 
-func newWriteState(f seam.Faults) *writeState {
-	ws := &writeState{faults: f}
-	ws.health.fence = &ws.fence
+// newWriteState is an open's write state recording into h, whose fence
+// becomes the open's.
+func newWriteState(f seam.Faults, h *WriteHealth) *writeState {
+	ws := &writeState{faults: f, health: h}
+	h.fence.Store(&ws.fence)
 	return ws
 }
 

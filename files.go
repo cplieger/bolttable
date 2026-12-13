@@ -97,8 +97,11 @@ func TryLockPath(path string) (*Lock, error) {
 }
 
 // Release releases the lease. A second Release returns nil. While an open
-// DB runs under the Lock, Release answers ErrMisuse and the lease stays
-// held.
+// DB runs under the Lock or a Live holds it, Release answers ErrMisuse and
+// the lease stays held. A Live holds an adopted Lock until its terminal
+// Close (one answering nil or the engine close's error) and holds nothing
+// after it, so Release then succeeds; a Close whose deadline passes in
+// the drain (a *DrainError) keeps the handle serving and the Lock held.
 func (l *Lock) Release() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -130,10 +133,38 @@ func (l *Lock) adopt(abs string) error {
 	case l.path != abs:
 		return fmt.Errorf("%w: Options.Lock holds another path", ErrMisuse)
 	case l.adopted:
-		return fmt.Errorf("%w: another DB runs under Options.Lock", ErrLocked)
+		return fmt.Errorf("%w: another DB or Live runs under Options.Lock", ErrLocked)
 	}
 	l.adopted = true
 	return nil
+}
+
+// takeLease takes abs's lease for an open under o: o.Lock adopted, else
+// one taken, tried once when o.LockWait is zero or ctx carries a marker
+// and else waiting up to o.LockWait bounded by ctx. owned reports a lease
+// the caller took and must release.
+func takeLease(ctx context.Context, abs string, o *Options) (l *Lock, owned bool, err error) {
+	if o.Lock != nil {
+		if aerr := o.Lock.adopt(abs); aerr != nil {
+			return nil, false, aerr
+		}
+		return o.Lock, false, nil
+	}
+	wctx, wait := ctx, o.LockWait > 0 && markerOf(ctx) == nil
+	if wait {
+		var cancel context.CancelFunc
+		wctx, cancel = context.WithTimeout(ctx, o.LockWait)
+		defer cancel()
+	}
+	l, err = lockPath(wctx, abs, wait)
+	if err != nil {
+		return nil, false, leaseTriedOnce(ctx, err)
+	}
+	if err := l.adopt(abs); err != nil {
+		_ = l.Release()
+		return nil, false, err
+	}
+	return l, true, nil
 }
 
 // unadopt ends the open's binding, so Release can release the lease.

@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -100,6 +101,97 @@ var coreLinks = []string{
 // coreModules are the modules besides this one whose packages a program
 // importing just the core may link.
 var coreModules = []string{engine, "golang.org/x/sys", filesafe}
+
+// TestImportWalkerFindsViolations runs the direct import gate over a
+// module whose files break each of its rules, beside files, a nested module
+// and a vendor directory it accepts.
+func TestImportWalkerFindsViolations(t *testing.T) {
+	root := t.TempDir()
+	const pkg = "package bolttable\n\n"
+	writeTree(t, root, map[string]string{
+		"go.mod":                "module " + modulePath + "\n\ngo 1.27.4\n",
+		"errors.go":             pkg + "import _ \"golang.org/x/sys/cpu\"\n",
+		"db.go":                 pkg + "import \"go.etcd.io/bbolt\"\n\n// DB is a store.\ntype DB struct{ db *bbolt.DB }\n",
+		"named.go":              pkg + "import bbolt \"go.etcd.io/bbolt\"\n\nvar _ *bbolt.Tx\n",
+		"engine.go":             pkg + "import bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
+		"dot.go":                pkg + "import . \"go.etcd.io/bbolt\"\n\nvar _ *DB\n",
+		"db_linux.go":           pkg + "import _ \"net/http/httptrace\"\n\nfunc open() {}\n",
+		"lock_windows.go":       pkg + "func Open() {}\n",
+		"close_amd64.go":        pkg + "type file struct{}\n\nfunc (*file) Close() {}\n",
+		"fs.go":                 "//go:build linux || darwin\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
+		"store_unix.go":         pkg + "// Store has no suffix the go command reads.\nfunc Store() {}\n",
+		"ordkey/ordkey.go":      "package ordkey\n\nimport _ \"fmt\"\n",
+		"ordkey/extra_arm64.go": "//go:build arm64 && custom\n\npackage ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"ordkey/browser.go":     "//go:build js && wasm\n\npackage ordkey\n\nimport _ \"syscall/js\"\n",
+		"ordkey/ordkey_test.go": "package ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n\nfunc Exported() {}\n",
+		"newpkg/newpkg.go":      "package newpkg\n",
+		"statfs.go":             goFile("bolttable", xsysUnix),
+		"mmap.go":               "//go:build linux || darwin\n\n" + goFile("bolttable", xsysUnix),
+		"trace.go":              "//go:build custom && !linux\n\n" + goFile("bolttable", xsysUnix),
+		"page.go":               "//go:build linux && (amd64 || arm64)\n\n" + goFile("bolttable", xsysUnix),
+		"mac.go":                "//go:build darwin && custom\n\n" + goFile("bolttable", xsysUnix),
+		"purego.go":             "//go:build !cgo && !linux\n\n" + goFile("bolttable", xsysUnix),
+		"fsync_linux_arm64.go":  goFile("bolttable", xsysUnix),
+		"droid.go":              "//go:build android\n\n" + goFile("bolttable", xsysUnix),
+		"fs_android.go":         goFile("bolttable", xsysUnix),
+		"cgo.go":                "//go:build linux && amd64 && cgo\n\n" + goFile("bolttable", xsysUnix),
+		"page_linux_darwin.go":  goFile("bolttable", xsysUnix),
+		"page_linux_x.go":       goFile("bolttable", xsysUnix),
+		"stat_darwin.go":        goFile("bolttable", xsysUnix),
+		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
+		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
+			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
+		"changefeed/changefeed.go":        goFile("changefeed", firstParty+"sse/v3/feedwire", firstParty+"errcode", mod("boltwire")),
+		"changefeed/page.go":              goFile("changefeed", firstParty+"httpserver/v2"),
+		"ceiling/page.go":                 goFile("ceiling", firstParty+"httpserver/v3"),
+		"attention/health.go":             goFile("attention", firstParty+"health/v2"),
+		"lifecycle/lifecycle.go":          goFile("lifecycle", mod("snapshot"), firstParty+"sealed/v2", firstParty+"errcode"),
+		"internal/ownedfile/ownedfile.go": goFile("ownedfile", "golang.org/x/sys/unix"),
+		"internal/growtest/growtest.go":   goFile("growtest", mod("bolttabletest"), mod("internal/seam")),
+		"internal/crashload/main.go":      goFile("main", mod("internal/seam")),
+		"nested/go.mod":                   "module example.com/nested\n",
+		"nested/nested.go":                "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
+		"vendor/x/x.go":                   "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
+	})
+	t.Chdir(root)
+	got := importViolations(t, moduleFiles(t))
+	const (
+		exports   = "; only files every build selects export"
+		refused   = ", which its package's row does not allow"
+		linuxOnly = " in a file without the linux build constraint"
+	)
+	want := []string{
+		"attention/health.go imports " + firstParty + "health/v2" + refused,
+		"ceiling/page.go imports " + firstParty + "httpserver/v3" + refused,
+		"changefeed/page.go imports " + firstParty + "httpserver/v2" + refused,
+		"close_amd64.go has a build constraint and declares Close" + exports,
+		"db_linux.go imports net/http/httptrace: the core links no HTTP stack",
+		"dot.go imports go.etcd.io/bbolt as .; the core names it bbolt only",
+		"droid.go imports " + xsysUnix + linuxOnly,
+		"engine.go imports go.etcd.io/bbolt as bolt; the core names it bbolt only",
+		"errors.go imports golang.org/x/sys/cpu" + refused,
+		"fs.go has a build constraint and declares FS" + exports,
+		"fs.go has a build constraint and declares Size" + exports,
+		"fs_android.go imports " + xsysUnix + linuxOnly,
+		"internal/crashload/main.go imports " + mod("internal/seam") + refused,
+		"internal/ownedfile/ownedfile.go imports golang.org/x/sys/unix" + refused,
+		"lock_windows.go has a build constraint and declares Open" + exports,
+		"mac.go imports " + xsysUnix + linuxOnly,
+		"mmap.go imports " + xsysUnix + linuxOnly,
+		"newpkg/newpkg.go: its package has no row in allowedImports",
+		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
+		"page_linux_darwin.go imports " + xsysUnix + linuxOnly,
+		"page_linux_x.go imports " + xsysUnix + linuxOnly,
+		"purego.go imports " + xsysUnix + linuxOnly,
+		"snapshot/snapshot.go imports " + filesafe + refused,
+		"stat_darwin.go imports " + xsysUnix + linuxOnly,
+		"statfs.go imports " + xsysUnix + linuxOnly,
+		"trace.go imports " + xsysUnix + linuxOnly,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the gate found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
 
 func TestImportGraph(t *testing.T) {
 	t.Run("direct imports", func(t *testing.T) {
@@ -333,94 +425,111 @@ func exportedNames(f *ast.File) []string {
 	return names
 }
 
-// TestImportGateFindsViolations runs the direct import gate over a module
-// whose files break each of its rules, beside files, a nested module and a
-// vendor directory it accepts.
-func TestImportGateFindsViolations(t *testing.T) {
-	root := t.TempDir()
-	const pkg = "package bolttable\n\n"
-	writeTree(t, root, map[string]string{
-		"go.mod":                "module " + modulePath + "\n\ngo 1.27.4\n",
-		"errors.go":             pkg + "import _ \"golang.org/x/sys/cpu\"\n",
-		"db.go":                 pkg + "import \"go.etcd.io/bbolt\"\n\n// DB is a store.\ntype DB struct{ db *bbolt.DB }\n",
-		"named.go":              pkg + "import bbolt \"go.etcd.io/bbolt\"\n\nvar _ *bbolt.Tx\n",
-		"engine.go":             pkg + "import bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
-		"dot.go":                pkg + "import . \"go.etcd.io/bbolt\"\n\nvar _ *DB\n",
-		"db_linux.go":           pkg + "import _ \"net/http/httptrace\"\n\nfunc open() {}\n",
-		"lock_windows.go":       pkg + "func Open() {}\n",
-		"close_amd64.go":        pkg + "type file struct{}\n\nfunc (*file) Close() {}\n",
-		"fs.go":                 "//go:build linux || darwin\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
-		"store_unix.go":         pkg + "// Store has no suffix the go command reads.\nfunc Store() {}\n",
-		"ordkey/ordkey.go":      "package ordkey\n\nimport _ \"fmt\"\n",
-		"ordkey/extra_arm64.go": "//go:build arm64 && custom\n\npackage ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n",
-		"ordkey/browser.go":     "//go:build js && wasm\n\npackage ordkey\n\nimport _ \"syscall/js\"\n",
-		"ordkey/ordkey_test.go": "package ordkey\n\nimport _ \"go.etcd.io/bbolt\"\n\nfunc Exported() {}\n",
-		"newpkg/newpkg.go":      "package newpkg\n",
-		"statfs.go":             goFile("bolttable", xsysUnix),
-		"mmap.go":               "//go:build linux || darwin\n\n" + goFile("bolttable", xsysUnix),
-		"trace.go":              "//go:build custom && !linux\n\n" + goFile("bolttable", xsysUnix),
-		"page.go":               "//go:build linux && (amd64 || arm64)\n\n" + goFile("bolttable", xsysUnix),
-		"mac.go":                "//go:build darwin && custom\n\n" + goFile("bolttable", xsysUnix),
-		"purego.go":             "//go:build !cgo && !linux\n\n" + goFile("bolttable", xsysUnix),
-		"fsync_linux_arm64.go":  goFile("bolttable", xsysUnix),
-		"droid.go":              "//go:build android\n\n" + goFile("bolttable", xsysUnix),
-		"fs_android.go":         goFile("bolttable", xsysUnix),
-		"cgo.go":                "//go:build linux && amd64 && cgo\n\n" + goFile("bolttable", xsysUnix),
-		"page_linux_darwin.go":  goFile("bolttable", xsysUnix),
-		"page_linux_x.go":       goFile("bolttable", xsysUnix),
-		"stat_darwin.go":        goFile("bolttable", xsysUnix),
-		"snapshot/snapshot.go":  goFile("snapshot", filesafe),
-		"snapshot/export_linux.go": goFile("snapshot", "golang.org/x/sys/unix", mod("internal/ownedfile"),
-			mod("settingstore"), mod("boltwire"), mod("snapshot/internal/rows")),
-		"changefeed/changefeed.go":        goFile("changefeed", firstParty+"sse/v3/feedwire", firstParty+"errcode", mod("boltwire")),
-		"changefeed/page.go":              goFile("changefeed", firstParty+"httpserver/v2"),
-		"ceiling/page.go":                 goFile("ceiling", firstParty+"httpserver/v3"),
-		"attention/health.go":             goFile("attention", firstParty+"health/v2"),
-		"lifecycle/lifecycle.go":          goFile("lifecycle", mod("snapshot"), firstParty+"sealed/v2", firstParty+"errcode"),
-		"internal/ownedfile/ownedfile.go": goFile("ownedfile", "golang.org/x/sys/unix"),
-		"internal/growtest/growtest.go":   goFile("growtest", mod("bolttabletest"), mod("internal/seam")),
-		"internal/crashload/main.go":      goFile("main", mod("internal/seam")),
-		"nested/go.mod":                   "module example.com/nested\n",
-		"nested/nested.go":                "package nested\n\nimport _ \"go.etcd.io/bbolt\"\n",
-		"vendor/x/x.go":                   "package x\n\nimport _ \"go.etcd.io/bbolt\"\n",
-	})
-	t.Chdir(root)
-	got := importViolations(t, moduleFiles(t))
-	const (
-		exports   = "; only files every build selects export"
-		refused   = ", which its package's row does not allow"
-		linuxOnly = " in a file without the linux build constraint"
-	)
-	want := []string{
-		"attention/health.go imports " + firstParty + "health/v2" + refused,
-		"ceiling/page.go imports " + firstParty + "httpserver/v3" + refused,
-		"changefeed/page.go imports " + firstParty + "httpserver/v2" + refused,
-		"close_amd64.go has a build constraint and declares Close" + exports,
-		"db_linux.go imports net/http/httptrace: the core links no HTTP stack",
-		"dot.go imports go.etcd.io/bbolt as .; the core names it bbolt only",
-		"droid.go imports " + xsysUnix + linuxOnly,
-		"engine.go imports go.etcd.io/bbolt as bolt; the core names it bbolt only",
-		"errors.go imports golang.org/x/sys/cpu" + refused,
-		"fs.go has a build constraint and declares FS" + exports,
-		"fs.go has a build constraint and declares Size" + exports,
-		"fs_android.go imports " + xsysUnix + linuxOnly,
-		"internal/crashload/main.go imports " + mod("internal/seam") + refused,
-		"internal/ownedfile/ownedfile.go imports golang.org/x/sys/unix" + refused,
-		"lock_windows.go has a build constraint and declares Open" + exports,
-		"mac.go imports " + xsysUnix + linuxOnly,
-		"mmap.go imports " + xsysUnix + linuxOnly,
-		"newpkg/newpkg.go: its package has no row in allowedImports",
-		"ordkey/extra_arm64.go imports go.etcd.io/bbolt" + refused,
-		"page_linux_darwin.go imports " + xsysUnix + linuxOnly,
-		"page_linux_x.go imports " + xsysUnix + linuxOnly,
-		"purego.go imports " + xsysUnix + linuxOnly,
-		"snapshot/snapshot.go imports " + filesafe + refused,
-		"stat_darwin.go imports " + xsysUnix + linuxOnly,
-		"statfs.go imports " + xsysUnix + linuxOnly,
-		"trace.go imports " + xsysUnix + linuxOnly,
+// checkImports checks the import rules of 1.1 on the module that holds the
+// working directory, reporting each violation with t.Errorf.
+func checkImports(t testing.TB) { t.Helper() }
+
+// tbRecorder is a testing.TB that keeps what Error and Errorf report.
+type tbRecorder struct {
+	testing.TB
+	errs []string
+}
+
+func (r *tbRecorder) Helper() {}
+
+func (r *tbRecorder) Error(args ...any) { r.errs = append(r.errs, fmt.Sprint(args...)) }
+
+func (r *tbRecorder) Errorf(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Sprintf(format, args...))
+}
+
+// fixtureModule lays testdata/importgate/cases/<name>'s files, when the case
+// has any, over the base module, beside the fake modules its go.mod replaces,
+// and answers the module's root. Each go.mod.fixture becomes a go.mod, and
+// the case's go.mod.extra is appended to the module's.
+func fixtureModule(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "base")
+	for _, c := range []struct{ from, to string }{
+		{"testdata/importgate/base", root},
+		{"testdata/importgate/fakes", filepath.Join(dir, "fakes")},
+		{"testdata/importgate/cases/" + name, root},
+	} {
+		if _, err := os.Stat(c.from); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.CopyFS(c.to, os.DirFS(c.from)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the gate found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != "go.mod.fixture" {
+			return err
+		}
+		return os.Rename(p, filepath.Join(filepath.Dir(p), "go.mod"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(root, "go.mod.extra")
+	if b, err := os.ReadFile(extra); err == nil {
+		f, err := os.OpenFile(filepath.Join(root, "go.mod"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.Write(b)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Remove(extra)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// TestImportGateFindsViolations runs checkImports in fixture modules under
+// testdata/importgate, one case per rule of 1.1, each a copy of the base
+// module, which keeps every rule, with the case's files laid over it; each
+// case's violations are reported, and nothing else.
+func TestImportGateFindsViolations(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want []string // a substring of each violation the case reports
+	}{
+		{name: "base"},
+		{"rule1-standard", []string{". reaches net/http (NeverReach"}},
+		{"rule1-module", []string{". reaches example.com/extra (NeverReach"}},
+		{"rule1-rule4-no-row", []string{". reaches newpkg (NeverReach", "rule 4: package ./newpkg has no row"}},
+		{"rule2", []string{"bolttabletest imports go.etcd.io/bbolt (OnlyFrom ."}},
+		{"rule3", []string{"ordkey imports " + filesafe + " (OnlyImports"}},
+		{"rule4-edge", []string{"bolttabletest imports internal/nosync (OnlyFrom"}},
+		{"rule4-adapter", []string{"bolttabletest imports github.com/cplieger/bolttable/boltwire (OnlyFrom"}},
+		{"rule5", []string{"internal/crashload imports internal/seam (OnlyFrom"}},
+		{"rule7", []string{"internal/ownedfile imports " + filesafe + " (OnlyImports"}},
+		{"rule8", []string{"bolttabletest imports " + firstParty + "health/v2 (OnlyFrom"}},
+		{"rule9-test-file", []string{"ordkey", "imports " + httpwire + " (OnlyFrom", "rule 9: the build list holds " + httpwire}},
+		{"rule9-go-mod", []string{"rule 9: the build list holds " + sse}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Chdir(fixtureModule(t, c.name))
+			r := &tbRecorder{TB: t}
+			checkImports(r)
+			for _, w := range c.want {
+				if !slices.ContainsFunc(r.errs, func(e string) bool { return strings.Contains(e, w) }) {
+					t.Errorf("no violation holds %q; reported:\n%s", w, strings.Join(r.errs, "\n"))
+				}
+			}
+			for _, e := range r.errs {
+				if !slices.ContainsFunc(c.want, func(w string) bool { return strings.Contains(e, w) }) {
+					t.Errorf("reported %q, which is not the case's", e)
+				}
+			}
+		})
 	}
 }
 

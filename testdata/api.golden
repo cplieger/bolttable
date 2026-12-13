@@ -1098,12 +1098,6 @@ func (l *Lock) Release() error
     so Release then succeeds; a Close whose deadline passes in the drain (a
     *DrainError) keeps the handle serving and the Lock held.
 
-func (l *Lock) Staged() ([]string, error)
-    Staged lists, sorted, the base names of WorkFile's form that work/ holds
-    as regular files, the names Install takes. It creates or checks the private
-    directory as WorkFile does, answering that check's *FileError; a work/ that
-    cannot be listed answers a *FileError with FileCleanup.
-
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     TakeCopy copies the lock's live file, opened read-only under this Lock, and
     publishes it as the new name copies/old-<n>-<generation>, pruning nothing.

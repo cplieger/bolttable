@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,10 +13,12 @@ import (
 // childEnv makes a re-executed test binary run crashload's own verbs, so
 // the suite under test can start its workload and its checks; scriptEnv
 // replaces the workload with a script of protocol lines, ";" between them,
-// and "exit=N" ending it with status N.
+// and "exit=N" ending it with status N; failMarkEnv fails each check of an
+// image whose last mark is its value.
 const (
-	childEnv  = "CRASHLOAD_TEST_CHILD"
-	scriptEnv = "CRASHLOAD_TEST_SCRIPT"
+	childEnv    = "CRASHLOAD_TEST_CHILD"
+	scriptEnv   = "CRASHLOAD_TEST_SCRIPT"
+	failMarkEnv = "CRASHLOAD_TEST_FAIL_MARK"
 )
 
 func TestMain(m *testing.M) {
@@ -23,9 +26,24 @@ func TestMain(m *testing.M) {
 		if script := os.Getenv(scriptEnv); script != "" && len(os.Args) > 1 && os.Args[1] == "run" {
 			os.Exit(scriptedWorkload(script))
 		}
+		if mark := os.Getenv(failMarkEnv); mark != "" && len(os.Args) > 1 && os.Args[1] == "check" && lastMarkIs(os.Args[2:], mark) {
+			fmt.Fprintln(os.Stderr, "the planted failure")
+			os.Exit(1)
+		}
 		os.Exit(realMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
+}
+
+// lastMarkIs reports whether the marks file a check's args name ends with
+// mark.
+func lastMarkIs(args []string, mark string) bool {
+	i := slices.Index(args, "-marks")
+	if i < 0 || i+1 >= len(args) {
+		return false
+	}
+	marks, err := readMarks(args[i+1])
+	return err == nil && len(marks) > 0 && marks[len(marks)-1] == mark
 }
 
 // scriptedWorkload writes each line of script and waits for the suite's

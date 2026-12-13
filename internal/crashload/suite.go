@@ -147,9 +147,12 @@ type teardown struct {
 
 // sections is what one run of the suite runs: every red control and every
 // seed, one seed alone (oneSeed), or the red controls alone, so a caller
-// can run them as parallel jobs.
+// can run them as parallel jobs. A seed alone may check only shard of
+// shards, numbered from 1.
 type sections struct {
 	seed         int64
+	shard        int
+	shards       int
 	oneSeed      bool
 	controlsOnly bool
 }

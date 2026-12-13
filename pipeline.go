@@ -230,12 +230,13 @@ func (d *tableDef) canonicalKey(key []byte, k any) (any, error) {
 		return k, nil
 	case keyBytes:
 		return key, nil
+	default:
+		ck, err := d.parse(bytes.Clone(key))
+		if err != nil {
+			return nil, fmt.Errorf("%w: table %s: key codec %q refuses its own encoding", ErrMisuse, d.qualified(), d.keyFormat)
+		}
+		return ck, nil
 	}
-	ck, err := d.parse(bytes.Clone(key))
-	if err != nil {
-		return nil, fmt.Errorf("%w: table %s: key codec %q refuses its own encoding", ErrMisuse, d.qualified(), d.keyFormat)
-	}
-	return ck, nil
 }
 
 // rowWrite is one call of the write primitive: a Put of value at key, or

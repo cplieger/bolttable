@@ -382,8 +382,9 @@ func emptyValue(v reflect.Value) bool {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64, reflect.Interface, reflect.Pointer:
 		return v.IsZero()
+	default:
+		return false
 	}
-	return false
 }
 
 // zeroValue is encoding/json's omitzero test, through the type's IsZero

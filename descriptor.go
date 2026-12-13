@@ -302,21 +302,22 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 		return w.walk(path.Elem(), depth+1, gopath+"[]", t.Elem(), member{})
 	case reflect.Map:
 		return w.walk(path.MapValue(), depth+1, gopath+"{}", t.Elem(), member{})
-	}
-	fields, bad := jsonFields(t)
-	if bad != nil {
-		return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
-	}
-	for _, f := range fields {
-		fpath := gopath + "." + f.goName
-		if f.quoted {
-			return fmt.Errorf("JSON cannot describe %s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", fpath)
+	default:
+		fields, bad := jsonFields(t)
+		if bad != nil {
+			return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
 		}
-		if err := w.walk(path.Member(f.name), depth+1, fpath, f.typ, member{omitEmpty: f.omitEmpty, omitZero: f.omitZero}); err != nil {
-			return err
+		for _, f := range fields {
+			fpath := gopath + "." + f.goName
+			if f.quoted {
+				return fmt.Errorf("JSON cannot describe %s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", fpath)
+			}
+			if err := w.walk(path.Member(f.name), depth+1, fpath, f.typ, member{omitEmpty: f.omitEmpty, omitZero: f.omitZero}); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	return nil
 }
 
 // deref strips t's pointers and answers "?" when encoding/json writes the
@@ -327,9 +328,10 @@ func deref(t reflect.Type) (elem reflect.Type, null string) {
 	}
 	switch t.Kind() {
 	case reflect.Slice, reflect.Map, reflect.Interface:
-		null = "?"
+		return t, "?"
+	default:
+		return t, null
 	}
-	return t, null
 }
 
 // The kinds of a member with members of its own.
@@ -445,8 +447,9 @@ func scalarKind(t reflect.Type) (string, bool) {
 		return t.Kind().String(), true
 	case reflect.Float32, reflect.Float64, reflect.String:
 		return t.Kind().String(), true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // isByteSlice mirrors encoding/json's base64 case: a slice of a uint8 type
@@ -488,8 +491,9 @@ func mapKeyKind(t reflect.Type) (string, error) {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		kind, _ := scalarKind(t)
 		return kind, nil
+	default:
+		return "", fmt.Errorf("encoding/json cannot write a map key of kind %s", t.Kind())
 	}
-	return "", fmt.Errorf("encoding/json cannot write a map key of kind %s", t.Kind())
 }
 
 // jsonField is one member encoding/json resolves for a struct.

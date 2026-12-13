@@ -1172,3 +1172,56 @@ func touchRuleCases() []subjectRuleCase {
 		{name: "BeforeCommit returning an absent row", run: returned(absent)},
 	}
 }
+
+// TestDeliveryOrderMatchesCommitOrder mixes Update and Batch calls from 64
+// goroutines. Each call's AfterCommit, which runs in commit order, appends
+// its row's NextID value and the revision OnCommit delivered just before
+// it, and both sequences increase.
+func TestDeliveryOrderMatchesCommitOrder(t *testing.T) {
+	t.Cleanup(bolttable.SetBatchBounds(8, time.Millisecond))
+	var (
+		mu        sync.Mutex
+		lastRev   uint64
+		ids, revs []uint64
+	)
+	o := storeOptions()
+	o.OnCommit = func(_ context.Context, c bolttable.Change) {
+		mu.Lock()
+		lastRev = c.Rev
+		mu.Unlock()
+	}
+	db, users := callbackStore(t, o)
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Go(func() {
+			err := writers[i%2].w(t.Context(), db, func(tx *bolttable.Tx) error {
+				id, err := users.NextID(tx)
+				if err != nil {
+					return err
+				}
+				if err := users.Put(tx, id, &row{N: i}); err != nil {
+					return err
+				}
+				return tx.AfterCommit(func(context.Context) {
+					mu.Lock()
+					ids, revs = append(ids, id), append(revs, lastRev)
+					mu.Unlock()
+				})
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ids) != 64 {
+		t.Fatalf("%d AfterCommit calls, want 64", len(ids))
+	}
+	for i := 1; i < len(ids); i++ {
+		if ids[i] <= ids[i-1] || revs[i] <= revs[i-1] {
+			t.Fatalf("AfterCommit saw NextID values %v and revisions %v, want both increasing", ids, revs)
+		}
+	}
+}

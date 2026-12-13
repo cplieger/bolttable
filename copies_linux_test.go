@@ -625,6 +625,23 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Errorf("copies/ holds %v", n)
 		}
 	})
+	t.Run("a DB open under the Lock", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		o := storeOptions()
+		o.Lock = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, filepath.Dir(path))
+		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("TakeCopy under an open DB = %v, want ErrMisuse", err)
+		}
+		sameTree(t, filepath.Dir(path), before)
+		wantEmptyWork(t, path)
+		closeDB(t, db)
+	})
 	t.Run("the space preflight", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)

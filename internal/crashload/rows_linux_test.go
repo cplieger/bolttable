@@ -28,10 +28,30 @@ func runWorkload(t *testing.T) image {
 	return image{dir: w.dir, seed: w.seed, marks: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")}
 }
 
-// lastOp is the whole workload's last operation: the commit phase's 405,
+// The workload's operations without -sync: the commit phase's 405,
 // rows-and-indexes' 50 and counters-and-cascades' 30, then the sequences
-// and stamp phases', then the write-fence phase's and its reopen's.
-const lastOp = 485 + sequenceOps + stampOps + fenceOps + fenceTailOps
+// and stamp phases' up to beforeFence; the write-fence phase's from
+// fenceBase, then the Live phases' up to lastOp, the whole run's last.
+// maxSyncOps bounds the phases before the write fence with -sync, whose
+// rows-and-indexes phase runs up to failureTries failing operations.
+const (
+	beforeFence = commitOps + tailOps + cascadeOps + sequenceOps + stampOps
+	maxSyncOps  = beforeFence + failureTries
+	lastOp      = liveReopenFirst + (liveReopens+1)*(1+liveOps) - 1
+)
+
+// workloadOps answers every operation the run without -sync starts, in
+// order.
+func workloadOps() []uint64 {
+	var ops []uint64
+	for i := uint64(1); i <= beforeFence; i++ {
+		ops = append(ops, i)
+	}
+	for i := uint64(fenceBase + 1); i <= lastOp; i++ {
+		ops = append(ops, i)
+	}
+	return ops
+}
 
 // between answers the marks after from and before to.
 func between(t *testing.T, marks []string, from, to string) []string {
@@ -86,7 +106,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8", "open-9", "open-10"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8", "open-9", "open-10", "open-11", "open-12", "open-13", "open-14", "open-15", "open-16"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)
@@ -241,7 +261,7 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(len(storedRows(lastOp, fenceFirst+9, fenceFirst+19, fenceFirst+29))); total != want {
+	if want := int64(len(storedRows(fenceBase+10, fenceBase+20, fenceBase+30))); total != want {
 		t.Errorf("count's total is %d, want %d rows left by the schedule", total, want)
 	}
 	f, err := os.OpenFile(storePath(img.dir), os.O_WRONLY, 0)
@@ -259,21 +279,21 @@ func TestCounterOracleReadsTheTotal(t *testing.T) {
 	}
 }
 
-// storedRows answers the operations of 1 to last whose row the deletion
+// storedRows answers the run's operations whose row the deletion
 // schedule leaves, every operation but the failed ones committing and
 // its Update deleting as deletes says.
-func storedRows(last uint64, failed ...uint64) []uint64 {
+func storedRows(failed ...uint64) []uint64 {
 	gone := map[uint64]bool{}
 	for _, i := range failed {
 		gone[i] = true
 	}
-	for i := uint64(1); i <= last; i++ {
+	for _, i := range workloadOps() {
 		if d := deletes(i, !inGroup(i)); d != 0 && !slices.Contains(failed, i) {
 			gone[d] = true
 		}
 	}
 	var out []uint64
-	for i := uint64(1); i <= last; i++ {
+	for _, i := range workloadOps() {
 		if !gone[i] {
 			out = append(out, i)
 		}

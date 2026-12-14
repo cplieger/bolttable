@@ -18,23 +18,24 @@ import (
 // opening is one open's state while its file steps run: what it holds,
 // released in reverse order when a step fails.
 type opening struct {
-	ctx    context.Context
-	schema *Schema
-	logger *slog.Logger
-	lock   *Lock
-	priv   *privateDir
-	file   *os.File // the data or work file until the engine takes it
-	engine *bbolt.DB
-	ef     *os.File // the descriptor the engine took
-	ws     *writeState
-	plan   *plan // the planning read's
-	live   *Live // the Live the open serves, whose lease it runs under
-	abs    string
-	base   string
-	opts   Options
-	last   lastStamp // the stamp record the planning step read
-	copy   string    // the path of the copy the open took, if any
-	owned  bool
+	ctx     context.Context
+	schema  *Schema
+	logger  *slog.Logger
+	lock    *Lock
+	priv    *privateDir
+	file    *os.File // the data or work file until the engine takes it
+	engine  *bbolt.DB
+	ef      *os.File // the descriptor the engine took
+	ws      *writeState
+	plan    *plan // the planning read's
+	live    *Live // the Live the open serves, whose lease it runs under
+	abs     string
+	base    string
+	opts    Options
+	last    lastStamp // the stamp record the planning step read
+	copy    string    // the path of the copy the open took, if any
+	owned   bool
+	retired bool // retired/ holds something after the commit point
 }
 
 // openStore runs the open's file steps, with the new store's steps for
@@ -86,7 +87,11 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 		return nil, err
 	}
 	opened = true
-	return op.newDB(as, epoch), nil
+	db = op.newDB(as, epoch)
+	if as.live == nil {
+		db.admitRetired()
+	}
+	return db, nil
 }
 
 // newDB is the DB of the open op completed, serving as.
@@ -108,6 +113,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
+	db.retired.left, db.resume = op.retired, db.resumeRetired
 	return db
 }
 
@@ -350,6 +356,7 @@ func (op *opening) planningRead() error {
 		manifests, err := checkLibrary(tx, op.schema)
 		if err == nil {
 			op.last = openStamp(tx, op.logger)
+			op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
 		return err
@@ -361,6 +368,7 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
+	op.retired = op.retired || len(p.cleared) > 0
 	if len(p.cleared) > 0 {
 		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
 		if err != nil {

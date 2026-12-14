@@ -151,11 +151,14 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 }
 
 // readOnlyRefusals is a read-only open's answer for each declared table,
-// decided in tx: the open's *ContractError when the table or its
-// namespace has a difference, else the ErrUpgradeBlocked refusal of the
-// steps its plan needs that this tag lacks, since its rows may be under a
-// codec this build cannot decode, else absent for a table the file does
-// not store, which a read-only open never creates.
+// decided in tx (2.17 rules 1 to 3): the open's *ContractError when the
+// table or its namespace has a difference, a blocked clear closure's
+// included, else ErrUpgradePending for a table a writable open of the
+// build clears, since its rows are the rows that open deletes, else the
+// ErrUpgradeBlocked refusal of the steps its plan needs that this tag
+// lacks, since its rows may be under a codec this build cannot decode,
+// else absent for a table the file does not store, which a read-only open
+// never creates.
 func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tableDef) (absent bool, err error), error) {
 	c, created, err := runComparison(tx, s, stored)
 	if err != nil {
@@ -166,11 +169,18 @@ func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tabl
 	for _, b := range c.blocked {
 		blocked[b.table] = append(blocked[b.table], b)
 	}
+	cleared := map[string]bool{}
+	for _, ct := range c.cleared {
+		cleared[ct.d.id] = true
+	}
 	return func(d *tableDef) (bool, error) {
 		if ce != nil && slices.ContainsFunc(ce.Differences, func(df Difference) bool {
 			return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
 		}) {
 			return false, ce.clone()
+		}
+		if cleared[d.id] {
+			return false, fmt.Errorf("%w: table %q: a writable open of this build clears it", ErrUpgradePending, d.id)
 		}
 		if steps := blocked[d.id]; len(steps) > 0 {
 			return false, blockedError(steps)

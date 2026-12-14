@@ -1,9 +1,14 @@
 package bolttable
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"sync"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -104,4 +109,230 @@ func (p *plan) recreateCleared(tx *bbolt.Tx, seqs map[string]uint64) error {
 		}
 	}
 	return nil
+}
+
+// The retired area's deletion's bounds (2.15): each transaction deletes at
+// most retiredChunkKeys keys or retiredChunkBytes bytes, because it runs
+// beside the app's calls and a writer queued behind it waits at most one
+// transaction; a failed transaction is retried after retiredRetryWait,
+// and the retiredFailures-th failure in a row stops the deletion until
+// the next open.
+const (
+	retiredChunkKeys  = 1000
+	retiredChunkBytes = 1 << 20
+	retiredFailures   = 3
+	retiredRetryWait  = time.Second
+)
+
+// retiredTxHook, set only by tests, sees the keys each transaction of the
+// deletion deleted and how long it held the writer, after it released it.
+var retiredTxHook func(keys int, held time.Duration)
+
+// retiredRun is an open's retired area's deletion: at most one goroutine,
+// which a start while it runs makes walk retired/ again before it
+// finishes.
+type retiredRun struct {
+	done    chan struct{} // closed when the last goroutine started stopped; nil when none started
+	err     error         // why it stopped: nil when it finished
+	mu      sync.Mutex
+	left    bool // retired/ held something when the open admitted
+	running bool
+	again   bool
+	closing bool // it stopped because the handle was draining or closed
+}
+
+// admitRetired starts the deletion at the open's admission when retired/
+// held something.
+func (db *DB) admitRetired() {
+	if db.retired.left {
+		db.startRetired()
+	}
+}
+
+// startRetired starts the deletion, or makes the running one walk
+// retired/ again.
+func (db *DB) startRetired() {
+	r := &db.retired
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		r.again = true
+		return
+	}
+	r.running, r.again, r.err, r.closing = true, false, nil, false
+	r.done = make(chan struct{})
+	go db.deleteRetired(db.hold(HolderMaintenance, "retired area's deletion"), r.done)
+}
+
+// resumeRetired restarts a deletion a drain stopped, once that drain
+// failed and the handle serves again.
+func (db *DB) resumeRetired() {
+	r := &db.retired
+	r.mu.Lock()
+	resume := !r.running && r.closing
+	r.mu.Unlock()
+	if resume {
+		db.startRetired()
+	}
+}
+
+// deleteRetired is the deletion's goroutine, holding h until it stops.
+func (db *DB) deleteRetired(h *holder, done chan struct{}) {
+	r := &db.retired
+	var deleted, failures int
+	for {
+		err := db.retiredStop()
+		if err == nil {
+			var keys int
+			var finished bool
+			keys, finished, err = db.retiredChunk()
+			deleted += keys
+			switch stop := db.retiredStop(); {
+			case err == nil && !finished:
+				failures = 0
+				continue
+			case err == nil:
+			case stop != nil:
+				err = stop
+			case failures+1 < retiredFailures:
+				failures++
+				eventRetiredRetried.log(db.writer.logger, errorType(err))
+				time.Sleep(retiredRetryWait)
+				continue
+			default:
+				eventRetiredStopped.log(db.writer.logger, errorType(err))
+			}
+		}
+		r.mu.Lock()
+		if err == nil && r.again {
+			r.again = false
+			r.mu.Unlock()
+			continue
+		}
+		_, r.closing = errors.AsType[*ClosedError](err)
+		r.running, r.err = false, err
+		r.mu.Unlock()
+		if err == nil {
+			eventRetiredDeleted.log(db.writer.logger, strconv.Itoa(deleted))
+		}
+		db.leave(h)
+		close(done)
+		return
+	}
+}
+
+// retiredStop answers why the deletion must stop before its next
+// transaction: the handle draining or closed, or the open's fence.
+func (db *DB) retiredStop() error {
+	db.mu.Lock()
+	closing := db.draining || db.closed
+	db.mu.Unlock()
+	if closing {
+		return closedError(db.name)
+	}
+	if f := db.fenced(); f != nil {
+		return f.err
+	}
+	return nil
+}
+
+// retiredChunk runs one transaction of the deletion under the writer,
+// answering the keys it deleted and whether retired/ is gone.
+func (db *DB) retiredChunk() (keys int, finished bool, err error) {
+	_ = db.writer.acquire(context.Background())
+	start := time.Now()
+	var d *delivery
+	func() {
+		defer db.writer.release()
+		d, keys, finished, err = db.retiredTx()
+	}()
+	held := time.Since(start)
+	if d != nil {
+		d.run()
+	}
+	if retiredTxHook != nil {
+		retiredTxHook(keys, held)
+	}
+	return keys, finished, err
+}
+
+// retiredTx is one library write transaction of the deletion, which finds
+// its keys inside itself (section 1.4's read rule). An unknown commit
+// fences the open and answers the fence's gap delivery for the caller to
+// run once it releases the writer.
+func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
+	if err := db.retiredStop(); err != nil {
+		return nil, 0, false, err
+	}
+	p, err := db.handle.beginWrite()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer p.rollback()
+	c := &retiredChunk{}
+	if finished, err = c.retire(p.tx.Bucket(libraryBucket)); err != nil {
+		return nil, c.keys, false, err
+	}
+	p.writes = c.writes
+	if err := db.handle.commit(p, true); err != nil {
+		if errors.Is(err, ErrCommitUnknown) {
+			return db.latchUnknown(nil, err), c.keys, false, err
+		}
+		return nil, c.keys, false, err
+	}
+	return nil, c.keys, finished, nil
+}
+
+// retiredChunk counts one transaction's deletions against its bounds.
+type retiredChunk struct{ keys, bytes, writes int }
+
+func (c *retiredChunk) full() bool {
+	return c.keys >= retiredChunkKeys || c.bytes >= retiredChunkBytes
+}
+
+// retire deletes retired/ under lib as far as the chunk's bounds allow,
+// answering whether it is gone.
+func (c *retiredChunk) retire(lib *bbolt.Bucket) (bool, error) {
+	r := lib.Bucket(retiredBucket)
+	if r == nil {
+		return true, nil
+	}
+	if gone, err := c.empty(r); err != nil || !gone {
+		return false, err
+	}
+	if err := lib.DeleteBucket(retiredBucket); err != nil {
+		return false, engineFault("delete the retired area", err)
+	}
+	c.writes++
+	return true, nil
+}
+
+// empty deletes b's keys with a cursor and each child bucket once the walk
+// has emptied it, deepest first, since bbolt's DeleteBucket walks every
+// page of a non-empty subtree in one transaction; it answers whether b is
+// empty. The cursor seeks the first key again after each deletion, since
+// bbolt's Cursor.Delete leaves Next skipping the following key.
+func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
+	cur := b.Cursor()
+	for k, v := cur.First(); k != nil; k, v = cur.First() {
+		if child := b.Bucket(k); child != nil {
+			gone, err := c.empty(child)
+			if err != nil || !gone {
+				return false, err
+			}
+			if err := b.DeleteBucket(k); err != nil {
+				return false, engineFault("delete a retired bucket", err)
+			}
+			c.writes++
+			continue
+		}
+		if c.full() {
+			return false, nil
+		}
+		if err := cur.Delete(); err != nil {
+			return false, engineFault("delete a retired key", err)
+		}
+		c.keys, c.bytes, c.writes = c.keys+1, c.bytes+len(k)+len(v), c.writes+1
+	}
+	return true, nil
 }

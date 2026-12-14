@@ -80,6 +80,7 @@ type dbOpen struct {
 	sealed  []sealedTable // the stored Sealed tables the build does not declare
 	writer  writer
 	handle
+	retired retiredRun
 	cause   OpenCause
 	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
 	ownLock bool        // the open took the lease, so its close releases it
@@ -147,6 +148,7 @@ type handle struct {
 	closer   *holder
 	closeErr error
 	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
+	resume   func()                                     // restarts library work a failed drain stopped; nil on a read-only open
 	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
 	file     *os.File                                   // the data-file descriptor the engine took

@@ -23,6 +23,9 @@ const (
 	eventFenceCauseDropped
 	eventPinLeaked
 	eventResetPending
+	eventRetiredDeleted
+	eventRetiredRetried
+	eventRetiredStopped
 	eventCount
 )
 
@@ -54,6 +57,9 @@ var logEvents = [eventCount]logEventRow{
 	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
 	eventPinLeaked:            {name: "bolttable.pin.leaked", level: slog.LevelWarn, fields: []string{fieldLabel, "age"}},
 	eventResetPending:         {name: "bolttable.reset.pending", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
+	eventRetiredDeleted:       {name: "bolttable.retired.deleted", level: slog.LevelInfo, fields: []string{"rows"}},
+	eventRetiredRetried:       {name: "bolttable.retired.retried", level: slog.LevelWarn, fields: []string{"error_type"}},
+	eventRetiredStopped:       {name: "bolttable.retired.stopped", level: slog.LevelError, fields: []string{"error_type"}},
 }
 
 // log writes the event with one value per field, in the table's order.
@@ -75,6 +81,14 @@ func (e logEvent) log(l *slog.Logger, values ...string) {
 func errorType(err error) string {
 	if _, ok := errors.AsType[*FileError](err); ok {
 		return "FileError"
+	}
+	for _, s := range []struct {
+		err  error
+		name string
+	}{{ErrCommit, "ErrCommit"}, {ErrInternal, "ErrInternal"}} {
+		if errors.Is(err, s.err) {
+			return s.name
+		}
 	}
 	return "other"
 }

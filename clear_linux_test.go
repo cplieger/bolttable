@@ -256,7 +256,7 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 			if errors.Is(err, bolttable.ErrUpgradePending) {
 				t.Errorf("Get = %v, want no ErrUpgradePending", err)
 			}
-			wantContractBy(t, err, "build-a", want)
+			wantContractBy(t, err, "build-a", refusal.Differences...)
 		})
 	})
 }

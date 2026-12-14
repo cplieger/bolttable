@@ -158,6 +158,12 @@ var ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declaratio
     development build lacks. A retry fails the same way until the build or the
     file changes.
 
+var ErrUpgradePending = errors.New("bolttable: upgrade pending")
+    ErrUpgradePending answers a read, in a read-only open or in Options.Inspect,
+    of a table or structure the build's declaration would change before serving
+    it: a table to be cleared or converted, an index or counter to be built or
+    rebuilt. A declared table the file does not store reads empty.
+
 var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failure")
     ErrWriteFenced reports an open that refuses writes after a commit whose
     outcome on disk is unknown (a failed remap among them), until it is
@@ -452,6 +458,22 @@ func OutageClass(err error) (class Class, ok bool)
 func (Class) Values() []string
     Values lists the classes in the order OutageClass checks them, for a wire
     enum.
+
+type ClearReason string
+    ClearReason says why a table was cleared.
+
+const (
+	ClearCodec            ClearReason = "codec"             // a key or value codec differed
+	ClearDescriptorFormat ClearReason = "descriptor-format" // the stored descriptor format was unknown
+	ClearMemberKind       ClearReason = "member-kind"       // a member changed kind under one revision
+	ClearDescriptor       ClearReason = "descriptor"        // the decode pass found a stored member a rewrite would not keep, or a decode error
+	ClearCascade          ClearReason = "cascade"           // reached as a cascade child of a cleared table
+	ClearGrouped          ClearReason = "group"             // reached through a ClearGroup
+	ClearConstraint       ClearReason = "constraint"        // a constraint differed on a clearable table
+	ClearRequested        ClearReason = "requested"         // named by Tx.Clear
+	ClearLeftOut          ClearReason = "left-out"          // its namespace was left out of the copy the file was restored from (CopyOptions.LeaveOut); At is the copy's Taken
+)
+    The reasons a journal entry records.
 
 type ClosedError struct {
 	Store string // the open's Options.Name; empty for a ReadDB
@@ -808,6 +830,13 @@ const (
 )
     The reasons a Finding gives.
 
+type Generation [24]byte
+    Generation identifies one incarnation of a table's rows. It is opaque:
+    compare two values for equality only, and store or send it as its 24 bytes.
+    Its first 16 bytes are the open's epoch (DB.Epoch), which every open draws
+    anew; its last 8 are the table generation, which changes when the table is
+    cleared or, in R4, converted. The zero Generation is never a table's.
+
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
     it called ended its goroutine through runtime.Goexit, which recover cannot
@@ -915,6 +944,35 @@ type JSONOptions struct {
 	Dropped []Dropped
 }
     JSONOptions configures JSON.
+
+type JournalEntry struct {
+	// At is the clear's time: the clearing transaction's bound Op.Now for
+	// Tx.Clear, and for an open's clear one clock reading taken at its
+	// commit point. ClearLeftOut's is the copy's Taken.
+	At        time.Time
+	Namespace string // namespace ID of the table at the clear
+	Table     string // table ID
+	Reason    ClearReason
+	// Cause is the table ID whose own reason started the clear, for
+	// ClearCascade and ClearGrouped; empty otherwise.
+	Cause string
+	// Findings are the typed findings that made the table a clear
+	// candidate, every trigger's (codec, descriptor-format, member-kind,
+	// constraint or descriptor), with the finding of its own conversion
+	// that did not run. Each holds its Declaration, the path or selector it
+	// names, in SchemaGolden's form, printed from descriptor segments only,
+	// and up to 8 keyed fingerprints in Keys. A callback finding holds no
+	// error text. Empty for ClearRequested, ClearCascade, ClearGrouped and
+	// ClearLeftOut.
+	Findings []Finding
+	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
+	// with the table generation the clear committed (its last 8). The
+	// journal stores only the table half, so each open reads the same
+	// entry with its own epoch. Pass it unchanged to AckClear in this
+	// open.
+	Generation Generation
+}
+    JournalEntry is one table clear the app has not acknowledged.
 
 type KeyCodec[K any] interface {
 	// Format names the layout for good: 1 to 128 bytes of lowercase ASCII
@@ -1194,6 +1252,10 @@ type Options struct {
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
+	// Reset configures the copies an open takes before it deletes or
+	// rewrites rows.
+	Reset ResetPolicy
+
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.
 	Name string
@@ -1247,7 +1309,7 @@ func WriteOutcome(err error) Outcome
     the process for. errors.Is still reaches a fault's errno, and only a
     *CorruptError, which errors.As reaches, names a location. On a Live closed
     by a failure, Live.Err answers the cause for OutageClass. ErrFormat,
-    ErrUpgradeBlocked and ErrNoSpace answer no write.
+    ErrUpgradeBlocked, ErrUpgradePending and ErrNoSpace answer no write.
 
 type PanicError struct {
 	Value any
@@ -1368,6 +1430,13 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error)
     with Declared set from the open's schema. A damaged manifest answers its
     *CorruptError.
 
+func (r *ReadTx) PendingResets() ([]JournalEntry, error)
+    PendingResets returns every unacknowledged entry, sorted by namespace ID,
+    table ID and table generation (the last 8 bytes of Generation, big-endian),
+    as this transaction sees them. Each entry's Generation carries this open's
+    epoch. An entry that does not split answers a *CorruptError (CorruptRecord);
+    after the transaction ended it answers ErrTxDone.
+
 func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     StampHead returns the last commit stamp the file holds, as this
     transaction's snapshot sees it: the stamp record of the library bucket.
@@ -1419,7 +1488,8 @@ type Removed struct {
     Removed is one row a library-started delete removed.
 
 type Report struct {
-	Upgrade UpgradeReport
+	Upgrade       UpgradeReport
+	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
 	// UndeclaredSealed names, by qualified name, each table the file stores
 	// Sealed that the build does not declare and that holds a row;
 	// storecmd's rotate-key refuses while one stands.
@@ -1450,6 +1520,18 @@ const (
 	// unknown. It is delivered through OnCommit only and never logged.
 	ReservedGap
 )
+type ResetPolicy struct {
+	// Keep is how many copies (copies/old-<n>) pruning keeps: the Keep
+	// highest-numbered, the one just taken included (the lock's pruning).
+	// Zero means 1; a negative value refuses the open with ErrMisuse. An
+	// app that alternates builds over one file sets Keep to at least 2 per
+	// build switch it wants to survive, or gives each build its own data
+	// path.
+	Keep int
+}
+    ResetPolicy configures the copies an open takes before it deletes or
+    rewrites rows.
+
 type Schema struct {
 	// Has unexported fields.
 }
@@ -1714,6 +1796,17 @@ type Tx struct {
     to runs; afterwards every method that returns an error answers ErrTxDone,
     and Read, Context, Op and Err answer the values they answered before.
 
+func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
+    AckClear acknowledges the entry of the table whose table generation equals
+    generation's table half (its last 8 bytes). Pass the Generation of a
+    JournalEntry this open's PendingResets returned. It answers nil when no
+    such entry is pending (a clean-up repeated after a crash that already
+    acknowledged it), and ErrMisuse for a namespace and table ID the build does
+    not declare, for the zero Generation, and for an epoch half other than this
+    open's. Every refusal is clean: the transaction stays usable. It answers
+    ErrTxDone after the transaction ended and the poisoning fault on a poisoned
+    transaction.
+
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     AfterCommit registers fn to run once after the run's commit is durable,
     after OnCommit received the run's change, in registration order.
@@ -1793,9 +1886,18 @@ func (Uint64Key) Revision() string
     Revision answers "1".
 
 type UpgradeReport struct {
+	// Copy is the path of the copy the open took
+	// (<private>/copies/old-<n>), or empty.
+	Copy string
+	// Cleared holds the journal entries the open's clears wrote, each with
+	// its reason and typed findings (JournalEntry.Findings).
+	Cleared []JournalEntry
 	// Damaged lists, per table, the rows the decode pass could not parse:
 	// table ID, count, up to 8 key fingerprints.
 	Damaged []DamagedRows
+	// Attempt is the attempt number the open's library transactions ran
+	// under; 0 when the open changed nothing.
+	Attempt uint64
 }
     UpgradeReport says what an open's upgrade did. Report, the open hook's and
     Live.Report's, carries it.

@@ -1,6 +1,11 @@
 package bolttable
 
-import "go.etcd.io/bbolt"
+import (
+	"context"
+	"time"
+
+	"go.etcd.io/bbolt"
+)
 
 // MoveBucket runs the commit point's move of name from the bucket at path
 // from to the bucket at path to, both paths under the library bucket.
@@ -27,4 +32,31 @@ func SetCommitPointStatsHook(f func(bbolt.TxStats)) (restore func()) {
 func SetUpgradeCopyHook(f func(name string)) (restore func()) {
 	upgradeCopyHook = f
 	return func() { upgradeCopyHook = nil }
+}
+
+// SetRetiredTxHook makes f see the keys each transaction of the retired
+// area's deletion deleted and how long it held the writer, until restore.
+func SetRetiredTxHook(f func(keys int, held time.Duration)) (restore func()) {
+	retiredTxHook = f
+	return func() { retiredTxHook = nil }
+}
+
+// WaitRetiredDeletion waits within ctx for db's retired area's deletion to
+// stop and answers why: nil when it finished or none started.
+func WaitRetiredDeletion(ctx context.Context, db *DB) error {
+	r := &db.retired
+	r.mu.Lock()
+	done := r.done
+	r.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
 }

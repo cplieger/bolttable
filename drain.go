@@ -120,12 +120,17 @@ func (h *handle) drain(ctx context.Context, op string) error {
 	case <-ctx.Done():
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(h.holders) == 0 {
+		h.mu.Unlock()
 		return nil
 	}
 	h.draining, h.idle = false, nil
-	return &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
+	err := &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
+	h.mu.Unlock()
+	if h.resume != nil {
+		h.resume()
+	}
+	return err
 }
 
 // inFlight answers h's holders, oldest first. The caller holds h.mu.

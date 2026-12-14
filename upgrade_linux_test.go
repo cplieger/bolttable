@@ -405,10 +405,12 @@ func TestCommitPointScalesWithBuckets(t *testing.T) {
 	}
 }
 
-// retiredTxs records the retired area's deletion transactions, and holds
-// the goroutine after its first one until release is closed.
+// retiredTxs records the retired area's deletion transactions, closes
+// first, when set, after the first one, and holds the goroutine there
+// until release is closed.
 type retiredTxs struct {
 	release chan struct{}
+	first   chan struct{}
 	keys    []int
 	held    []time.Duration
 	mu      sync.Mutex
@@ -420,6 +422,9 @@ func (r *retiredTxs) record(keys int, held time.Duration) {
 	r.keys, r.held = append(r.keys, keys), append(r.held, held)
 	first := len(r.keys) == 1
 	r.mu.Unlock()
+	if first && r.first != nil {
+		close(r.first)
+	}
 	if first && r.hold.Load() {
 		<-r.release
 	}
@@ -478,7 +483,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	t.Run("a fence stops it and the next open finishes it", func(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", manyRows(20_000))
-		rec := &retiredTxs{release: make(chan struct{})}
+		rec := &retiredTxs{release: make(chan struct{}), first: make(chan struct{})}
 		rec.hold.Store(true)
 		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
 		f := &metaFault{}
@@ -486,6 +491,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		<-rec.first
 		f.armed.Store(true)
 		close(rec.release)
 		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err == nil {

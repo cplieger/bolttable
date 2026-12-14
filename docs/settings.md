@@ -6,7 +6,7 @@ The [store guide](app-store.md) covers the files these settings live in and how 
 
 The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Each rule names the API that implements it in the current release of bolttable or of the go module, or says that none does yet.
 
-**Settings MUST be kept by the one shared bolttable settings package, adopted once a release carries it, and until then an app MUST defer the settings features that need it and build no interim settings store of its own.** A second implementation would drift from the rules below and be replaced later, which is code written twice. The [jobs guide](jobs.md#one-implementation-of-the-records) states the same rule for job records. bolttable's current release has no settings package.
+**Settings MUST be kept by the one shared bolttable settings package, adopted once a release carries it, and until then an app MUST defer the settings features that need it and build no interim settings store of its own.** A second implementation would drift from the rules below and be replaced later, which is code written twice. The [jobs guide](jobs.md#one-implementation-of-the-records) states the matching rule for job records. go/jobs keeps their one shared implementation, and until it is released an app defers the features that need it. bolttable's current release has no settings package.
 
 ## What is a setting
 

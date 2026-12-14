@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -40,12 +41,22 @@ type plan struct {
 	damaged       []DamagedRows // the rows the decode pass skipped, by table
 	sealed        []sealedTable // the stored Sealed tables the build does not declare
 	cleared       []clearedTable
-	generation    uint64 // the raised file generation; 0 when nothing is created
+	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
+	silentOff     bool   // a stored Silent table is declared without it
+
+	// What the commit point wrote: the attempt it took and its clears' At,
+	// both zero when it cleared nothing.
+	attempt uint64
+	at      time.Time
 }
 
 func (p *plan) empty() bool {
 	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0
 }
+
+// marks reports whether the commit point logs the one reserved mark: it
+// removes rows or turns a table's Silent off.
+func (p *plan) marks() bool { return len(p.cleared) > 0 || p.silentOff }
 
 // comparison is one open's run of the rules over the planning read.
 type comparison struct {
@@ -636,6 +647,11 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 			generations[id] = p.generation
 		}
 	}
+	for _, d := range c.s.tables {
+		if st, ok := c.tables[d.id]; ok && st.rec.silent && !d.silent {
+			p.silentOff = true
+		}
+	}
 	for _, ns := range c.s.namespaces {
 		m := c.s.manifestOf(ns, generations)
 		stored := c.ns[ns.id]
@@ -723,9 +739,15 @@ func unionRecords(a, b [][]byte) [][]byte {
 	return slices.CompactFunc(out, bytes.Equal)
 }
 
-// commitPoint applies p in one library write transaction: the created
-// namespaces' and tables' buckets, the raised generation, each changed
-// manifest replaced whole and the build record. A plan that changes
+// commitPointStatsHook, set only by tests, sees the engine statistics of
+// each commit point that commits.
+var commitPointStatsHook func(bbolt.TxStats)
+
+// commitPoint applies p in one library write transaction (2.15): the
+// cleared tables' moves into the retired area, the created namespaces'
+// and tables' buckets and the cleared tables' empty ones, the raised
+// generation, each changed manifest replaced whole, the build record, the
+// clears' journal entries and the one reserved mark. A plan that changes
 // nothing writes nothing.
 func commitPoint(h *handle, p *plan, build string) error {
 	if p.empty() {
@@ -735,15 +757,26 @@ func commitPoint(h *handle, p *plan, build string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.write(ph.tx, build); err != nil {
+	if err := p.write(ph, build); err != nil {
 		ph.rollback()
 		return err
 	}
 	ph.writes++
-	return h.commit(ph, true)
+	if err := h.commit(ph, true); err != nil {
+		return err
+	}
+	if commitPointStatsHook != nil {
+		commitPointStatsHook(ph.tx.Stats())
+	}
+	return nil
 }
 
-func (p *plan) write(tx *bbolt.Tx, build string) error {
+func (p *plan) write(ph *physical, build string) error {
+	tx := ph.tx
+	seqs, err := p.moveCleared(tx)
+	if err != nil {
+		return err
+	}
 	for _, ns := range p.newNamespaces {
 		if _, err := createBucket(tx, []byte(ns.id)); err != nil {
 			return err
@@ -753,6 +786,9 @@ func (p *plan) write(tx *bbolt.Tx, build string) error {
 		if err := tableBuckets(tx.Bucket([]byte(d.ns.id)), d); err != nil {
 			return err
 		}
+	}
+	if err := p.recreateCleared(tx, seqs); err != nil {
+		return err
 	}
 	lib := tx.Bucket(libraryBucket)
 	if p.generation != 0 {
@@ -768,6 +804,12 @@ func (p *plan) write(tx *bbolt.Tx, build string) error {
 	}
 	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
 		return engineFault("write the build record", err)
+	}
+	if err := p.writeJournal(lib); err != nil {
+		return err
+	}
+	if p.marks() {
+		return ph.logMark()
 	}
 	return nil
 }

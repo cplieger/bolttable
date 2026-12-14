@@ -1,6 +1,11 @@
 package bolttable
 
-import "time"
+import (
+	"encoding/binary"
+	"time"
+
+	"go.etcd.io/bbolt"
+)
 
 // Generation identifies one incarnation of a table's rows. It is opaque:
 // compare two values for equality only, and store or send it as its 24
@@ -53,4 +58,52 @@ type JournalEntry struct {
 	// entry with its own epoch. Pass it unchanged to AckClear in this
 	// open.
 	Generation Generation
+}
+
+// journalBucket is the reset journal in the library bucket: one key per
+// pending entry, the namespace ID, a zero byte, the table ID, a zero byte
+// and the 8-byte table generation (2.13, "On-disk layout").
+var journalBucket = []byte("journal")
+
+// journalKey is the entry key of table id of namespace ns at table
+// generation gen.
+func journalKey(ns, id string, gen uint64) []byte {
+	b := append(append(append([]byte(ns), 0), id...), 0)
+	return binary.BigEndian.AppendUint64(b, gen)
+}
+
+// encodeJournalValue is an entry's stored value: the reason, the cause,
+// the findings each as its reason, declaration and keys, then At as Unix
+// nanoseconds.
+func encodeJournalValue(reason ClearReason, cause string, findings []Finding, at time.Time) []byte {
+	b := appendString(appendString(nil, string(reason)), cause)
+	b = appendCount(b, len(findings))
+	for _, f := range findings {
+		b = appendString(appendString(b, string(f.Reason)), f.Declaration)
+		b = appendCount(b, len(f.Keys))
+		for _, k := range f.Keys {
+			b = appendString(b, k)
+		}
+	}
+	return binary.BigEndian.AppendUint64(b, uint64(at.UnixNano())) //nolint:gosec // G115: a clock reading after 1970
+}
+
+// writeJournal writes one entry per cleared table of p, each at p's
+// raised generation and one clock reading, into lib's journal.
+func (p *plan) writeJournal(lib *bbolt.Bucket) error {
+	if len(p.cleared) == 0 {
+		return nil
+	}
+	j, err := lib.CreateBucketIfNotExists(journalBucket)
+	if err != nil {
+		return engineFault("create the reset journal", err)
+	}
+	p.at = time.Now()
+	for _, ct := range p.cleared {
+		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at)
+		if err := j.Put(journalKey(ct.d.ns.id, ct.d.id, p.generation), v); err != nil {
+			return engineFault("write a journal entry", err)
+		}
+	}
+	return nil
 }

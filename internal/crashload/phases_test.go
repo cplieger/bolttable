@@ -32,14 +32,14 @@ func TestPhaseTableIsTheTagsRequiredList(t *testing.T) {
 	want := []string{
 		"directory-create", "new-store", "publish", "commit", "meta", "copies", "replace",
 		"rows-and-indexes", "counters-and-cascades", "sequences", "stamp", "write-fence",
-		"live-open", "live-close", "live-reopen",
+		"live-open", "live-close", "live-reopen", "clear",
 	}
 	var got []string
 	for _, p := range phaseTable {
 		got = append(got, p.name)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("phase table %v, want v2.0.0-dev.1's %v", got, want)
+		t.Errorf("phase table %v, want v2.0.0-dev.1's and set r1a's %v", got, want)
 	}
 }
 

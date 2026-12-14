@@ -162,7 +162,7 @@ func (s *store) writes() writer {
 
 // open opens the store for writing and writes its open mark.
 func (w *workload) open() (*store, error) {
-	s, t, err := declare()
+	s, t, err := declare(w.scratchRev())
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,11 @@ func checkRecovery(img image) error {
 // reopenCopy opens the image's copy in dir for writing and closes it;
 // which names the open in its failure.
 func reopenCopy(dir, which string) error {
-	w := &workload{out: io.Discard, dir: dir}
+	rev, err := storedScratchRev(storePath(dir))
+	if err != nil {
+		return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
+	}
+	w := &workload{out: io.Discard, dir: dir, rev: rev}
 	s, err := w.open()
 	if err != nil {
 		return fmt.Errorf("%s writable open of the image's copy: %w", which, err)
@@ -586,7 +590,7 @@ func checkCount(img image) error {
 
 // storedCount answers count's total in the store in dir, opened read-only.
 func storedCount(dir string) (int64, error) {
-	s, t, err := declare()
+	s, t, err := declareStored(storePath(dir))
 	if err != nil {
 		return 0, err
 	}

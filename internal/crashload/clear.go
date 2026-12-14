@@ -1,0 +1,298 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+
+	"github.com/cplieger/bolttable/v2"
+)
+
+// The clear phase (1.19 phase 6): clears reopens, each declaring
+// scratch's value codec one revision higher, so each open clears scratch,
+// writes its journal entry and links its copy, and each later one prunes
+// the copy before it (Keep 1). Before each clearing reopen an open fills
+// scratch, and after it one Update acknowledges the entry, as an app's
+// hook reconciles a clear.
+func init() { register("clear", runClears, checkFunc(checkClears)) }
+
+const (
+	clears      = lastScratch - 1 // the phase's clearing reopens
+	scratchFill = 64              // the rows each fill writes into scratch
+)
+
+// The clear phase's marks, each with the clear's number k from 1.
+func markFill(k int, step string) string  { return "scratch fill " + strconv.Itoa(k) + " " + step }
+func markClear(k int, step string) string { return "file clear " + strconv.Itoa(k) + " " + step }
+func markAck(k int, step string) string   { return "reset ack " + strconv.Itoa(k) + " " + step }
+
+// clearCopyName is the copy clear k links: the install's copy holds
+// number 1, so clear k's is old-<k+1>.
+func clearCopyName(k int) string { return "old-" + strconv.Itoa(k+1) }
+
+func clearCopyPath(dir string, k int) string {
+	return filepath.Join(privateDirOf(dir), "copies", clearCopyName(k))
+}
+
+func runClears(w *workload) error {
+	for k := 1; k <= clears; k++ {
+		if err := w.fillScratch(k); err != nil {
+			return err
+		}
+		if err := w.clearingReopen(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fillScratch opens the store and writes scratchFill rows into scratch in
+// one Update.
+func (w *workload) fillScratch(k int) error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	if err = w.mark(markFill(k, "start")); err != nil {
+		return closing(s, err)
+	}
+	err = s.db.Update(context.Background(), func(tx *bolttable.Tx) error {
+		for j := uint64(1); j <= scratchFill; j++ {
+			p := payload(w.seed, j, tagSize)
+			if err := s.t.scratch.Put(tx, j, &p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		err = w.mark(markFill(k, "ok"))
+	}
+	return closing(s, err)
+}
+
+// clearingReopen opens the store with scratch's codec one revision
+// higher, which clears scratch, and acknowledges the clear's entry in one
+// Update. Any other report is a workload defect.
+func (w *workload) clearingReopen(k int) error {
+	w.rev = k + 1
+	if err := w.mark(markClear(k, "start")); err != nil {
+		return err
+	}
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	if err = w.mark(markClear(k, "ok")); err != nil {
+		return closing(s, err)
+	}
+	r := s.db.UpgradeReport()
+	if r.Copy != clearCopyPath(w.dir, k) || len(r.Cleared) != 1 || r.Cleared[0].Table != "scratch.scratch" || r.Cleared[0].Reason != bolttable.ClearCodec {
+		return closing(s, fmt.Errorf("clear %d reported the copy %q and the entries %+v, want %s and one codec clear of scratch", k, r.Copy, r.Cleared, clearCopyName(k)))
+	}
+	if err = w.mark(markAck(k, "start")); err != nil {
+		return closing(s, err)
+	}
+	err = s.db.Update(context.Background(), func(tx *bolttable.Tx) error {
+		entries, err := tx.Read().PendingResets()
+		if err != nil {
+			return err
+		}
+		if len(entries) != 1 {
+			return fmt.Errorf("clear %d left %d pending entries, want 1", k, len(entries))
+		}
+		return tx.AckClear(entries[0].Namespace, entries[0].Table, entries[0].Generation)
+	})
+	if err == nil {
+		err = w.mark(markAck(k, "ok"))
+	}
+	return closing(s, err)
+}
+
+// checkClears is the clear phase's oracle. Each clear commits its new
+// revision, its journal entry and scratch's emptying together, so an
+// image holds scratch's rows and no entry before a clear's commit point,
+// and after it the entry and no row until the acknowledgement removes the
+// entry and the next fill writes the rows: never a mix. Each clear's copy
+// stands from its ok until the next clear's start, may be pruned between
+// that clear's marks, and is gone after its ok; a copy present opens
+// whole.
+func checkClears(img image) error {
+	path := storePath(img.dir)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	rev, err := storedScratchRev(path)
+	if err != nil {
+		return err
+	}
+	if err := clearMarksAllow(img.marks, rev); err != nil {
+		return err
+	}
+	for k := 1; k <= clears; k++ {
+		if err := checkClearCopy(img, k); err != nil {
+			return err
+		}
+	}
+	entries, rows, err := storedScratch(path, rev)
+	if err != nil {
+		return err
+	}
+	return clearStateAllowed(img.marks, rev-1, entries, rows)
+}
+
+// clearMarksAllow checks scratch's stored revision against the marks:
+// at least k+1 after clear k's ok, at most k before its start.
+func clearMarksAllow(marks []string, rev int) error {
+	for k := 1; k <= clears; k++ {
+		switch {
+		case slices.Contains(marks, markClear(k, "ok")) && rev < k+1:
+			return fmt.Errorf("after %q scratch is stored at revision %d", markClear(k, "ok"), rev)
+		case !slices.Contains(marks, markClear(k, "start")) && rev > k:
+			return fmt.Errorf("before %q scratch is stored at revision %d", markClear(k, "start"), rev)
+		}
+	}
+	return nil
+}
+
+// clearStateAllowed is the never-a-mix rule for the image whose last
+// committed clear is k (0 for none), holding entries pending entries of
+// scratch and rows rows in it.
+func clearStateAllowed(marks []string, k int, entries []bolttable.JournalEntry, rows int) error {
+	for _, e := range entries {
+		if e.Namespace != "scratch" || e.Table != "scratch.scratch" || e.Reason != bolttable.ClearCodec {
+			return fmt.Errorf("a pending entry %+v is no codec clear of scratch", e)
+		}
+	}
+	n := len(entries)
+	switch {
+	case rows != 0 && rows != scratchFill:
+		return fmt.Errorf("scratch holds %d rows, a fill's part", rows)
+	case k == 0 && n != 0:
+		return fmt.Errorf("%d entries pending before any clear committed", n)
+	case k > 0 && n > 1:
+		return fmt.Errorf("%d entries pending after clear %d, want at most its one", n, k)
+	case k > 0 && n == 0 && !slices.Contains(marks, markAck(k, "start")):
+		return fmt.Errorf("clear %d committed with no entry before its acknowledgement", k)
+	case k > 0 && n == 1 && slices.Contains(marks, markAck(k, "ok")):
+		return fmt.Errorf("clear %d's entry is pending after %q", k, markAck(k, "ok"))
+	case n == 1 && rows != 0:
+		return fmt.Errorf("clear %d's entry is pending with scratch holding %d rows", k, rows)
+	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")):
+		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
+	case rows != 0 && !slices.Contains(marks, markFill(k+1, "start")):
+		return fmt.Errorf("scratch holds rows clear %d's commit point emptied", k)
+	}
+	return nil
+}
+
+// checkClearCopy checks clear k's copy against the marks.
+func checkClearCopy(img image, k int) error {
+	path := clearCopyPath(img.dir, k)
+	_, err := os.Lstat(path)
+	present := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	switch {
+	case present && k < clears && slices.Contains(img.marks, markClear(k+1, "ok")):
+		return fmt.Errorf("after %q clear %d's copy is not pruned", markClear(k+1, "ok"), k)
+	case !present && slices.Contains(img.marks, markClear(k, "ok")) && (k == clears || !slices.Contains(img.marks, markClear(k+1, "start"))):
+		return fmt.Errorf("after %q clear %d's copy is gone", markClear(k, "ok"), k)
+	case present && !slices.Contains(img.marks, markClear(k, "start")):
+		return fmt.Errorf("clear %d's copy is present before its start", k)
+	case present:
+		if err := opensWhole(path); err != nil {
+			return fmt.Errorf("clear %d's copy: %w", k, err)
+		}
+	}
+	return nil
+}
+
+// storedScratch reads the pending journal entries and scratch's row count
+// of the store at path, opened read-only with scratch at revision rev.
+func storedScratch(path string, rev int) (entries []bolttable.JournalEntry, rows int, err error) {
+	s, t, err := declare(rev)
+	if err != nil {
+		return nil, 0, err
+	}
+	db, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+	if err != nil {
+		return nil, 0, fmt.Errorf("the store does not open read-only: %w", err)
+	}
+	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
+		if entries, err = r.PendingResets(); err != nil {
+			return err
+		}
+		return t.scratch.Scan(r, bolttable.Range{}, func(uint64, *[]byte) (bool, error) {
+			rows++
+			return true, nil
+		})
+	})
+	if cerr := closeReadDB(db); err == nil {
+		err = cerr
+	}
+	return entries, rows, err
+}
+
+// storedScratchRev answers the revision of scratch's codec the store file
+// at path stores: the revision whose declaration digest of the namespace
+// scratch equals the stored one. A read-only open serves a file whose
+// clearable table differs from the build's, so the first revision's
+// schema reads the stored digests.
+func storedScratchRev(path string) (int, error) {
+	s, err := workloadSchema(1)
+	if err != nil {
+		return 0, err
+	}
+	db, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("the store does not open read-only: %w", err)
+	}
+	var stored []bolttable.DeclarationDigest
+	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
+		stored, err = r.Declarations()
+		return err
+	})
+	if cerr := closeReadDB(db); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return 0, err
+	}
+	at := slices.IndexFunc(stored, func(d bolttable.DeclarationDigest) bool { return d.Namespace == "scratch" })
+	if at < 0 {
+		return 0, errors.New("the store holds no namespace scratch")
+	}
+	for rev := 1; rev <= lastScratch; rev++ {
+		s, err := workloadSchema(rev)
+		if err != nil {
+			return 0, err
+		}
+		want, err := s.Declarations()
+		if err != nil {
+			return 0, err
+		}
+		if i := slices.IndexFunc(want, func(d bolttable.DeclarationDigest) bool { return d.Namespace == "scratch" }); i >= 0 && want[i].Digest == stored[at].Digest {
+			return rev, nil
+		}
+	}
+	return 0, errors.New("scratch's stored declaration is no revision the workload declares")
+}
+
+// declareStored is declare with scratch at the revision the store file at
+// path stores.
+func declareStored(path string) (*bolttable.Schema, *tables, error) {
+	rev, err := storedScratchRev(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return declare(rev)
+}

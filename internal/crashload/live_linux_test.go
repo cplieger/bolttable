@@ -107,7 +107,7 @@ func TestLiveReopenPhaseRunsItsHooksAtEachOpen(t *testing.T) {
 	if at < 0 {
 		t.Fatal("no open-14 mark")
 	}
-	segs := segments(img.marks[at:])
+	segs := segments(img.marks[at:slices.Index(img.marks, markFill(1, "start"))])
 	if len(segs) != liveReopens+1 {
 		t.Fatalf("live-reopen made %d opens, want %d", len(segs), liveReopens+1)
 	}

@@ -84,7 +84,7 @@ type stampState struct {
 // storedStamps reads the stamps of the store in dir, opened read-only; a
 // log row that is not logRowSize bytes fails the read.
 func storedStamps(dir string) (stampState, error) {
-	s, t, err := declare()
+	s, t, err := declareStored(storePath(dir))
 	if err != nil {
 		return stampState{}, err
 	}

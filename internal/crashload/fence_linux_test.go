@@ -182,12 +182,22 @@ func TestEveryCommitIsMarked(t *testing.T) {
 	}
 }
 
-// segments cuts marks at each open mark, one segment per open.
+// segments cuts marks at each open mark, one segment per open; a
+// clearing reopen's segment starts at its clear's start mark, since its
+// commit point commits before the open's mark.
 func segments(marks []string) [][]string {
 	var out [][]string
+	clearing := false
 	for _, m := range marks {
-		if strings.HasPrefix(m, "open-") {
-			out = append(out, nil)
+		switch {
+		case strings.HasPrefix(m, "file clear ") && strings.HasSuffix(m, " start"):
+			out, clearing = append(out, nil), true
+			continue
+		case strings.HasPrefix(m, "open-"):
+			if !clearing {
+				out = append(out, nil)
+			}
+			clearing = false
 			continue
 		}
 		if len(out) > 0 {

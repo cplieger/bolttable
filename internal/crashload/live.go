@@ -39,7 +39,7 @@ var errHookFault = errors.New("crashload: a hook failure the next open retries")
 // writes each open's open-<n> mark before any hook writes; with hookOp
 // its second runs one operation through the open, then come extra.
 func (w *workload) newLive(hookOp bool, extra ...openHook) (*store, error) {
-	schema, t, err := declare()
+	schema, t, err := declare(w.scratchRev())
 	if err != nil {
 		return nil, err
 	}

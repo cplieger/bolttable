@@ -110,15 +110,19 @@ func stage(dst, src string) error {
 }
 
 // checkCopy: a copy at the install's name is never a half-written one, so
-// it opens read-only with the workload's declarations, and from its mark
-// on it stands.
+// it opens read-only with the workload's declarations. It stands from its
+// mark until the first clear's start; that clear's pruning (Keep 1) may
+// remove it before its ok and has removed it after.
 func checkCopy(img image) error {
 	path := copyPathOf(img.dir)
 	if _, err := os.Lstat(path); err != nil {
-		if slices.Contains(img.marks, markCopyOK) {
+		if slices.Contains(img.marks, markCopyOK) && !slices.Contains(img.marks, markClear(1, "start")) {
 			return fmt.Errorf("after %q the copy is gone: %w", markCopyOK, err)
 		}
 		return nil
+	}
+	if slices.Contains(img.marks, markClear(1, "ok")) {
+		return fmt.Errorf("after %q the install's copy is not pruned", markClear(1, "ok"))
 	}
 	if err := opensWhole(path); err != nil {
 		return fmt.Errorf("the copy: %w", err)

@@ -2,275 +2,459 @@ package bolttable
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/bolttable/v2/internal/nosync"
 	"go.etcd.io/bbolt"
-	"golang.org/x/sync/semaphore"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// boltTryOnce makes bbolt try its flock once: its retry loop gives up when
-// the wait exceeds Timeout minus 50 ms, and a zero Timeout waits forever
-// (https://github.com/etcd-io/bbolt/blob/v1.5.0/bolt_unix.go#L36).
-const boltTryOnce = time.Nanosecond
-
-// The Batch limits a zero Options field means: bbolt v1.5.0's defaults,
-// pinned so a bbolt upgrade cannot change them.
-const (
-	defaultMaxBatchSize  = 1000
-	defaultMaxBatchDelay = 10 * time.Millisecond
-)
-
-// boltOptions are the library's fixed bbolt choices. The persisted freelist
-// (NoFreelistSync false) is read at open and after a failed commit; without
-// it bbolt rebuilds the freelist by walking the file, where a bad page
-// panics in a goroutine no recover reaches (https://github.com/etcd-io/bbolt/blob/v1.5.0/db.go#L1293).
-// The hashmap freelist allocates in O(1). A 1 GiB initial mapping avoids
-// remaps while the file stays below it; growth past it still remaps, which
-// stalls new readers (https://github.com/etcd-io/bbolt/blob/v1.5.0/db.go#L801).
-func boltOptions(readOnly bool) *bbolt.Options {
-	return &bbolt.Options{
-		Timeout:         boltTryOnce,
-		FreelistType:    bbolt.FreelistMapType,
-		NoFreelistSync:  false,
-		InitialMmapSize: 1 << 30,
-		ReadOnly:        readOnly,
-	}
-}
-
-// Options configures an open DB. The zero value records Touched as each
-// change's subjects, delivers nothing and retains no change, so every Since
-// below the head answers full.
-type Options struct {
-	// BeforeCommit runs once per revision-reserving transaction, before bbolt
-	// commits, and returns the subjects to record. It may write silent tables
-	// and add marks; a non-silent write or Touch fails the transaction, and
-	// its error rolls everything back. It may return subjects naming no row,
-	// built with Synthetic, which reach Since and OnCommit unchanged; a
-	// subject starting with neither a declared prefix nor SyntheticPrefix
-	// fails the transaction.
-	BeforeCommit func(*Tx, *Pending) ([]Subject, error)
-	// OnCommit receives each committed change. OnCommit and every AfterCommit
-	// function run in commit order across the DB, silent-only and empty
-	// commits included: each commit's callbacks return before the next
-	// commit's start. They run one at a time, outside every bbolt lock, and
-	// must not block, start a write, close the DB, or call Close, Swap, Open
-	// or Refuse on a Live serving it: blocking, a write, a close, Close and
-	// Swap deadlock, and Open and Refuse deadlock while a Close or Swap of
-	// that Live runs. A View is allowed. Close waits for them.
-	OnCommit func(Change)
-	// CommitFault, for tests of a caller's write-fault handling, is asked
-	// once per run of every Update and Batch call whose context is not done
-	// after fn, BeforeCommit and the change record, with that context;
-	// Verify's repair never asks it. A non-nil error fails the run as a
-	// failed bbolt commit would: it rolls back, runs no callback, and the
-	// call returns an error wrapping ErrCommit and the hook's error. In a
-	// Batch group it fails only the calls it selects, on every rerun, where a
-	// real commit failure fails the whole group. Production leaves it nil.
-	CommitFault func(ctx context.Context) error
-	// Inspect runs once on a stored file, in a read-only transaction after
-	// the format comparison and before Open resets, compacts or creates
-	// anything. Its error refuses the open, returned as is, with the file and
-	// the lock as they were. A table, index, counter, namespace or change log
-	// the file lacks reads as empty; an absent or empty file is not inspected.
-	// A memory fault or a bbolt panic reading a page is ErrInvalidFile, which
-	// InvalidFile decides on; a panic in fn's own code reaches the caller.
-	Inspect func(*ReadTx) error
-	// Lock is a lock the caller took with LockPath(path, …) and still holds.
-	// Open runs under it instead of taking its own, and Close leaves it
-	// held; one a Live holds fails Open with ErrLocked. nil has Open take the
-	// lock and Close release it. Setting it with a non-zero LockWait is an
-	// error.
-	Lock *Lock
-	// Reset decides what Open resets.
-	Reset ResetPolicy
-	// Compact decides when Open compacts the file.
-	Compact CompactPolicy
-	// Retention is how many of the newest changes Since can return; it must
-	// not be negative.
-	Retention int
-	// MaxBatchSize and MaxBatchDelay bound a Batch group: it runs when it
-	// holds MaxBatchSize calls or MaxBatchDelay after its first call,
-	// whichever comes first. Zero means 1000 calls and 10 ms; negative is an
-	// error.
-	MaxBatchSize  int
-	MaxBatchDelay time.Duration
-	// LockWait is how long Open waits for another holder of <path>.lock,
-	// polling every 50 ms. Zero tries once; negative is an error.
-	LockWait time.Duration
-	// InvalidFile is what Open does with a file wrapping ErrInvalidFile.
-	InvalidFile InvalidFilePolicy
-}
-
-// Change is one committed revision: the subjects BeforeCommit returned (or
-// the touched ones) and every mark.
-type Change struct {
-	Subjects []Subject
-	Marks    []string
-	Rev      uint64
-}
-
-// Pending is the revision a transaction is about to commit, handed to
-// BeforeCommit. Its slices are copies.
-type Pending struct {
-	Touched []Subject
-	Marks   []string
-	Rev     uint64
-}
-
-// DB is an open bolttable file.
-type DB struct {
-	bolt   *bbolt.DB
-	schema *Schema
-	// cur is the newest write transaction's slot, touched only inside bbolt
-	// write transaction bodies.
-	cur *commitSlot
-	// writers admits write transactions (DB.commit): Update and Verify's
-	// repair take all of it, a Batch call one unit so concurrent calls group.
-	writers *semaphore.Weighted
-	// unlock releases the lock Open took, or frees an adopted one.
-	unlock func() error
-	// idle closes when the last commit call in progress, callbacks
-	// included, returns during Close, which waits for it: bbolt runs a
-	// commit's callbacks after it releases the locks its own Close waits on
-	// (https://github.com/etcd-io/bbolt/blob/v1.5.0/tx.go#L275). calls counts
-	// them under callsMu.
-	idle   chan struct{}
-	report OpenReport
-	// path and pageSize are cached at open for Space, which must work
-	// after bbolt's Close.
-	path     string
-	opts     Options
-	pageSize int
-	// baseTxID is bbolt's transaction id when Open returned; bbolt advances
-	// it by one per committed write (https://github.com/etcd-io/bbolt/blob/v1.5.0/tx.go#L63), so the
-	// difference counts commits.
-	baseTxID  uint64
-	retention uint64
-	calls     int
-	callsMu   sync.Mutex
-	epoch     [16]byte
-	closed    atomic.Bool
-}
-
-// start inspects and completes the file bdb opened and starts the DB over
-// it, leaving in *wtx the write transaction it began, for closeBolt.
-func start(bdb *bbolt.DB, s *Schema, o *Options, want map[string][32]byte, wtx **bbolt.Tx) (*DB, error) {
-	hook("start")
-	var plan openPlan
-	if err := bdb.View(func(btx *bbolt.Tx) error {
-		p, fe, err := inspect(btx, s, want)
-		if fe != nil {
-			return fe
-		}
-		plan = p
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	if plan.lib || len(plan.ensure) > 0 {
-		if err := createNamespaces(bdb, &plan, want, wtx); err != nil {
-			return nil, fmt.Errorf("bolttable: create namespaces: %w", err)
-		}
-	}
-	db := &DB{bolt: bdb, schema: s, opts: *o, path: bdb.Path(), pageSize: bdb.Info().PageSize, writers: semaphore.NewWeighted(exclusive)}
-	if err := bdb.View(func(btx *bbolt.Tx) error {
-		db.baseTxID = txID(btx)
-		db.cur = closedSlot(db.baseTxID)
-		_, err := readHead(btx.Bucket([]byte(libBucket)))
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	// crypto/rand.Read never returns an error (Go 1.24+).
-	_, _ = rand.Read(db.epoch[:])
-	return db, nil
-}
-
-// createNamespaces applies plan in one write transaction, left in *wtx. It
-// is unmanaged, as the reset's is, because bbolt refuses Rollback on a
-// managed Update transaction that a panicking rollback left open.
-func createNamespaces(bdb *bbolt.DB, plan *openPlan, want map[string][32]byte, wtx **bbolt.Tx) error {
-	btx, err := bdb.Begin(true)
+// Open opens the existing store at path under s and seals s. It never
+// creates a file: no data file answers a *FileError (FileData) wrapping
+// fs.ErrNotExist, and a zero-length or uninitialized one ErrInvalidFile.
+// It holds the exclusive lease on path, validates the pages through the
+// locked descriptor and reads every manifest before it answers. ctx
+// bounds the whole open; a failed open closes what it opened, in reverse
+// order, and releases a lease it took.
+func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+	o, err := admitOpen(s, &o)
 	if err != nil {
+		return nil, err
+	}
+	return openStore(ctx, path, s, &o, nil, openAs{})
+}
+
+// OpenReadOnly opens path for reading without a lease, under the data
+// file's shared engine lock, tried once: a writer holding the file answers
+// ErrLocked. Like Open it never creates a file; it creates no lock file or
+// private directory and never writes.
+func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
+	if !hostLittleEndian() {
+		return nil, errBigEndian
+	}
+	if err := sealForOpen(s); err != nil {
+		return nil, err
+	}
+	return openReadOnly(ctx, path, s, o)
+}
+
+// admitOpen runs the checks every writable open makes before anything is
+// touched: the host, the schema's seal and the options, which it copies.
+func admitOpen(s *Schema, o *Options) (Options, error) {
+	if !hostLittleEndian() {
+		return Options{}, errBigEndian
+	}
+	accepted, err := o.accepted()
+	if err != nil {
+		return Options{}, err
+	}
+	return accepted, sealForOpen(s)
+}
+
+func sealForOpen(s *Schema) error {
+	if s == nil {
+		return fmt.Errorf("%w: a nil Schema", ErrMisuse)
+	}
+	return s.Seal()
+}
+
+// DB is one open of a bolttable file. Its methods are safe for concurrent
+// use.
+type DB struct {
+	*dbOpen
+	pin *pinState // a pinned DB's pin; nil otherwise
+}
+
+// dbOpen is one writable open, which a Live's pinned DBs share.
+type dbOpen struct {
+	lock    *Lock
+	hooks   hooks
+	upgrade UpgradeReport
+	sealed  []sealedTable // the stored Sealed tables the build does not declare
+	writer  writer
+	handle
+	cause   OpenCause
+	epoch   [16]byte
+	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
+	ownLock bool        // the open took the lease, so its close releases it
+}
+
+// ReadDB is one read-only open of a bolttable file. Its methods are safe
+// for concurrent use.
+type ReadDB struct {
+	handle
+	epoch [16]byte
+}
+
+// View runs fn in one read transaction over a consistent snapshot and
+// returns fn's error as is. It runs nothing and answers ctx.Err() when ctx
+// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx carrying
+// a transaction of the same handle or a read of another writable handle
+// (ErrReentrant lists the cases), and ErrClosed after Close; a fenced open
+// whose engine can begin no transaction answers its *WriteFenceError.
+func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
+	return db.view(ctx, fn, db.pin)
+}
+
+// View is DB.View on a read-only open.
+func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
+	return db.view(ctx, fn, nil)
+}
+
+// Close stops admission, waits for the calls, pins and callbacks in
+// flight within ctx, which must carry a deadline (else ErrMisuse), closes
+// the file and releases the lease Open took; ctx ending first answers a
+// *DrainError and the handle keeps serving. A second Close returns nil. A
+// failed engine close wraps ErrCloseFailed; a fenced open answers its
+// *WriteFenceError, joined with that error. A ctx of this open's
+// transaction or callback answers ErrReentrant; a Live's open, pinned or a
+// hook's, ErrMisuse.
+func (db *DB) Close(ctx context.Context) error {
+	if db.live != nil {
+		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)
+	}
+	return db.close(ctx, func() {
+		if db.ownLock {
+			db.lock.unadopt()
+			if err := db.lock.Release(); err != nil {
+				db.closeErr = errors.Join(db.closeErr, err)
+			}
+			return
+		}
+		db.lock.unadopt()
+	})
+}
+
+// Close is DB.Close on a read-only open, which holds no lease.
+func (db *ReadDB) Close(ctx context.Context) error { return db.close(ctx, func() {}) }
+
+// handle is what a DB and a ReadDB share: the engine and the admission of
+// calls.
+type handle struct {
+	engine *bbolt.DB
+	schema *Schema
+	live   *Live         // the Live the open serves; nil otherwise
+	idle   chan struct{} // closed when the last call in flight leaves a closing handle
+	// closing holds one Close at a time, a channel so a waiting Close
+	// keeps its deadline; closer is the Close holding it while that Close
+	// closes the handle, nil once it returns.
+	closing  chan struct{}
+	closer   *holder
+	closeErr error
+	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
+	holders  map[*holder]struct{}                       // what is in flight
+	ws       *writeState                                // a writable open's; nil on a read-only open
+	file     *os.File                                   // the data-file descriptor the engine took
+	path     string                                     // the data file's absolute path, which orders writes on two files
+	name     string
+	mu       sync.Mutex
+	draining bool
+	closed   bool
+}
+
+func newHandle(engine *bbolt.DB, s *Schema, path, name string) handle {
+	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
+}
+
+// closedError is the package's one closed-handle constructor.
+func closedError(store string) *ClosedError {
+	return &ClosedError{Store: store, Class: ClassUnreadable}
+}
+
+// admit registers a call of kind in flight under ctx's label, under pin
+// when it is a pinned DB's; false once the handle is closing or closed or
+// the pin is released.
+func (h *handle) admit(ctx context.Context, kind HolderKind, pin *pinState) (*holder, bool) {
+	c := newHolder(ctx, kind)
+	if pin != nil && !pin.enter() {
+		return nil, false
+	}
+	h.mu.Lock()
+	refused := h.draining || h.closed
+	if !refused {
+		c.pin = pin
+		h.holders[c] = struct{}{}
+	}
+	h.mu.Unlock()
+	if refused {
+		if pin != nil {
+			pin.exit()
+		}
+		return nil, false
+	}
+	return c, true
+}
+
+// hold registers library work in flight that admission never refuses: a
+// group's runner, or a delivery.
+func (h *handle) hold(kind HolderKind, label string) *holder {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := &holder{kind: kind, label: label, started: time.Now()}
+	h.holders[c] = struct{}{}
+	return c
+}
+
+func (h *handle) leave(c *holder) {
+	h.mu.Lock()
+	delete(h.holders, c)
+	if len(h.holders) == 0 && h.idle != nil {
+		close(h.idle)
+		h.idle = nil
+	}
+	h.mu.Unlock()
+	if c.pin != nil {
+		c.pin.exit()
+	}
+}
+
+func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState) error {
+	if fn == nil {
+		return fmt.Errorf("%w: View of a nil function", ErrMisuse)
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	*wtx = btx
+	if err := h.refuseNested(ctx, "View", false); err != nil {
+		return err
+	}
+	c, ok := h.admit(ctx, HolderView, pin)
+	if !ok {
+		return closedError(h.name)
+	}
+	defer h.leave(c)
+	tx, err := h.begin(false)
+	if err != nil {
+		return h.beginFailure("begin a read transaction", err)
+	}
+	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
+	r.refused = h.refused
 	defer func() {
-		hook("start-rollback")
-		_ = btx.Rollback()
+		r.end()
+		_ = tx.Rollback()
 	}()
-	if err := plan.apply(btx, want); err != nil {
+	return fn(r)
+}
+
+// close drains the calls in flight within ctx, then closes the engine and
+// runs release.
+func (h *handle) close(ctx context.Context, release func()) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return fmt.Errorf("%w: Close needs a context with a deadline", ErrMisuse)
+	}
+	if err := h.refuseWait(ctx, "Close"); err != nil {
 		return err
 	}
-	hook("start-commit")
-	return btx.Commit()
-}
-
-func retentionOf(n int) (uint64, error) {
-	if n < 0 {
-		return 0, fmt.Errorf("bolttable: negative Retention %d", n)
+	closer := newHolder(ctx, HolderMaintenance)
+	select {
+	case h.closing <- struct{}{}:
+	case <-ctx.Done():
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.closed && h.closer == nil {
+			return nil
+		}
+		var held []Holder
+		if h.closer != nil {
+			held = append(held, h.closer.report())
+		}
+		return &DrainError{Op: "close", Holders: held, Err: ctx.Err()}
 	}
-	return uint64(n), nil
-}
-
-// txID is bbolt's transaction id, which counts up from 0 and is never
-// negative.
-func txID(btx *bbolt.Tx) uint64 {
-	return uint64(btx.ID()) //nolint:gosec // bbolt's Txid is a uint64 it hands out as int
-}
-
-// Close refuses new writes, waits for the writes in progress, their
-// OnCommit and AfterCommit callbacks included, and for open transactions,
-// closes the file, then releases the lock Open took or frees an adopted one,
-// which stays held. A second Close returns nil. Every later call that returns
-// an error answers one matching both ErrClosed and bbolt's
-// ErrDatabaseNotOpen. Close from inside a transaction or a commit callback of
-// the same DB deadlocks.
-func (db *DB) Close() error {
-	if !db.closed.CompareAndSwap(false, true) {
+	defer func() {
+		h.mu.Lock()
+		h.closer = nil
+		h.mu.Unlock()
+		<-h.closing
+	}()
+	h.mu.Lock()
+	closed := h.closed
+	if !closed {
+		h.closer = closer
+	}
+	h.mu.Unlock()
+	if closed {
 		return nil
 	}
-	var idle chan struct{}
-	db.callsMu.Lock()
-	if db.calls > 0 {
-		idle = make(chan struct{})
-		db.idle = idle
+	if err := h.drain(ctx, "close"); err != nil {
+		return err
 	}
-	db.callsMu.Unlock()
-	if idle != nil {
-		<-idle
-	}
-	return errors.Join(db.bolt.Close(), db.unlock())
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.closeErr = h.closeEngine()
+	release()
+	h.closeErr = h.closeAnswer(h.closeErr)
+	return h.closeErr
 }
 
-// enterCall admits a commit call unless Close has begun. It reads closed
-// under callsMu, so Close either refuses the call or counts it.
-func (db *DB) enterCall() bool {
-	db.callsMu.Lock()
-	defer db.callsMu.Unlock()
-	if db.closed.Load() {
-		return false
+// closeEngine closes the engine, then asks Faults.Close; either failure
+// answers an error wrapping ErrCloseFailed. After an engine rollback
+// panicked the engine's close is never called: the descriptor is unlocked
+// and closed instead, and the close is reported incomplete.
+func (h *handle) closeEngine() error {
+	if h.ws != nil && h.ws.abandoned.Load() {
+		releaseEngineFile(h.file)
+		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
 	}
-	db.calls++
-	return true
+	err := engineClose(h.engine.Close)
+	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
+		err = h.ws.faults.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
+	}
+	return nil
 }
 
-// exitCall ends a commit call, waking Close at the last one.
-func (db *DB) exitCall() {
-	db.callsMu.Lock()
-	defer db.callsMu.Unlock()
-	db.calls--
-	if db.calls == 0 && db.idle != nil {
-		close(db.idle)
-		db.idle = nil
+// beginFailure is the answer to an engine begin that failed: the open's
+// *WriteFenceError when it is fenced, since a fenced open whose engine
+// cannot begin lost its mapping and needs only a reopen, else an engine
+// fault.
+func (h *handle) beginFailure(what string, err error) error {
+	if f := h.fenced(); f != nil {
+		return f.err
+	}
+	return engineFault(what, err)
+}
+
+// beginHook, nil outside tests, answers an error in place of every engine
+// transaction begin while it returns one.
+var beginHook func() error
+
+// begin begins an engine transaction.
+func (h *handle) begin(writable bool) (*bbolt.Tx, error) {
+	if beginHook != nil {
+		if err := beginHook(); err != nil {
+			return nil, err
+		}
+	}
+	return h.engine.Begin(writable)
+}
+
+// engineClose closes an engine; tests replace it.
+var engineClose = func(closeEngine func() error) error { return closeEngine() }
+
+// engineOpen is every engine open the package makes; tests replace it.
+var engineOpen = bbolt.Open
+
+// Test seams, nil outside tests: engineOptionsHook sees the options of
+// every engine open, descriptorHook each data-file descriptor the open
+// validates and hands to the engine, and openStepHook answers an error at
+// a named step of an open.
+var (
+	engineOptionsHook func(bbolt.Options)
+	descriptorHook    func(event string, f *os.File)
+	openStepHook      func(step string) error
+)
+
+// closeDescriptor closes a data-file descriptor the engine never took;
+// tests count it.
+var closeDescriptor = func(f *os.File) { _ = f.Close() }
+
+// engineNoSync is the crash suite's no-sync red control, set only through
+// internal/nosync.
+var engineNoSync atomic.Bool
+
+func init() { nosync.Set = engineNoSync.Store }
+
+// engineOptions are the fixed options of every engine open: every
+// sync on unless the red control is set, the persisted hashmap freelist preloaded, a 1 GiB initial
+// mapping, and OpenFile handing back f, the descriptor the open validated
+// and locked, once. bbolt v1.5.1 asks again only from Tx.WriteTo with
+// WriteFlag and from Tx.CopyFile, which the library never calls, so a
+// second call is a library defect and never reopens the live file.
+func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
+	var handed atomic.Bool
+	return &bbolt.Options{
+		Timeout:         time.Nanosecond,
+		NoSync:          engineNoSync.Load(),
+		PreLoadFreelist: true,
+		FreelistType:    bbolt.FreelistMapType,
+		ReadOnly:        readOnly,
+		InitialMmapSize: 1 << 30,
+		OpenFile: func(string, int, os.FileMode) (*os.File, error) {
+			if handed.Swap(true) {
+				eventEngineFileReopened.log(l)
+				return nil, fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
+			}
+			if descriptorHook != nil {
+				descriptorHook("handed", f)
+			}
+			return f, nil
+		},
 	}
 }
 
-// Epoch returns the random identity of this open: a reader holding a
-// revision from another epoch must resync.
-func (db *DB) Epoch() [16]byte { return db.epoch }
+// startEngine opens the engine on f with the fixed options. A failed open
+// has closed f when the engine took it; a panic or memory fault while the
+// engine reads the file is ErrInvalidFile, f then closed here, since the
+// engine answered no handle.
+func startEngine(f *os.File, path string, readOnly bool, l *slog.Logger) (e *bbolt.DB, err error) {
+	o := engineOptions(f, readOnly, l)
+	if engineOptionsHook != nil {
+		engineOptionsHook(*o)
+	}
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if v := recover(); v != nil {
+			closeDescriptor(f)
+			e, err = nil, fmt.Errorf("%w: %s: the engine panicked reading the file", ErrInvalidFile, path)
+		}
+	}()
+	e, err = engineOpen(f.Name(), 0o600, o)
+	if err != nil {
+		return nil, engineOpenError(path, err)
+	}
+	return e, nil
+}
+
+// engineOpenError translates the engine's open error at the boundary: a
+// meta the engine rejects is an invalid file, any other engine error a
+// defect; an OS error stays in the chain.
+func engineOpenError(path string, err error) error {
+	switch {
+	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
+		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
+		return fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, err)
+	case isEngineError(err):
+		return engineFault("open the engine", err)
+	}
+	return fmt.Errorf("bolttable: open the engine: %s: %w", path, err)
+}
+
+// isEngineError reports whether err matches a sentinel of the engine.
+func isEngineError(err error) bool {
+	for _, s := range []error{
+		bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
+		bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
+		bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
+		bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
+		bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
+		bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
+		bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
+	} {
+		if errors.Is(err, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// step runs the open-step hook at the named step after checking ctx, so
+// a cancelled open changes nothing more.
+func step(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if openStepHook != nil {
+		return openStepHook(name)
+	}
+	return nil
+}

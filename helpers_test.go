@@ -1,200 +1,163 @@
-package bolttable
+package bolttable_test
 
 import (
+	"bufio"
 	"bytes"
-	"fmt"
+	"context"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
-
-	"go.etcd.io/bbolt"
 )
 
-// childEnv tells a re-executed test binary which child it runs: a panic in
-// bbolt's page checker kills the process and a file lock belongs to one, so
-// those assertions live in the parent.
-const childEnv = "BOLTTABLE_TEST_CHILD"
-
-func childCommand(t *testing.T, test, mode, path string) *exec.Cmd {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+test+"$", "-test.count=1")
-	// Under -race each child would sleep atexit_sleep_ms (1 s by default,
-	// https://go.dev/doc/articles/race_detector#Options) before exiting. The
-	// sanitizer flag parser applies options left to right, so the appended one
-	// wins (https://github.com/llvm/llvm-project/blob/main/compiler-rt/lib/sanitizer_common/sanitizer_flag_parser.cpp).
-	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
-	cmd.Env = append(os.Environ(), childEnv+"="+mode+":"+path, "GORACE="+gorace)
-	return cmd
-}
-
-func runChild(t *testing.T, test, mode, path string) (string, error) {
-	t.Helper()
-	out, err := childCommand(t, test, mode, path).CombinedOutput()
-	return string(out), err
-}
-
-// childMode runs the child side when this process is one, and reports
-// whether it was.
-func childMode(t *testing.T, want string, fn func(path string) error) bool {
-	t.Helper()
-	mode, path, ok := strings.Cut(os.Getenv(childEnv), ":")
-	if !ok || mode != want {
-		return false
-	}
-	if err := fn(path); err != nil {
-		fmt.Fprintln(os.Stderr, "child:", err)
-		os.Exit(3)
-	}
-	os.Exit(0)
-	return true
-}
-
-type item struct {
-	Name  string   `json:"name"`
-	Tags  []string `json:"tags,omitempty"`
-	Owner uint64   `json:"owner,omitempty"`
-	N     int64    `json:"n,omitempty"`
-}
-
-// fixture is a schema of one namespace "a" with a table of items by uint64
-// key, a unique name index, a per-tag index, a weight counter, a silent
-// table, and a silent table of jobs with a non-unique state index (the
-// item's Name) and a weight counter, plus a namespace "b" with one table.
-type fixture struct {
-	schema   *Schema
-	items    *Table[uint64, item]
-	byName   *Index[uint64, item]
-	byTag    *Index[uint64, item]
-	total    *Counter[uint64, item]
-	quiet    *Table[uint64, item]
-	jobs     *Table[uint64, item]
-	byState  *Index[uint64, item]
-	jobCount *Counter[uint64, item]
-	other    *Table[uint64, item]
-}
-
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	return fixtureAt(t, 1)
-}
-
-// fixtureAt is the fixture with the items table's value codec at version v,
-// which changes only namespace a's digest.
-func fixtureAt(t *testing.T, v uint32) *fixture {
-	t.Helper()
-	s := NewSchema("test")
-	a := Must(s.Namespace("a"))
-	b := Must(s.Namespace("b"))
-	f := &fixture{schema: s}
-	f.items = Must(Define(a, 0x10, "items", Uint64Key{}, JSON[item](v), TableOptions{}))
-	f.byName = Must(DefineIndex(f.items, "by_name", IndexOptions{Unique: true, Version: 1}, func(_ uint64, v *item) []Entry {
-		if v.Name == "" {
-			return nil
-		}
-		return []Entry{{Key: []byte(v.Name), Value: []byte("p:" + v.Name)}}
-	}))
-	f.byTag = Must(DefineIndex(f.items, "by_tag", IndexOptions{Version: 1}, func(_ uint64, v *item) []Entry {
-		out := make([]Entry, 0, len(v.Tags))
-		for _, tag := range v.Tags {
-			out = append(out, Entry{Key: []byte(tag), Value: []byte(v.Name)})
-		}
-		return out
-	}))
-	f.total = Must(DefineCounter(f.items, "total", 1, func(_ uint64, v *item) int64 { return v.N }))
-	f.quiet = Must(Define(a, 0x11, "quiet", Uint64Key{}, JSON[item](1), TableOptions{Silent: true}))
-	f.jobs = Must(Define(a, 0x12, "jobs", Uint64Key{}, JSON[item](1), TableOptions{Silent: true}))
-	f.byState = Must(DefineIndex(f.jobs, "by_state", IndexOptions{Version: 1}, func(_ uint64, v *item) []Entry {
-		return []Entry{{Key: []byte(v.Name)}}
-	}))
-	f.jobCount = Must(DefineCounter(f.jobs, "job_weight", 1, func(_ uint64, v *item) int64 { return v.N }))
-	f.other = Must(Define(b, 0x20, "other", Uint64Key{}, JSON[item](1), TableOptions{}))
-	return f
-}
-
-func tempPath(t *testing.T) string {
-	t.Helper()
-	return filepath.Join(t.TempDir(), "db.bolt")
-}
-
-func mustOpen(t *testing.T, path string, s *Schema, o Options) *DB {
-	t.Helper()
-	db, err := Open(path, s, o)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
-func update(t *testing.T, db *DB, fn func(*Tx) error) {
-	t.Helper()
-	if err := db.Update(t.Context(), fn); err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-}
-
-func view(t *testing.T, db *DB, fn func(*ReadTx) error) {
-	t.Helper()
-	if err := db.View(t.Context(), fn); err != nil {
-		t.Fatalf("View: %v", err)
-	}
-}
-
-func headRev(t *testing.T, db *DB) uint64 {
-	t.Helper()
-	var rev uint64
-	view(t, db, func(r *ReadTx) error {
-		var err error
-		rev, err = r.Rev()
-		return err
-	})
-	return rev
-}
-
-// recorder collects OnCommit deliveries.
+// recorder is a slog handler that keeps every record it handles.
 type recorder struct {
-	changes []Change
 	mu      sync.Mutex
+	records []slog.Record
 }
 
-func (r *recorder) on(c Change) {
-	r.mu.Lock()
-	r.changes = append(r.changes, c)
-	r.mu.Unlock()
-}
+func (*recorder) Enabled(context.Context, slog.Level) bool { return true }
 
-func (r *recorder) all() []Change {
+func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.changes)
+	r.records = append(r.records, rec.Clone())
+	return nil
 }
 
-func readFile(t *testing.T, path string) []byte {
+func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *recorder) WithGroup(string) slog.Handler      { return r }
+
+// all answers a copy of the records handled so far.
+func (r *recorder) all() []slog.Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]slog.Record(nil), r.records...)
+}
+
+// attrs answers a record's attributes by key.
+func attrs(rec slog.Record) map[string]slog.Value {
+	m := map[string]slog.Value{}
+	rec.Attrs(func(a slog.Attr) bool {
+		m[a.Key] = a.Value
+		return true
+	})
+	return m
+}
+
+func newRecorder() (*recorder, *slog.Logger) {
+	r := &recorder{}
+	return r, slog.New(r)
+}
+
+// childEnv names the action a re-executed test binary runs instead of its
+// tests (see TestMain).
+const childEnv = "BOLTTABLE_TEST_CHILD"
+
+// TestMain lets a test re-execute its own binary as a child process: with
+// childEnv set, the binary runs that action and exits.
+func TestMain(m *testing.M) {
+	if action := os.Getenv(childEnv); action != "" {
+		os.Exit(runChild(action, os.Getenv(childEnv+"_PATH")))
+	}
+	os.Exit(m.Run())
+}
+
+// childActions are what a child process can do, by name. Each writes
+// "ready" to stdout once its effect holds, then holds it until stdin closes.
+var childActions = map[string]func(path string) error{}
+
+func runChild(action, path string) int {
+	f, ok := childActions[action]
+	if !ok {
+		_, _ = os.Stderr.WriteString("unknown child action " + action + "\n")
+		return 2
+	}
+	if err := f(path); err != nil {
+		_, _ = os.Stderr.WriteString(err.Error() + "\n")
+		return 1
+	}
+	return 0
+}
+
+// holdUntilStdinCloses reports ready and waits for the parent to close stdin.
+func holdUntilStdinCloses() {
+	_, _ = os.Stdout.WriteString("ready\n")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// startChild runs action on path in a child process and returns once the
+// child reports ready; the child ends when the test does.
+func startChild(t *testing.T, action, path string) {
 	t.Helper()
-	b, err := os.ReadFile(path)
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), childEnv+"="+action, childEnv+"_PATH="+path)
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatal(err)
 	}
-	return b
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("child %s: %v: %s", action, err, stderr.String())
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || line != "ready\n" {
+		t.Fatalf("child %s answered %q (%v): %s", action, line, err, stderr.String())
+	}
 }
 
-// rawUpdate writes the closed file at path through bbolt directly.
-func rawUpdate(t *testing.T, path string, fn func(*bbolt.Tx) error) {
+// snapshot reads every regular file under dir with its mode, and every
+// other entry's mode, keyed by path relative to dir.
+func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	bdb, err := bbolt.Open(path, 0o600, nil)
+	m := map[string]string{}
+	err := filepath.Walk(dir, func(path string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		m[rel] = fi.Mode().String()
+		if fi.Mode().IsRegular() {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			m[rel] += " " + string(b)
+		}
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("bbolt.Open: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = bdb.Close() }()
-	if err := bdb.Update(fn); err != nil {
-		t.Fatalf("raw update: %v", err)
-	}
+	return m
 }
 
-func hasSubject(c Change, s Subject) bool {
-	return slices.ContainsFunc(c.Subjects, func(x Subject) bool { return bytes.Equal(x, s) })
+// sameTree fails the test when dir no longer matches the snapshot before.
+func sameTree(t *testing.T, dir string, before map[string]string) {
+	t.Helper()
+	after := snapshot(t, dir)
+	for k, v := range before {
+		if after[k] != v {
+			t.Errorf("%s changed: %q, was %q", k, after[k], v)
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			t.Errorf("%s appeared", k)
+		}
+	}
 }

@@ -1,0 +1,466 @@
+package bolttable
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/cplieger/go/filesafe"
+	"go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
+)
+
+// opening is one open's state while its file steps run: what it holds,
+// released in reverse order when a step fails.
+type opening struct {
+	ctx    context.Context
+	schema *Schema
+	logger *slog.Logger
+	lock   *Lock
+	priv   *privateDir
+	file   *os.File // the data or work file until the engine takes it
+	engine *bbolt.DB
+	ef     *os.File // the descriptor the engine took
+	ws     *writeState
+	plan   *plan // the planning read's
+	live   *Live // the Live the open serves, whose lease it runs under
+	abs    string
+	base   string
+	opts   Options
+	last   lastStamp // the stamp record the planning step read
+	owned  bool
+}
+
+// openStore runs the open's file steps, with the new store's steps for
+// Create, then the planning read, for Open and Create alike. The open's
+// epoch is drawn as it begins.
+func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth, as openAs) (db *DB, err error) {
+	var epoch [16]byte
+	_, _ = rand.Read(epoch[:])
+	abs, err := storePath(path, true)
+	if err != nil {
+		return nil, err
+	}
+	op := &opening{
+		ctx: ctx, schema: s, opts: *o, abs: abs, base: filepath.Base(abs), logger: openLogger(o.Logger, o.Name),
+		ws: newWriteState(o.faults, as.health()), live: as.live,
+	}
+	opened := false
+	defer func() {
+		if err != nil || !opened {
+			op.unwind()
+		}
+	}()
+	err = op.lease()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if op.priv == nil {
+			return
+		}
+		if cerr := op.priv.close(); err == nil && cerr != nil {
+			db, err = nil, &FileError{Path: joinRoot(op.lock.anchor, privateDirName(op.base)), Check: FilePrivateDir, Err: cerr}
+		}
+	}()
+	err = op.privateDir()
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		err = op.create(b)
+	} else {
+		err = op.existing()
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = op.planningRead()
+	if err != nil {
+		return nil, err
+	}
+	opened = true
+	return op.newDB(as, epoch), nil
+}
+
+// newDB is the DB of the open op completed, serving as.
+func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
+	o := &op.opts
+	db := &DB{dbOpen: &dbOpen{
+		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
+		cause: OpenStart, epoch: epoch,
+	}}
+	if as.live != nil {
+		db.cause = as.cause
+	}
+	if op.plan != nil {
+		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
+	}
+	db.writer.last = op.last
+	db.ws, db.file, db.live = op.ws, op.ef, as.live
+	return db
+}
+
+// unwind closes what a failed open holds, in reverse order: the engine,
+// which closes the descriptor it took, or the descriptor; the lease.
+func (op *opening) unwind() {
+	switch {
+	case op.engine != nil && op.ws.abandoned.Load():
+		releaseEngineFile(op.ef)
+	case op.engine != nil:
+		_ = engineClose(op.engine.Close)
+	case op.file != nil:
+		closeDescriptor(op.file)
+	}
+	if op.lock == nil || op.live != nil {
+		return
+	}
+	op.lock.unadopt()
+	if op.owned {
+		_ = op.lock.Release()
+	}
+}
+
+// lease runs the open under its Live's lease, or takes the lease through
+// the anchor, or adopts Options.Lock.
+func (op *opening) lease() error {
+	if op.live != nil {
+		op.lock = op.live.lock
+		return step(op.ctx, "lease")
+	}
+	l, owned, err := takeLease(op.ctx, op.abs, &op.opts)
+	if err != nil {
+		return err
+	}
+	op.lock, op.owned = l, owned
+	return step(op.ctx, "lease")
+}
+
+// privateDir creates or proves the private directory, work/ and copies/,
+// opens each as a root, and refuses the open while the install
+// mark stands.
+func (op *opening) privateDir() error {
+	p, err := openPrivateDir(op.lock.anchor, op.base, op.logger)
+	if err != nil {
+		return err
+	}
+	op.priv = p
+	if err := p.markStands(); err != nil {
+		return err
+	}
+	return step(op.ctx, "private-dir")
+}
+
+// existing opens and locks an existing data file, validates its pages
+// and reads its layout, cleans the private directory, syncs the parent,
+// makes the meta pages durable and opens the engine.
+func (op *opening) existing() error {
+	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR)
+	if err != nil {
+		return err
+	}
+	op.file = f
+	if err := lockData(f, op.abs, true); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "data-file"); err != nil {
+		return err
+	}
+	pages, verr := validate(f, op.abs)
+	if verr != nil {
+		return verr
+	}
+	if err := step(op.ctx, "pages"); err != nil {
+		return err
+	}
+	if err := op.priv.clean(op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "clean-up"); err != nil {
+		return err
+	}
+	if err := syncDir(op.lock.anchor, ".", op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "parent-sync"); err != nil {
+		return err
+	}
+	if err := durableMeta(f, pages, op.abs); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "durable-meta"); err != nil {
+		return err
+	}
+	return op.startEngine(f)
+}
+
+// The durable-meta step's page write and its sync, which tests replace
+// to observe or fail the call itself.
+var (
+	metaWriteAt = (*os.File).WriteAt
+	metaSync    = unix.Fdatasync
+)
+
+// durableMeta is the durable-meta step: it writes both meta pages back
+// through f with the bytes validation read and syncs f, so the meta the
+// engine will choose is on disk before it reuses a page an older meta
+// references, whatever a failed writeback left in the page cache. A
+// failure is a *FileError with FileData whose Err matches ErrCommit.
+func durableMeta(f *os.File, pages *checkedPages, path string) error {
+	for _, m := range pages.metas {
+		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
+		if _, err := metaWriteAt(f, m.b, off); err != nil {
+			return metaNotDurable(path, err)
+		}
+	}
+	if err := metaSync(int(f.Fd())); err != nil {
+		return metaNotDurable(path, err)
+	}
+	return nil
+}
+
+// metaNotDurable is the durable-meta step's refusal of the open of path.
+func metaNotDurable(path string, err error) error {
+	return &FileError{Path: path, Check: FileData, Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, err)}
+}
+
+func (op *opening) startEngine(f *os.File) error {
+	e, err := startEngine(f, op.abs, false, op.logger)
+	op.file = nil
+	if err != nil {
+		return err
+	}
+	op.engine, op.ef = e, f
+	return step(op.ctx, "engine")
+}
+
+// create checks that no data file exists, cleans the private directory
+// under the lease alone, and builds the store in work/ to link it whole.
+func (op *opening) create(b *birth) error {
+	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY); err == nil {
+		closeDescriptor(f)
+		return &FileError{Path: op.abs, Check: FileData, Err: fs.ErrExist}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := step(op.ctx, "data-file"); err != nil {
+		return err
+	}
+	if err := op.priv.clean(op.logger); err != nil {
+		return err
+	}
+	if err := step(op.ctx, "clean-up"); err != nil {
+		return err
+	}
+	name := freshWorkName("new")
+	linked := false
+	defer func() {
+		if !linked {
+			_ = op.priv.work.Remove(name)
+		}
+	}()
+	var err error
+	linked, err = op.build(b, name)
+	return err
+}
+
+// build creates, locks and initialises the work/ file name, runs the birth,
+// links the file to the data path and unlinks the work/ name; linked
+// reports whether the link was attempted, after which the work/ name is
+// left for the next writable open's clean-up.
+func (op *opening) build(b *birth, name string) (linked bool, err error) {
+	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+	}
+	op.file = f
+	if _, err := filesafe.EnforceMode(f, 0o600); err != nil {
+		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+	}
+	if err := lockData(f, joinRoot(op.priv.work, name), true); err != nil {
+		return false, err
+	}
+	if err := step(op.ctx, "work-file"); err != nil {
+		return false, err
+	}
+	if err := op.startEngine(f); err != nil {
+		return false, err
+	}
+	if err := op.birth(b); err != nil {
+		return false, err
+	}
+	if err := step(op.ctx, "birth"); err != nil {
+		return false, err
+	}
+	from := filepath.Join(privateDirName(op.base), workDir, name)
+	if err := linkNew(op.lock.anchor, from, op.base, op.lock.anchor, op.logger); err != nil {
+		return true, err
+	}
+	if err := step(op.ctx, "link"); err != nil {
+		return true, err
+	}
+	if err := unlinkWork(op.lock.anchor, from, op.priv.work); err != nil {
+		return true, err
+	}
+	return true, step(op.ctx, "unlink")
+}
+
+// birth runs the birth transaction, one engine commit before any writer
+// exists.
+func (op *opening) birth(b *birth) error {
+	tx, err := op.engine.Begin(true)
+	if err != nil {
+		return engineFault("begin the birth transaction", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := b.write(op.ctx, op.abs, tx); err != nil {
+		return err
+	}
+	committed = true
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%w: the birth commit: %v", ErrCommit, err)
+	}
+	return nil
+}
+
+// planningRead is the open's planning step as far as this tag runs it: the
+// library bucket, the stamp record, every manifest and the comparison in
+// one read transaction, then the commit point. A commit point classed
+// unknown fences the open before it admits a call, so the open closes as
+// a fenced close and answers that error, joined with ErrCloseFailed when
+// the engine's close failed.
+func (op *opening) planningRead() error {
+	var p *plan
+	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
+		manifests, err := checkLibrary(tx, op.schema)
+		if err == nil {
+			op.last = openStamp(tx, op.logger)
+			p, err = compare(tx, op.schema, manifests)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := step(op.ctx, "library"); err != nil {
+		return err
+	}
+	op.plan = p
+	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name)
+	h.ws, h.file = op.ws, op.ef
+	cpErr := commitPoint(&h, p, op.opts.Build)
+	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+		if cerr := h.closeEngine(); cerr != nil {
+			cpErr = errors.Join(cpErr, cerr)
+		}
+		op.engine = nil
+	}
+	return cpErr
+}
+
+// readLibrary runs read in one read transaction of e.
+func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
+	tx, err := e.Begin(false)
+	if err != nil {
+		return engineFault("begin the planning read", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return read(tx)
+}
+
+// validate is the page validation and layout read through the locked
+// descriptor f, before anything is removed or rewritten.
+func validate(f *os.File, path string) (*checkedPages, error) {
+	if descriptorHook != nil {
+		descriptorHook("validated", f)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, &FileError{Path: path, Check: FileData, Err: err}
+	}
+	c, err := checkPages(f, fi.Size())
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, path)
+	}
+	layout, ok, err := c.layout()
+	if err != nil {
+		return nil, err
+	}
+	return c, checkLayout(layout, ok)
+}
+
+// openReadOnly applies the path rules, opens the anchor, then opens the
+// data file and validates its pages and layout with a read-only
+// descriptor under the shared engine lock.
+func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
+	abs, err := storePath(path, false)
+	if err != nil {
+		return nil, err
+	}
+	anchor, err := os.OpenRoot(filepath.Dir(abs))
+	if err != nil {
+		return nil, &FileError{Path: abs, Check: FileData, Err: err}
+	}
+	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY)
+	_ = anchor.Close()
+	if err != nil {
+		return nil, err
+	}
+	logger := openLogger(o.Logger, "")
+	if cerr := checkReadOnly(ctx, f, abs); cerr != nil {
+		closeDescriptor(f)
+		return nil, cerr
+	}
+	e, err := startEngine(f, abs, true, logger)
+	if err != nil {
+		return nil, err
+	}
+	var refused func(*tableDef) (bool, error)
+	err = step(ctx, "engine")
+	if err == nil {
+		err = readLibrary(e, func(tx *bbolt.Tx) error {
+			manifests, cerr := checkLibrary(tx, s)
+			if cerr == nil {
+				refused, cerr = readOnlyRefusals(tx, s, manifests)
+			}
+			return cerr
+		})
+	}
+	if err == nil {
+		err = step(ctx, "library")
+	}
+	if err != nil {
+		_ = engineClose(e.Close)
+		return nil, err
+	}
+	db := &ReadDB{handle: newHandle(e, s, abs, "")}
+	db.refused = refused
+	_, _ = rand.Read(db.epoch[:])
+	return db, nil
+}
+
+// checkReadOnly takes the shared engine lock on f and validates its pages
+// and layout.
+func checkReadOnly(ctx context.Context, f *os.File, abs string) error {
+	if err := lockData(f, abs, false); err != nil {
+		return err
+	}
+	if err := step(ctx, "data-file"); err != nil {
+		return err
+	}
+	if _, err := validate(f, abs); err != nil {
+		return err
+	}
+	return step(ctx, "pages")
+}

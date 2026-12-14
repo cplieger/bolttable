@@ -1,0 +1,46 @@
+asc bytes "": 10 00 01
+desc bytes "": 90 FF FE
+asc bytes "a": 10 61 00 01
+desc bytes "a": 90 9E FF FE
+asc bytes "a\x00b": 10 61 00 FF 62 00 01
+desc bytes "a\x00b": 90 9E FF 00 9D FF FE
+asc bytes "\x00": 10 00 FF 00 01
+desc bytes "\x00": 90 FF 00 FF FE
+asc bytes "\x00\x01": 10 00 FF 01 00 01
+desc bytes "\x00\x01": 90 FF 00 FE FF FE
+asc bytes "\xff": 10 FF 00 01
+desc bytes "\xff": 90 00 FF FE
+asc string "": 11 00 01
+desc string "": 91 FF FE
+asc string "a": 11 61 00 01
+desc string "a": 91 9E FF FE
+asc string "ab": 11 61 62 00 01
+desc string "ab": 91 9E 9D FF FE
+asc string "\xff\xfe": 11 FF FE 00 01
+desc string "\xff\xfe": 91 00 01 FF FE
+asc int64 -9223372036854775808: 20 00 00 00 00 00 00 00 00
+desc int64 -9223372036854775808: A0 FF FF FF FF FF FF FF FF
+asc int64 -1: 20 7F FF FF FF FF FF FF FF
+desc int64 -1: A0 80 00 00 00 00 00 00 00
+asc int64 0: 20 80 00 00 00 00 00 00 00
+desc int64 0: A0 7F FF FF FF FF FF FF FF
+asc int64 1: 20 80 00 00 00 00 00 00 01
+desc int64 1: A0 7F FF FF FF FF FF FF FE
+asc int64 9223372036854775807: 20 FF FF FF FF FF FF FF FF
+desc int64 9223372036854775807: A0 00 00 00 00 00 00 00 00
+asc uint64 0: 21 00 00 00 00 00 00 00 00
+desc uint64 0: A1 FF FF FF FF FF FF FF FF
+asc uint64 1: 21 00 00 00 00 00 00 00 01
+desc uint64 1: A1 FF FF FF FF FF FF FF FE
+asc uint64 18446744073709551615: 21 FF FF FF FF FF FF FF FF
+desc uint64 18446744073709551615: A1 00 00 00 00 00 00 00 00
+asc time 0s+0ns: 30 80 00 00 00 00 00 00 00 00 00 00 00
+desc time 0s+0ns: B0 7F FF FF FF FF FF FF FF FF FF FF FF
+asc time 62135596800s+0ns: 30 80 00 00 0E 77 91 F7 00 00 00 00 00
+desc time 62135596800s+0ns: B0 7F FF FF F1 88 6E 08 FF FF FF FF FF
+asc time -9223372036854775808s+0ns: 30 00 00 00 00 00 00 00 00 00 00 00 00
+desc time -9223372036854775808s+0ns: B0 FF FF FF FF FF FF FF FF FF FF FF FF
+asc time 9223372036854775807s+999999999ns: 30 FF FF FF FF FF FF FF FF 3B 9A C9 FF
+desc time 9223372036854775807s+999999999ns: B0 00 00 00 00 00 00 00 00 C4 65 36 00
+asc time 63932090400s+123456789ns: 30 80 00 00 0E E2 A6 48 20 07 5B CD 15
+desc time 63932090400s+123456789ns: B0 7F FF FF F1 1D 59 B7 DF F8 A4 32 EA

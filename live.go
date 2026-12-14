@@ -7,382 +7,415 @@ import (
 	"sync"
 )
 
-type liveState uint8
-
-const (
-	liveClosed liveState = iota // Err says why
-	liveOpen
-	liveSwapping
-	liveFinal // after Close
-)
-
-var (
-	// errNotOpened is Err of a handle no Open or Swap has opened yet.
-	errNotOpened = errors.New("bolttable: handle not opened")
-	errPanicked  = errors.New("bolttable: the handle's open or Swap's rename panicked")
-)
-
-// Live is the one handle to a live file. Every store of the file holds it,
-// never a *DB, so a Swap replaces the file under all of them and nothing
-// keeps writing to the file it replaced.
+// Live is the one handle to a live store file. Every store of the file
+// holds it, never a *DB, so a reopen serves all of them.
+// Its methods are safe for concurrent use.
 type Live struct {
+	err    error // why the handle has no open: a failed open, close or hook
 	schema *Schema
-	// ops admits one Open, Swap or Close at a time; a Swap's wait for it
-	// ends with its context.
-	ops chan struct{}
-	// db is the open DB, kept until its close returns, so Epoch answers it
-	// to the work that close waits for. Nil while none is open.
-	db    *DB
-	err   error
-	path  string
-	hooks []func(*DB) error
-	// drained is closed when the last call in flight returns during a swap.
-	drained  chan struct{}
-	opts     Options
-	mu       sync.Mutex
-	inflight int
-	state    liveState
-	// opened is set by the first Open or Swap; OnOpen panics after it.
-	opened bool
-	// owned is a lock NewLive took, which Close releases.
-	owned bool
+	lock   *Lock
+	health *WriteHealth
+	slot   chan struct{} // the maintenance slot Open, Reopen and Close share
+	holder *holder       // the call holding the slot
+	open   *DB           // the current open; nil while there is none
+	// drained is the open a Reopen or Close closed, which Err reads
+	// until that call ends.
+	drained *DB
+	hooks   []openHook
+	path    string
+	abs     string // path made absolute at NewLive, the file the lease covers
+	opts    Options
+	mu      sync.Mutex
+	// admitting is set while the current open admits calls, cleared for
+	// a drain and while there is no open.
+	admitting bool
+	opened    bool // an Open has run, so OnOpen is refused
+	final     bool // Close has run
+	ownLock   bool // the handle took its lease, so its Close releases it
 }
 
-// NewLive checks o as Open does and holds path's lock for the handle's
-// life: o.Lock when set, which the handle adopts and never releases, else
-// one it takes with LockPath(path, o.LockWait), which Close releases. Until
-// Close the lock's Release fails, and an Open or NewLive under it answers
-// ErrLocked. It opens nothing: the handle is closed until Open or Swap
+// openAs is what an open serves: a Live's open with its cause, or with
+// no live a plain Open or Create.
+type openAs struct {
+	live  *Live
+	cause OpenCause
+}
+
+// health is the write health an open serving as records into: its
+// Live's, else a new one.
+func (as openAs) health() *WriteHealth {
+	if as.live != nil {
+		return as.live.health
+	}
+	return &WriteHealth{}
+}
+
+// slotWaitHook, nil outside tests, is called as an Open, Reopen or Close
+// starts waiting for the maintenance slot.
+var slotWaitHook func(op string)
+
+// closeLeaseHook, nil outside tests, is called as a Close, its open
+// closed, releases the lease.
+var closeLeaseHook func()
+
+// errNeverOpened is Err's answer on a handle never opened.
+var errNeverOpened = errors.New("bolttable: the handle was never opened")
+
+// NewLive takes the exclusive lease on path for the handle's life: o.Lock
+// when set, which the handle adopts and never releases, otherwise one it
+// takes, waiting up to o.LockWait bounded by ctx, which Close releases. It
+// checks o as Open does and opens nothing: the handle is closed until Open
 // opens it.
-func NewLive(path string, s *Schema, o Options) (*Live, error) { //nolint:gocritic // hugeParam: callers build Options inline
-	if _, err := checkOpen(path, s, &o); err != nil {
-		return nil, err
-	}
-	l := &Live{path: path, schema: s, opts: o, err: errNotOpened, ops: make(chan struct{}, 1)}
-	if o.Lock != nil {
-		if err := o.Lock.bind(path, l); err != nil {
-			return nil, err
-		}
-		return l, nil
-	}
-	lk, err := LockPath(path, o.LockWait)
+func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err
 	}
-	lk.live = l
-	l.opts.Lock, l.opts.LockWait, l.owned = lk, 0, true
-	return l, nil
-}
-
-// OnOpen registers fn to run at every open of the file, the first and each
-// swap's, in registration order and before any call is admitted. fn works
-// on db. View, Update, Batch, Backup, Space and Pin on the handle answer
-// ErrClosed inside it; Open, Swap, Close and Refuse wait for the open it
-// runs in, so a hook never calls them. Its error closes the handle with that
-// error, and the open answers it. OnOpen after the handle's first Open or
-// Swap panics, since that hook would miss an open.
-func (l *Live) OnOpen(fn func(db *DB) error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.opened {
-		panic("bolttable: OnOpen after the handle's first open")
+	abs, err := storePath(path, true)
+	if err != nil {
+		return nil, err
 	}
-	l.hooks = append(l.hooks, fn)
+	lock, owned, err := takeLease(ctx, abs, &o)
+	if err != nil {
+		return nil, err
+	}
+	return &Live{schema: s, lock: lock, ownLock: owned, health: &WriteHealth{}, slot: make(chan struct{}, 1), path: path, abs: abs, opts: o}, nil
 }
 
-// Open opens the file under the held lock and runs the OnOpen hooks. A
-// failure leaves the handle closed with Err set and answers it. Open of an
-// open handle is an error; after Close it answers ErrClosed.
-func (l *Live) Open() error {
-	l.ops <- struct{}{}
-	defer func() { <-l.ops }()
+// Open opens a handle that is not open: its first open, or one a failed
+// open, hook or close left closed. Its cause is OpenStart. It never creates
+// the data file: a missing one answers a *FileError (FileData) wrapping
+// fs.ErrNotExist and a zero-length or uninitialized one ErrInvalidFile,
+// each leaving the handle closed; Create makes a new file. On an open
+// handle it answers ErrMisuse; after Close, ErrClosed.
+func (l *Live) Open(ctx context.Context) error {
+	if err := refuseWait(ctx, l.owns, "Open"); err != nil {
+		return err
+	}
+	release, err := l.takeSlot(ctx, "open")
+	if err != nil {
+		return err
+	}
+	defer release()
 	l.mu.Lock()
-	switch l.state {
-	case liveFinal:
-		defer l.mu.Unlock()
-		return l.closedErr()
-	case liveOpen:
+	switch {
+	case l.final:
 		l.mu.Unlock()
-		return errors.New("bolttable: Open of an open handle")
+		return closedError(l.opts.Name)
+	case l.open != nil:
+		l.mu.Unlock()
+		return fmt.Errorf("%w: Open of an open handle", ErrMisuse)
 	}
 	l.opened = true
 	l.mu.Unlock()
-	return l.open()
+	return l.openAndAdmit(ctx, OpenStart)
 }
 
-// open opens the file, runs the hooks and admits calls. A failure, a panic
-// included, closes what it opened and leaves the handle closed with the
-// error. The caller holds ops.
-func (l *Live) open() error {
-	var db *DB
-	// failed stays errPanicked only when the open or a hook panics.
-	failed := errPanicked
-	defer func() {
-		if failed == nil {
-			return
-		}
-		if db != nil {
-			_ = db.Close()
-		}
-		l.fail(failed)
-	}()
-	db, err := openBy(l.path, l.schema, l.opts, l)
-	if err == nil {
-		err = l.runHooks(db)
+// Reopen closes the handle's current open, if any, after draining it, and
+// opens the same path again with cause OpenReopen. It lifts a write fence
+// and ends the closed state a failed open, hook or close left. ctx must
+// carry a deadline. A drain whose ctx ends first answers a *DrainError and
+// leaves the open serving; a failed close answers an error wrapping
+// ErrCloseFailed, joined with the open's fence when it was fenced, and
+// leaves the handle closed. On a handle never opened it answers ErrMisuse;
+// after Close, ErrClosed.
+func (l *Live) Reopen(ctx context.Context) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return fmt.Errorf("%w: Reopen needs a context with a deadline", ErrMisuse)
 	}
-	failed = err
+	if err := refuseWait(ctx, l.owns, "Reopen"); err != nil {
+		return err
+	}
+	release, err := l.takeSlot(ctx, "reopen")
 	if err != nil {
 		return err
 	}
+	defer release()
 	l.mu.Lock()
-	l.db, l.state, l.err = db, liveOpen, nil
+	switch {
+	case l.final:
+		l.mu.Unlock()
+		return closedError(l.opts.Name)
+	case !l.opened:
+		l.mu.Unlock()
+		return fmt.Errorf("%w: Reopen of a handle never opened", ErrMisuse)
+	}
+	db := l.open
 	l.mu.Unlock()
-	return nil
-}
-
-func (l *Live) runHooks(db *DB) error {
-	for _, fn := range l.hooks {
-		if err := fn(db); err != nil {
+	if db != nil {
+		if err := l.drain(ctx, db, "reopen"); err != nil {
 			return err
 		}
+		if ok, answer := l.closeOpen(db); !ok {
+			return answer
+		}
 	}
-	return nil
+	return l.openAndAdmit(ctx, OpenReopen)
 }
 
-// fail closes the handle with err.
-func (l *Live) fail(err error) {
+// Close drains, closes the current open and releases the lease the
+// handle took. It is final: every later call answers ErrClosed. ctx must
+// carry a deadline. A second Close returns nil. An adopted Options.Lock is
+// held until a terminal Close (nil, or the engine close's error) and not
+// after, so its Release then succeeds; a Close whose deadline passes in
+// the drain answers a *DrainError, keeps serving and keeps the Lock. A
+// fenced open answers its *WriteFenceError, joined with the close's error
+// when the close failed.
+func (l *Live) Close(ctx context.Context) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return fmt.Errorf("%w: Close needs a context with a deadline", ErrMisuse)
+	}
+	if err := refuseWait(ctx, l.owns, "Close"); err != nil {
+		return err
+	}
+	release, err := l.takeSlot(ctx, "close")
+	if err != nil {
+		return err
+	}
+	defer release()
 	l.mu.Lock()
-	l.db, l.state, l.err = nil, liveClosed, err
+	if l.final {
+		l.mu.Unlock()
+		return nil
+	}
+	db := l.open
 	l.mu.Unlock()
+	var answer error
+	if db != nil {
+		if err := l.drain(ctx, db, "close"); err != nil {
+			return err
+		}
+		_, answer = l.closeOpen(db)
+	}
+	if closeLeaseHook != nil {
+		closeLeaseHook()
+	}
+	l.lock.unadopt()
+	if l.ownLock {
+		if err := l.lock.Release(); err != nil {
+			answer = errors.Join(answer, err)
+		}
+	}
+	l.mu.Lock()
+	l.final, l.drained = true, nil
+	l.mu.Unlock()
+	return answer
 }
 
-// Err is nil while the handle is open or swapping; otherwise why it is
-// closed: the error of the open, rename, hook or DB close that closed it,
-// ErrClosed after Close, or an error saying it was never opened.
+// Err reports why the handle serves less than everything: nil while it
+// is open, admitting calls and not write-fenced; nil also while a
+// Reopen or Close holds admission closed (new calls answer ErrClosed at
+// once), until that call ends; the open's *WriteFenceError while it is
+// fenced, during such a call too; otherwise the error that closed it (a
+// failed open, close or hook), ErrClosed after Close, or an error saying
+// the handle was never opened.
 func (l *Live) Err() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.state == liveOpen || l.state == liveSwapping {
-		return nil
+	switch {
+	case l.final:
+		return closedError(l.opts.Name)
+	case l.open != nil:
+		return l.open.Err()
+	case l.err != nil:
+		return l.err
+	case l.drained != nil:
+		return l.drained.Err()
 	}
-	return l.err
+	return errNeverOpened
 }
 
-// closedErr is a refused call's error, ErrClosed wrapping Err when it is
-// set. The caller holds mu.
-func (l *Live) closedErr() error {
-	if l.state != liveClosed || l.err == nil {
-		return ErrClosed
+// Report returns the current open's report, built now in one read
+// transaction. A handle with no open answers its *ClosedError, which names
+// no text of Err.
+func (l *Live) Report(ctx context.Context) (Report, error) {
+	if err := refuseNested(ctx, l.owns, l.abs, "Report", false); err != nil {
+		return Report{}, err
 	}
-	return fmt.Errorf("%w: %w", ErrClosed, l.err)
-}
-
-// call runs fn on the open DB as one call in flight, or answers ErrClosed
-// at once while the handle is closed or swapping.
-func (l *Live) call(fn func(*DB) error) error {
-	l.mu.Lock()
-	if l.state != liveOpen {
-		defer l.mu.Unlock()
-		return l.closedErr()
+	db, err := l.current()
+	if err != nil {
+		return Report{}, err
 	}
-	l.inflight++
-	db := l.db
-	l.mu.Unlock()
-	defer func() {
-		l.mu.Lock()
-		l.inflight--
-		if l.inflight == 0 && l.drained != nil {
-			close(l.drained)
-			l.drained = nil
-		}
-		l.mu.Unlock()
-	}()
-	return fn(db)
+	return db.Report(ctx)
 }
 
-// View is (*DB).View on the open DB; a closed or swapping handle answers
-// ErrClosed.
-func (l *Live) View(ctx context.Context, fn func(*ReadTx) error) error {
-	return l.call(func(db *DB) error { return db.View(ctx, fn) })
-}
-
-// Update is (*DB).Update on the open DB; a closed or swapping handle
-// answers ErrClosed.
-func (l *Live) Update(ctx context.Context, fn func(*Tx) error) error {
-	return l.call(func(db *DB) error { return db.Update(ctx, fn) })
-}
-
-// Batch is (*DB).Batch on the open DB; a closed or swapping handle answers
-// ErrClosed.
-func (l *Live) Batch(ctx context.Context, fn func(*Tx) error) error {
-	return l.call(func(db *DB) error { return db.Batch(ctx, fn) })
-}
-
-// Backup is (*DB).Backup on the open DB; a closed or swapping handle
-// answers ErrClosed.
-func (l *Live) Backup(ctx context.Context, path string) error {
-	return l.call(func(db *DB) error { return db.Backup(ctx, path) })
-}
-
-// Space is (*DB).Space on the open DB; a closed or swapping handle answers
-// ErrClosed.
-func (l *Live) Space() (Space, error) {
-	var sp Space
-	err := l.call(func(db *DB) error {
-		var err error
-		sp, err = db.Space()
-		return err
-	})
-	return sp, err
-}
-
-// Epoch is the open DB's epoch, kept until that DB's close returns, which
-// waits for its transactions and the callbacks of its commits, and zero
-// while no DB is open.
+// Epoch returns the current open's epoch, zero while no open exists.
 func (l *Live) Epoch() [16]byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.db == nil {
+	if l.open == nil {
 		return [16]byte{}
 	}
-	return l.db.Epoch()
+	return l.open.epoch
 }
 
-// Pin returns the open DB, for work spanning transactions that must not
-// cross a swap: after a Swap that DB is closed, so its next call answers
-// ErrClosed. Drop it when the work ends. A closed or swapping handle answers
-// ErrClosed.
-func (l *Live) Pin() (*DB, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.state != liveOpen {
-		return nil, l.closedErr()
-	}
-	return l.db, nil
-}
+// Path returns the path given to NewLive. Every open serves the file it
+// named then, whatever the working directory is later.
+func (l *Live) Path() string { return l.path }
 
-// Swap replaces the file: it refuses new calls with ErrClosed, waits for the
-// calls in flight until ctx ends (then admits calls again, closes nothing and
-// answers ctx's error), closes the DB as (*DB).Close does, calls rename,
-// reopens the file with the same schema and options, runs the OnOpen hooks
-// and admits calls. The wait is cooperative: no bbolt transaction reads ctx
-// inside its function. A failed close, rename, open or hook leaves the
-// handle closed with Err set and answers the error. On a closed handle Swap
-// skips the close; after Close it answers ErrClosed.
-func (l *Live) Swap(ctx context.Context, rename func() error) error {
-	if rename == nil {
-		return errors.New("bolttable: Swap with a nil rename")
-	}
-	select {
-	case l.ops <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-l.ops }()
-	// A panicking rename leaves the handle closed, not swapping forever.
-	defer func() {
-		l.mu.Lock()
-		if l.state == liveSwapping {
-			l.db, l.state, l.err = nil, liveClosed, errPanicked
-		}
-		l.mu.Unlock()
-	}()
-	l.mu.Lock()
-	switch l.state {
-	case liveFinal:
-		defer l.mu.Unlock()
-		return l.closedErr()
-	case liveOpen:
-		db := l.db
-		var drained chan struct{}
-		l.state = liveSwapping
-		if l.inflight > 0 {
-			drained = make(chan struct{})
-			l.drained = drained
-		}
-		l.mu.Unlock()
-		if err := l.drain(ctx, drained); err != nil {
-			return err
-		}
-		if err := db.Close(); err != nil {
-			l.fail(err)
-			return err
-		}
-		l.mu.Lock()
-		l.db = nil
-		l.mu.Unlock()
-	default:
-		l.opened = true
-		l.state = liveSwapping
-		l.mu.Unlock()
-	}
-	if err := rename(); err != nil {
-		l.fail(err)
+// Name returns o.Name, the app's declared part name, fixed at NewLive.
+func (l *Live) Name() string { return l.opts.Name }
+
+// WriteHealth answers the handle's write health: one value for its life,
+// recorded by every open, whose Fenced reads the current open's fence.
+func (l *Live) WriteHealth() *WriteHealth { return l.health }
+
+// View is DB.View on the current open, or the handle's *ClosedError.
+func (l *Live) View(ctx context.Context, fn func(*ReadTx) error) error {
+	if err := refuseNested(ctx, l.owns, l.abs, "View", false); err != nil {
 		return err
 	}
-	return l.open()
+	db, err := l.current()
+	if err != nil {
+		return err
+	}
+	return db.View(ctx, fn)
 }
 
-// drain waits for drained, nil when no call is in flight, until ctx ends,
-// when it admits calls again.
-func (l *Live) drain(ctx context.Context, drained chan struct{}) error {
-	if drained == nil {
-		return nil
+// Update is DB.Update on the current open, or the handle's *ClosedError.
+func (l *Live) Update(ctx context.Context, fn func(*Tx) error) error {
+	if err := refuseNested(ctx, l.owns, l.abs, "Update", true); err != nil {
+		return err
 	}
-	select {
-	case <-drained:
-		return nil
-	case <-ctx.Done():
-		l.mu.Lock()
-		l.state, l.drained = liveOpen, nil
-		l.mu.Unlock()
-		return ctx.Err()
+	db, err := l.current()
+	if err != nil {
+		return err
 	}
+	return db.Update(ctx, fn)
 }
 
-// Close refuses new calls, closes the DB as (*DB).Close does, unbinds the
-// lock and releases one NewLive took, never an adopted one. It is final:
-// every later View, Update, Batch, Backup, Space, Pin, Open and Swap
-// answers ErrClosed, Err answers ErrClosed and Epoch zero. A second Close
-// returns nil.
-func (l *Live) Close() error {
-	l.ops <- struct{}{}
-	defer func() { <-l.ops }()
-	l.mu.Lock()
-	if l.state == liveFinal {
-		l.mu.Unlock()
-		return nil
+// Batch is DB.Batch on the current open, or the handle's *ClosedError.
+func (l *Live) Batch(ctx context.Context, fn func(*Tx) error) error {
+	if err := refuseNested(ctx, l.owns, l.abs, "Batch", true); err != nil {
+		return err
 	}
-	db := l.db
-	l.state, l.err = liveFinal, ErrClosed
-	l.mu.Unlock()
-	var err error
-	if db != nil {
-		err = db.Close()
+	db, err := l.current()
+	if err != nil {
+		return err
 	}
-	l.mu.Lock()
-	l.db = nil
-	l.mu.Unlock()
-	l.opts.Lock.unbind()
-	if l.owned {
-		err = errors.Join(err, l.opts.Lock.Release())
-	}
-	return err
+	return db.Batch(ctx, fn)
 }
 
-// Refuse sets Err to err on a handle that is not open, such as a blocked
-// start's, until an Open or Swap opens it; every call answers ErrClosed
-// wrapping err. On an open handle, after Close, or with a nil err it does
-// nothing. It waits for an Open, Swap or Close in progress.
-func (l *Live) Refuse(err error) {
-	if err == nil {
-		return
-	}
-	l.ops <- struct{}{}
-	defer func() { <-l.ops }()
+// owns reports whether m is a marker of one of the handle's opens.
+func (l *Live) owns(m *marker) bool { return m.open != nil && m.open.live == l }
+
+// current resolves the open a call reaches: the current open while it
+// admits calls, else the handle's *ClosedError, whose class is the
+// closing failure's.
+func (l *Live) current() (*DB, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.state == liveClosed {
-		l.err = err
+	if l.open != nil && l.admitting {
+		return l.open, nil
 	}
+	e := closedError(l.opts.Name)
+	if c, ok := OutageClass(l.err); ok && !l.final && l.open == nil {
+		e.Class = c
+	}
+	return nil, e
+}
+
+// takeSlot takes the maintenance slot within ctx and answers its release.
+// On expiry Open answers ctx's error, Reopen and Close a *DrainError
+// naming the slot's holder; a final handle, never maintained again,
+// answers a release of nothing instead, so the caller answers its final
+// state.
+func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
+	me := newHolder(ctx, HolderMaintenance)
+	if slotWaitHook != nil {
+		slotWaitHook(op)
+	}
+	select {
+	case l.slot <- struct{}{}:
+	case <-ctx.Done():
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.final {
+			return func() {}, nil
+		}
+		if op == "open" {
+			return nil, ctx.Err()
+		}
+		var held []Holder
+		if l.holder != nil {
+			held = append(held, l.holder.report())
+		}
+		return nil, &DrainError{Op: op, Holders: held, Err: ctx.Err()}
+	}
+	l.mu.Lock()
+	l.holder = me
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		l.holder = nil
+		l.mu.Unlock()
+		<-l.slot
+	}, nil
+}
+
+// drain closes admission to db and waits for its holders within ctx; on
+// expiry admission reopens and the *DrainError is answered.
+func (l *Live) drain(ctx context.Context, db *DB, op string) error {
+	l.mu.Lock()
+	l.admitting = false
+	l.mu.Unlock()
+	if err := db.drain(ctx, op); err != nil {
+		l.mu.Lock()
+		l.admitting = true
+		l.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// closeOpen closes the drained open db: ok when its engine closed, the
+// answer then nil or its fence alone; otherwise the handle is left closed
+// with Err the answer, which wraps ErrCloseFailed.
+func (l *Live) closeOpen(db *DB) (ok bool, answer error) {
+	closeErr := db.closeEngineOnce()
+	answer = db.closeAnswer(closeErr)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open = nil
+	l.health.fence.Store(nil)
+	if closeErr != nil {
+		l.err = answer
+		return false, answer
+	}
+	l.drained = db
+	return true, answer
+}
+
+// openAndAdmit opens the path with cause, runs the hooks and admits
+// calls; a failure leaves the handle closed with Err the answer.
+func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
+	db, err := openStore(ctx, l.abs, l.schema, &l.opts, nil, openAs{live: l, cause: cause})
+	if err == nil {
+		err = l.runHooks(ctx, db)
+	}
+	if err != nil {
+		l.failed(err)
+		return err
+	}
+	l.mu.Lock()
+	l.open, l.admitting, l.err, l.drained = db, true, nil, nil
+	l.mu.Unlock()
+	return nil
+}
+
+// failed leaves the handle closed with Err set to err.
+func (l *Live) failed(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open, l.admitting, l.err, l.drained = nil, false, err, nil
+	l.health.fence.Store(nil)
+}
+
+// closeEngineOnce marks the open closed and closes its engine by the one
+// close rule, answering the engine close's error.
+func (db *DB) closeEngineOnce() error {
+	db.mu.Lock()
+	db.closed = true
+	db.mu.Unlock()
+	return db.closeEngine()
 }

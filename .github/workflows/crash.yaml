@@ -1,0 +1,39 @@
+# Runs the crash-image suite (internal/crashload) as root on a hosted runner:
+# weekly, on pull requests touching the core's sources, the crash workload,
+# its fault and no-sync switches or go.mod (an engine bump), and by hand, so a
+# branch whose pull request targets no checked base can run it with
+# `gh workflow run crash.yaml --ref <branch>`.
+name: Crash suite
+
+on:
+  pull_request:
+    paths:
+      - "*.go"
+      - "!*_test.go"
+      - internal/crashload/**
+      - internal/nosync/**
+      - internal/seam/**
+      - internal/ownedfile/**
+      - bolttabletest/faults.go
+      - go.mod
+      - .github/workflows/crash.yaml
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crash:
+    permissions:
+      contents: read
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@60b391ddc4548cd46546c00a6906f31509463f52 # v3.54.0
+    with:
+      # One parallel job per seed and one for the red controls, so the run
+      # takes about one seed's time.
+      legs: '[["-seed","1"],["-seed","2"],["-controls-only"]]'
+      # A hang detector, not a budget: a leg replays every log entry of
+      # its seed, up to 20,000, or the red controls, and each phase a
+      # release adds lengthens it.
+      timeout-minutes: 300

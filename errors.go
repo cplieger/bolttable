@@ -1,151 +1,355 @@
 package bolttable
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"strings"
-
-	bbolterrors "go.etcd.io/bbolt/errors"
 )
 
-var (
-	// ErrFormat matches a *FormatError: the file's stored format differs from
-	// the schema.
-	ErrFormat = errors.New("bolttable: stored format differs from the schema")
-	// ErrConflict matches a *ConflictError: a Put would give a unique index
-	// key a second row.
-	ErrConflict = errors.New("bolttable: unique index conflict")
-	// ErrCorrupt reports stored bytes that do not decode. Its message names
-	// the table or index and a fingerprint of the stored key, never key or
-	// row bytes, and it drops the codec's own error, whose text may hold
-	// them.
-	ErrCorrupt = errors.New("bolttable: row does not decode")
-	// ErrCommit wraps a failure of bbolt itself to begin or commit a
-	// transaction, so a caller tells a storage fault from its own refusal. A
-	// failed page write keeps its *os.PathError and a failed fdatasync its
-	// syscall.Errno, but bbolt flattens a failure to grow the file to text
-	// (https://github.com/etcd-io/bbolt/blob/v1.5.0/db.go#L1245), so a caller
-	// classing causes by errno falls back to "other" when none matches. A
-	// call on a closed DB answers ErrClosed instead.
-	ErrCommit = errors.New("bolttable: commit failed")
-	// ErrPublished reports that Backup linked a complete copy at its path,
-	// then failed to remove its temporary name or to fsync the directory.
-	ErrPublished = errors.New("bolttable: backup published, not made durable")
-	// ErrLocked reports that another process, or another handle in this one,
-	// holds the file.
-	ErrLocked = errors.New("bolttable: database file is locked")
-	// ErrInvalidFile reports a file bbolt cannot read as a database: both
-	// meta pages rejected, a page size too small to hold a meta page, fewer
-	// bytes than its meta records, a freelist page bbolt cannot load or that
-	// lists a page it must never reuse, or a page read that faulted or
-	// panicked; bbolt's "file size too small" stays unclassified. A panic
-	// inside bbolt's open, or a rollback that panics twice, leaves the file
-	// mapped but not locked, and bbolt walks a NoFreelistSync file on an
-	// unguarded goroutine.
-	ErrInvalidFile = errors.New("bolttable: invalid database file")
-	// ErrReset reports that Open could not run a reset Options.Reset allowed:
-	// keeping the copy, or the reset transaction, failed, and the file is
-	// left as it was. A file found unreadable during the reset is
-	// ErrInvalidFile instead.
-	ErrReset = errors.New("bolttable: reset failed")
-	// ErrClosed reports a call on a closed DB or ReadDB, where it also
-	// matches bbolt's ErrDatabaseNotOpen, and a call on a Live that is closed
-	// or swapping. A writer that runs on its own
-	// schedule reads it as a skipped write, never as a storage fault: it
-	// never wraps ErrCommit.
-	ErrClosed = errors.New("bolttable: database is closed")
-	// ErrNewerBuild is what an Options.Inspect check wraps when the file
-	// carries a store version stamp above the running build's own.
-	ErrNewerBuild = errors.New("bolttable: file written by a newer build")
+// ErrClosed reports a call on a closed DB or ReadDB, on a Live that is
+// closed or draining for a reopen, or on a pinned *DB after its release.
+// Every such call answers a *ClosedError, which matches ErrClosed and
+// nothing else: the failure that closed the handle is read only through
+// Live.Err, never wrapped or formatted, so the call never matches that
+// failure's sentinels. A writer that runs on its own schedule reads it
+// as a skipped write, never as a storage fault.
+var ErrClosed = errors.New("bolttable: closed")
+
+// ErrTxDone reports a Tx or ReadTx used after the function it was
+// passed to returned, or passed to a call of another open.
+var ErrTxDone = errors.New("bolttable: transaction has ended")
+
+// ErrReentrant reports a call refused inside the transaction or callback it
+// runs in: it would wait for it, or begin a second transaction of the same
+// handle (View, Update or Batch with a context that carries a transaction of
+// the same handle, any open of a Live), or begin a transaction on another file
+// that could deadlock with it (inside a read of a writable handle, or a write
+// out of path order). Each refusal wraps it with text naming the case ("View
+// inside a transaction of the same handle; use tx.Read()", "transaction on
+// another file inside a read", "write on another file out of path order").
+var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
+
+// ErrCommit wraps a failure of the engine to begin or commit a write
+// transaction before its meta write. Nothing of the transaction is
+// visible, and the next commit may succeed. A failed page write keeps
+// its *os.PathError and a failed page sync its syscall.Errno; a failure
+// to grow the file carries the engine's text only, with no errno. A
+// memory fault reading a page during the commit also matches
+// ErrInvalidFile. A failed remap answers ErrCommitUnknown instead, and
+// ErrCommit never matches ErrCommitUnknown.
+var ErrCommit = errors.New("bolttable: commit failed")
+
+// ErrCommitUnknown reports a commit that failed at or after its meta
+// write, or whose outcome the meta check cannot read (a failed remap
+// among them), so it may be visible and may be durable. Its AfterCommit
+// functions never run, the open is fenced, and the library never
+// replays the write; a write under it is resent only under a key whose
+// record in boltwire's Keyed records store commits with the effect. It
+// never matches ErrCommit.
+var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
+
+// ErrWriteFenced reports an open that refuses writes after a commit
+// whose outcome on disk is unknown (a failed remap among them), until
+// it is reopened. ErrWriteFenced and a *WriteFenceError never match
+// ErrClosed, ErrCommit or ErrCommitUnknown.
+var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failure")
+
+// ErrFormat reports a file that is not a /v2 bolttable file: no library
+// bucket, an earlier or foreign layout, or another schema's name.
+var ErrFormat = errors.New("bolttable: file has another layout or schema")
+
+// ErrNewerBuild reports a stored contract this build does not meet: a
+// table difference that refuses the open (*ContractError), a blocked
+// clear (*ClearRefusedError), or a file whose layout is above the
+// build's (*LayoutError).
+var ErrNewerBuild = errors.New("bolttable: build does not meet the table's stored contract")
+
+// ErrCorrupt matches a *CorruptError.
+var ErrCorrupt = errors.New("bolttable: stored data is corrupt")
+
+// ErrCallback matches a *CallbackError.
+var ErrCallback = errors.New("bolttable: declared function failed")
+
+// ErrConflict matches a *ConflictError: the write would give a unique
+// index key a second row.
+var ErrConflict = errors.New("bolttable: unique index conflict")
+
+// ErrExists is the clean refusal of Insert, which found a row. The
+// answer wraps it first with the qualified table and the key's
+// fingerprint, fmt.Errorf("%w (%s, key %s)", ErrExists, table, fp), and
+// callers match it with errors.Is.
+var ErrExists = errors.New("bolttable: row exists")
+
+// ErrNotFound is the clean refusal of UpdateExisting, which found no
+// row; its answer is wrapped the way ErrExists's is.
+var ErrNotFound = errors.New("bolttable: row not found")
+
+// ErrEmptyKey reports an encoded row key, or a unique index key, of
+// zero bytes, which the engine cannot store.
+var ErrEmptyKey = errors.New("bolttable: empty key")
+
+// ErrTooLarge reports a key or value over a limit: the engine's 32,768
+// bytes for any key the write would store, the engine's value limit, or
+// a table's MaxValue.
+var ErrTooLarge = errors.New("bolttable: key or value too large")
+
+// ErrCounterRange reports a counter whose total would leave the int64
+// range.
+var ErrCounterRange = errors.New("bolttable: counter total out of range")
+
+// ErrMisuse reports a call the API's contract forbids: a nil value, a
+// table, index or counter of another schema, Lookup on a non-unique
+// index, a call BeforeCommit may not make, an empty mark, an invalid
+// subject, a nil AfterCommit function, Close on a pinned DB, an invalid
+// declaration, an invalid Op or a second SetOp, or invalid Options. The
+// message names the rule and the field or declaration.
+var ErrMisuse = errors.New("bolttable: invalid call")
+
+// ErrCloseFailed reports a close that did not complete: the engine's
+// close failed or was never called. The handle is closed all the same,
+// and the next open opens the file as any open does.
+var ErrCloseFailed = errors.New("bolttable: close did not complete")
+
+// ErrInternal reports a defect of this library: an engine error its own
+// structure prevents reached the boundary anyway, or the engine asked
+// for its file a second time. The message keeps the engine's text. A
+// caller treats it as an outage and reports it upstream; it is never
+// the caller's own error.
+var ErrInternal = errors.New("bolttable: internal error")
+
+// ErrLocked reports a store path another holder has: the exclusive
+// lease on its lock file, or the engine lock on its data file. When the
+// context of a wait ends while the lease is held, the error matches the
+// context's error too. A lease tried from inside a transaction or
+// callback answers it at once, wrapped with text naming that case.
+var ErrLocked = errors.New("bolttable: store is locked by another holder")
+
+// ErrInvalidFile reports a data file whose bytes the engine cannot use
+// safely. At open: an empty file, meta pages that fail their checks, a
+// length shorter than the meta records, or a freelist page the engine
+// would misread; the open leaves the file exactly as it found it. In a
+// transaction: a memory fault while the engine reads a page, which a
+// read answers as its error, a mutation as a fault that poisons its
+// transaction, and a commit joined under ErrCommit.
+var ErrInvalidFile = errors.New("bolttable: not a valid store file")
+
+// ErrFileRefused matches a *FileError.
+var ErrFileRefused = errors.New("bolttable: store file refused")
+
+// ErrUpgradeBlocked reports declarations that cannot be applied to this
+// file as they stand: a staged open would leave an index quarantined, a
+// conversion cannot be applied as declared, or the open needs an
+// upgrade step this development build lacks. A retry fails the same way
+// until the build or the file changes.
+var ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declarations")
+
+// ErrSequenceExhausted reports a table whose sequence is at its
+// maximum, or a file whose commit stamp is.
+var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
+
+// ErrNoOp reports Stamp, or a write to an expiring table, with no Op
+// bound to the transaction, or a write to, or a step, Current or Next
+// over, a retention table with no Op.Keep entry.
+var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
+
+// ErrNoSpace reports that the filesystem holding the store lacks the
+// bytes an operation needs.
+var ErrNoSpace = errors.New("bolttable: not enough free space")
+
+// CorruptError reports stored bytes that do not decode, or a derived
+// structure that contradicts its rows. It matches ErrCorrupt. Its text and
+// every field but Subject carry no stored bytes; Subject holds the row's
+// prefix and stored key and is never formatted. It does not wrap the
+// codec's error.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
+type CorruptError struct {
+	Namespace string      // namespace name; "bolttable" for the library's own records
+	Table     string      // table name; empty for a namespace or library record
+	Index     string      // the index, counter or grouped counter; empty for a row
+	Key       string      // fingerprint of the stored key; empty when no key or no file applies
+	Subject   Subject     // the row's key for CorruptRowValue, for Table.Key and DeleteDamaged; never formatted
+	What      CorruptWhat // which fault was found; never data
+}
+
+// Error names the fault, the structure and the key's fingerprint.
+func (e *CorruptError) Error() string {
+	return ErrCorrupt.Error() + ": " + string(e.What) + location(qualified(e.Namespace, e.Table, e.Index), e.Key)
+}
+
+// Is reports whether target is ErrCorrupt.
+func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
+
+// CorruptWhat names the fault a *CorruptError found. Its only values are
+// the Corrupt constants of this package; an app may switch on them.
+type CorruptWhat string
+
+// The faults a *CorruptError names.
+const (
+	CorruptRowValue      CorruptWhat = "row does not decode"
+	CorruptRowKey        CorruptWhat = "row key does not parse"
+	CorruptIndexEntry    CorruptWhat = "index entry does not split"
+	CorruptIndexRowKey   CorruptWhat = "index entry names a row key that does not parse"
+	CorruptIndexDangling CorruptWhat = "index entry names a row that is not stored"
+	CorruptIndexStale    CorruptWhat = "index entry names a row that does not produce it"
+	CorruptTotal         CorruptWhat = "counter total does not decode"
+	CorruptRecord        CorruptWhat = "library record does not decode"
+	CorruptMissing       CorruptWhat = "recorded structure is missing"
+	CorruptManifest      CorruptWhat = "manifest does not decode"
+	CorruptLog           CorruptWhat = "change log is damaged"
+	CorruptDerived       CorruptWhat = "derived structure disagrees with its rows"
+	CorruptPayload       CorruptWhat = "blob payload does not match its header"
+	CorruptPage          CorruptWhat = "page check failed"
 )
 
-// OpenFailure names why a file cannot open as the outage class an app
-// reports in place of the error, checked in this order: "newer" for
-// ErrNewerBuild, "damaged" for ErrInvalidFile or ErrCorrupt, "format" for
-// ErrFormat, "unwritable" for ErrReset or ErrCommit, which a hook's write at
-// open returns, and "unreadable" for any other error. ok is false for nil
-// and for ErrLocked, which is no outage.
-func OpenFailure(err error) (class string, ok bool) {
-	switch {
-	case err == nil, errors.Is(err, ErrLocked):
-		return "", false
-	case errors.Is(err, ErrNewerBuild):
-		return "newer", true
-	case errors.Is(err, ErrInvalidFile), errors.Is(err, ErrCorrupt):
-		return "damaged", true
-	case errors.Is(err, ErrFormat):
-		return "format", true
-	case errors.Is(err, ErrReset), errors.Is(err, ErrCommit):
-		return "unwritable", true
-	}
-	return "unreadable", true
-}
+// CallbackKind names the kind of declared function a *CallbackError
+// reports. Every package of the module reports its declared functions'
+// failures through *CallbackError with one of these kinds.
+type CallbackKind string
 
-// errDBClosed is every call's error on a closed DB. It keeps bbolt's
-// sentinel, so a caller matching ErrDatabaseNotOpen keeps working.
-var errDBClosed = fmt.Errorf("%w: %w", ErrClosed, bbolterrors.ErrDatabaseNotOpen)
-
-var (
-	errTxClosed = errors.New("bolttable: transaction has ended")
-	errClosed   = errors.New("bolttable: transaction used after its function returned")
+// The kinds of declared function.
+const (
+	CallbackIndex     CallbackKind = "index"     // an index's entries
+	CallbackCounter   CallbackKind = "counter"   // a counter's weight
+	CallbackGroup     CallbackKind = "group"     // a grouped counter's memberships
+	CallbackLease     CallbackKind = "lease"     // Lease.At and WarnAt
+	CallbackRetention CallbackKind = "retention" // Retention.Since
+	CallbackExpire    CallbackKind = "expire"    // OnExpire and OnWarn
+	CallbackOwner     CallbackKind = "owner"     // a cascade's Owner or OwnerKey
+	CallbackPrefix    CallbackKind = "prefix"    // a cascade's prefix function
+	CallbackTag       CallbackKind = "tag"       // changefeed's tag function
+	CallbackParents   CallbackKind = "parents"   // changefeed's parents function
+	CallbackCheck     CallbackKind = "check"     // a Schema.DefineCheck function
+	CallbackConvert   CallbackKind = "convert"   // a Convert function
+	CallbackOpen      CallbackKind = "open"      // a Live.OnOpen hook
+	CallbackCreate    CallbackKind = "create"    // Create's init function
 )
 
-// FormatError names every namespace whose stored format differs from the
-// schema; errors.Is(err, ErrFormat) matches it. Every name in Namespaces is
-// one Reset.Allow is asked about and Reset.Force accepts.
-type FormatError struct {
-	Namespaces []NamespaceDigest
-	// Missing, sorted, is what OpenReadOnly found absent and Open would
-	// create: each declared namespace the file has no bucket for, and
-	// "bolttable" when it lacks the library bucket or its change log. Open
-	// never fills it.
-	Missing []string
+// CallbackError reports a declared function that returned an error or
+// panicked. It matches ErrCallback and unwraps to Err. It is a plain
+// struct, so a package outside may build one with its fields.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
+type CallbackError struct {
+	Kind CallbackKind
+	Name string // the declaration's qualified name
+	Key  string // fingerprint of the row's key; empty for a check
+	Err  error  // the function's error, or a *PanicError; never formatted by the library
 }
 
-// NamespaceDigest is one mismatched top-level bucket. A zero Want is a
-// stored bucket the schema does not declare, or the library's own bucket; a
-// zero Stored is a bucket holding no digest, or any bucket of a file whose
-// layout is not this library's. A declared namespace the file lacks is a
-// FormatError.Missing name, never a NamespaceDigest.
-type NamespaceDigest struct {
-	Name         string
-	Stored, Want [32]byte
+// Error names the kind, the declaration and the key's fingerprint. It
+// never formats Err: neither a returned error's text, which may quote
+// stored data, nor a *PanicError. A panic's site is read through errors.As
+// to *PanicError, or from the library's recovery log line, which carries
+// its Trace.
+func (e *CallbackError) Error() string {
+	return ErrCallback.Error() + ": " + string(e.Kind) + " " + e.Name + location("", e.Key)
 }
 
-func (e *FormatError) Error() string {
-	msg := ErrFormat.Error()
-	if len(e.Namespaces) > 0 {
-		parts := make([]string, 0, len(e.Namespaces))
-		for _, n := range e.Namespaces {
-			parts = append(parts, fmt.Sprintf("%s (stored %s, want %s)", n.Name, shortDigest(n.Stored), shortDigest(n.Want)))
+// Is reports whether target is ErrCallback.
+func (*CallbackError) Is(target error) bool { return target == ErrCallback }
+
+// Unwrap returns Err.
+func (e *CallbackError) Unwrap() error { return e.Err }
+
+// PanicError holds a value recovered from a panic in a function the library
+// called. The library never formats Value or Stack into an error message or
+// a log line: both may hold data the function read (Stack prints argument
+// words). They are for the app, through errors.As and OnCallbackPanic.
+//
+//nolint:govet // fieldalignment: the field order is the documented API's.
+type PanicError struct {
+	Value any
+	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
+	// Trace is the recovering goroutine's frames, one "function file:line"
+	// line each, with no argument values and no frame of package runtime.
+	// Its first line is the function that panicked, faulted or called
+	// runtime.Goexit, or a deferred function that recovered and re-panicked.
+	Trace string
+}
+
+// Error returns "panic at " followed by Trace's first line. It never
+// formats Value.
+func (e *PanicError) Error() string {
+	site, _, _ := strings.Cut(e.Trace, "\n")
+	return "panic at " + site
+}
+
+// recoveredPanic is the *PanicError of v, recovered by the deferred
+// function that calls it. Trace starts past that function's own frames
+// (runtime.Callers, recoveredPanic and the deferred function) and drops
+// every frame of package runtime, so its first line is the function that
+// panicked.
+func recoveredPanic(v any) *PanicError {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var trace strings.Builder
+	for {
+		f, more := frames.Next()
+		if !strings.HasPrefix(f.Function, "runtime.") {
+			fmt.Fprintf(&trace, "%s %s:%d\n", f.Function, f.File, f.Line)
 		}
-		msg += ": " + strings.Join(parts, ", ")
+		if !more {
+			break
+		}
 	}
-	if len(e.Missing) > 0 {
-		msg += "; missing " + strings.Join(e.Missing, ", ")
-	}
-	return msg
+	return &PanicError{Value: v, Stack: debug.Stack(), Trace: strings.TrimSuffix(trace.String(), "\n")}
 }
 
-// Is reports whether target is ErrFormat.
-func (*FormatError) Is(target error) bool { return target == ErrFormat }
+// Goexit is the Value of the *PanicError the library answers when a
+// function it called ended its goroutine through runtime.Goexit, which
+// recover cannot see. Compare with pe.Value == bolttable.Goexit{}.
+type Goexit struct{}
 
-func shortDigest(d [32]byte) string {
-	if d == ([32]byte{}) {
-		return "none"
-	}
-	return hex.EncodeToString(d[:4])
-}
-
-// ConflictError names the unique index a Put collided on;
-// errors.Is(err, ErrConflict) matches it. The transaction stays usable: the
-// refused Put wrote nothing.
+// ConflictError names the unique index a write collided on. It matches
+// ErrConflict. The holder row is stored and still produces the key; an
+// entry whose row is absent or no longer produces it answers a
+// *CorruptError instead. The refused write left no trace and the
+// transaction stays usable.
 type ConflictError struct {
-	Index string
+	Table string // qualified table name
+	Index string // qualified index name
+	Key   string // fingerprint of the row that already holds the index key
 }
 
-func (e *ConflictError) Error() string { return ErrConflict.Error() + ": " + e.Index }
+// Error names the index and the holder row's fingerprint.
+func (e *ConflictError) Error() string {
+	return ErrConflict.Error() + location(e.Index, e.Key)
+}
 
 // Is reports whether target is ErrConflict.
 func (*ConflictError) Is(target error) bool { return target == ErrConflict }
+
+// qualified joins the non-empty names with dots.
+func qualified(names ...string) string {
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		if n != "" {
+			parts = append(parts, n)
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// location formats " (name, key fp)" for a message, leaving out what is
+// empty.
+func location(name, key string) string {
+	var parts []string
+	if name != "" {
+		parts = append(parts, name)
+	}
+	if key != "" {
+		parts = append(parts, "key "+key)
+	}
+	return parenthesized(parts)
+}
+
+// parenthesized formats " (a, b)" for a message, or "" for no parts.
+func parenthesized(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
+}

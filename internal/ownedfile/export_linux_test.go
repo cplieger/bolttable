@@ -1,0 +1,23 @@
+package ownedfile
+
+import "sync/atomic"
+
+// CountDescriptors counts the descriptors Open opens and closes
+// until restore is called.
+func CountDescriptors() (opens, closes func() int, restore func()) {
+	var o, c atomic.Int64
+	prevOpenat, prevClose := openat, closeFD
+	openat = func(dirfd int, path string, flag int, perm uint32) (int, error) {
+		fd, err := prevOpenat(dirfd, path, flag, perm)
+		if err == nil {
+			o.Add(1)
+		}
+		return fd, err
+	}
+	closeFD = func(fd int) error {
+		c.Add(1)
+		return prevClose(fd)
+	}
+	return func() int { return int(o.Load()) }, func() int { return int(c.Load()) },
+		func() { openat, closeFD = prevOpenat, prevClose }
+}

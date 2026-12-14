@@ -1,134 +1,209 @@
 package bolttable
 
 import (
-	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 )
 
-// libBucket is the library's own top-level bucket: the layout number, the
-// revision head and the change log. No namespace may take its name.
-const libBucket = "bolttable"
-
-// Schema is the set of namespaces a file holds. Declarations build it before
-// the first Open, which seals it; a declaration after that fails.
+// Schema is the set of declarations one file is opened with. Declarations
+// are made from one goroutine before Open; Open seals the schema and every
+// later declaration answers ErrMisuse. After sealing a Schema is immutable
+// and backs any number of opens at once; per-open state lives on the DB.
 type Schema struct {
-	nsByName   map[string]*Namespace
-	prefixes   map[byte]string
+	ids        map[string]string // every namespace and table ID, to the declaration holding it
+	nsNames    map[string]bool
+	prefixes   map[byte]*tableDef
+	sealErr    error
 	name       string
 	namespaces []*Namespace
-	mu         sync.Mutex
-	sealed     bool
+	tables     []*tableDef
+	sealOnce   sync.Once
+	sealed     atomic.Bool
 }
 
-// NewSchema returns an empty schema. Its name enters every namespace's
-// format digest.
-func NewSchema(name string) *Schema {
-	return &Schema{name: name, nsByName: map[string]*Namespace{}, prefixes: map[byte]string{}}
+// NewSchema returns an empty schema. name identifies the kind of file
+// ("grelot", "manade") and is recorded in the file at creation; an open of
+// a file recorded under another schema name answers ErrFormat. A
+// declaration ID (a schema name, namespace ID or table ID) is 1 to 128
+// bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with
+// a letter, with no empty dot-separated segment; bolttable and every ID
+// starting "bolttable." are the library's. Any other name answers
+// ErrMisuse.
+func NewSchema(name string) (*Schema, error) {
+	if r := checkID(name); r != "" {
+		return nil, fmt.Errorf("%w: schema name %q: %s", ErrMisuse, name, r)
+	}
+	return &Schema{
+		name: name, ids: map[string]string{}, nsNames: map[string]bool{}, prefixes: map[byte]*tableDef{},
+	}, nil
 }
 
-// Namespace is one top-level bucket holding its tables, with its own format
-// digest, so one namespace's format change never resets another's rows.
-// Prefixes are unique across the schema, so a Subject stays prefix plus key.
+// NamespaceOptions configures a namespace.
+type NamespaceOptions struct {
+	// ID is the namespace's declaration ID (NewSchema gives the rules). It
+	// never changes; the name may.
+	ID string
+	// Clearable declares the rows rebuildable or disposable: a format
+	// change of a table clears its group and cascade closure. The default,
+	// durable, refuses the open instead. Every table takes the namespace's
+	// kind, which is stored and compared at every open.
+	Clearable bool
+}
+
+// Namespace is a group of tables stored in one top-level bucket named by
+// its ID.
 type Namespace struct {
-	schema *Schema
-	names  map[string]struct{}
-	name   string
-	tables []*tableDef
+	schema     *Schema
+	tableNames map[string]bool
+	id         string
+	name       string
+	clearable  bool
 }
 
-// Namespace declares a namespace. It fails for an empty or duplicate name,
-// the library's own bucket name "bolttable", and after Open.
-func (s *Schema) Namespace(name string) (*Namespace, error) {
-	if s == nil {
-		return nil, errors.New("bolttable: namespace on a nil schema")
+// Namespace declares a namespace. name follows the ID character rules, is
+// unique among the schema's namespaces and may change between builds with
+// no data step. IDs are unique across the schema's namespaces and tables
+// together. Any other declaration answers ErrMisuse, naming it and the
+// rule.
+func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) {
+	if s == nil || s.ids == nil {
+		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, errNoSchema)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch {
-	case s.sealed:
-		return nil, fmt.Errorf("bolttable: namespace %q declared after Open", name)
-	case name == "":
-		return nil, errors.New("bolttable: empty namespace name")
-	case name == libBucket:
-		return nil, fmt.Errorf("bolttable: namespace name %q is the library's own bucket", name)
-	case s.nsByName[name] != nil:
-		return nil, fmt.Errorf("bolttable: duplicate namespace %q", name)
+	if r := s.checkNamespace(name, o.ID); r != "" {
+		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r)
 	}
-	ns := &Namespace{schema: s, name: name, names: map[string]struct{}{}}
+	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, tableNames: map[string]bool{}}
 	s.namespaces = append(s.namespaces, ns)
-	s.nsByName[name] = ns
+	s.nsNames[name] = true
+	s.ids[o.ID] = fmt.Sprintf("namespace %q", name)
 	return ns, nil
 }
 
-// Must returns v, panicking with err when err is not nil; for package-level
-// declarations.
+func (s *Schema) checkNamespace(name, id string) string {
+	switch {
+	case s.sealed.Load():
+		return errSealed
+	case !validID(name):
+		return "a name " + idChars
+	case s.nsNames[name]:
+		return "the name is taken by another namespace"
+	}
+	if r := checkID(id); r != "" {
+		return r
+	}
+	return s.idTaken(id)
+}
+
+const (
+	errNoSchema = "the schema is nil or was not made by NewSchema"
+	errSealed   = "the schema is sealed"
+	idChars     = "is 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter, with no empty dot-separated segment"
+)
+
+// checkID answers the rule a declaration ID breaks, or "".
+func checkID(id string) string {
+	switch {
+	case !validID(id):
+		return "an ID " + idChars
+	case id == "bolttable" || strings.HasPrefix(id, libraryPrefix):
+		return "the ID bolttable and every ID starting \"bolttable.\" are the library's"
+	}
+	return ""
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > maxFormat || id[0] < 'a' || id[0] > 'z' || strings.IndexFunc(id, notFormatChar) >= 0 {
+		return false
+	}
+	return !slices.Contains(strings.Split(id, "."), "")
+}
+
+func (s *Schema) idTaken(id string) string {
+	if holder, ok := s.ids[id]; ok {
+		return "the ID is taken by " + holder
+	}
+	return ""
+}
+
+// TableInfo describes one declared table of a schema.
+type TableInfo struct {
+	ID         string // its declaration ID
+	Name       string
+	Namespace  string // the namespace ID
+	ClearGroup string // empty when the table is its own group
+	Prefix     byte
+	Silent     bool
+	Clearable  bool // the namespace's kind
+	Sealed     bool // TableOptions.Sealed
+}
+
+// Tables answers every declared table of s in declaration order. Called
+// before Seal it answers the declarations so far and must run on the
+// declaring goroutine; after Seal the list is final and safe for
+// concurrent use.
+func (s *Schema) Tables() []TableInfo {
+	out := make([]TableInfo, len(s.tables))
+	for i, d := range s.tables {
+		out[i] = d.info()
+	}
+	return out
+}
+
+// Table answers t's description and true when t is declared in s, and
+// false for a table of another schema, under Tables' rules.
+func (s *Schema) Table(t TableRef) (TableInfo, bool) {
+	if t == nil {
+		return TableInfo{}, false
+	}
+	d := t.table()
+	if d == nil || d.ns.schema != s {
+		return TableInfo{}, false
+	}
+	return d.info(), true
+}
+
+// Seal runs Open's sealing checks once and seals s, so a later declaration
+// answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is
+// not a declaration ID or holds a durable namespace's table, a cascade on
+// a cycle or from a clearable namespace's table into a durable one's, a
+// Removal declared twice on one table, and a Schema not made by NewSchema.
+// It is idempotent: a later call answers the first call's result, a
+// failing seal included. Open calls it, so a schema sealed early opens as
+// one Open seals.
+func (s *Schema) Seal() error {
+	s.sealOnce.Do(func() {
+		s.sealed.Store(true)
+		if s.ids == nil {
+			s.sealErr = fmt.Errorf("%w: %s", ErrMisuse, errNoSchema)
+			return
+		}
+		var refusals []string
+		for _, d := range s.tables {
+			refusals = append(refusals, d.repeatedRemovals()...)
+			switch {
+			case d.clearGroup == "":
+			case checkID(d.clearGroup) != "":
+				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group name follows the declaration ID rules", d.id, d.clearGroup))
+			case !d.ns.clearable:
+				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group holds only tables of clearable namespaces", d.id, d.clearGroup))
+			}
+		}
+		refusals = append(refusals, s.cascadeRefusals()...)
+		if len(refusals) > 0 {
+			s.sealErr = fmt.Errorf("%w: schema %q does not seal: %s", ErrMisuse, s.name, strings.Join(refusals, "; "))
+		}
+	})
+	return s.sealErr
+}
+
+// Must returns v, panicking with err when err is not nil; for
+// package-level declarations.
 func Must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
 	}
 	return v
-}
-
-// Prefixes returns the prefix of every non-silent table, ascending: the
-// tables whose writes record a subject. A silent table is left out.
-func (s *Schema) Prefixes() []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []byte
-	for _, ns := range s.namespaces {
-		for _, td := range ns.tables {
-			if !td.silent {
-				out = append(out, td.prefix)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// seal ends declaration; every later declaration fails.
-func (s *Schema) seal() {
-	s.mu.Lock()
-	s.sealed = true
-	s.mu.Unlock()
-}
-
-// declare runs fn under the schema lock, refusing it after Open.
-func (s *Schema) declare(what string, fn func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sealed {
-		return fmt.Errorf("bolttable: %s declared after Open", what)
-	}
-	return fn()
-}
-
-// claimName reserves a table, index or counter name in ns; the three share
-// one set because a Mismatch names any of them as namespace.name.
-func (ns *Namespace) claimName(name string) error {
-	if name == "" {
-		return fmt.Errorf("bolttable: empty name in namespace %q", ns.name)
-	}
-	if _, dup := ns.names[name]; dup {
-		return fmt.Errorf("bolttable: duplicate name %q in namespace %q", name, ns.name)
-	}
-	ns.names[name] = struct{}{}
-	return nil
-}
-
-func (ns *Namespace) qualify(name string) string { return ns.name + "." + name }
-
-// validSubject admits a non-empty subject whose first byte is a declared
-// table prefix or SyntheticPrefix. It reads prefixes without the lock: a
-// subject is checked only inside a transaction, after Open sealed s.
-func (s *Schema) validSubject(sub Subject) error {
-	if len(sub) == 0 {
-		return errors.New("bolttable: empty subject")
-	}
-	if _, ok := s.prefixes[sub[0]]; !ok && sub[0] != SyntheticPrefix {
-		return fmt.Errorf("bolttable: subject prefix 0x%02x names no table", sub[0])
-	}
-	return nil
 }

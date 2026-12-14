@@ -1,0 +1,148 @@
+package bolttable
+
+import (
+	"fmt"
+	"strings"
+)
+
+// TableOptions configures a table.
+type TableOptions struct {
+	// ID is the table's declaration ID, starting with its namespace ID's
+	// first segment and a dot. It never changes; the name may.
+	ID string
+	// ClearGroup, a declaration ID, names tables always cleared together,
+	// which may sit in two namespaces, each clearable. Empty means the
+	// table is its own group.
+	ClearGroup string
+	// Silent tables record no change-feed subjects.
+	Silent bool
+	// Sealed declares that the values hold values sealed with sealed;
+	// stored beside Silent, outside every digest. The library cannot read
+	// a codec's bytes, so every table holding a sealed value declares it.
+	Sealed bool
+}
+
+// Table is a declared table whose keys are K and values V.
+type Table[K, V any] struct{ def *tableDef }
+
+// TableRef is any declared table: *Table[K, V] implements it. Calls that
+// take tables of several types take it.
+type TableRef interface {
+	table() *tableDef
+}
+
+func (t *Table[K, V]) table() *tableDef {
+	if t == nil {
+		return nil
+	}
+	return t.def
+}
+
+// tableDef is a table's declaration, shared by every open of its schema.
+type tableDef struct {
+	ns            *Namespace
+	id            string
+	name          string
+	clearGroup    string
+	keyFormat     string
+	keyRevision   string // as the codec reports it
+	valueFormat   string
+	valueRevision string                    // as the codec reports it
+	keyCodec      any                       // the KeyCodec[K]
+	valueCodec    any                       // the Codec[V]
+	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
+	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
+	encode        func(any) ([]byte, error) // the value codec's Append of a *V
+	appendKey     func(any) []byte          // the key codec's AppendKey of a K
+	indexes       []*indexDef
+	counters      []*counterDef
+	cascades      []*cascadeDef // the cascades whose parent this table is
+	removals      []Removal
+	dropped       []Dropped              // the value codec's, every revision
+	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
+	desc          Descriptor
+	keyPath       keyPath
+	prefix        byte
+	silent        bool
+	sealed        bool
+	copyValue     bool // the value codec is an app's: encoding copies its result
+}
+
+func (d *tableDef) info() TableInfo {
+	return TableInfo{
+		ID: d.id, Name: d.name, Namespace: d.ns.id, ClearGroup: d.clearGroup, Prefix: d.prefix,
+		Silent: d.silent, Clearable: d.ns.clearable, Sealed: d.sealed,
+	}
+}
+
+// DefineTable declares a table in ns. prefix is the table's subject byte
+// in the change feed, unique in the schema and fixed for the table's life;
+// name follows the ID character rules, is unique in ns and may change
+// between builds with no data step. It answers ErrMisuse, naming the table
+// and the rule, for a declaration outside the ID rules, a nil codec, or a
+// codec outside its Format and Revision rules. A codec is the library's
+// only when its dynamic type is one of the library's codec types, so a
+// type embedding one is an app codec.
+func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
+	k KeyCodec[K], v Codec[V], o TableOptions,
+) (*Table[K, V], error) {
+	if ns == nil || ns.schema == nil {
+		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil or was not made by Schema.Namespace", ErrMisuse, name, o.ID)
+	}
+	if r := ns.checkTable(prefix, name, o.ID); r != "" {
+		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+	}
+	r := checkKeyCodec(k)
+	if r == "" {
+		r = checkValueCodec(v)
+	}
+	if r != "" {
+		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+	}
+	d := &tableDef{
+		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
+		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
+		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v),
+		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },
+		appendKey: func(key any) []byte { kk, _ := key.(K); return k.AppendKey(nil, kk) },
+		decode: func(b []byte) (any, error) {
+			val := new(V)
+			return val, v.Decode(b, val)
+		},
+		encode: func(val any) ([]byte, error) { vv, _ := val.(*V); return v.Append(nil, vv) },
+	}
+	if c, ok := any(v).(jsonCodec[V]); ok {
+		d.dropped, d.built = c.dropped, c.built
+	}
+	s := ns.schema
+	s.tables = append(s.tables, d)
+	s.ids[d.id] = fmt.Sprintf("table %q of namespace %q", name, ns.id)
+	s.prefixes[prefix] = d
+	ns.tableNames[name] = true
+	return &Table[K, V]{def: d}, nil
+}
+
+func (ns *Namespace) checkTable(prefix byte, name, id string) string {
+	s := ns.schema
+	switch {
+	case s.sealed.Load():
+		return errSealed
+	case !validID(name):
+		return "a name " + idChars
+	case ns.tableNames[name]:
+		return "the name is taken by another table of the namespace"
+	}
+	if r := checkID(id); r != "" {
+		return r
+	}
+	if first, _, _ := strings.Cut(ns.id, "."); !strings.HasPrefix(id, first+".") {
+		return fmt.Sprintf("a table ID starts with its namespace ID's first segment and a dot (%q)", first+".")
+	}
+	if r := s.idTaken(id); r != "" {
+		return r
+	}
+	if d, ok := s.prefixes[prefix]; ok {
+		return fmt.Sprintf("prefix 0x%02x is taken by table %q (ID %q)", prefix, d.name, d.id)
+	}
+	return ""
+}

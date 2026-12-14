@@ -1,66 +1,71 @@
 package bolttable
 
 import (
-	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// WriteHealth keeps the outcome of writes per caller-named class. The zero
-// value is ready; it is safe for concurrent use and must not be copied after
-// first use.
+// WriteHealth is an open's write health, or a Live's across its opens,
+// for a health check. The library owns it and records each storage
+// outcome in the commit step, under the writer; an app only reads it. It
+// is safe for concurrent use and satisfies health/v2's Signal, so an app
+// registers it once at start-up.
 type WriteHealth struct {
-	classes map[string]WriteRecord
-	mu      sync.Mutex
+	fence atomic.Pointer[atomic.Pointer[fence]] // the current open's fence; nil while a Live has no open
+	rec   WriteRecord
+	mu    sync.Mutex
 }
 
-// WriteRecord is one class's write outcomes since its WriteHealth was made.
+// WriteRecord is WriteHealth's state at one moment.
 type WriteRecord struct {
-	// LastErr is the latest ErrCommit, kept after a recovery.
-	LastErr error
-	// FirstFailed starts the current failing run; zero when not failing.
-	FirstFailed time.Time
+	LastErr     error     // the latest failure, kept after a recovery
+	FirstFailed time.Time // start of the current failing run; zero when not failing
 	LastFailed  time.Time
 	LastOK      time.Time
-	// Failures counts every ErrCommit recorded and is never reset.
-	Failures uint64
-	// Failing reports that the latest commit or failure recorded failed.
-	Failing bool
+	Failures    uint64 // every storage failure recorded; never reset
+	Failing     bool   // the latest outcome recorded was a failure
+	Fenced      bool   // the current open is fenced: read at the call from its fence, never recorded
 }
 
-// Record notes the result of one Update or Batch call of class and returns
-// the class's record after it. nil records a commit, which clears a failing
-// run of that class only; an error wrapping ErrCommit records a failure;
-// every other error (the function's own, *ConflictError, ErrCorrupt,
-// ErrClosed, a context error) changes nothing.
-func (h *WriteHealth) Record(class string, err error) WriteRecord {
+// Record returns the current state.
+func (h *WriteHealth) Record() WriteRecord {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	rec := h.classes[class]
-	switch {
-	case err == nil:
-		rec.Failing, rec.FirstFailed, rec.LastOK = false, time.Time{}, time.Now()
-	case errors.Is(err, ErrCommit):
-		now := time.Now()
-		if !rec.Failing {
-			rec.FirstFailed = now
-		}
-		rec.Failing, rec.LastFailed, rec.LastErr = true, now, err
-		rec.Failures++
-	default:
-		return rec
+	r := h.rec
+	h.mu.Unlock()
+	if f := h.fence.Load(); f != nil {
+		r.Fenced = f.Load() != nil
 	}
-	if h.classes == nil {
-		h.classes = map[string]WriteRecord{}
-	}
-	h.classes[class] = rec
-	return rec
+	return r
 }
 
-// Class returns the record of class; false when Record never changed it.
-func (h *WriteHealth) Class(class string) (WriteRecord, bool) {
+// Healthy reports that neither Failing nor Fenced is set.
+func (h *WriteHealth) Healthy() bool {
+	r := h.Record()
+	return !r.Failing && !r.Fenced
+}
+
+// WriteHealth answers the open's write health, which starts empty; a
+// Live's open answers the Live's.
+func (db *DB) WriteHealth() *WriteHealth { return db.ws.health }
+
+// succeeded records a physical commit that answers its calls nil.
+func (h *WriteHealth) succeeded() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	rec, ok := h.classes[class]
-	return rec, ok
+	h.rec.LastOK = time.Now()
+	h.rec.Failing, h.rec.FirstFailed = false, time.Time{}
+}
+
+// failed records a storage failure, an error matching ErrCommit or
+// ErrCommitUnknown.
+func (h *WriteHealth) failed(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if !h.rec.Failing {
+		h.rec.FirstFailed = now
+	}
+	h.rec.LastErr, h.rec.LastFailed, h.rec.Failing = err, now, true
+	h.rec.Failures++
 }

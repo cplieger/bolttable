@@ -1,0 +1,211 @@
+package bolttable
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"runtime/debug"
+	"slices"
+
+	"go.etcd.io/bbolt"
+)
+
+// physical is one engine write transaction and what it keeps across the
+// runs it holds: the count of engine writes they made, the drift flags
+// they wrote and the stamp the first stamping run fixed. last is the
+// open's, nil for Create's birth transaction, which no stamp precedes.
+type physical struct {
+	tx       *bbolt.Tx
+	last     *lastStamp
+	panicked func(*PanicError) // fences the open when the engine's rollback panics; nil outside a DB
+	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
+	runs     []*Tx             // the runs that succeeded in this transaction, in join order
+	head     head              // the head as the last run reserved it, read once
+	stamp    int64
+	writes   int
+	ended    bool
+	stamped  bool
+	headRead bool
+}
+
+// Test seams, nil outside tests: txIDHook sees the ID of every engine
+// write transaction a writer begins, commitHook runs every engine Commit
+// and rollbackHook every engine Rollback of a write transaction, each
+// given the engine's own.
+var (
+	txIDHook     func(id int)
+	commitHook   func(commit func() error) error
+	rollbackHook func(rollback func() error) error
+)
+
+// beginWrite begins an engine write transaction; the caller holds the
+// writer.
+func (h *handle) beginWrite() (*physical, error) {
+	tx, err := h.begin(true)
+	if err != nil {
+		return nil, h.beginFailure("begin a write transaction", err)
+	}
+	if txIDHook != nil {
+		txIDHook(tx.ID())
+	}
+	return &physical{tx: tx}, nil
+}
+
+// beginWrite begins a write transaction of the DB's writer, which the
+// caller holds, over the open's last stamp.
+func (db *DB) beginWrite() (*physical, error) {
+	p, err := db.handle.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	p.last, p.panicked = &db.writer.last, db.rollbackPanicked
+	return p, nil
+}
+
+// commit is the commit step under the writer for p's runs: the stamp
+// record, then the engine commit, then one drift.flagged line per table
+// whose flags the commit made durable, the open's last stamp, and the
+// commit's delivery appended to the chain, all before the caller releases
+// the writer and runs the delivery. A failed or unknown commit logs no
+// line, leaves the last stamp unchanged and delivers no run; an unknown
+// one latches the fence over its gap delivery.
+func (db *DB) commit(p *physical) (*delivery, error) {
+	if err := p.writeStamp(); err != nil {
+		p.rollback()
+		return db.writer.waiting(db), err
+	}
+	if err := db.handle.commit(p, false); err != nil {
+		if errors.Is(err, ErrCommitUnknown) {
+			return db.latchUnknown(p.runs, err), err
+		}
+		return db.writer.waiting(db), err
+	}
+	for _, f := range p.flagged {
+		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
+	}
+	if p.stamped {
+		db.writer.last = lastStamp{ms: p.stamp, ok: true}
+	}
+	return db.appendDelivery(p.runs), nil
+}
+
+// rollback rolls the engine transaction back once; a panic in the
+// engine's rollback goes to p.panicked.
+func (p *physical) rollback() {
+	if p.ended {
+		return
+	}
+	p.ended = true
+	if pe := rollbackEngine(p.tx); pe != nil && p.panicked != nil {
+		p.panicked(pe)
+	}
+}
+
+// rollbackEngine calls the engine's Rollback, answering a panic inside it.
+func rollbackEngine(tx *bbolt.Tx) (pe *PanicError) {
+	defer func() {
+		if v := recover(); v != nil {
+			pe = recoveredPanic(v)
+		}
+	}()
+	if rollbackHook != nil {
+		_ = rollbackHook(tx.Rollback)
+		return nil
+	}
+	_ = tx.Rollback()
+	return nil
+}
+
+// errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
+var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a test fault)", ErrCommitUnknown)
+
+// commit is the commit step for p, whose runs all succeeded, under the
+// writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown, each
+// recorded in the open's write health with the attempt the faults see. A
+// transaction with no engine write rolls back, records nothing and
+// answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
+// pages even when nothing changed (tx.go, commitFreelist).
+func (h *handle) commit(p *physical, library bool) error {
+	if p.writes == 0 {
+		p.rollback()
+		return nil
+	}
+	ws := h.ws
+	a := ws.attempt(p.runs, library)
+	if ws.faults.BeforeMeta != nil {
+		ws.faults.BeforeMeta(a)
+	}
+	attempted := p.tx.ID()
+	cause := commitEngine(p.tx)
+	var err error
+	if cause == nil {
+		p.ended = true
+		if ws.faults.AfterMeta == nil || !ws.faults.AfterMeta(a) {
+			ws.health.succeeded()
+			return nil
+		}
+		err = errAfterMetaFault
+	} else {
+		p.rollback()
+		if h.metaCheck(attempted) == commitKnown {
+			err = commitFailure(ErrCommit, cause, true)
+		} else {
+			err = commitFailure(ErrCommitUnknown, cause, false)
+		}
+	}
+	ws.health.failed(err)
+	return err
+}
+
+// driftFlag is one table's drift-flag write: its ID and the cause's word.
+type driftFlag struct{ table, code string }
+
+// flag records that this transaction wrote table's drift flags for code,
+// once per table.
+func (p *physical) flag(table, code string) {
+	if !slices.ContainsFunc(p.flagged, func(f driftFlag) bool { return f.table == table }) {
+		p.flagged = append(p.flagged, driftFlag{table: table, code: code})
+	}
+}
+
+// commitEngine calls the engine's Commit, recovering a panic inside it:
+// a memory fault reading a page answers ErrInvalidFile, any other panic
+// its *PanicError.
+func commitEngine(tx *bbolt.Tx) (err error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if v := recover(); v != nil {
+			if isFault(v) {
+				err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+				return
+			}
+			err = recoveredPanic(v)
+		}
+	}()
+	if commitHook != nil {
+		return commitHook(tx.Commit)
+	}
+	return tx.Commit()
+}
+
+// commitFailure wraps cause under the commit sentinel s. An engine error
+// is kept as text only; an ErrInvalidFile cause stays in the chain only
+// under a known failure, so an unknown outcome wraps exactly one commit
+// sentinel and classes unwritable.
+func commitFailure(s, cause error, known bool) error {
+	if isEngineError(cause) || (!known && errors.Is(cause, ErrInvalidFile)) {
+		return fmt.Errorf("%w: %v", s, cause)
+	}
+	return fmt.Errorf("%w: %w", s, cause)
+}
+
+// isFault reports whether v is the runtime's error for a memory fault
+// under debug.SetPanicOnFault, the one panic value that carries the
+// faulting address (https://pkg.go.dev/runtime/debug#SetPanicOnFault).
+func isFault(v any) bool {
+	_, ok := v.(interface {
+		runtime.Error
+		Addr() uintptr
+	})
+	return ok
+}

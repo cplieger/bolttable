@@ -694,9 +694,18 @@ func TestPromotionSkippedRelease(t *testing.T) {
 		refusedUnchanged(t, path, n2, func(t *testing.T, err error) {
 			t.Helper()
 			wantContract(diff("app", "app.t", storedAsKept("a+j1"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))(t, err)
+			ce, _ := errors.AsType[*bolttable.ContractError](err)
+			var text string
+			for _, d := range ce.Differences {
+				for _, f := range d.Findings {
+					if f.Reason == bolttable.FindingClearBlocked {
+						text = f.Declaration
+					}
+				}
+			}
 			for _, s := range []string{"open this file once with a release that declares the namespace clearable", "value codec bolttable.json (revision a+j1)", "then this release"} {
-				if !strings.Contains(err.Error(), s) {
-					t.Errorf("%q does not hold %q", err, s)
+				if !strings.Contains(text, s) {
+					t.Errorf("the clear-blocked finding %q does not hold %q", text, s)
 				}
 			}
 		})

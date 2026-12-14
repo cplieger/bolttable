@@ -464,9 +464,7 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 		},
 		{
 			"one side durable: stored as kept", base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.Difference{diff("app", "app.t",
-				finding(bolttable.FindingClearBlocked, "stored as kept"),
-				finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
+			[]bolttable.Difference{diff("app", "app.t", storedAsKept("a+j1"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))},
 		},
 		{
 			"every changed table", base.with("app.t", func(d *ctable) { d.prefix = 3 }).with("app.u", func(d *ctable) { d.rev = "b" }), nil,
@@ -698,8 +696,7 @@ func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 		path := createContract(t, base)
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
 		refusedUnchanged(t, path, changed(base.kind("app", true)), wantContract(diff("app", "app.t",
-			finding(bolttable.FindingClearBlocked, "stored as kept"),
-			finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))))
+			storedAsKept("a+j1"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))))
 	})
 }
 

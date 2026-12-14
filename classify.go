@@ -42,12 +42,9 @@ func linkedVersionOf() string {
 // The steps the dev tag lacks, each named by the action the
 // classification resolved.
 const (
-	stepClear           = "the clear"
-	stepClearConstraint = stepClear + " (" + string(FindingConstraint) + ")"
-	stepClearDescriptor = stepClear + " (" + string(FindingDescriptor) + ")"
-	stepRebuild         = "the rebuild"
-	stepUniqueBuild     = "the unique-index build"
-	stepRemoval         = "the constraint removal"
+	stepRebuild     = "the rebuild"
+	stepUniqueBuild = "the unique-index build"
+	stepRemoval     = "the constraint removal"
 )
 
 // blockedStep is a step a table's plan needs that this tag lacks, with

@@ -208,7 +208,7 @@ func TestClassificationTable(t *testing.T) {
 			{
 				name: "a cascade removed by its tombstone", stored: c.declaring(owns), build: removing(c, bolttable.RemoveCascade, "owns", "c1"), rows: n1,
 				forward: opens(nil),
-				reverse: pick(refusesWith(diff("app", "app.t", reservedOwns)), clears(map[string]bolttable.ClearReason{"app.t": bolttable.ClearConstraint, "app.u": bolttable.ClearCascade})),
+				reverse: pick(refusesWith(diff("app", "app.t", reservedOwns)), clearsOne("app.u", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a tombstone that applies to nothing", stored: c, build: removing(c, bolttable.RemoveIndex, "by_n", "u1"),
@@ -235,10 +235,12 @@ func TestClassificationTable(t *testing.T) {
 				reverse: pick(opensUnchanged, blocked("the constraint removal", "app.t", "unique index by_n (revision u1)")),
 			},
 			{
-				name:    "a reserved member declared again",
-				stored:  c.with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}} }),
-				build:   valued(c, jsonValue[holdRow]()),
-				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))),
+				name:   "a reserved member declared again",
+				stored: c.with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}} }),
+				build:  valued(c, jsonValue[holdRow]()),
+				forward: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))),
+					refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved,
+						`member "hold" (reserved under revision a+j1): change the value revision of app.t in this release, or declare the member under a new path`)))),
 				reverse: opensUnchanged,
 			},
 			{

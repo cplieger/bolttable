@@ -227,12 +227,22 @@ func clearStateAllowed(marks []string, k int, entries []bolttable.JournalEntry, 
 		return fmt.Errorf("scratch holds %d rows, a fill's part", rows)
 	case len(entries) == 1 && rows != 0:
 		return fmt.Errorf("clear %d's entry is pending with scratch holding %d rows", k, rows)
-	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")) && (k < clears || !slices.Contains(marks, markTxClear("start"))):
-		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
 	case rows != 0 && !slices.Contains(marks, markFill(k+1, "start")):
 		return fmt.Errorf("scratch holds rows clear %d's commit point emptied", k)
+	}
+	return fillRowsAllowed(marks, k, rows)
+}
+
+// fillRowsAllowed is clearStateAllowed's rule for scratch's rows after
+// clear k's next fill: they stand from its ok, unless the Tx.Clear after
+// the last fill has started, and are gone after that Tx.Clear's ok.
+func fillRowsAllowed(marks []string, k, rows int) error {
+	txCleared := k == clears && slices.Contains(marks, markTxClear("start"))
+	switch {
+	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")) && !txCleared:
+		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
 	case rows != 0 && k == clears && slices.Contains(marks, markTxClear("ok")):
-		return fmt.Errorf("scratch holds rows the Tx.Clear's commit emptied")
+		return errors.New("scratch holds rows the Tx.Clear's commit emptied")
 	}
 	return nil
 }

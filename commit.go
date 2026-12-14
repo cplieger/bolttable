@@ -24,6 +24,7 @@ type physical struct {
 	stamp    int64
 	writes   int
 	ended    bool
+	cleared  bool // a run's Tx.Clear moved buckets into the retired area
 	stamped  bool
 	headRead bool
 }
@@ -85,6 +86,9 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 	}
 	if p.stamped {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
+	}
+	if p.cleared {
+		db.startRetired()
 	}
 	return db.appendDelivery(p.runs), nil
 }

@@ -27,7 +27,7 @@ var outageClasses = [...]struct {
 	{ClassDamaged, []error{ErrInvalidFile, ErrCorrupt}},
 	{ClassFormat, []error{ErrFormat}},
 	{ClassUnwritable, []error{
-		ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted,
+		ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted, ErrUpgrade,
 	}},
 	{ClassUnreadable, []error{ErrClosed, ErrCloseFailed, ErrInternal}},
 }
@@ -70,7 +70,8 @@ func (*ClosedError) Is(target error) bool { return target == ErrClosed }
 // order of the constants, so an error matching two classes takes the
 // first, and a *CallbackError takes the class of a sentinel its Err wraps.
 // ok is false for nil, the caller's own error, context errors, ErrLocked,
-// ErrNoSpace, the domain answers, misuse and input refusals.
+// ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain
+// answers, misuse and input refusals.
 func OutageClass(err error) (class Class, ok bool) {
 	for _, c := range outageClasses {
 		if matchesAny(err, c.sentinels) {
@@ -83,10 +84,11 @@ func OutageClass(err error) (class Class, ok bool) {
 // Outcome is one of the four outcomes of a write, as WriteOutcome classes
 // the answer of Update or Batch. OutcomeWriteFault takes ErrCommit,
 // ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted,
-// ErrInternal and ErrCloseFailed; OutcomeCorruptRow takes
+// ErrUpgrade, ErrInternal and ErrCloseFailed; OutcomeCorruptRow takes
 // ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused takes
 // every other error: a clean refusal, the caller's own error, a fault that
-// poisoned the transaction before its commit, ErrLocked and ErrClosed.
+// poisoned the transaction before its commit, ErrClearUnacknowledged,
+// ErrLocked and ErrClosed.
 type Outcome int
 
 // The outcomes of a write.
@@ -100,7 +102,7 @@ const (
 // writeFaults are the sentinels of OutcomeWriteFault.
 var writeFaults = []error{
 	ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused,
-	ErrSequenceExhausted, ErrInternal, ErrCloseFailed,
+	ErrSequenceExhausted, ErrUpgrade, ErrInternal, ErrCloseFailed,
 }
 
 // WriteOutcome classes the answer of an Update or a Batch call for the one

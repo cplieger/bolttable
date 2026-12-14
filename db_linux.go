@@ -373,7 +373,7 @@ func (op *opening) planningRead() error {
 	if len(p.cleared) > 0 {
 		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
 		if err != nil {
-			return err
+			return upgradeFailed(err)
 		}
 		op.copy = c
 	}
@@ -387,12 +387,21 @@ func (op *opening) planningRead() error {
 		op.engine = nil
 	}
 	if cpErr != nil {
-		return cpErr
+		return upgradeFailed(cpErr)
 	}
 	return readLibrary(op.engine, func(tx *bbolt.Tx) error {
 		logPending(tx, op.logger)
 		return nil
 	})
+}
+
+// upgradeFailed is err, a failure of the open's copy or commit point,
+// joined under ErrUpgrade; a context error stays the caller's own.
+func upgradeFailed(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUpgrade, err)
 }
 
 // readLibrary runs read in one read transaction of e.

@@ -94,7 +94,7 @@ func encodeJournalValue(reason ClearReason, cause string, findings []Finding, at
 }
 
 // writeJournal writes one entry per cleared table of p, each at p's
-// raised generation and one clock reading, into lib's journal.
+// raised generation and At, into lib's journal.
 func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	if len(p.cleared) == 0 {
 		return nil
@@ -103,7 +103,6 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	if err != nil {
 		return engineFault("create the reset journal", err)
 	}
-	p.at = time.Now()
 	for _, ct := range p.cleared {
 		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at)
 		if err := j.Put(journalKey(ct.d.ns.id, ct.d.id, p.generation), v); err != nil {

@@ -19,7 +19,7 @@ import (
 func init() {
 	sentinels = append(sentinels,
 		sentinelRow{"ErrClearUnacknowledged", bolttable.ErrClearUnacknowledged, "", refused},
-		sentinelRow{"ErrUpgrade", bolttable.ErrUpgrade, unwritable, refused},
+		sentinelRow{"ErrUpgrade", bolttable.ErrUpgrade, unwritable, writeFault},
 	)
 	typedErrors = append(typedErrors, typedRow{
 		name: "ClearRefusedError",
@@ -736,7 +736,7 @@ func testTxClearCommitUnknown(t *testing.T) {
 	if !errors.Is(l.Err(), bolttable.ErrWriteFenced) {
 		t.Errorf("Live.Err = %v after the unknown commit, want the fence", l.Err())
 	}
-	if err := l.Reopen(t.Context()); err != nil {
+	if err := l.Reopen(closeContext(t)); err != nil {
 		t.Fatalf("Live.Reopen: %v", err)
 	}
 	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {

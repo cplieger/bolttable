@@ -136,6 +136,8 @@ type suiteRun struct {
 	prefix    string
 	marks     []string // the marks of the current run, by index
 	teardowns []teardown
+	shard     int // a seed's run checks the points p with p mod shards = shard-1
+	shards    int
 	failed    bool
 	seamFired bool
 }
@@ -147,9 +149,12 @@ type teardown struct {
 
 // sections is what one run of the suite runs: every red control and every
 // seed, one seed alone (oneSeed), or the red controls alone, so a caller
-// can run them as parallel jobs.
+// can run them as parallel jobs. A seed alone may check only shard of
+// shards, numbered from 1.
 type sections struct {
 	seed         int64
+	shard        int
+	shards       int
 	oneSeed      bool
 	controlsOnly bool
 }
@@ -158,7 +163,10 @@ type sections struct {
 // status: 0 when every required phase is built, every red control it ran
 // was detected and every image of every seed it ran passed.
 func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
-	s := &suiteRun{ctx: ctx, out: out}
+	s := &suiteRun{ctx: ctx, out: out, shard: 1, shards: 1}
+	if sel.shards > 0 {
+		s.shard, s.shards = sel.shard, sel.shards
+	}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
 		for _, m := range missing {
 			s.fail("the host lacks %s", m)
@@ -544,26 +552,22 @@ func (s *suiteRun) readLog(path string) (*writeLog, error) {
 }
 
 // replay applies the log entry by entry to a copy of the baseline and
-// checks a disposable copy of the image at every point, from the baseline
-// itself to the last entry; detected reports a failed check. A red
-// control's run stops at its first failed check, which is all it must
-// show.
+// checks a disposable copy of the image at every point of the run's
+// shard, from the baseline itself to the last entry; detected reports a
+// failed check. A red control's run checks every point and stops at its
+// first failed check, which is all it must show.
 func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (detected, ok bool) {
-	replayed := s.file("replay.img")
-	var img *os.File
-	if s.step("replay", func() (err error) {
-		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
-			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
-		}
-		return err
-	}) != nil {
+	img, ok := s.replayImage()
+	if !ok {
 		return false, false
 	}
-	s.push("close the replay files", func(context.Context) error { return img.Close() })
 	n := len(wl.entries)
 	for p := 0; p <= n; p++ {
 		if p > 0 && s.step("replay", func() error { return wl.apply(img, wl.entries[p-1]) }) != nil {
 			return detected, false
+		}
+		if red == "" && p%s.shards != s.shard-1 {
+			continue
 		}
 		failed, ok := s.checkPoint(seed, red, p, wl, img, mnt)
 		if !ok {
@@ -575,6 +579,22 @@ func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (det
 		detected = detected || failed
 	}
 	return detected, true
+}
+
+// replayImage opens a fresh copy of the baseline for the replay; ok is
+// false when a step failed.
+func (s *suiteRun) replayImage() (img *os.File, ok bool) {
+	replayed := s.file("replay.img")
+	if s.step("replay", func() (err error) {
+		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
+			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
+		}
+		return err
+	}) != nil {
+		return nil, false
+	}
+	s.push("close the replay files", func(context.Context) error { return img.Close() })
+	return img, true
 }
 
 // checkPoint checks the image at point p and prints its line; failed

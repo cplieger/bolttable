@@ -51,7 +51,7 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	if err != nil {
 		return fail(err)
 	}
-	hctx := markHook(ctx, &db.handle)
+	hctx := mark(ctx, marker{open: &db.handle, path: db.path, kind: markHook})
 	for i, fn := range l.hooks {
 		if err := l.runHook(hctx, fn, db, r, i, fail); err != nil {
 			return fail(err)

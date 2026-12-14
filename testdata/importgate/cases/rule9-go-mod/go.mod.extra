@@ -1,0 +1,4 @@
+
+require github.com/cplieger/go/sse/v3 v3.0.0
+
+replace github.com/cplieger/go/sse/v3 => ../fakes/sse

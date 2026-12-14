@@ -288,12 +288,8 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 	if !composite {
 		return nil
 	}
-	for _, f := range slices.Backward(w.stack) {
-		if f.t == t {
-			level := binary.AppendUvarint(nil, uint64(depth-f.depth)) //nolint:gosec // G115: an ancestor's depth is below depth
-			w.members = append(w.members, member{path: path.with(segCycle, string(level))})
-			return nil
-		}
+	if w.cycle(path, depth, t) {
+		return nil
 	}
 	w.stack = append(w.stack, frame{t: t, depth: depth})
 	defer func() { w.stack = w.stack[:len(w.stack)-1] }()
@@ -302,7 +298,26 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 		return w.walk(path.Elem(), depth+1, gopath+"[]", t.Elem(), member{})
 	case reflect.Map:
 		return w.walk(path.MapValue(), depth+1, gopath+"{}", t.Elem(), member{})
+	default:
+		return w.walkFields(path, depth, gopath, t)
 	}
+}
+
+// cycle records a cycle member at path and reports true when t is an
+// ancestor's type on the walk's stack.
+func (w *walker) cycle(path Path, depth int, t reflect.Type) bool {
+	for _, f := range slices.Backward(w.stack) {
+		if f.t == t {
+			level := binary.AppendUvarint(nil, uint64(depth-f.depth)) //nolint:gosec // G115: an ancestor's depth is below depth
+			w.members = append(w.members, member{path: path.with(segCycle, string(level))})
+			return true
+		}
+	}
+	return false
+}
+
+// walkFields walks each JSON field of the struct type t at path.
+func (w *walker) walkFields(path Path, depth int, gopath string, t reflect.Type) error {
 	fields, bad := jsonFields(t)
 	if bad != nil {
 		return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
@@ -327,9 +342,10 @@ func deref(t reflect.Type) (elem reflect.Type, null string) {
 	}
 	switch t.Kind() {
 	case reflect.Slice, reflect.Map, reflect.Interface:
-		null = "?"
+		return t, "?"
+	default:
+		return t, null
 	}
-	return t, null
 }
 
 // The kinds of a member with members of its own.
@@ -445,8 +461,9 @@ func scalarKind(t reflect.Type) (string, bool) {
 		return t.Kind().String(), true
 	case reflect.Float32, reflect.Float64, reflect.String:
 		return t.Kind().String(), true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // isByteSlice mirrors encoding/json's base64 case: a slice of a uint8 type
@@ -488,8 +505,9 @@ func mapKeyKind(t reflect.Type) (string, error) {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		kind, _ := scalarKind(t)
 		return kind, nil
+	default:
+		return "", fmt.Errorf("encoding/json cannot write a map key of kind %s", t.Kind())
 	}
-	return "", fmt.Errorf("encoding/json cannot write a map key of kind %s", t.Kind())
 }
 
 // jsonField is one member encoding/json resolves for a struct.

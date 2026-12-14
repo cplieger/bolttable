@@ -377,6 +377,7 @@ func (w *workload) failForSpace(s *store) (*store, error) {
 			return nil, closing(s, err)
 		}
 		switch o {
+		case acked:
 		case failed:
 			fails++
 		case unknown:

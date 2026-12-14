@@ -132,7 +132,11 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
     ErrReentrant reports a call refused inside the transaction or callback it
     runs in: it would wait for it, or begin a second transaction of the same
     handle (View, Update or Batch with a context that carries a transaction of
-    the same handle). Each refusal wraps it with text naming the case.
+    the same handle, any open of a Live), or begin a transaction on another file
+    that could deadlock with it (inside a read of a writable handle, or a write
+    out of path order). Each refusal wraps it with text naming the case ("View
+    inside a transaction of the same handle; use tx.Read()", "transaction on
+    another file inside a read", "write on another file out of path order").
 
 var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
     ErrSequenceExhausted reports a table whose sequence is at its maximum,
@@ -611,11 +615,11 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
 func (db *DB) Close(ctx context.Context) error
     Close stops admission, waits for the calls, pins and callbacks in flight
     within ctx, which must carry a deadline (else ErrMisuse), closes the file
-    and releases the lease Open took; ctx ending first answers a *DrainError and
-    the handle keeps serving. A second Close returns nil. A failed engine close
-    wraps ErrCloseFailed; a fenced open answers its *WriteFenceError, joined
-    with that error. A ctx of this open's transaction answers ErrReentrant;
-    a Live's open, pinned or a hook's, ErrMisuse.
+    and releases the lease Open took; ctx ending first answers a *DrainError
+    and the handle keeps serving. A second Close returns nil. A failed engine
+    close wraps ErrCloseFailed; a fenced open answers its *WriteFenceError,
+    joined with that error. A ctx of this open's transaction or callback answers
+    ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
 
 func (db *DB) Epoch() [16]byte
     Epoch returns this open's epoch: 16 random bytes drawn when the open begins,
@@ -633,15 +637,14 @@ func (db *DB) Report(ctx context.Context) (Report, error)
     View does when the transaction cannot begin.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
-    Update runs fn in a write transaction of its own and commits it. A ctx that
-    ends while it waits for the writer, or after fn and before the commit,
-    rolls back and answers ctx.Err(); the commit never reads ctx. A poisoned
-    Tx rolls back, answering the fault, fn's error matching it, or both joined.
-    Else: fn's error, ErrCommit, ErrCommitUnknown or, on a fenced open,
-    its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil fn,
-    a Batch member's ctx on another file) or ErrReentrant (a ctx of this open's
-    transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and
-    reaches the caller.
+    Update runs fn in a write transaction of its own and commits it. A ctx
+    ending in the writer wait, or after fn and before the commit, rolls back
+    and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
+    with the fault, fn's error matching it, or both joined. Else: fn's error,
+    ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
+    ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
+    ErrReentrant (a nesting on this handle or another file its doc lists),
+    all WriteOutcome's four outcomes. A panic in fn rolls back and propagates.
 
 func (db *DB) UpgradeReport() UpgradeReport
     UpgradeReport returns what this open's upgrade did. The slices are copies.
@@ -649,8 +652,9 @@ func (db *DB) UpgradeReport() UpgradeReport
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
-    done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a transaction of
-    this open, and ErrClosed after Close; a fenced open whose engine can begin
+    done, ErrMisuse for a nil fn, ErrReentrant for a ctx carrying a transaction
+    of the same handle or a read of another writable handle (ErrReentrant lists
+    the cases), and ErrClosed after Close; a fenced open whose engine can begin
     no transaction answers its *WriteFenceError.
 
 func (db *DB) WriteHealth() *WriteHealth
@@ -849,25 +853,23 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error)
     Row returns the row hit names, decoded as Get decodes it, only when hit's
-    entry still stands in r and the row still produces it. An entry gone,
-    or naming another row, answers found false with a nil error (a write
-    in r moved it); an entry whose row is absent answers a *CorruptError
-    CorruptIndexDangling, and one the row no longer produces CorruptIndexStale.
-    A unique entry that does not split, or a nested bucket at the entry's key,
-    answers CorruptIndexEntry, a row key that does not parse CorruptIndexRowKey,
-    a row that does not decode Get's *CorruptError, and a failing or panicking
-    extractor a *CallbackError.
+    entry still stands in r and the row still produces it. An entry gone or
+    naming another row answers found false and a nil error: a write in r moved
+    it. A *CorruptError answers an absent row (CorruptIndexDangling), a row that
+    no longer produces the entry (CorruptIndexStale), a unique entry that does
+    not split or a nested bucket at its key (CorruptIndexEntry) and a row key
+    that does not parse (CorruptIndexRowKey). A row that does not decode answers
+    Get's *CorruptError, and a failing or panicking extractor a *CallbackError.
 
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error
     Scan calls fn for each entry whose index key falls in rg, in index-key
-    order and, within one key of a non-unique index, in row-key order, until fn
-    returns false or an error. It never reads rows, so an entry whose row is
-    not stored, or no longer produces it, is yielded as a hit; Row reports it.
-    An entry that does not split, or a nested bucket at an entry key, stops
-    the scan with a *CorruptError CorruptIndexEntry, and a row key that does
-    not parse with CorruptIndexRowKey. Errors, the context and writes inside fn
-    follow Table.Scan. An fn that rewrites a row so that its entry moves ahead
-    in the scan's direction meets that entry again.
+    order and, within a key, row-key order, until fn returns false or
+    an error. It never reads rows, so it yields an entry whose row is
+    gone or no longer produces it, which Row reports. An entry that does
+    not split, or a nested bucket at an entry key, stops the scan with a
+    *CorruptError CorruptIndexEntry, and a row key that does not parse with
+    CorruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
+    an fn moving a row's entry ahead in the scan's direction meets it again.
 
 type IndexHit[K any] struct {
 	IndexKey []byte // the entry's index key, as Entry.Key held it
@@ -1098,19 +1100,15 @@ func (l *Lock) Release() error
     so Release then succeeds; a Close whose deadline passes in the drain (a
     *DrainError) keeps the handle serving and the Lock held.
 
-func (l *Lock) Staged() ([]string, error)
-    Staged lists, sorted, the base names of WorkFile's form that work/ holds
-    as regular files, the names Install takes. It creates or checks the private
-    directory as WorkFile does, answering that check's *FileError; a work/ that
-    cannot be listed answers a *FileError with FileCleanup.
-
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     TakeCopy copies the lock's live file, opened read-only under this Lock, and
     publishes it as the new name copies/old-<n>-<generation>, pruning nothing.
     generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z,
     else ErrMisuse. A live file that does not open (ErrInvalidFile, ErrFormat,
     *LayoutError) answers that error, and a space preflight shortfall a
-    *SpaceError with Op "install"; neither publishes anything.
+    *SpaceError with Op "install"; neither publishes anything. A DB of the path
+    open under the Lock answers ErrMisuse, checked before any open, as Install
+    does.
 
 func (l *Lock) WorkFile(kind string) (string, error)
     WorkFile creates or checks the path's private directory and its work/ and
@@ -2026,8 +2024,9 @@ func (st *Store) Restart(t testing.TB)
 ==> github.com/cplieger/bolttable/v2/internal/crashload
 Command crashload is bolttable's crash-image suite: "crashload suite -work
 <dir>" runs the workload on a logged ext4 device and checks an image replayed to
-every log entry; "crashload run" is the workload and "crashload check" the check
-of one image.
+every log entry, or with -seed and -shard i/n only every n-th entry from entry
+i-1; "crashload run" is the workload and "crashload check" the check of one
+image.
 
 ==> github.com/cplieger/bolttable/v2/internal/nosync
 package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"

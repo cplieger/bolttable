@@ -95,9 +95,10 @@ type ReadDB struct {
 
 // View runs fn in one read transaction over a consistent snapshot and
 // returns fn's error as is. It runs nothing and answers ctx.Err() when ctx
-// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a
-// transaction of this open, and ErrClosed after Close; a fenced open whose
-// engine can begin no transaction answers its *WriteFenceError.
+// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx carrying
+// a transaction of the same handle or a read of another writable handle
+// (ErrReentrant lists the cases), and ErrClosed after Close; a fenced open
+// whose engine can begin no transaction answers its *WriteFenceError.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn, db.pin)
 }
@@ -113,8 +114,8 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 // *DrainError and the handle keeps serving. A second Close returns nil. A
 // failed engine close wraps ErrCloseFailed; a fenced open answers its
 // *WriteFenceError, joined with that error. A ctx of this open's
-// transaction answers ErrReentrant; a Live's open, pinned or a hook's,
-// ErrMisuse.
+// transaction or callback answers ErrReentrant; a Live's open, pinned or a
+// hook's, ErrMisuse.
 func (db *DB) Close(ctx context.Context) error {
 	if db.live != nil {
 		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)
@@ -151,14 +152,15 @@ type handle struct {
 	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
 	file     *os.File                                   // the data-file descriptor the engine took
+	path     string                                     // the data file's absolute path, which orders writes on two files
 	name     string
 	mu       sync.Mutex
 	draining bool
 	closed   bool
 }
 
-func newHandle(engine *bbolt.DB, s *Schema, name string) handle {
-	return handle{engine: engine, schema: s, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
+func newHandle(engine *bbolt.DB, s *Schema, path, name string) handle {
+	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
 }
 
 // closedError is the package's one closed-handle constructor.
@@ -232,7 +234,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	if err != nil {
 		return h.beginFailure("begin a read transaction", err)
 	}
-	r := newReadTx(mark(ctx, h, false), tx, h.schema)
+	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.refused = h.refused
 	defer func() {
 		r.end()

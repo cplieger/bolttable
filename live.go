@@ -229,7 +229,7 @@ func (l *Live) Err() error {
 // transaction. A handle with no open answers its *ClosedError, which names
 // no text of Err.
 func (l *Live) Report(ctx context.Context) (Report, error) {
-	if err := refuseNested(ctx, l.owns, "Report", false); err != nil {
+	if err := refuseNested(ctx, l.owns, l.abs, "Report", false); err != nil {
 		return Report{}, err
 	}
 	db, err := l.current()
@@ -262,7 +262,7 @@ func (l *Live) WriteHealth() *WriteHealth { return l.health }
 
 // View is DB.View on the current open, or the handle's *ClosedError.
 func (l *Live) View(ctx context.Context, fn func(*ReadTx) error) error {
-	if err := refuseNested(ctx, l.owns, "View", false); err != nil {
+	if err := refuseNested(ctx, l.owns, l.abs, "View", false); err != nil {
 		return err
 	}
 	db, err := l.current()
@@ -274,7 +274,7 @@ func (l *Live) View(ctx context.Context, fn func(*ReadTx) error) error {
 
 // Update is DB.Update on the current open, or the handle's *ClosedError.
 func (l *Live) Update(ctx context.Context, fn func(*Tx) error) error {
-	if err := refuseNested(ctx, l.owns, "Update", true); err != nil {
+	if err := refuseNested(ctx, l.owns, l.abs, "Update", true); err != nil {
 		return err
 	}
 	db, err := l.current()
@@ -286,7 +286,7 @@ func (l *Live) Update(ctx context.Context, fn func(*Tx) error) error {
 
 // Batch is DB.Batch on the current open, or the handle's *ClosedError.
 func (l *Live) Batch(ctx context.Context, fn func(*Tx) error) error {
-	if err := refuseNested(ctx, l.owns, "Batch", true); err != nil {
+	if err := refuseNested(ctx, l.owns, l.abs, "Batch", true); err != nil {
 		return err
 	}
 	db, err := l.current()

@@ -8,13 +8,13 @@ import (
 )
 
 // Update runs fn in a write transaction of its own and commits it. A ctx
-// that ends while it waits for the writer, or after fn and before the
-// commit, rolls back and answers ctx.Err(); the commit never reads ctx. A
-// poisoned Tx rolls back, answering the fault, fn's error matching it, or
-// both joined. Else: fn's error, ErrCommit, ErrCommitUnknown or, on a
-// fenced open, its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil
-// fn, a Batch member's ctx on another file) or ErrReentrant (a ctx of this
-// open's transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and reaches the caller.
+// ending in the writer wait, or after fn and before the commit, rolls back
+// and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
+// with the fault, fn's error matching it, or both joined. Else: fn's error,
+// ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
+// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
+// ErrReentrant (a nesting on this handle or another file its doc lists), all
+// WriteOutcome's four outcomes. A panic in fn rolls back and propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -168,7 +168,7 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
-	t := newTx(mark(ctx, &db.handle, batch), p, db.schema)
+	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
 	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
 	return t
 }

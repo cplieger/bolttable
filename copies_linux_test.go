@@ -354,35 +354,6 @@ func TestLockInstall(t *testing.T) {
 		fileErr(t, err, bolttable.FileReplace, missing)
 		sameTree(t, filepath.Dir(path), before)
 	})
-	t.Run("Staged lists the names work/ holds", func(t *testing.T) {
-		path := newStore(t)
-		l := holdLock(t, path)
-		if got, err := l.Staged(); err != nil || len(got) != 0 {
-			t.Errorf("Staged of an empty work/ = %v, %v, want none", got, err)
-		}
-		a := filepath.Base(stageStore(t, l, "a"))
-		b := filepath.Base(stageStore(t, l, "b"))
-		plant(t, workOf(path), "notes")
-		dir, err := l.WorkFile("restore")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		want := []string{a, b}
-		slices.Sort(want)
-		got, err := l.Staged()
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("Staged = %v, %v, want %v", got, err, want)
-		}
-		if err := l.Install(a); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := l.Staged(); err != nil || !slices.Equal(got, []string{b}) {
-			t.Errorf("Staged after Install = %v, %v, want [%s]", got, err, b)
-		}
-	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
@@ -412,9 +383,6 @@ func TestLockInstall(t *testing.T) {
 		}
 		if _, err := l.WorkFile("restore"); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("WorkFile after Release = %v, want ErrMisuse", err)
-		}
-		if _, err := l.Staged(); !errors.Is(err, bolttable.ErrMisuse) {
-			t.Errorf("Staged after Release = %v, want ErrMisuse", err)
 		}
 	})
 }
@@ -656,6 +624,23 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if n := names(t, copiesOf(path)); len(n) != 0 {
 			t.Errorf("copies/ holds %v", n)
 		}
+	})
+	t.Run("a DB open under the Lock", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		o := storeOptions()
+		o.Lock = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, filepath.Dir(path))
+		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("TakeCopy under an open DB = %v, want ErrMisuse", err)
+		}
+		sameTree(t, filepath.Dir(path), before)
+		wantEmptyWork(t, path)
+		closeDB(t, db)
 	})
 	t.Run("the space preflight", func(t *testing.T) {
 		path := newStore(t)

@@ -73,26 +73,6 @@ func (l *Lock) install(base string) error {
 	})
 }
 
-func (l *Lock) staged() (names []string, err error) {
-	err = l.private(func(p *privateDir, _ *slog.Logger) error {
-		entries, rerr := readDir(p.work)
-		if rerr != nil {
-			return &FileError{Path: p.work.Name(), Check: FileCleanup, Err: rerr}
-		}
-		for _, e := range entries {
-			if e.Type().IsRegular() && workFileName.MatchString(e.Name()) {
-				names = append(names, e.Name())
-			}
-		}
-		slices.Sort(names)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return names, nil
-}
-
 func (l *Lock) markInstall(record []byte) error {
 	return l.private(func(p *privateDir, lg *slog.Logger) error {
 		if _, err := p.root.Lstat(installMark); !errors.Is(err, fs.ErrNotExist) {
@@ -203,6 +183,9 @@ func (p *privateDir) markStands() error {
 
 func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err error) {
 	err = l.private(func(p *privateDir, lg *slog.Logger) error {
+		if l.adopted {
+			return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
+		}
 		e, oerr := openSource(ctx, l.anchor, l.path, lg)
 		if oerr != nil {
 			return oerr
@@ -214,27 +197,34 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 		if cerr != nil {
 			return cerr
 		}
-		names, lerr := copyNames(p.copies)
-		if lerr != nil {
-			return lerr
-		}
-		n := 1
-		if len(names) > 0 {
-			n = names[0].N + 1
-		}
-		name := fmt.Sprintf("old-%d-%s", n, generation)
-		to := filepath.Join(copiesDir, name)
-		if perr := publishNew(p.root, filepath.Join(workDir, work), to, p.copies, p.work, lg); perr != nil {
-			return perr
-		}
-		fi, serr := p.copies.Lstat(name)
-		if serr != nil {
-			return &FileError{Path: joinRoot(p.copies, name), Check: FilePrivateDir, Err: serr}
-		}
-		c = Copy{Path: joinRoot(p.copies, name), N: n, Generation: generation, Taken: fi.ModTime().UTC()}
-		return nil
+		var perr error
+		c, perr = publishCopy(p, work, generation, lg)
+		return perr
 	})
 	return c, err
+}
+
+// publishCopy publishes work/<work> as copies/old-<n>-<generation> at the
+// next number and answers the copy.
+func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy, error) {
+	names, err := copyNames(p.copies)
+	if err != nil {
+		return Copy{}, err
+	}
+	n := 1
+	if len(names) > 0 {
+		n = names[0].N + 1
+	}
+	name := fmt.Sprintf("old-%d-%s", n, generation)
+	to := filepath.Join(copiesDir, name)
+	if perr := publishNew(p.root, filepath.Join(workDir, work), to, p.copies, p.work, lg); perr != nil {
+		return Copy{}, perr
+	}
+	fi, err := p.copies.Lstat(name)
+	if err != nil {
+		return Copy{}, &FileError{Path: joinRoot(p.copies, name), Check: FilePrivateDir, Err: err}
+	}
+	return Copy{Path: joinRoot(p.copies, name), N: n, Generation: generation, Taken: fi.ModTime().UTC()}, nil
 }
 
 // openSource is the copy's read-only open of the live file through the

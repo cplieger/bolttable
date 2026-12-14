@@ -94,13 +94,15 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	db := &DB{dbOpen: &dbOpen{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		cause: OpenStart, epoch: epoch,
+		cause: OpenStart,
 	}}
+	db.epoch = epoch
 	if as.live != nil {
 		db.cause = as.cause
 	}
 	if op.plan != nil {
 		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
+		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.plan.clearedEntries(epoch)
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
@@ -366,7 +368,13 @@ func (op *opening) planningRead() error {
 		}
 		op.engine = nil
 	}
-	return cpErr
+	if cpErr != nil {
+		return cpErr
+	}
+	return readLibrary(op.engine, func(tx *bbolt.Tx) error {
+		logPending(tx, op.logger)
+		return nil
+	})
 }
 
 // readLibrary runs read in one read transaction of e.
@@ -433,6 +441,9 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 			manifests, cerr := checkLibrary(tx, s)
 			if cerr == nil {
 				refused, cerr = readOnlyRefusals(tx, s, manifests)
+			}
+			if cerr == nil {
+				logPending(tx, logger)
 			}
 			return cerr
 		})

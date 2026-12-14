@@ -249,16 +249,13 @@ func TestPendingResetsReported(t *testing.T) {
 		hooked = r.PendingResets
 		return nil
 	})
-	for range 2 {
-		if err := l.Open(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if err := l.Close(closeContext(t)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	for range 2 {
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r, err := l.Report(t.Context())
 	if err != nil {

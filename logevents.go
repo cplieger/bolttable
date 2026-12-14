@@ -22,6 +22,7 @@ const (
 	eventPanicHandlerPanicked
 	eventFenceCauseDropped
 	eventPinLeaked
+	eventResetPending
 	eventCount
 )
 
@@ -52,6 +53,7 @@ var logEvents = [eventCount]logEventRow{
 	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", fieldLabel, "trace"}},
 	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
 	eventPinLeaked:            {name: "bolttable.pin.leaked", level: slog.LevelWarn, fields: []string{fieldLabel, "age"}},
+	eventResetPending:         {name: "bolttable.reset.pending", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
 }
 
 // log writes the event with one value per field, in the table's order.

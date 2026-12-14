@@ -89,5 +89,7 @@ func openReport(db *DB) (Report, error) {
 		return Report{}, db.beginFailure("begin the open report's transaction", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return db.buildReport(newReadTx(context.Background(), tx, db.schema)), nil
+	r := newReadTx(context.Background(), tx, db.schema)
+	r.epoch = db.epoch
+	return db.buildReport(r)
 }

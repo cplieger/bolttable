@@ -81,7 +81,6 @@ type dbOpen struct {
 	writer  writer
 	handle
 	cause   OpenCause
-	epoch   [16]byte
 	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
 	ownLock bool        // the open took the lease, so its close releases it
 }
@@ -90,7 +89,6 @@ type dbOpen struct {
 // for concurrent use.
 type ReadDB struct {
 	handle
-	epoch [16]byte
 }
 
 // View runs fn in one read transaction over a consistent snapshot and
@@ -154,6 +152,7 @@ type handle struct {
 	file     *os.File                                   // the data-file descriptor the engine took
 	path     string                                     // the data file's absolute path, which orders writes on two files
 	name     string
+	epoch    [16]byte // the open's, drawn as it begins
 	mu       sync.Mutex
 	draining bool
 	closed   bool
@@ -235,6 +234,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 		return h.beginFailure("begin a read transaction", err)
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
+	r.epoch = h.epoch
 	r.refused = h.refused
 	defer func() {
 		r.end()

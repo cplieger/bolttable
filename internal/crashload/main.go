@@ -1,7 +1,6 @@
 // Command crashload is bolttable's crash-image suite: "crashload suite
 // -work <dir>" runs the workload on a logged ext4 device and checks an
-// image replayed to every log entry, or with -seed and -shard i/n only
-// every n-th entry from entry i-1; "crashload run" is the workload and
+// image replayed to every log entry; "crashload run" is the workload and
 // "crashload check" the check of one image.
 package main
 
@@ -13,9 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"regexp"
 	"slices"
-	"strconv"
 	"syscall"
 )
 
@@ -24,7 +21,7 @@ func main() {
 }
 
 const usage = `usage:
-  crashload suite -work <dir> [-seed <n> [-shard <i>/<n>] | -controls-only]
+  crashload suite -work <dir> [-seed <n> | -controls-only]
   crashload run -dir <dir> -seed <n> [-sync] [-red | -red-publish]
   crashload check -dir <dir> -marks <file> -seed <n>`
 
@@ -54,7 +51,6 @@ func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	var sel sections
 	fs.Int64Var(&sel.seed, "seed", 0, "run only this seed's workload and replay")
 	fs.BoolVar(&sel.controlsOnly, "controls-only", false, "run only the red controls")
-	shard := fs.String("shard", "", "with -seed, check only share i of n of the seed's entries")
 	if fs.Parse(args) != nil || *work == "" || fs.NArg() != 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -63,14 +59,6 @@ func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	if sel.oneSeed && (sel.controlsOnly || !slices.Contains(seeds, sel.seed)) {
 		fmt.Fprintln(stderr, usage)
 		return 2
-	}
-	if flagSet(fs, "shard") {
-		var ok bool
-		sel.shard, sel.shards, ok = parseShard(*shard)
-		if !ok || !sel.oneSeed {
-			fmt.Fprintln(stderr, usage)
-			return 2
-		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -121,19 +109,6 @@ func checkVerb(fs *flag.FlagSet, args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-var shardForm = regexp.MustCompile(`^([1-9]\d{0,3})/([1-9]\d{0,3})$`)
-
-// parseShard reads -shard's i/n, 1 <= i <= n.
-func parseShard(s string) (i, n int, ok bool) {
-	m := shardForm.FindStringSubmatch(s)
-	if m == nil {
-		return 0, 0, false
-	}
-	i, _ = strconv.Atoi(m[1])
-	n, _ = strconv.Atoi(m[2])
-	return i, n, i <= n
 }
 
 // flagSet reports whether the command line set the flag name.

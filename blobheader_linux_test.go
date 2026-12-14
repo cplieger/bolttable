@@ -71,13 +71,6 @@ func TestHeaderVariantNeedsBlobsCodec(t *testing.T) {
 	}
 }
 
-func wantMisuse(t *testing.T, what string, err error) {
-	t.Helper()
-	if !errors.Is(err, bolttable.ErrMisuse) {
-		t.Errorf("%s = %v, want ErrMisuse", what, err)
-	}
-}
-
 // allocated answers the heap bytes fn allocates.
 func allocated(fn func()) uint64 {
 	var before, after runtime.MemStats
@@ -217,7 +210,7 @@ func TestScanBlobHeadersBothDirections(t *testing.T) {
 	})
 	if err := update(t, f.db, func(tx *bolttable.Tx) error {
 		for i := range 600 {
-			if err := f.blobs.Put(tx, blobKey(3, string(binary.BigEndian.AppendUint16(nil, uint16(i)))), &bolttable.Blob{Base: blobBase}); err != nil { //nolint:gosec // G115: a small loop index
+			if err := f.blobs.Put(tx, blobKey(3, string(binary.BigEndian.AppendUint16(nil, uint16(i)))), &bolttable.Blob{Base: blobBase}); err != nil {
 				return err
 			}
 		}
@@ -296,8 +289,10 @@ func TestBlobsSealRefusesValueReaders(t *testing.T) {
 			return err
 		}, "a DefineCounter", "data_bytes"},
 		{func(_ *testing.T, owners *bolttable.Table[uint64, row], blobs *bolttable.Table[[]byte, bolttable.Blob]) error {
-			_, err := bolttable.DefineCascadePrefix(owners, blobs, "by_row", u64, bolttable.CascadeOptions[uint64, []byte, bolttable.Blob]{Revision: "a",
-				Owner: func(k []byte, _ *bolttable.Blob) (uint64, bool, error) { return ownerOfBlob(k) }})
+			_, err := bolttable.DefineCascadePrefix(owners, blobs, "by_row", u64, bolttable.CascadeOptions[uint64, []byte, bolttable.Blob]{
+				Revision: "a",
+				Owner:    func(k []byte, _ *bolttable.Blob) (uint64, bool, error) { return ownerOfBlob(k) },
+			})
 			return err
 		}, "an Owner cascade", "by_row"},
 	} {
@@ -411,4 +406,67 @@ func TestHeaderOnlyRemovedCarriesHeader(t *testing.T) {
 	other.Table = "app.owners"
 	_, _, err = bolttable.DecodeRemovedBlob(f.blobs, other)
 	wantMisuse(t, "DecodeRemovedBlob of another table's row", err)
+}
+
+// idBlobs declares, in ns, the Blobs table app.ids keyed by Uint64Key with
+// the header counter bytes and the header index by_size.
+func idBlobs(t *testing.T, ns *bolttable.Namespace) (*bolttable.Table[uint64, bolttable.Blob], *bolttable.Counter[uint64, bolttable.Blob]) {
+	t.Helper()
+	tb, err := bolttable.DefineTable(ns, 'i', "ids", bolttable.Uint64Key{}, blobCodec(t), bolttable.TableOptions{ID: "app.ids", MaxValue: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := bolttable.DefineCounterOnHeader(tb, "bytes", bolttable.CounterOptions{Revision: "a"}, func(_ uint64, h bolttable.BlobHeader) (int64, error) { return int64(h.Size), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bolttable.DefineIndexOnHeader(tb, "by_size", bolttable.IndexOptions{Revision: "a"}, func(_ uint64, h bolttable.BlobHeader) ([]bolttable.Entry, error) {
+		return sizeEntries(nil, h)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tb, c
+}
+
+func TestHeaderRecountsCopyNoPayload(t *testing.T) {
+	const size = 32 << 20
+	var tb *bolttable.Table[uint64, bolttable.Blob]
+	var bytesCounter *bolttable.Counter[uint64, bolttable.Blob]
+	define := func(ns *bolttable.Namespace) { tb, bytesCounter = idBlobs(t, ns) }
+	db, path := createWith(t, storeOptions(), define)
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		if err := tb.Put(tx, 1, &bolttable.Blob{Base: blobBase, Data: payload(40, size)}); err != nil {
+			return err
+		}
+		for k := range uint64(400) { // rows between the blob and the planted row keep them in separate leaves
+			if err := tb.Put(tx, 2+k, &bolttable.Blob{Base: blobBase}); err != nil {
+				return err
+			}
+		}
+		return bolttable.SetDriftFlag(tx, bytesCounter)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("a drifted counter's Total", func(t *testing.T) {
+		var total int64
+		var err error
+		heap := allocated(func() { view(t, db, func(r *bolttable.ReadTx) { total, err = bytesCounter.Total(r) }) })
+		if err != nil || total != size || heap > 1<<20 {
+			t.Errorf("Total = %d, %v, allocating %d bytes; want %d with no payload-sized buffer", total, err, heap, size)
+		}
+	})
+	t.Run("DeleteUnparsableRows' rebuild", func(t *testing.T) {
+		plantRow(t, db, tb, []byte("bad"), bolttable.EncodeBlobHeader(bolttable.BlobHeader{Base: blobBase, SHA256: sha256.Sum256(nil)}))
+		closeDB(t, db)
+		s := mustSchema(t, "app")
+		define(mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
+		o := lockedOptions(t, path)
+		var n int
+		var err error
+		heap := allocated(func() { n, err = bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.ids") })
+		// The open's page check reads the payload's overflow span once; the rebuild copies none.
+		if err != nil || n != 1 || heap > size+4<<20 {
+			t.Errorf("DeleteUnparsableRows = %d, %v, allocating %d bytes; want 1 with one payload-sized buffer, the open's page check", n, err, heap)
+		}
+	})
 }

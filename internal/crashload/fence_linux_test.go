@@ -343,6 +343,22 @@ func TestRowsOracleJudgesPresenceByTheLog(t *testing.T) {
 			})
 			return img
 		}},
+		{name: "a blob holding another operation's payload", want: "blob", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				return tb.blobs.Put(tx, last, (&workload{seed: img.seed}).blob(last, last+1))
+			})
+			return img
+		}},
+		{name: "a blob outliving its row", want: "blob", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				err := deleteOperation(tx, tb, last)
+				if err == nil {
+					err = tb.blobs.Put(tx, last, (&workload{seed: img.seed}).blob(last, last))
+				}
+				return err
+			})
+			return withMarks(img, func(m []string) []string { return answeredAs(m, last, markUnknown) })
+		}},
 		{name: "an attempt's operations split", want: "attempt", change: func(t *testing.T, img image) image {
 			ops, member := sharedAttempt(t, img.marks)
 			damage(t, img, func(tx *bolttable.Tx, tb *tables) error { return deleteOperation(tx, tb, member) })

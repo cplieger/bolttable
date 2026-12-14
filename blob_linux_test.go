@@ -71,7 +71,7 @@ func declareBlobs(t *testing.T, f *blobFixture, ns *bolttable.Namespace, maxValu
 		t.Fatal(err)
 	}
 	if f.bytes, err = bolttable.DefineCounterOnHeader(f.blobs, "bytes", bolttable.CounterOptions{Revision: "a"}, func(_ []byte, h bolttable.BlobHeader) (int64, error) {
-		return int64(h.Size), nil //nolint:gosec // G115: a test payload's size is far below 2^63
+		return int64(h.Size), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func (f *blobFixture) put(t *testing.T, k []byte, b bolttable.Blob) {
 
 func (f *blobFixture) putOwner(t *testing.T, k uint64) {
 	t.Helper()
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return f.owners.Put(tx, k, &row{N: int(k)}) }); err != nil { //nolint:gosec // G115: a small test key
+	if err := update(t, f.db, func(tx *bolttable.Tx) error { return f.owners.Put(tx, k, &row{N: int(k)}) }); err != nil {
 		t.Fatalf("Put owner %d: %v", k, err)
 	}
 }
@@ -124,6 +124,24 @@ func (f *blobFixture) header(t *testing.T, k []byte) (bolttable.BlobHeader, bool
 	var err error
 	view(t, f.db, func(r *bolttable.ReadTx) { h, found, err = bolttable.GetBlobHeader(f.blobs, r, k) })
 	return h, found, err
+}
+
+// rowBySize answers Index.Row of k's by_size entry, the key size.
+func (f *blobFixture) rowBySize(t *testing.T, k []byte, size int) (bolttable.Blob, bool, error) {
+	t.Helper()
+	var b bolttable.Blob
+	var found bool
+	var err error
+	view(t, f.db, func(r *bolttable.ReadTx) {
+		err = f.bySize.Scan(r, bolttable.Exact(binary.BigEndian.AppendUint64(nil, uint64(size))), func(hit bolttable.IndexHit[[]byte]) (bool, error) {
+			if !bytes.Equal(hit.RowKey, k) {
+				return true, nil
+			}
+			b, found, err = f.bySize.Row(r, hit)
+			return false, err
+		})
+	})
+	return b, found, err
 }
 
 // stored answers the bytes stored at k in app.blobs.
@@ -174,6 +192,11 @@ func TestBlobRoundTrip(t *testing.T) {
 			if len(got.Data) != len(c.data) {
 				t.Errorf("Data has %d bytes, want %d", len(got.Data), len(c.data))
 			}
+			row, found, err := f.rowBySize(t, k, len(c.data))
+			if err != nil || !found {
+				t.Fatalf("by_size's Row = %v, %v", found, err)
+			}
+			wantBlob(t, "by_size's Row", row, c.base, c.data)
 		})
 	}
 	for _, c := range []struct {
@@ -275,7 +298,7 @@ func TestBlobGetReturnsFreshCopy(t *testing.T) {
 	wantBlob(t, "Get after changing an earlier answer", kept, blobBase, data)
 	before := fileSize(t, f.path)
 	for i := range 16 {
-		f.put(t, blobKey(2, string(rune('a'+i))), bolttable.Blob{Base: blobBase, Data: payload(uint64(10+i), 1<<20)}) //nolint:gosec // G115: a small loop index
+		f.put(t, blobKey(2, string(rune('a'+i))), bolttable.Blob{Base: blobBase, Data: payload(uint64(10+i), 1<<20)})
 	}
 	if after := fileSize(t, f.path); after < before+(8<<20) {
 		t.Fatalf("the file grew from %d to %d bytes, want past its mapping", before, after)
@@ -325,6 +348,27 @@ func TestBlobFramingErrors(t *testing.T) {
 					t.Errorf("%s = %v matches ErrNotFound", what, err)
 				}
 			}
+		})
+	}
+}
+
+func TestBlobIndexRowChecksTheLength(t *testing.T) {
+	f := newBlobFixture(t, storeOptions(), 0)
+	data := payload(4, 100)
+	k := blobKey(1, "a")
+	f.put(t, k, bolttable.Blob{Base: blobBase, Data: data})
+	valid := f.stored(t, k)
+	for _, c := range []struct {
+		name  string
+		value []byte
+	}{
+		{"a payload one byte short", valid[:len(valid)-1]},
+		{"a payload one byte long", append(slices.Clone(valid), 0)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plantRow(t, f.db, f.blobs, k, c.value) // by_size's entry for k stays
+			_, _, err := f.rowBySize(t, k, len(data))
+			wantCorruptIn(t, "Index.Row", err, "blobs", bolttable.CorruptPayload, "", fingerprintIn(t, f.db, k))
 		})
 	}
 }

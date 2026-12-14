@@ -95,7 +95,7 @@ func checkRows(img image) error {
 }
 
 // readBack opens the image's store read-only, checks every row, entry,
-// part and count's total against the marks and the seed, and answers
+// part, blob and count's total against the marks and the seed, and answers
 // what it read.
 func readBack(img image) (stored, error) {
 	s, t, err := declareStored(storePath(img.dir))
@@ -107,6 +107,7 @@ func readBack(img image) (stored, error) {
 		return stored{}, fmt.Errorf("the store does not open read-only: %w", err)
 	}
 	var got stored
+	var blobErr error
 	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
 		got, err = t.readRows(r, img.seed)
 		if err == nil {
@@ -114,6 +115,9 @@ func readBack(img image) (stored, error) {
 		}
 		if err == nil {
 			err = t.leftovers(r, got)
+		}
+		if err == nil {
+			blobErr = t.wholeBlobs(r, got, img.seed)
 		}
 		return err
 	})
@@ -125,6 +129,9 @@ func readBack(img image) (stored, error) {
 	}
 	if err == nil {
 		err = got.whole()
+	}
+	if err == nil {
+		err = blobErr // judged after the rows, so a row's own failure names the row
 	}
 	return got, err
 }
@@ -216,6 +223,34 @@ func (t *tables) leftovers(r *bolttable.ReadTx, got stored) error {
 		}
 		return true, nil
 	})
+}
+
+// wholeBlobs checks every blob: blob i is stored exactly when row i is,
+// holding the payload of the latest present operation that wrote it,
+// operation i or its overwrite at i + 3.
+func (t *tables) wholeBlobs(r *bolttable.ReadTx, got stored, seed int64) error {
+	w := &workload{seed: seed}
+	n := 0
+	err := t.blobs.Scan(r, bolttable.Range{}, func(i uint64, b *bolttable.Blob) (bool, error) {
+		n++
+		if !got.rows[i] {
+			return false, fmt.Errorf("blob %d names no row present", i)
+		}
+		writer := i
+		if o := i + 3; overwrites(o, !grouped(o)) == i {
+			if _, present := got.present[o]; present {
+				writer = o
+			}
+		}
+		if want := w.blob(i, writer); !b.Base.Equal(want.Base) || !bytes.Equal(b.Data, want.Data) {
+			return false, fmt.Errorf("blob %d holds another payload than operation %d's", i, writer)
+		}
+		return true, nil
+	})
+	if err == nil && n != len(got.rows) {
+		err = fmt.Errorf("%d blobs are stored for the %d rows present", n, len(got.rows))
+	}
+	return err
 }
 
 // answered applies check 4's rules to the present operations: every

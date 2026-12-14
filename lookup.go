@@ -98,6 +98,9 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 	if err != nil {
 		return v, false, err
 	}
+	if val, err = d.rowValue(val, got.value, rowKey, r); err != nil {
+		return v, false, err
+	}
 	pv, _ := val.(*V)
 	return *pv, true, nil
 }

@@ -1,8 +1,11 @@
 package bolttable
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
+
+	"go.etcd.io/bbolt"
 )
 
 // TableOptions configures a table.
@@ -20,7 +23,14 @@ type TableOptions struct {
 	// stored beside Silent, outside every digest. The library cannot read
 	// a codec's bytes, so every table holding a sealed value declares it.
 	Sealed bool
+	// MaxValue is the largest encoded value Put accepts, framing included,
+	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
+	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
+	MaxValue int
 }
+
+// defaultMaxValue is the MaxValue of a table that declares none.
+const defaultMaxValue = 16 << 20
 
 // Table is a declared table whose keys are K and values V.
 type Table[K, V any] struct{ def *tableDef }
@@ -61,11 +71,13 @@ type tableDef struct {
 	dropped       []Dropped              // the value codec's, every revision
 	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
 	desc          Descriptor
+	maxValue      int
 	keyPath       keyPath
 	prefix        byte
 	silent        bool
 	sealed        bool
 	copyValue     bool // the value codec is an app's: encoding copies its result
+	blobs         bool // the value codec is Blobs': every derived structure reads the header alone
 }
 
 func (d *tableDef) info() TableInfo {
@@ -96,16 +108,23 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if r == "" {
 		r = checkValueCodec(v)
 	}
+	if r == "" && (o.MaxValue < 0 || o.MaxValue > bbolt.MaxValueSize) {
+		r = fmt.Sprintf("MaxValue %d is outside 0 to %d bytes", o.MaxValue, bbolt.MaxValueSize)
+	}
 	if r != "" {
 		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
 	}
+	_, blobs := any(v).(blobCodec)
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
-		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v),
+		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), blobs: blobs, maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
 		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },
 		appendKey: func(key any) []byte { kk, _ := key.(K); return k.AppendKey(nil, kk) },
 		decode: func(b []byte) (any, error) {
+			if blobs && payloadReadHook != nil {
+				payloadReadHook(qualified(ns.name, name), len(b))
+			}
 			val := new(V)
 			return val, v.Decode(b, val)
 		},

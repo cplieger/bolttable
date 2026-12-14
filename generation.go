@@ -10,7 +10,7 @@ import (
 
 // TableGeneration returns t's Generation: the open's epoch (DB.Epoch) and
 // the table generation the table was given when it was created and changed
-// when it was last cleared or, in R4, converted. Every open changes its
+// when it was last cleared. Every open changes its
 // epoch half. A quarantined table answers its Generation, since this is a
 // read and a clear is how such a clearable table is recovered. It answers
 // ErrMisuse for a table of another schema; ErrUpgradePending, in a

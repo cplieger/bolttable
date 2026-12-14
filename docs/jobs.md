@@ -40,7 +40,7 @@ API: a kind whose [`KindSpec`][KindSpec] `Kept` is 0 writes no record and skips 
 
 **An app MUST NOT hold its executor to replace its store file while it runs.** Replacing the product file is [security standard rule 8.6][std-archives]'s, and the [store guide](app-store.md#restore-is-a-host-command) covers the command.
 
-API: none in the current release of bolttable. The executor's [`Hold`][Executor.Hold] remains for other maintenance.
+API: the records are go/jobs', which has no tag yet. bolttable's current release has the hook such a rule runs in. A function registered with [`Live.OnOpen`][bt-OnOpen] runs at every open before any call is admitted, with the open's [`Report`][bt-Report]. Its `Cause` is `OpenReopen` for a [`Live.Reopen`][bt-Reopen] and `OpenStart` for a `Live.Open`. A `Live.Open` also reopens a handle that a failed reopen left closed, so the hook tells the store instance's first open by a flag the instance keeps, not by the cause alone. The executor's [`Hold`][Executor.Hold] remains for other maintenance.
 
 ## Bounds and history
 
@@ -50,7 +50,7 @@ API: none in the current release of bolttable. The executor's [`Hold`][Executor.
 
 **History MUST page ended records the caller may see, newest first, filtered by kind, with a stable tie-break for equal end times, and MUST read the items, their exact offset and the exact total of the filtered set in one snapshot.** A total counted from one page, or a silent return to the first page, gives the person a history that is wrong. A next cursor is returned while matches remain. A cursor that is malformed, stale, of another kind or of the wrong direction MUST answer the invalid-cursor error, and the caller discards it and reads afresh. A job's history is the product's record of the work, read from the store like the statistics history of the [store guide](app-store.md#what-to-store).
 
-API: [`KindSpec`][KindSpec] `Kept` (15 minutes to 400 days, so a kind sets it to 24 hours or more), [`Key`][Key] `Until` for the replay window, and [`ErrCapacity`][errors], which `Insert` answers when no record may make room. The per-owner bound is not in the current release. [`Records`][Records] `History` takes a kind, a cursor and a count and returns rows and a next cursor, with no exact total and no invalid-cursor error. Scheduler v3's history adds both, and the shared implementation's invalid-cursor error also matches bolttable's invalid-position error. The released [`Records`][Records] contract keeps each kind and scope's last moving end apart from the records for up to 10,000 pairs, the oldest going first.
+API: [`KindSpec`][KindSpec] `Kept` (15 minutes to 400 days, so a kind sets it to 24 hours or more), [`Key`][Key] `Until` for the replay window, and [`ErrCapacity`][errors], which `Insert` answers when no record may make room. The per-owner bound is not in the current release. [`Records`][Records] `History` takes a kind, a cursor and a count and returns rows and a next cursor, with no exact total and no invalid-cursor error. Scheduler v3's history adds both. The released [`Records`][Records] contract keeps each kind and scope's last moving end apart from the records for up to 10,000 pairs, the oldest going first.
 
 ## What a record may hold
 
@@ -113,7 +113,10 @@ API: the kinds are go/jobs', which has no tag yet. They do their work through bo
 [Executor.Live]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#Executor.Live
 [Executor.Deadline]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#Executor.Deadline
 [errors]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#pkg-variables
-[bt-Update]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Update
+[bt-Update]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Update
+[bt-OnOpen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.OnOpen
+[bt-Report]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Report
+[bt-Reopen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Reopen
 [std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
 [std-secrets]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#secrets
 [std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore

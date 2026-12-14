@@ -4,7 +4,7 @@ This guide is for the developers and reviewers of a cplieger app that keeps its 
 
 The wire and the browser half are go/sse's [change feed page][feed]: the `changed` and `listening` frames, the `Feed-Position` header, the client's rules for applying frames, every path to a seed, sharing one stream between tabs, and the lockstep rule. This guide does not repeat them. The [store guide](app-store.md) covers the file the feed reads. Every security point below cites the [app security standard][std] by rule number and does not restate it.
 
-The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Each rule names the API that implements it in the current release of bolttable or of the go module, or says that none does yet. bolttable's current release has no change feed package, so an app builds its feed from the store's change log and go/sse's hub and encoders.
+The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Each rule names the API that implements it in the current release of bolttable or of the go module, or says that none does yet. bolttable's current release has no change feed package and no read of its change log, so an app builds its feed from the changes [`Options.OnCommit`][bt-Options] delivers and go/sse's hub and encoders.
 
 ## Frames carry kinds, never data
 
@@ -20,7 +20,7 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **Every subject a commit records MUST name a row** of a table the API reads, either by writing that table or by touching the row's subject. **A durable write that changes what a view shows without naming one row, such as a change to an unread count, MUST record a mark that one logged kind claims.** An unlogged source is only for state the process holds ([State the process holds](#state-the-process-holds)) and for addressed wakes ([Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes)). **A repair or any break in the log's continuity that spans a whole source MUST invalidate every kind of that source,** so a catch-up that crosses it answers `full`.
 
-API: a write to a table that is not silent, [`Tx.Touch`][bt-Touch] with a row's [`Table.Subject`][bt-TableSubject], and [`Tx.Mark`][bt-Mark] each record one [`Change`][bt-Change] per transaction, and a mark reserves a revision even when the transaction wrote nothing. [`TableOptions.Silent`][bt-TableOptions] keeps a table's writes off the log, and [`Schema.Prefixes`][bt-Prefixes] lists the prefixes whose writes record a subject. [`ReadTx.Rev`][bt-Rev] reads the head revision inside the read's transaction. go/sse's [feedwire][feedwire] encodes the frames and the header. bolttable's `Synthetic` subject names no row, and an app does not use it.
+API: a write to a table that is not silent, [`Tx.Touch`][bt-Touch] with a row's [`Table.Subject`][bt-TableSubject], and [`Tx.Mark`][bt-Mark] each record one [`Change`][bt-Change] per transaction, and a mark reserves a revision even when the transaction wrote nothing. [`TableOptions.Silent`][bt-TableOptions] keeps a table's writes off the log, and [`Schema.Tables`][bt-Tables] lists each table's prefix and whether it is silent. The current release has no read of the head revision, which arrives with the change feed's reads in a later development tag. go/sse's [feedwire][feedwire] encodes the frames and the header.
 
 ## The source and its epoch
 
@@ -50,13 +50,13 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 **A row kind's changes, removed keys included, MUST go whole to every principal of each view that holds the kind, and a fact about one recipient MUST NOT ride in a frame or an answer that others share.** A commit that deletes a row or moves it to another recipient leaves no row from which to look up the old audience after the commit, so the feed never looks one up. A kind whose rows differ per person is therefore a feed kind only in an app with one person, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says.
 
-API: [`ReadTx.Since`][bt-Since] returns the changes after a revision, page by page, [`ChangePage`][bt-ChangePage] `More` reports that more changes follow, and its `Full` reports a trimmed log or a revision above the head. [`Options.Retention`][bt-Options] sets how many changes the log keeps. The catch-up row itself is not in the current release.
+API: none in the current release. The change log's reads and its retention arrive in a later development tag, so an app on the current release offers no catch-up.
 
 ## Publishing after commit
 
 **A frame MUST be published only after its commit, in commit order, and the commit hook MUST hand it to the hub without waiting on any client.** A frame for a rolled-back transaction would send views to re-read a change that never happened, and the [transactional outbox][outbox] states the same: if the transaction rolls back, nothing is sent. A feed frame needs no outbox row: a client the hub drops for a full buffer reconnects, and its catch-up from the committed log recovers the frame.
 
-API: [`Options.OnCommit`][bt-Options] receives each committed change in revision order and must not block. go/sse's [`Hub.Publish`][sse-Publish] fans a frame out without blocking and drops a client whose buffer is full.
+API: [`Options.OnCommit`][bt-Options] receives each committed change in revision order and must not block. go/sse's [`Hub.Publish`][sse-Publish] fans a frame out without blocking and drops a client whose buffer is full. A [`Change`][bt-Change] with `Reserved` set names no subject. A `ReservedGap` covers revisions whose `OnCommit` never ran after an unknown commit, which is a break in the log's continuity that invalidates every kind of the source.
 
 **The app's tests MUST publish the largest frame it can build through a hub configured as the app's, before it serves.** `Hub.Publish` refuses an event whose name is invalid, whose data is not UTF-8 or whose encoded frame is above its size limit, and a refused frame reaches no connection. The kinds are the app's own fixed names, so a refusal is a build fault a test catches. **If encoding or publishing still fails after a commit, the app MUST log the fault and end the affected streams,** so each reconnects with a fresh authorized seed rather than waiting for a later frame of the same kind that may never come.
 
@@ -106,7 +106,7 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 
 - [ ] No frame carries row data. Every kind has an API read whose position and rows come from one read transaction.
 - [ ] Each table that is not silent is claimed by one logged kind, and each view declares every kind it reads. Bookkeeping tables are silent.
-- [ ] Every recorded subject names a row the API reads, a rowless durable change records a mark a logged kind claims, and a source-wide repair invalidates every kind of the source. No `Synthetic` subject is used.
+- [ ] Every recorded subject names a row the API reads, a rowless durable change records a mark a logged kind claims, and a source-wide repair invalidates every kind of the source.
 - [ ] The store's epoch identifies the open file. The wire epoch is per view and source and is never stored. A view change ends the stream.
 - [ ] The app offers a catch-up or treats every kind as a signal re-read below its floor. A catch-up checks the epoch first, scans every page it needs in one read transaction, answers `full` when coverage is not shown, and moves only the subscriptions it covered. A paged full read carries its first page's revision.
 - [ ] In an app with a catch-up, the log's retention covers the reconnect gap the app expects.
@@ -127,18 +127,15 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 [std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
 [std-sessions]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#sessions-and-cookies
 [std-keys]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#api-keys-and-scopes
-[bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Change
-[bt-ChangePage]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#ChangePage
-[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Epoch
-[bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Live.Epoch
-[bt-Mark]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.Mark
-[bt-Options]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Options
-[bt-Prefixes]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Schema.Prefixes
-[bt-Rev]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#ReadTx.Rev
-[bt-Since]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#ReadTx.Since
-[bt-TableOptions]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#TableOptions
-[bt-TableSubject]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Table.Subject
-[bt-Touch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.Touch
+[bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Change
+[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
+[bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Epoch
+[bt-Mark]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.Mark
+[bt-Options]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Options
+[bt-TableOptions]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#TableOptions
+[bt-TableSubject]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Table.Subject
+[bt-Touch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.Touch
+[bt-Tables]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Schema.Tables
 [sse-Event]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Event
 [sse-Publish]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.Publish
 [sse-ScopeHandler]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.ScopeHandler

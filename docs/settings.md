@@ -72,7 +72,7 @@ A save that builds components or checks an upstream has three phases.
 
 **A failed commit whose outcome is unknown MUST follow the store guide's [unknown-commit rule](app-store.md#when-a-file-will-not-open):** the save answers that its outcome is unconfirmed and the process exits, so the client reads the result after the restart before it saves again. **At startup, the app MUST build its components from the committed settings before it admits work that uses them,** reconcile each pending plan with what took effect, and raise a condition for any feature whose component could not start. A commit that landed just before the process stopped then never leaves the app running without the component it requires.
 
-API: [`Tx.AfterCommit`][bt-AfterCommit] runs the publish once after the commit, never after a rollback, in commit order across the file, under the limits the [store guide](app-store.md#effects-after-commit) links. In the current release every [`ErrCommit`][bt-errors] counts as an unknown outcome, as the store guide says. bolttable's current release has no prepare or publish types.
+API: [`Tx.AfterCommit`][bt-AfterCommit] runs the publish once after the commit is durable, in commit order across the file, under the limits the [store guide](app-store.md#effects-after-commit) links. It never runs after a failed run or a commit that failed or whose outcome is unknown. Only [`ErrCommitUnknown`][bt-errors] is an unknown outcome, as the store guide says. bolttable's current release has no prepare or publish types.
 
 ## The plan a save answers
 
@@ -179,9 +179,9 @@ API: none in the current release.
 [std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore
 [std-browser]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#the-browser
 [std-outages]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#outages-and-store-failure
-[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Epoch
-[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.AfterCommit
-[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#pkg-variables
+[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
+[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
+[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
 [std-logging]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#logging-and-what-errors-carry
 [access-storage]: https://github.com/cplieger/access/blob/446302f/docs/storage.md
 [access-applog]: https://github.com/cplieger/access/blob/446302f/docs/security-log.md#app-entries

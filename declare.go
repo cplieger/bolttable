@@ -26,7 +26,7 @@ type TableOptions struct {
 type Table[K, V any] struct{ def *tableDef }
 
 // TableRef is any declared table: *Table[K, V] implements it. Calls that
-// take tables of several types take it.
+// take tables of several types (Tx.Clear, TableGeneration) take it.
 type TableRef interface {
 	table() *tableDef
 }

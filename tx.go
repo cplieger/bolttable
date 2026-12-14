@@ -20,6 +20,7 @@ type Tx struct {
 	op      Op
 	fault   error // the first fault a mutation returned
 	phys    *physical
+	clear   *txClear // what this transaction's Clear wrote; nil when it cleared nothing
 	run     runState
 	opBound bool
 	mutated bool // a mutation was called, so SetOp is refused

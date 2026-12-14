@@ -95,9 +95,10 @@ type ReadDB struct {
 
 // View runs fn in one read transaction over a consistent snapshot and
 // returns fn's error as is. It runs nothing and answers ctx.Err() when ctx
-// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a
-// transaction of this open, and ErrClosed after Close; a fenced open whose
-// engine can begin no transaction answers its *WriteFenceError.
+// is already done, ErrMisuse for a nil fn, ErrReentrant for a ctx carrying
+// a transaction of the same handle or a read of another writable handle
+// (ErrReentrant lists the cases), and ErrClosed after Close; a fenced open
+// whose engine can begin no transaction answers its *WriteFenceError.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn, db.pin)
 }
@@ -113,8 +114,8 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 // *DrainError and the handle keeps serving. A second Close returns nil. A
 // failed engine close wraps ErrCloseFailed; a fenced open answers its
 // *WriteFenceError, joined with that error. A ctx of this open's
-// transaction answers ErrReentrant; a Live's open, pinned or a hook's,
-// ErrMisuse.
+// transaction or callback answers ErrReentrant; a Live's open, pinned or a
+// hook's, ErrMisuse.
 func (db *DB) Close(ctx context.Context) error {
 	if db.live != nil {
 		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)

@@ -33,7 +33,7 @@ jobs:
       # Three parallel jobs per seed and one for the red controls. Each
       # seed job runs its seed's whole workload and log, and checks every
       # third entry's image from its own start, so the three cover every
-      # phase. At about 0.84 s a checked image (16's run 49113944158:
+      # phase. At about 0.84 s a checked image (run 49113944158:
       # 13,317 and 13,808 points in 3 h 6 min and 3 h 12 min), a third of
       # the 20,000-entry log cap takes about 93 minutes, under the
       # 150-minute line; two jobs would take about 140.

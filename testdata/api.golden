@@ -615,11 +615,11 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
 func (db *DB) Close(ctx context.Context) error
     Close stops admission, waits for the calls, pins and callbacks in flight
     within ctx, which must carry a deadline (else ErrMisuse), closes the file
-    and releases the lease Open took; ctx ending first answers a *DrainError and
-    the handle keeps serving. A second Close returns nil. A failed engine close
-    wraps ErrCloseFailed; a fenced open answers its *WriteFenceError, joined
-    with that error. A ctx of this open's transaction answers ErrReentrant;
-    a Live's open, pinned or a hook's, ErrMisuse.
+    and releases the lease Open took; ctx ending first answers a *DrainError
+    and the handle keeps serving. A second Close returns nil. A failed engine
+    close wraps ErrCloseFailed; a fenced open answers its *WriteFenceError,
+    joined with that error. A ctx of this open's transaction or callback answers
+    ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
 
 func (db *DB) Epoch() [16]byte
     Epoch returns this open's epoch: 16 random bytes drawn when the open begins,
@@ -637,15 +637,14 @@ func (db *DB) Report(ctx context.Context) (Report, error)
     View does when the transaction cannot begin.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
-    Update runs fn in a write transaction of its own and commits it. A ctx that
-    ends while it waits for the writer, or after fn and before the commit,
-    rolls back and answers ctx.Err(); the commit never reads ctx. A poisoned
-    Tx rolls back, answering the fault, fn's error matching it, or both joined.
-    Else: fn's error, ErrCommit, ErrCommitUnknown or, on a fenced open,
-    its *WriteFenceError, or at once ErrClosed, ErrMisuse (a nil fn,
-    a Batch member's ctx on another file) or ErrReentrant (a ctx of this open's
-    transaction), all WriteOutcome's four outcomes. A panic in fn rolls back and
-    reaches the caller.
+    Update runs fn in a write transaction of its own and commits it. A ctx
+    ending in the writer wait, or after fn and before the commit, rolls back
+    and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
+    with the fault, fn's error matching it, or both joined. Else: fn's error,
+    ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
+    ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
+    ErrReentrant (a nesting on this handle or another file its doc lists),
+    all WriteOutcome's four outcomes. A panic in fn rolls back and propagates.
 
 func (db *DB) UpgradeReport() UpgradeReport
     UpgradeReport returns what this open's upgrade did. The slices are copies.
@@ -653,8 +652,9 @@ func (db *DB) UpgradeReport() UpgradeReport
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
-    done, ErrMisuse for a nil fn, ErrReentrant for a ctx of a transaction of
-    this open, and ErrClosed after Close; a fenced open whose engine can begin
+    done, ErrMisuse for a nil fn, ErrReentrant for a ctx carrying a transaction
+    of the same handle or a read of another writable handle (ErrReentrant lists
+    the cases), and ErrClosed after Close; a fenced open whose engine can begin
     no transaction answers its *WriteFenceError.
 
 func (db *DB) WriteHealth() *WriteHealth

@@ -36,9 +36,9 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/describe", "./internal/ownedfile"},
+	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile"},
 	"./ordkey":             nil,
-	"./bolttabletest":      {".", "./ordkey", "./internal/seam", "./internal/describe"},
+	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
 	"./internal/crashload": {".", "./bolttabletest", "./internal/nosync"},
 	"./internal/seam":      nil,
 	"./internal/nosync":    nil,
@@ -47,7 +47,7 @@ var packageImports = map[string][]string{
 
 // coreLinks are the module's packages a program importing just the core may
 // link (rule 1).
-var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/describe", "./internal/ownedfile"}
+var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile"}
 
 // coreModules are the modules besides this one a program importing just the
 // core may link (rule 1).
@@ -109,7 +109,7 @@ func importRules(packages, modules []string) []importrules.Rule {
 	rules = append(rules,
 		importrules.OnlyFrom(engine+"/...", ".").Production().Because("rule 2: only the core imports the engine"),
 		importrules.OnlyImports("./ordkey").Production().Because("rule 3: ordkey imports only the standard library"),
-		// Rule 6's OnlyImports joins with internal/describe's row: importrules
+		// Rule 6 is added with the internal/describe package: importrules
 		// fails a pattern that names no package.
 		importrules.OnlyImports("./internal/ownedfile").Production().Because("rule 7: ownedfile imports only the standard library"),
 		importrules.OnlyFrom("github.com/cplieger/bolttable/boltwire/...").Production().Because("rule 4: no package imports the adapter module"),

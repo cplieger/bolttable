@@ -35,6 +35,10 @@ type storedTable struct {
 // namespace's manifest when it differs from the stored one, and the
 // tables and namespaces to create at generation.
 type plan struct {
+	// at is the At of the commit point's clears, and attempt the attempt
+	// it took; both zero when it cleared nothing.
+	at time.Time
+
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
@@ -42,12 +46,8 @@ type plan struct {
 	sealed        []sealedTable // the stored Sealed tables the build does not declare
 	cleared       []clearedTable
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
-	silentOff     bool   // a stored Silent table is declared without it
-
-	// What the commit point wrote: the attempt it took and its clears' At,
-	// both zero when it cleared nothing.
-	attempt uint64
-	at      time.Time
+	attempt       uint64
+	silentOff     bool // a stored Silent table is declared without it
 }
 
 func (p *plan) empty() bool {
@@ -304,18 +304,23 @@ func (c *comparison) cascades() {
 func (c *comparison) declaredCascades(stored map[string]bool) {
 	for _, d := range c.s.tables {
 		for _, cs := range d.cascades {
-			if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
-				decl := "cascade " + cs.name + " (reserved under revision " + cs.revision + ")"
-				if c.clearableBoth(cs.child) {
-					c.clearTrigger(cs.child, Finding{Reason: FindingReserved, Declaration: decl})
-				} else {
-					c.constraint(d, FindingReserved, decl)
-				}
-			}
-			if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
-				c.clearTrigger(cs.child, Finding{Reason: FindingConstraint, Declaration: "cascade " + cs.name + " (revision " + cs.revision + ")"})
-			}
+			c.declaredCascade(d, cs, stored)
 		}
+	}
+}
+
+// declaredCascade is declaredCascades' check of d's cascade cs.
+func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[string]bool) {
+	if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
+		decl := "cascade " + cs.name + " (reserved under revision " + cs.revision + ")"
+		if c.clearableBoth(cs.child) {
+			c.clearTrigger(cs.child, Finding{Reason: FindingReserved, Declaration: decl})
+		} else {
+			c.constraint(d, FindingReserved, decl)
+		}
+	}
+	if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
+		c.clearTrigger(cs.child, Finding{Reason: FindingConstraint, Declaration: "cascade " + cs.name + " (revision " + cs.revision + ")"})
 	}
 }
 
@@ -640,28 +645,14 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 			generations[d.id] = p.generation
 		}
 	}
-	rules := carryRules{removed: c.removed, cleared: map[string]*tableDef{}, redeclared: map[string]bool{}}
-	for _, ct := range c.cleared {
-		rules.cleared[ct.d.id] = ct.d
-	}
-	for _, d := range c.s.tables {
-		for _, cs := range d.cascades {
-			if rules.cleared[cs.child.id] != nil {
-				rules.redeclared[string(cascadeReservation(cs))] = true
-			}
-		}
-	}
+	rules := c.carryRules()
 	for id, st := range c.tables {
 		generations[id] = st.rec.generation
 		if rules.cleared[id] != nil {
 			generations[id] = p.generation
 		}
 	}
-	for _, d := range c.s.tables {
-		if st, ok := c.tables[d.id]; ok && st.rec.silent && !d.silent {
-			p.silentOff = true
-		}
-	}
+	p.silentOff = c.silentOff()
 	for _, ns := range c.s.namespaces {
 		m := c.s.manifestOf(ns, generations)
 		stored := c.ns[ns.id]
@@ -677,6 +668,33 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// silentOff reports whether the build declares a stored Silent table
+// without Silent.
+func (c *comparison) silentOff() bool {
+	return slices.ContainsFunc(c.s.tables, func(d *tableDef) bool {
+		st, ok := c.tables[d.id]
+		return ok && st.rec.silent && !d.silent
+	})
+}
+
+// carryRules answers the comparison's carryRules: its removed cascades,
+// its cleared tables and the cascade reservations their declared
+// cascades redeclare.
+func (c *comparison) carryRules() carryRules {
+	rules := carryRules{removed: c.removed, cleared: map[string]*tableDef{}, redeclared: map[string]bool{}}
+	for _, ct := range c.cleared {
+		rules.cleared[ct.d.id] = ct.d
+	}
+	for _, d := range c.s.tables {
+		for _, cs := range d.cascades {
+			if rules.cleared[cs.child.id] != nil {
+				rules.redeclared[string(cascadeReservation(cs))] = true
+			}
+		}
+	}
+	return rules
 }
 
 // carryRules is what a plan's manifests leave out of the stored ones: the
@@ -801,6 +819,21 @@ func (p *plan) write(ph *physical, build string) error {
 		return err
 	}
 	lib := tx.Bucket(libraryBucket)
+	if err := p.writeRecords(lib, build); err != nil {
+		return err
+	}
+	if err := p.writeJournal(lib); err != nil {
+		return err
+	}
+	if p.marks() {
+		return ph.logMark()
+	}
+	return nil
+}
+
+// writeRecords writes p's library records into lib: the raised
+// generation, each changed manifest and the build record.
+func (p *plan) writeRecords(lib *bbolt.Bucket, build string) error {
 	if p.generation != 0 {
 		if err := lib.Put(generationKeyName, binary.BigEndian.AppendUint64(nil, p.generation)); err != nil {
 			return engineFault("write the generation record", err)
@@ -814,12 +847,6 @@ func (p *plan) write(ph *physical, build string) error {
 	}
 	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
 		return engineFault("write the build record", err)
-	}
-	if err := p.writeJournal(lib); err != nil {
-		return err
-	}
-	if p.marks() {
-		return ph.logMark()
 	}
 	return nil
 }

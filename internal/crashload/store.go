@@ -82,7 +82,7 @@ func declare(rev int) (*bolttable.Schema, *tables, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	scratch, err := s.Namespace("scratch", bolttable.NamespaceOptions{ID: "scratch", Clearable: true})
+	scratch, err := s.Namespace(scratchNS, bolttable.NamespaceOptions{ID: scratchNS, Clearable: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,7 +104,7 @@ func declare(rev int) (*bolttable.Schema, *tables, error) {
 		}
 	}
 	t := &tables{rows: rows, log: log}
-	if t.scratch, err = bolttable.DefineTable(scratch, 's', "scratch", bolttable.Uint64Key{}, bolttable.Codec[[]byte](scratchCodec{rev: rev}), bolttable.TableOptions{ID: "scratch.scratch"}); err != nil {
+	if t.scratch, err = bolttable.DefineTable(scratch, 's', "scratch", bolttable.Uint64Key{}, bolttable.Codec[[]byte](scratchCodec{rev: rev}), bolttable.TableOptions{ID: scratchTable}); err != nil {
 		return nil, nil, err
 	}
 	if t.byTag, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {

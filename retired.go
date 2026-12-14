@@ -261,8 +261,8 @@ func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 // fences the open and answers the fence's gap delivery for the caller to
 // run once it releases the writer.
 func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
-	if err := db.retiredStop(); err != nil {
-		return nil, 0, false, err
+	if serr := db.retiredStop(); serr != nil {
+		return nil, 0, false, serr
 	}
 	p, err := db.handle.beginWrite()
 	if err != nil {

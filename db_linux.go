@@ -31,9 +31,9 @@ type opening struct {
 	live    *Live // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string
+	copy    string // the path of the copy the open took, if any
 	opts    Options
 	last    lastStamp // the stamp record the planning step read
-	copy    string    // the path of the copy the open took, if any
 	owned   bool
 	retired bool // retired/ holds something after the commit point
 }
@@ -87,14 +87,12 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 		return nil, err
 	}
 	opened = true
-	db = op.newDB(as, epoch)
-	if as.live == nil {
-		db.admitRetired()
-	}
-	return db, nil
+	return op.newDB(as, epoch), nil
 }
 
-// newDB is the DB of the open op completed, serving as.
+// newDB is the DB of the open op completed, serving as. A plain open
+// admits it here, so its retired deletion starts; a Live's starts at the
+// Live's admission.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
@@ -114,6 +112,9 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
 	db.retired.left, db.resume = op.retired, db.resumeRetired
+	if as.live == nil {
+		db.admitRetired()
+	}
 	return db
 }
 

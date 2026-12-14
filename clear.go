@@ -72,7 +72,7 @@ func (c *comparison) closures() {
 			return slices.ContainsFunc(cl, func(t string) bool { return slices.Contains(m, t) })
 		})
 		for i >= 0 {
-			cl = append(merged[i], slices.DeleteFunc(cl, func(t string) bool { return slices.Contains(merged[i], t) })...)
+			cl = slices.Concat(merged[i], slices.DeleteFunc(cl, func(t string) bool { return slices.Contains(merged[i], t) }))
 			merged = slices.Delete(merged, i, i+1)
 			i = slices.IndexFunc(merged, func(m []string) bool {
 				return slices.ContainsFunc(cl, func(t string) bool { return slices.Contains(m, t) })
@@ -104,38 +104,51 @@ func (c *comparison) closure(id string) []string {
 	defs := c.declaredByID()
 	members := []string{id}
 	for i := 0; i < len(members); i++ {
-		m := members[i]
-		add := func(t string) {
+		for _, t := range c.links(members[i], defs) {
 			if !slices.Contains(members, t) {
 				members = append(members, t)
 			}
 		}
-		if d := defs[m]; d != nil {
-			for _, cs := range d.cascades {
-				add(cs.child.id)
-			}
+	}
+	return members
+}
+
+// links answers the tables a clear of table m brings into its closure:
+// its declared and stored cascades' children, both ends of each differing
+// stored cascade it is an end of, and the tables sharing a ClearGroup
+// with it.
+func (c *comparison) links(m string, defs map[string]*tableDef) []string {
+	var out []string
+	if d := defs[m]; d != nil {
+		for _, cs := range d.cascades {
+			out = append(out, cs.child.id)
 		}
-		for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
-			for _, cid := range c.ns[ns].cascades {
-				if parent, child := cascadeEnds(cid); parent == m {
-					add(child)
-				}
-			}
-		}
-		for _, e := range c.differing {
-			if e[0] == m || e[1] == m {
-				add(e[0])
-				add(e[1])
-			}
-		}
-		groups := c.groupsOf(m, defs)
-		for _, t := range c.tableIDs(defs) {
-			if slices.ContainsFunc(c.groupsOf(t, defs), func(g string) bool { return slices.Contains(groups, g) }) {
-				add(t)
+	}
+	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
+		for _, cid := range c.ns[ns].cascades {
+			if parent, child := cascadeEnds(cid); parent == m {
+				out = append(out, child)
 			}
 		}
 	}
-	return members
+	for _, e := range c.differing {
+		if e[0] == m || e[1] == m {
+			out = append(out, e[0], e[1])
+		}
+	}
+	return append(out, c.groupMates(m, defs)...)
+}
+
+// groupMates answers the tables, m included, sharing a ClearGroup with m.
+func (c *comparison) groupMates(m string, defs map[string]*tableDef) []string {
+	var out []string
+	groups := c.groupsOf(m, defs)
+	for _, t := range c.tableIDs(defs) {
+		if slices.ContainsFunc(c.groupsOf(t, defs), func(g string) bool { return slices.Contains(groups, g) }) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // cascadeEnds answers the parent and child table IDs of the stored
@@ -275,7 +288,7 @@ func (c *comparison) reachedBy(id string, members []string) ClearReason {
 // member reservation of a value revision other than the build's, beside
 // the build's own.
 func clearedEntry(e, stored *tableEntry, d *tableDef) {
-	var kept [][]byte
+	kept := make([][]byte, 0, len(stored.reservations))
 	for _, rec := range stored.reservations {
 		r := byteReader{b: rec}
 		switch r.byte1() {

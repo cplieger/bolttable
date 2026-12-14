@@ -29,14 +29,14 @@ func (c OpenCause) String() string {
 
 // Report says what an open found and did.
 type Report struct {
-	Upgrade       UpgradeReport
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
 	// UndeclaredSealed names, by qualified name, each table the file stores
 	// Sealed that the build does not declare and that holds a row;
 	// storecmd's rotate-key refuses while one stands.
 	UndeclaredSealed []string
-	Epoch            [16]byte // the open's epoch
+	Upgrade          UpgradeReport
 	Cause            OpenCause
+	Epoch            [16]byte // the open's epoch
 }
 
 // UpgradeReport says what an open's upgrade did. Report, the open hook's

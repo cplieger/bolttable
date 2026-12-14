@@ -1252,10 +1252,6 @@ type Options struct {
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
-	// Reset configures the copies an open takes before it deletes or
-	// rewrites rows.
-	Reset ResetPolicy
-
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.
 	Name string
@@ -1263,6 +1259,10 @@ type Options struct {
 	// Build is the app's version string, recorded in the file by Create;
 	// required.
 	Build string
+
+	// Reset configures the copies an open takes before it deletes or
+	// rewrites rows.
+	Reset ResetPolicy
 
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
@@ -1488,14 +1488,14 @@ type Removed struct {
     Removed is one row a library-started delete removed.
 
 type Report struct {
-	Upgrade       UpgradeReport
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
 	// UndeclaredSealed names, by qualified name, each table the file stores
 	// Sealed that the build does not declare and that holds a row;
 	// storecmd's rotate-key refuses while one stands.
 	UndeclaredSealed []string
-	Epoch            [16]byte // the open's epoch
+	Upgrade          UpgradeReport
 	Cause            OpenCause
+	Epoch            [16]byte // the open's epoch
 }
     Report says what an open found and did.
 

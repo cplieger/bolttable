@@ -90,7 +90,7 @@ func encodeJournalValue(reason ClearReason, cause string, findings []Finding, at
 			b = appendString(b, k)
 		}
 	}
-	return binary.BigEndian.AppendUint64(b, uint64(at.UnixNano())) //nolint:gosec // G115: a clock reading after 1970
+	return binary.BigEndian.AppendUint64(b, uint64(at.UnixNano()))
 }
 
 // writeJournal writes one entry per cleared table of p, each at p's
@@ -227,8 +227,8 @@ func logPending(tx *bbolt.Tx, l *slog.Logger) {
 	if err != nil {
 		return
 	}
-	for _, e := range entries {
-		eventResetPending.log(l, e.Table, string(e.Reason))
+	for i := range entries {
+		eventResetPending.log(l, entries[i].Table, string(entries[i].Reason))
 	}
 }
 
@@ -257,7 +257,8 @@ func cloneEntries(entries []JournalEntry) []JournalEntry {
 		return nil
 	}
 	out := make([]JournalEntry, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := entries[i]
 		e.Findings = slices.Clone(e.Findings)
 		for j := range e.Findings {
 			e.Findings[j].Keys = slices.Clone(e.Findings[j].Keys)

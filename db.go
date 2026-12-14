@@ -74,13 +74,13 @@ type DB struct {
 
 // dbOpen is one writable open, which a Live's pinned DBs share.
 type dbOpen struct {
-	lock    *Lock
 	hooks   hooks
-	upgrade UpgradeReport
+	lock    *Lock
+	retired retiredRun
 	sealed  []sealedTable // the stored Sealed tables the build does not declare
+	upgrade UpgradeReport
 	writer  writer
 	handle
-	retired retiredRun
 	cause   OpenCause
 	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
 	ownLock bool        // the open took the lease, so its close releases it

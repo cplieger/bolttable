@@ -35,10 +35,10 @@ type ReadTx struct {
 	tx     *bbolt.Tx
 	schema *Schema
 	state  *txState // shared with the Tx it belongs to
-	epoch  [16]byte // the open's; zero in Create's init
 	// refused, set on a read-only open, answers a read of a table the
 	// open did not admit, or absent for one the file does not hold.
 	refused func(d *tableDef) (absent bool, err error)
+	epoch   [16]byte // the open's; zero in Create's init
 }
 
 // newTx is a write transaction over p whose Context is ctx, already

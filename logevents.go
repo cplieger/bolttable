@@ -40,8 +40,9 @@ type logEventRow struct {
 // fieldCode is the field that names an event's cause, a word from a
 // closed set; fieldLabel carries a call's operation label.
 const (
-	fieldCode  = "code"
-	fieldLabel = "label"
+	fieldCode      = "code"
+	fieldLabel     = "label"
+	fieldErrorType = "error_type"
 )
 
 // logEvents is every event's row; an event with no row has an empty name,
@@ -49,7 +50,7 @@ const (
 var logEvents = [eventCount]logEventRow{
 	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, "rev", fieldLabel, "trace"}},
 	eventEntryLeft:            {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventWorkSyncFailed:       {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{"error_type"}},
+	eventWorkSyncFailed:       {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{fieldErrorType}},
 	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
 	eventDriftFlagged:         {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
 	eventStampRecordReplaced:  {name: "bolttable.stamp.record_replaced", level: slog.LevelWarn},
@@ -58,8 +59,8 @@ var logEvents = [eventCount]logEventRow{
 	eventPinLeaked:            {name: "bolttable.pin.leaked", level: slog.LevelWarn, fields: []string{fieldLabel, "age"}},
 	eventResetPending:         {name: "bolttable.reset.pending", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
 	eventRetiredDeleted:       {name: "bolttable.retired.deleted", level: slog.LevelInfo, fields: []string{"rows"}},
-	eventRetiredRetried:       {name: "bolttable.retired.retried", level: slog.LevelWarn, fields: []string{"error_type"}},
-	eventRetiredStopped:       {name: "bolttable.retired.stopped", level: slog.LevelError, fields: []string{"error_type"}},
+	eventRetiredRetried:       {name: "bolttable.retired.retried", level: slog.LevelWarn, fields: []string{fieldErrorType}},
+	eventRetiredStopped:       {name: "bolttable.retired.stopped", level: slog.LevelError, fields: []string{fieldErrorType}},
 }
 
 // log writes the event with one value per field, in the table's order.

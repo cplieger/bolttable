@@ -53,10 +53,6 @@ type Options struct {
 	// internal/seam.
 	faults seam.Faults
 
-	// Reset configures the copies an open takes before it deletes or
-	// rewrites rows.
-	Reset ResetPolicy
-
 	// Name is the store's part name, carried by every *ClosedError;
 	// required.
 	Name string
@@ -64,6 +60,10 @@ type Options struct {
 	// Build is the app's version string, recorded in the file by Create;
 	// required.
 	Build string
+
+	// Reset configures the copies an open takes before it deletes or
+	// rewrites rows.
+	Reset ResetPolicy
 
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.

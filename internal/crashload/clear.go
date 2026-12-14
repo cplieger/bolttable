@@ -24,6 +24,9 @@ func init() { register("clear", runClears, checkFunc(checkClears)) }
 const (
 	clears      = lastScratch - 1 // the phase's clearing reopens
 	scratchFill = 64              // the rows each fill writes into scratch
+
+	scratchNS    = "scratch"         // scratch's namespace ID
+	scratchTable = "scratch.scratch" // scratch's table ID
 )
 
 // The clear phase's marks, each with the clear's number k from 1.
@@ -64,8 +67,8 @@ func (w *workload) fillScratch(k int) error {
 	err = s.db.Update(context.Background(), func(tx *bolttable.Tx) error {
 		for j := uint64(1); j <= scratchFill; j++ {
 			p := payload(w.seed, j, tagSize)
-			if err := s.t.scratch.Put(tx, j, &p); err != nil {
-				return err
+			if perr := s.t.scratch.Put(tx, j, &p); perr != nil {
+				return perr
 			}
 		}
 		return nil
@@ -92,16 +95,16 @@ func (w *workload) clearingReopen(k int) error {
 		return closing(s, err)
 	}
 	r := s.db.UpgradeReport()
-	if r.Copy != clearCopyPath(w.dir, k) || len(r.Cleared) != 1 || r.Cleared[0].Table != "scratch.scratch" || r.Cleared[0].Reason != bolttable.ClearCodec {
+	if r.Copy != clearCopyPath(w.dir, k) || len(r.Cleared) != 1 || r.Cleared[0].Table != scratchTable || r.Cleared[0].Reason != bolttable.ClearCodec {
 		return closing(s, fmt.Errorf("clear %d reported the copy %q and the entries %+v, want %s and one codec clear of scratch", k, r.Copy, r.Cleared, clearCopyName(k)))
 	}
 	if err = w.mark(markAck(k, "start")); err != nil {
 		return closing(s, err)
 	}
 	err = s.db.Update(context.Background(), func(tx *bolttable.Tx) error {
-		entries, err := tx.Read().PendingResets()
-		if err != nil {
-			return err
+		entries, rerr := tx.Read().PendingResets()
+		if rerr != nil {
+			return rerr
 		}
 		if len(entries) != 1 {
 			return fmt.Errorf("clear %d left %d pending entries, want 1", k, len(entries))
@@ -133,12 +136,12 @@ func checkClears(img image) error {
 	if err != nil {
 		return err
 	}
-	if err := clearMarksAllow(img.marks, rev); err != nil {
-		return err
+	if merr := clearMarksAllow(img.marks, rev); merr != nil {
+		return merr
 	}
 	for k := 1; k <= clears; k++ {
-		if err := checkClearCopy(img, k); err != nil {
-			return err
+		if cerr := checkClearCopy(img, k); cerr != nil {
+			return cerr
 		}
 	}
 	entries, rows, err := storedScratch(path, rev)
@@ -153,7 +156,7 @@ func checkClears(img image) error {
 func clearMarksAllow(marks []string, rev int) error {
 	for k := 1; k <= clears; k++ {
 		switch {
-		case slices.Contains(marks, markClear(k, "ok")) && rev < k+1:
+		case slices.Contains(marks, markClear(k, "ok")) && rev <= k:
 			return fmt.Errorf("after %q scratch is stored at revision %d", markClear(k, "ok"), rev)
 		case !slices.Contains(marks, markClear(k, "start")) && rev > k:
 			return fmt.Errorf("before %q scratch is stored at revision %d", markClear(k, "start"), rev)
@@ -166,15 +169,32 @@ func clearMarksAllow(marks []string, rev int) error {
 // committed clear is k (0 for none), holding entries pending entries of
 // scratch and rows rows in it.
 func clearStateAllowed(marks []string, k int, entries []bolttable.JournalEntry, rows int) error {
-	for _, e := range entries {
-		if e.Namespace != "scratch" || e.Table != "scratch.scratch" || e.Reason != bolttable.ClearCodec {
-			return fmt.Errorf("a pending entry %+v is no codec clear of scratch", e)
+	for i := range entries {
+		if e := &entries[i]; e.Namespace != scratchNS || e.Table != scratchTable || e.Reason != bolttable.ClearCodec {
+			return fmt.Errorf("a pending entry %+v is no codec clear of scratch", *e)
 		}
 	}
-	n := len(entries)
+	if err := clearEntriesAllowed(marks, k, len(entries)); err != nil {
+		return err
+	}
 	switch {
 	case rows != 0 && rows != scratchFill:
 		return fmt.Errorf("scratch holds %d rows, a fill's part", rows)
+	case len(entries) == 1 && rows != 0:
+		return fmt.Errorf("clear %d's entry is pending with scratch holding %d rows", k, rows)
+	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")):
+		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
+	case rows != 0 && !slices.Contains(marks, markFill(k+1, "start")):
+		return fmt.Errorf("scratch holds rows clear %d's commit point emptied", k)
+	}
+	return nil
+}
+
+// clearEntriesAllowed is clearStateAllowed's rule for the n entries
+// pending after clear k: none before any clear, then the one clear k
+// wrote until its acknowledgement removes it.
+func clearEntriesAllowed(marks []string, k, n int) error {
+	switch {
 	case k == 0 && n != 0:
 		return fmt.Errorf("%d entries pending before any clear committed", n)
 	case k > 0 && n > 1:
@@ -183,12 +203,6 @@ func clearStateAllowed(marks []string, k int, entries []bolttable.JournalEntry, 
 		return fmt.Errorf("clear %d committed with no entry before its acknowledgement", k)
 	case k > 0 && n == 1 && slices.Contains(marks, markAck(k, "ok")):
 		return fmt.Errorf("clear %d's entry is pending after %q", k, markAck(k, "ok"))
-	case n == 1 && rows != 0:
-		return fmt.Errorf("clear %d's entry is pending with scratch holding %d rows", k, rows)
-	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")):
-		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
-	case rows != 0 && !slices.Contains(marks, markFill(k+1, "start")):
-		return fmt.Errorf("scratch holds rows clear %d's commit point emptied", k)
 	}
 	return nil
 }
@@ -267,7 +281,7 @@ func storedScratchRev(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	at := slices.IndexFunc(stored, func(d bolttable.DeclarationDigest) bool { return d.Namespace == "scratch" })
+	at := slices.IndexFunc(stored, func(d bolttable.DeclarationDigest) bool { return d.Namespace == scratchNS })
 	if at < 0 {
 		return 0, errors.New("the store holds no namespace scratch")
 	}
@@ -280,7 +294,7 @@ func storedScratchRev(path string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if i := slices.IndexFunc(want, func(d bolttable.DeclarationDigest) bool { return d.Namespace == "scratch" }); i >= 0 && want[i].Digest == stored[at].Digest {
+		if i := slices.IndexFunc(want, func(d bolttable.DeclarationDigest) bool { return d.Namespace == scratchNS }); i >= 0 && want[i].Digest == stored[at].Digest {
 			return rev, nil
 		}
 	}

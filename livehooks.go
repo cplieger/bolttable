@@ -53,7 +53,7 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	}
 	hctx := mark(ctx, marker{open: &db.handle, path: db.path, kind: markHook})
 	for i, fn := range l.hooks {
-		if err := l.runHook(hctx, fn, db, r, i, fail); err != nil {
+		if err := l.runHook(hctx, fn, db, &r, i, fail); err != nil {
 			return fail(err)
 		}
 	}
@@ -61,7 +61,7 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 }
 
 // runHook runs hook i, answering its *CallbackError.
-func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r Report, i int, fail func(error) error) (err error) {
+func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i int, fail func(error) error) (err error) {
 	name := "hook " + strconv.Itoa(i)
 	returned := false
 	defer func() {
@@ -74,7 +74,7 @@ func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r Report, i int
 		}
 		l.failed(fail(&CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(Goexit{})}))
 	}()
-	err = fn(ctx, db, r)
+	err = fn(ctx, db, *r)
 	returned = true
 	if err != nil {
 		return &CallbackError{Kind: CallbackOpen, Name: name, Err: err}

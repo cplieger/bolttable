@@ -110,7 +110,7 @@ var writeFaults = []error{
 // the process for. errors.Is still reaches a fault's errno, and only a
 // *CorruptError, which errors.As reaches, names a location. On a Live closed
 // by a failure, Live.Err answers the cause for OutageClass. ErrFormat,
-// ErrUpgradeBlocked and ErrNoSpace answer no write.
+// ErrUpgradeBlocked, ErrUpgradePending and ErrNoSpace answer no write.
 func WriteOutcome(err error) Outcome {
 	switch {
 	case err == nil:

@@ -184,6 +184,83 @@ func grouped(c contract, id, group string) contract {
 	return c.with(id, func(d *ctable) { d.o.ClearGroup = group })
 }
 
+func init() {
+	sentinels = append(sentinels, sentinelRow{"ErrUpgradePending", bolttable.ErrUpgradePending, "", refused})
+}
+
+// TestReadOnlyOpenServesStoredFile is 2.17's test over its clear arms;
+// its index and counter arms are rule 4's and land with it (unit 21).
+func TestReadOnlyOpenServesStoredFile(t *testing.T) {
+	cl := clearable()
+	pending := func(t *testing.T, err error, what string) {
+		t.Helper()
+		if !errors.Is(err, bolttable.ErrUpgradePending) {
+			t.Errorf("%s = %v, want ErrUpgradePending", what, err)
+		}
+		if _, ok := errors.AsType[*bolttable.ContractError](err); ok {
+			t.Errorf("%s = %v, want no *ContractError", what, err)
+		}
+	}
+	t.Run("a table pending a clear", func(t *testing.T) {
+		path := createContract(t, cl)
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+		readOnly(t, path, revised(cl, "app.t", "b"), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			pending(t, err, "Get")
+			pending(t, tables["app.t"].Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) { return true, nil }), "Scan")
+			if _, found, err := tables["app.u"].Get(r, 1); err != nil || found {
+				t.Errorf("Get of the matching table = %v, %v, want (false, nil)", found, err)
+			}
+		})
+	})
+	t.Run("a member a row holds, on a table clearable on both sides", func(t *testing.T) {
+		path := createContract(t, valued(cl, jsonValue[moreMembers]()))
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"e"}`})
+		readOnly(t, path, cl, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			pending(t, err, "Get")
+		})
+	})
+	t.Run("a clear closure that blocks", func(t *testing.T) {
+		stored := contract{
+			namespaces: []cns{{id: "app", clearable: true}, {id: "app.k"}},
+			tables:     []ctable{{ns: "app.k", id: "app.p", prefix: 1, rev: "a"}, {ns: "app", id: "app.t", prefix: 2, rev: "a"}},
+		}
+		path := createContract(t, stored.declaring(cascadeOwns("app.p", "app.t", "c1")))
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+		build := revised(stored, "app.t", "b")
+		dir := filepath.Dir(path)
+		before := snapshot(t, dir)
+		refusal, ok := errors.AsType[*bolttable.ContractError](openContract(t, path, build, "build-b"))
+		sameTree(t, dir, before)
+		if !ok {
+			t.Fatal("the writable open did not refuse with a *ContractError")
+		}
+		var want bolttable.Difference
+		for _, d := range refusal.Differences {
+			if d.Table == "app.t" {
+				want = d
+			}
+		}
+		var reasons []bolttable.FindingReason
+		for _, f := range want.Findings {
+			reasons = append(reasons, f.Reason)
+		}
+		for _, r := range []bolttable.FindingReason{bolttable.FindingCodec, bolttable.FindingConstraint, bolttable.FindingClearBlocked} {
+			if !slices.Contains(reasons, r) {
+				t.Errorf("the writable open's app.t findings %v lack %q", reasons, r)
+			}
+		}
+		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			if errors.Is(err, bolttable.ErrUpgradePending) {
+				t.Errorf("Get = %v, want no ErrUpgradePending", err)
+			}
+			wantContractBy(t, err, "build-a", want)
+		})
+	})
+}
+
 func TestClearNeedsBothSides(t *testing.T) {
 	items := func(clearable bool, def valueDef) contract {
 		return valued(storedPair().kind("app", clearable), def)

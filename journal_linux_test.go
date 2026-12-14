@@ -17,6 +17,19 @@ import (
 
 func init() {
 	eventRows["bolttable.reset.pending"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"table_id", "code"}}
+	txDoneCases = append(txDoneCases,
+		txDoneCase{name: "ReadTx.PendingResets", call: func(_ *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
+			_, err := r.PendingResets()
+			return err
+		}},
+		txDoneCase{name: "Tx.Read().PendingResets", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+			_, err := tx.Read().PendingResets()
+			return err
+		}},
+		txDoneCase{name: "Tx.AckClear", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
+			return tx.AckClear("app", "app.users", bolttable.Generation{})
+		}},
+	)
 	storedBytesCases = append(storedBytesCases, storedBytesCase{"the reset journal", func(t *testing.T, marker string, logger *slog.Logger) error {
 		cl := clearable()
 		path := createContract(t, valued(cl, jsonValue[labelsRow]()))

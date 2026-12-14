@@ -600,17 +600,20 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 	})
 	t.Run("a table whose step the tag lacks", func(t *testing.T) {
 		var count *bolttable.Counter[uint64, row]
-		base := storedPair().kind("app", true)
-		path := createContract(t, countingT(base, &count))
+		counted := func(revision string) contract {
+			return storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				count = declareCounter(t, tables["app.t"], "n", revision)
+			})
+		}
+		path := createContract(t, counted("1"))
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-		build := countingT(base.with("app.t", func(d *ctable) { d.rev = "b" }), &count)
-		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+		readOnly(t, path, counted("2"), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
 			_, _, err := tables["app.t"].Get(r, 1)
-			wantBlocked("the clear", "app.t")(t, err)
+			wantBlocked("the rebuild", "app.t")(t, err)
 			_, err = tables["app.t"].Sequence(r)
-			wantBlocked("the clear", "app.t")(t, err)
+			wantBlocked("the rebuild", "app.t")(t, err)
 			_, err = count.Total(r)
-			wantBlocked("the clear", "app.t")(t, err)
+			wantBlocked("the rebuild", "app.t")(t, err)
 			if _, found, err := tables["app.u"].Get(r, 1); err != nil || found {
 				t.Errorf("Get of the matching table = %v, %v, want (false, nil)", found, err)
 			}
@@ -677,8 +680,6 @@ func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx
 	sameTree(t, dir, before)
 }
 
-// This tag lacks the clear, so a table clearable on both sides refuses
-// with ErrUpgradeBlocked.
 func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 	base := storedPair()
 	changed := func(c contract) contract { return c.with("app.t", func(d *ctable) { d.rev = "b" }) }
@@ -691,7 +692,7 @@ func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 	t.Run("clearable on both sides", func(t *testing.T) {
 		path := createContract(t, base.kind("app", true))
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-		refusedUnchanged(t, path, changed(base.kind("app", true)), wantBlocked("the clear", "app.t"))
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, changed(base.kind("app", true)), "build-b")
 	})
 	t.Run("clearable in the build only", func(t *testing.T) {
 		path := createContract(t, base)
@@ -732,7 +733,7 @@ func TestRawAndAnyAreDistinctKinds(t *testing.T) {
 		wantContract(diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "v"`))))
 	clearable := base.kind("app", true)
 	path = createContract(t, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[rawRow]() }))
-	refusedUnchanged(t, path, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[anyValue]() }), wantBlocked("the clear", "app.t"))
+	clearsOne("app.t", bolttable.ClearMemberKind)(t, path, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[anyValue]() }), "build-b")
 }
 
 func TestEmissionPolicyRollback(t *testing.T) {
@@ -958,15 +959,17 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 	}
 }
 
-// This tag lacks the clear, so a clearable table refuses with
-// ErrUpgradeBlocked.
 func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 	for _, clearable := range []bool{false, true} {
 		c := storedPair().kind("app", clearable)
 		path := createContract(t, c)
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorFormat("app", b, "app.t", 9) })
 		if clearable {
-			refusedUnchanged(t, path, c, wantBlocked("the clear", "app.t"))
+			clearsOne("app.t", bolttable.ClearDescriptorFormat)(t, path, c, "build-b")
+			db, tables := openUnder(t, path, c, "build-b")
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tables["app.u"].Put(tx, 1, &row{N: 1}) }); err != nil {
+				t.Errorf("a write to app.u after the clear: %v", err)
+			}
 			continue
 		}
 		refusedUnchanged(t, path, c, wantContract(diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))))
@@ -990,10 +993,6 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 			declareCascade(t, tables[parent], tables[child], "owns", revision)
 		}
 	}
-	split := contract{
-		namespaces: []cns{{id: "app"}, {id: "app.n", clearable: true}},
-		tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app.n", id: "app.n.w", prefix: 2, rev: "a"}},
-	}
 	tombstone := base.with("app.t", func(d *ctable) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
 	})
@@ -1001,7 +1000,6 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		name, step, table, declaration string
 		stored, build                  contract
 	}{
-		{"a clear", "the clear", "", "value codec bolttable.json (revision a+j1)", base.kind("app", true), base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" })},
 		{"an index added", "the rebuild", "", "index by_n (revision i1)", base, base.declaring(index("by_n", "i1", false))},
 		{"an index under a new revision", "the rebuild", "", "index by_n (revision i2)", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
 		{"an index no longer declared", "the rebuild", "", "index by_n (revision i1)", base.declaring(index("by_n", "i1", false)), base},
@@ -1011,19 +1009,9 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		{"a unique index added", "the unique-index build", "", "unique index by_n (revision u1)", base, base.declaring(index("by_n", "u1", true))},
 		{"a unique index removed by its tombstone", "the constraint removal", "", "unique index by_n (revision u1)", base.declaring(index("by_n", "u1", true)), tombstone},
 		{
-			"a unique index no longer declared on a table clearable on both sides", "the clear (constraint)", "", "unique index by_n (revision u1)",
-			base.kind("app", true).declaring(index("by_n", "u1", true)), base.kind("app", true),
-		},
-		{
 			"a unique index removed by its tombstone on a table clearable on both sides", "the constraint removal", "", "unique index by_n (revision u1)",
 			base.kind("app", true).declaring(index("by_n", "u1", true)), tombstone.kind("app", true),
 		},
-		{"a unique index added on a table clearable on both sides", "the clear (constraint)", "", "unique index by_n (revision u1)", base.kind("app", true), base.kind("app", true).declaring(index("by_n", "u1", true))},
-		{
-			"a cascade no longer declared on tables clearable on both sides", "the clear (constraint)", "app.u", "cascade owns (revision c1)",
-			base.kind("app", true).declaring(cascade("app.t", "app.u", "c1")), base.kind("app", true),
-		},
-		{"a cascade added into a child clearable on both sides", "the clear (constraint)", "app.n.w", "cascade owns (revision c1)", split, split.declaring(cascade("app.t", "app.n.w", "c1"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.stored)

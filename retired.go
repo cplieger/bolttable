@@ -13,7 +13,7 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// The library bucket's upgrade records (2.15): the last attempt number
+// The library bucket's upgrade records: the last attempt number
 // issued, and the retired area that holds moved-out buckets until the
 // background deletion removes them.
 var (
@@ -111,7 +111,7 @@ func (p *plan) recreateCleared(tx *bbolt.Tx, seqs map[string]uint64) error {
 	return nil
 }
 
-// The retired area's deletion's bounds (2.15): each transaction deletes at
+// The retired area's deletion's bounds: each transaction deletes at
 // most retiredChunkKeys keys or retiredChunkBytes bytes, because it runs
 // beside the app's calls and a writer queued behind it waits at most one
 // transaction; a failed transaction is retried after retiredRetryWait,
@@ -127,6 +127,10 @@ const (
 // retiredTxHook, set only by tests, sees the keys each transaction of the
 // deletion deleted and how long it held the writer, after it released it.
 var retiredTxHook func(keys int, held time.Duration)
+
+// retiredTxFault, set only by tests, fails each transaction of the
+// deletion with its error before the transaction commits.
+var retiredTxFault func() error
 
 // retiredRun is an open's retired area's deletion: at most one goroutine,
 // which a start while it runs makes walk retired/ again before it
@@ -187,20 +191,9 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 			var finished bool
 			keys, finished, err = db.retiredChunk()
 			deleted += keys
-			switch stop := db.retiredStop(); {
-			case err == nil && !finished:
-				failures = 0
+			var again bool
+			if again, err = db.retiredAfter(err, finished, &failures); again {
 				continue
-			case err == nil:
-			case stop != nil:
-				err = stop
-			case failures+1 < retiredFailures:
-				failures++
-				eventRetiredRetried.log(db.writer.logger, errorType(err))
-				time.Sleep(retiredRetryWait)
-				continue
-			default:
-				eventRetiredStopped.log(db.writer.logger, errorType(err))
 			}
 		}
 		r.mu.Lock()
@@ -218,6 +211,47 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 		db.leave(h)
 		close(done)
 		return
+	}
+}
+
+// retiredAfter decides after one transaction of the deletion: true to run
+// the next, after a retry's pause when it failed, else the error it stops
+// with, nil when retired/ is gone.
+func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
+	switch stop := db.retiredStop(); {
+	case err == nil && !finished:
+		*failures = 0
+		return true, nil
+	case err == nil:
+		return false, nil
+	case stop != nil:
+		return false, stop
+	case *failures+1 < retiredFailures:
+		*failures++
+		eventRetiredRetried.log(db.writer.logger, errorType(err))
+		if db.retiredPause() {
+			return true, nil
+		}
+		return false, closedError(db.name)
+	default:
+		eventRetiredStopped.log(db.writer.logger, errorType(err))
+		return false, err
+	}
+}
+
+// retiredPause waits retiredRetryWait before a retry, answering false
+// when a drain begins first, so a Close never waits out the pause.
+func (db *DB) retiredPause() bool {
+	db.mu.Lock()
+	stop := db.stop
+	db.mu.Unlock()
+	t := time.NewTimer(retiredRetryWait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-stop:
+		return false
 	}
 }
 
@@ -257,7 +291,7 @@ func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 }
 
 // retiredTx is one library write transaction of the deletion, which finds
-// its keys inside itself (section 1.4's read rule). An unknown commit
+// its keys inside itself, never from an earlier read. An unknown commit
 // fences the open and answers the fence's gap delivery for the caller to
 // run once it releases the writer.
 func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
@@ -274,6 +308,11 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 		return nil, c.keys, false, err
 	}
 	p.writes = c.writes
+	if retiredTxFault != nil {
+		if err := retiredTxFault(); err != nil {
+			return nil, 0, false, err
+		}
+	}
 	if err := db.handle.commit(p, true); err != nil {
 		if errors.Is(err, ErrCommitUnknown) {
 			return db.latchUnknown(nil, err), c.keys, false, err

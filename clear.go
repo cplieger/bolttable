@@ -6,8 +6,8 @@ import (
 	"slices"
 )
 
-// clearOrder is the trigger table's order (2.12): a candidate's journal
-// reason is the first of its triggers' reasons here.
+// clearOrder is the clear triggers' order: a candidate's journal reason
+// is the first of its triggers' reasons here.
 var clearOrder = []FindingReason{FindingCodec, FindingDescriptorFormat, FindingMemberKind, FindingConstraint, FindingReserved, FindingDescriptor}
 
 // clearReasons maps a trigger's finding reason to its journal reason; a
@@ -98,8 +98,8 @@ func (c *comparison) closures() {
 	slices.SortFunc(c.cleared, func(a, b clearedTable) int { return cmp.Compare(a.d.id, b.d.id) })
 }
 
-// closure answers the members of candidate id's clear closure (2.12, "The
-// clear closure"), id first: stored and declared tables by ID.
+// closure answers the members of candidate id's clear closure, id first:
+// stored and declared tables by ID.
 func (c *comparison) closure(id string) []string {
 	defs := c.declaredByID()
 	members := []string{id}
@@ -232,13 +232,14 @@ func (c *comparison) refuseClosure(members []string, blocks []Finding) {
 	}
 }
 
-// clearClosure records every stored member of members as cleared, the
-// first candidate that reaches a member its cause, and drops what the
+// clearClosure records every stored member of members as cleared, a
+// member that is no candidate caused by the first candidate, in ID order,
+// whose closure holds it, and drops what the
 // clear resolves on them: a sealed finding, a step the tag lacks and the
 // decode pass's damaged rows, since their rows go.
 func (c *comparison) clearClosure(members []string) {
 	defs := c.declaredByID()
-	var cause string
+	cause := c.causes(slices.DeleteFunc(slices.Sorted(slices.Values(members)), func(id string) bool { return c.candidates[id] == nil }))
 	for _, id := range members {
 		if _, stored := c.tables[id]; !stored {
 			continue
@@ -246,9 +247,8 @@ func (c *comparison) clearClosure(members []string) {
 		ct := clearedTable{d: defs[id]}
 		if cc := c.candidates[id]; cc != nil {
 			ct.reason, ct.findings = cc.reason(), cc.findings
-			cause = cmp.Or(cause, id)
 		} else {
-			ct.reason, ct.cause = c.reachedBy(id, members), cause
+			ct.reason, ct.cause = c.reachedBy(id, members), cause[id]
 		}
 		c.cleared = append(c.cleared, ct)
 		key := [2]string{ct.d.ns.id, id}
@@ -261,6 +261,20 @@ func (c *comparison) clearClosure(members []string) {
 		c.blocked = slices.DeleteFunc(c.blocked, func(b blockedStep) bool { return b.table == id })
 		c.damaged = slices.DeleteFunc(c.damaged, func(dr DamagedRows) bool { return dr.Table == id })
 	}
+}
+
+// causes maps each table the closures of starts reach to the first of
+// starts whose closure holds it.
+func (c *comparison) causes(starts []string) map[string]string {
+	out := map[string]string{}
+	for _, id := range starts {
+		for _, t := range c.closure(id) {
+			if _, ok := out[t]; !ok {
+				out[t] = id
+			}
+		}
+	}
+	return out
 }
 
 // reachedBy is the journal reason of a member that is no candidate:
@@ -283,7 +297,7 @@ func (c *comparison) reachedBy(id string, members []string) ClearReason {
 }
 
 // clearedEntry rewrites the build's entry e of a cleared table from
-// stored, its stored entry (2.12 step 4): it keeps every stored
+// stored, its stored entry: it keeps every stored
 // reservation except a constraint reservation the build redeclares and a
 // member reservation of a value revision other than the build's, beside
 // the build's own.

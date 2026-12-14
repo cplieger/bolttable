@@ -153,6 +153,7 @@ type handle struct {
 	ws       *writeState                                // a writable open's; nil on a read-only open
 	file     *os.File                                   // the data-file descriptor the engine took
 	path     string                                     // the data file's absolute path, which orders writes on two files
+	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
 	name     string
 	epoch    [16]byte // the open's, drawn as it begins
 	mu       sync.Mutex
@@ -161,7 +162,7 @@ type handle struct {
 }
 
 func newHandle(engine *bbolt.DB, s *Schema, path, name string) handle {
-	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
+	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), stop: make(chan struct{}), holders: map[*holder]struct{}{}}
 }
 
 // closedError is the package's one closed-handle constructor.

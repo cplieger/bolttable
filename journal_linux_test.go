@@ -302,7 +302,7 @@ func TestJournalKeepsFindings(t *testing.T) {
 	}
 }
 
-// journalValue encodes a journal entry's value as 2.13's on-disk layout
+// journalValue encodes a journal entry's value as the journal's on-disk layout
 // gives it: the reason, the cause, the finding count and each finding's
 // reason, declaration, key count and keys, then At's Unix nanoseconds.
 func journalValue(reason, cause string, keys []string, at time.Time) []byte {

@@ -13,7 +13,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The clear phase (1.19 phase 6): clears reopens, each declaring
+// The clear phase: clears reopens, each declaring
 // scratch's value codec one revision higher, so each open clears scratch,
 // writes its journal entry and links its copy, and each later one prunes
 // the copy before it (Keep 1). Before each clearing reopen an open fills

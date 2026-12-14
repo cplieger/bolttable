@@ -188,8 +188,9 @@ func init() {
 	sentinels = append(sentinels, sentinelRow{"ErrUpgradePending", bolttable.ErrUpgradePending, "", refused})
 }
 
-// TestReadOnlyOpenServesStoredFile is 2.17's test over its clear arms;
-// its index and counter arms are rule 4's and land with it (unit 21).
+// TestReadOnlyOpenServesStoredFile pins a read-only open's clear arms;
+// its index and counter arms land with the read-only index and counter
+// checks.
 func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 	cl := clearable()
 	pending := func(t *testing.T, err error, what string) {
@@ -433,6 +434,18 @@ func TestClearClosureIsUnion(t *testing.T) {
 	})
 }
 
+func TestClearOfAMissingTableBucketRefuses(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	writeEngine(t, path, func(tx *bbolt.Tx) error { return tx.Bucket([]byte("app")).DeleteBucket([]byte("app.t")) })
+	refusedUnchanged(t, path, revised(cl, "app.t", "b"), func(t *testing.T, err error) {
+		ce, ok := errors.AsType[*bolttable.CorruptError](err)
+		if !ok || ce.What != bolttable.CorruptManifest || ce.Namespace != "app" || ce.Table != "app.t" {
+			t.Errorf("a clearing open of a file missing app.t's bucket = %v, want CorruptManifest naming app.t", err)
+		}
+	})
+}
+
 func TestClearClosureMerged(t *testing.T) {
 	cl := clearable()
 	cl.tables = []ctable{{ns: "app", id: "app.a", prefix: 1, rev: "a"}, {ns: "app", id: "app.b", prefix: 2, rev: "a"}, {ns: "app", id: "app.m", prefix: 3, rev: "a"}}
@@ -454,6 +467,26 @@ func TestClearClosureMerged(t *testing.T) {
 		}
 		if len(entries) != 3 {
 			t.Errorf("PendingResets holds %d entries, want 3", len(entries))
+		}
+	})
+	t.Run("each member's cause is the first candidate reaching it", func(t *testing.T) {
+		cl := clearable()
+		cl.tables = []ctable{{ns: "app", id: "app.a", prefix: 1, rev: "a"}, {ns: "app", id: "app.b", prefix: 2, rev: "a"}, {ns: "app", id: "app.m", prefix: 3, rev: "a"}, {ns: "app", id: "app.n", prefix: 4, rev: "a"}}
+		cl = cl.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareCascade(t, tables["app.a"], tables["app.m"], "a_m", "c1")
+			declareCascade(t, tables["app.b"], tables["app.m"], "b_m", "c1")
+			declareCascade(t, tables["app.b"], tables["app.n"], "b_n", "c1")
+		})
+		path := createContract(t, cl)
+		for _, id := range []string{"app.a", "app.b", "app.m", "app.n"} {
+			putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
+		}
+		entries, _ := openPending(t, path, revised(revised(cl, "app.a", "b"), "app.b", "b"), "build-b")
+		got := newestClear(entries)
+		for id, want := range map[string]string{"app.m": "app.a", "app.n": "app.b"} {
+			if got[id].Reason != bolttable.ClearCascade || got[id].Cause != want {
+				t.Errorf("%s's entry = %+v, want a cascade caused by %s", id, got[id], want)
+			}
 		}
 	})
 	t.Run("one block stops both", func(t *testing.T) {

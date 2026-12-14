@@ -16,7 +16,7 @@ import (
 // compare two values for equality only, and store or send it as its 24
 // bytes. Its first 16 bytes are the open's epoch (DB.Epoch), which every
 // open draws anew; its last 8 are the table generation, which changes
-// when the table is cleared or, in R4, converted. The zero Generation is
+// when the table is cleared. The zero Generation is
 // never a table's.
 type Generation [24]byte
 
@@ -67,7 +67,7 @@ type JournalEntry struct {
 
 // journalBucket is the reset journal in the library bucket: one key per
 // pending entry, the namespace ID, a zero byte, the table ID, a zero byte
-// and the 8-byte table generation (2.13, "On-disk layout").
+// and the 8-byte table generation.
 var journalBucket = []byte("journal")
 
 // journalKey is the entry key of table id of namespace ns at table

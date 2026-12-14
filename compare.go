@@ -151,7 +151,7 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 }
 
 // readOnlyRefusals is a read-only open's answer for each declared table,
-// decided in tx (2.17 rules 1 to 3): the open's *ContractError when the
+// decided in tx: the open's *ContractError when the
 // table or its namespace has a difference, a blocked clear closure's
 // included, else ErrUpgradePending for a table a writable open of the
 // build clears, since its rows are the rows that open deletes, else the
@@ -299,8 +299,7 @@ func (c *comparison) cascades() {
 // declaredCascades checks each declared cascade: one a reservation of its
 // parent's namespace names is a reserved constraint, and one stored does
 // not hold is recorded at the commit point. Into a stored child clearable
-// on both sides, either is a clear trigger on the child alone (2.10 rows
-// 18 and 21).
+// on both sides, either is a clear trigger on the child alone.
 func (c *comparison) declaredCascades(stored map[string]bool) {
 	for _, d := range c.s.tables {
 		for _, cs := range d.cascades {
@@ -455,7 +454,7 @@ func (c *comparison) trigger(d *tableDef, m *manifest, r FindingReason, declarat
 
 // keptSide finds clear-blocked at the stored table d, naming the side that
 // keeps its namespace, when only one side does. Stored as kept names the
-// release to pass through first (2.12, "A skipped promotion release").
+// release to pass through first.
 func (c *comparison) keptSide(d *tableDef) {
 	st := c.tables[d.id]
 	switch e := st.entry; {
@@ -771,7 +770,7 @@ func unionRecords(a, b [][]byte) [][]byte {
 // each commit point that commits.
 var commitPointStatsHook func(bbolt.TxStats)
 
-// commitPoint applies p in one library write transaction (2.15): the
+// commitPoint applies p in one library write transaction: the
 // cleared tables' moves into the retired area, the created namespaces'
 // and tables' buckets and the cleared tables' empty ones, the raised
 // generation, each changed manifest replaced whole, the build record, the

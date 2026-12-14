@@ -550,6 +550,35 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			t.Error("Close waited for the whole deletion, want only its current transaction")
 		}
 	})
+
+	t.Run("Close does not wait out a retry's pause", func(t *testing.T) {
+		path := createContract(t, cl)
+		putRows(t, path, "app", "app.t", manyRows(20_000))
+		failed := make(chan struct{})
+		var once sync.Once
+		t.Cleanup(bolttable.SetRetiredTxFault(func() error {
+			once.Do(func() { close(failed) })
+			return errors.New("no space left on device")
+		}))
+		db, err := openWith(t, path, build, "build-b", bolttable.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-failed
+		start := time.Now()
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took >= 500*time.Millisecond {
+			t.Errorf("Close during the deletion's retry pause took %v, want it to end the pause", took)
+		}
+		if _, ok := errors.AsType[*bolttable.ClosedError](bolttable.WaitRetiredDeletion(t.Context(), db)); !ok {
+			t.Error("the deletion stopped by Close did not answer *ClosedError")
+		}
+		if left, _ := retiredKeys(t, path); left == 0 {
+			t.Error("a failing deletion left no retired key")
+		}
+	})
 }
 
 func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {

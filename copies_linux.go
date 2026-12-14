@@ -227,10 +227,10 @@ func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy,
 // is about to be published at, after its number is taken.
 var upgradeCopyHook func(name string)
 
-// oldCopy is step 4's copy, taken by an open whose plan deletes rows
-// (2.15): the copy routine writes e's live tables into work/, the copy is
-// published as the next copies/old-<n>, and copies/ is pruned to keep.
-// It answers the published copy's path.
+// oldCopy is the copy an open whose plan deletes rows takes before its
+// commit point: the copy routine writes e's live tables into work/, the
+// copy is published as the next copies/old-<n>, and copies/ is pruned to
+// keep. It answers the published copy's path.
 func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (string, error) {
 	work, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
 	if err != nil {
@@ -254,7 +254,7 @@ func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog
 }
 
 // nextCopyNumber is 1 plus the highest number among copies' names, 1 when
-// there is none: one sequence across both copy kinds (1.18).
+// there is none: one sequence across both copy kinds.
 func nextCopyNumber(copies *os.Root) (int, error) {
 	names, err := copyNames(copies)
 	if err != nil || len(names) == 0 {

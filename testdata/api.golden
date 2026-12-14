@@ -835,7 +835,7 @@ type Generation [24]byte
     compare two values for equality only, and store or send it as its 24 bytes.
     Its first 16 bytes are the open's epoch (DB.Epoch), which every open draws
     anew; its last 8 are the table generation, which changes when the table is
-    cleared or, in R4, converted. The zero Generation is never a table's.
+    cleared. The zero Generation is never a table's.
 
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function

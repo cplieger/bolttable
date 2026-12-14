@@ -43,7 +43,7 @@ type scratchCodec struct {
 func (c scratchCodec) Revision() string { return strconv.Itoa(c.rev) }
 
 // lastScratch is scratch's revision after the clear phase, which every
-// later open and every check declares (1.19 phase 6).
+// later open and every check declares.
 const lastScratch = 3
 
 // rowsTable is the workload's table rows.

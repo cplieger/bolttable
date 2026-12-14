@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/cplieger/bolttable/v2"
 )
 
 // clearMarks are the clear phase's marks in the order the phase writes
@@ -17,11 +21,11 @@ func clearMarks() []string {
 	for k := 1; k <= clears; k++ {
 		want = append(want, markFill(k, "start"), markFill(k, "ok"), markClear(k, "start"), markClear(k, "ok"), markAck(k, "start"), markAck(k, "ok"))
 	}
-	return want
+	return append(want, markFill(clears+1, "start"), markFill(clears+1, "ok"), markTxClear("start"), markTxClear("ok"))
 }
 
 func isClearMark(m string) bool {
-	return strings.HasPrefix(m, "scratch fill ") || strings.HasPrefix(m, "file clear ") || strings.HasPrefix(m, "reset ack ")
+	return strings.HasPrefix(m, "scratch fill ") || strings.HasPrefix(m, "file clear ") || strings.HasPrefix(m, "reset ack ") || strings.HasPrefix(m, "tx clear ")
 }
 
 func TestClearPhaseClearsAndAcknowledges(t *testing.T) {
@@ -46,6 +50,9 @@ func TestClearPhaseClearsAndAcknowledges(t *testing.T) {
 	pending, rows, err := storedScratch(storePath(img.dir), lastScratch)
 	if err != nil || len(pending) != 0 || rows != 0 {
 		t.Errorf("after the phase %d entries pending and %d scratch rows (%v), want none", len(pending), rows, err)
+	}
+	if g, err := scratchGeneration(storePath(img.dir)); err != nil || g != clears+2 {
+		t.Errorf("scratch's table generation is %d (%v), want %d: the install's, raised by each clear and by the Tx.Clear", g, err, clears+2)
 	}
 	if err := checkImage(img); err != nil {
 		t.Errorf("the run's own image fails: %v", err)
@@ -93,11 +100,17 @@ func TestClearOracleRefusesLostOrMixedState(t *testing.T) {
 			return uptoMark(t, img, markClear(clears, "ok"))
 		}, "copy:"},
 		{"an entry pending after its acknowledgement", runUnacked, "is pending after"},
-		{"scratch rows with no fill after the last clear", func(t *testing.T) image {
+		{"scratch rows after the Tx.Clear with no fill", func(t *testing.T) image {
 			img := runWorkload(t)
 			refill(t, img.dir)
 			return img
 		}, "emptied"},
+		{"between the Tx.Clear's marks", func(t *testing.T) image {
+			return uptoMark(t, runWorkload(t), markTxClear("ok"))
+		}, ""},
+		{"scratch emptied before the Tx.Clear's start", func(t *testing.T) image {
+			return uptoMark(t, runWorkload(t), markTxClear("start"))
+		}, "scratch is empty"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := clearOracle.check(c.image(t))
@@ -147,11 +160,34 @@ func runUnacked(t *testing.T) image {
 	return image{dir: w.dir, seed: w.seed, marks: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")}
 }
 
-// refill writes one fill into scratch at its last revision, with no mark.
+// scratchGeneration answers scratch's table generation in the store at
+// path, opened read-only.
+func scratchGeneration(path string) (uint64, error) {
+	s, tb, err := declare(lastScratch)
+	if err != nil {
+		return 0, err
+	}
+	db, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+	if err != nil {
+		return 0, err
+	}
+	var g bolttable.Generation
+	err = db.View(context.Background(), func(r *bolttable.ReadTx) (err error) {
+		g, err = r.TableGeneration(tb.scratch)
+		return err
+	})
+	if cerr := closeReadDB(db); err == nil {
+		err = cerr
+	}
+	return binary.BigEndian.Uint64(g[16:]), err
+}
+
+// refill writes one more fill into scratch at its last revision, after
+// the Tx.Clear's, with no mark.
 func refill(t *testing.T, dir string) {
 	t.Helper()
 	w := &workload{out: io.Discard, dir: dir, seed: 1, rev: lastScratch}
-	if err := w.fillScratch(clears + 1); err != nil {
+	if err := w.fillScratch(clears + 2); err != nil {
 		t.Fatal(err)
 	}
 }

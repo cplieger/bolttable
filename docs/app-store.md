@@ -12,11 +12,11 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **The app MUST NOT encrypt either live store file as a whole.** Each secret in it stays sealed per field as [security standard rule 7.4][std-secrets] requires, and encryption of the disk is the host's.
 
-API: one [`Open`][Open] per file, under one [`Schema`][Schema] each. The accounts store's contract is access's ([Implementing the store][access-storage]).
+API: one [`NewLive`][NewLive] handle per file, opened with `Live.Open`, under one [`Schema`][Schema] each, so every open runs the hooks registered with [`Live.OnOpen`][Live.OnOpen]. The accounts store's contract is access's ([Implementing the store][access-storage]).
 
 **Every store file MUST be created and kept as [security standard rule 7.11][std-secrets] requires, on every open of a file the app owns, staged files and copies included.** A creation mode covers only a new file, and a volume remounted with looser modes is found only by a check of each handle as it opens.
 
-API: [`Open`][Open] creates the database file mode 0600 and [`LockPath`][LockPath] creates `<path>.lock` mode 0600. The current release exposes no check of the handles `Open` opens, and a separate check of the path cannot vouch for them, so this rule waits on a store release that checks each handle as it opens.
+API: [`Create`][Create] creates the data file mode 0600, and [`LockPath`][LockPath] creates `<path>.lock` mode 0600. Every open checks the data file on the handle it opened. It refuses a symlink, a file that is not regular, one another user owns or one whose group or other permission bits are set, with a [`*FileError`][FileError]. [`OpenReadOnly`][OpenReadOnly], which opens a copy, checks its file the same way. The lock file is refused under those same rules. The private directory, and its `work/` and `copies/` directories, are refused when one is a symlink, not a directory, owned by another user, or open to group or other.
 
 ## One package writes the store
 
@@ -24,11 +24,11 @@ API: [`Open`][Open] creates the database file mode 0600 and [`LockPath`][LockPat
 
 **The store package's tests MUST list every table the schema declares, wherever it is declared, and compare that list with the declaration file.** A test that checks only the handles the declaration file lists never finds a table declared somewhere else.
 
-API: [`Define`][Define] refuses a prefix byte used twice in a schema. On a fresh store, [`DB.Stats`][Stats] reports every namespace and table by name, which the test compares with the declaration file's inventory. It then checks each listed handle's [`Table.Prefix`][Table.Prefix] and compares the tables that are not silent with [`Schema.Prefixes`][Schema.Prefixes], which leaves silent tables out.
+API: [`DefineTable`][DefineTable] refuses a prefix byte used twice in a schema. [`Schema.Tables`][Schema.Tables] lists every declared table with its namespace, name, prefix and whether it is silent ([`TableInfo`][TableInfo]). The test compares that list with the declaration file's inventory. [`Schema.Table`][Schema.Table] answers the same for each handle the declaration file lists. Neither needs an open store.
 
 **Every write MUST go through one helper that sorts the result into four outcomes: nil, the app's own refusal passed through unchanged, a write fault, and a corrupt row.** A handler then answers each outcome the same way everywhere: a refusal is the caller's error, a write fault is the store's outage, and a corrupt row names the damage and its remedy.
 
-API: the current release has no classifier of its own, so the helper wraps [`DB.Update`][DB.Update] or [`DB.Batch`][DB.Batch] and matches [`ErrCommit`][errors] for a write fault and [`ErrCorrupt`][errors] for a corrupt row. In the current release a write fault also ends the process, as [When a file will not open](#when-a-file-will-not-open) says. Every other error from the transaction function is the app's refusal. A writer that runs on its own schedule reads [`ErrClosed`][errors] as a skipped write, never as a fault, as the error's doc says.
+API: [`WriteOutcome`][WriteOutcome] classes the answer of [`DB.Update`][DB.Update] or [`DB.Batch`][DB.Batch] as `OutcomeCommitted`, `OutcomeRefused`, `OutcomeWriteFault` or `OutcomeCorruptRow`, and the helper switches on it. A write fault ends the process only when it matches [`ErrCommitUnknown`][errors], as [When a file will not open](#when-a-file-will-not-open) says. A writer that runs on its own schedule reads [`ErrClosed`][errors] as a skipped write, never as a fault, as the error's doc says.
 
 ## Namespace kinds
 
@@ -38,15 +38,15 @@ API: the current release has no classifier of its own, so the helper wraps [`DB.
 
 **Tables that reference each other MUST clear together, in one transaction.** A clear that leaves a row pointing at a row that is gone breaks the app's own invariants on the next read.
 
-API: the current release has no declared kind. The zero value of [`ResetPolicy`][ResetPolicy] resets nothing, so every namespace is durable and its format change fails [`Open`][Open] with a [`*FormatError`][FormatError] naming it. An app with a clearable namespace keeps the list of clearable namespaces in its store package and answers [`ResetPolicy.Allow`][ResetPolicy] from that list alone. In the current release the namespace is the unit a reset clears, so tables that reference each other share one namespace, which [`CascadePrefix`][CascadePrefix] and [`CascadeIndex`][CascadeIndex] require anyway.
+API: [`NamespaceOptions`][NamespaceOptions] `Clearable` declares a namespace clearable, and its zero value is durable. The kind is stored in the file. A format change clears a table only when its namespace is clearable in both the stored kind and the build's, and a change of the kind alone opens and records the new kind. On a durable table, a stored contract difference fails the open before anything is written, with a [`*ContractError`][ContractError] that names the table and each finding. An upgrade step this development tag lacks fails the open with [`ErrUpgradeBlocked`][errors]. [`TableOptions`][TableOptions] `ClearGroup` names tables that always clear together, and sealing the schema refuses a cascade from a clearable namespace's table into a durable one's. The current release cannot run a clear, so a format change of a clearable table fails the open with [`ErrUpgradeBlocked`][errors] until a later development tag adds it.
 
 **A namespace a release retires MUST be dropped only after a whole-file copy into `copies/`,** the copy that [Restore is a host command](#restore-is-a-host-command) describes. A retired durable namespace still holds data unique to the app, so the release that drops it keeps a way back.
 
-**A clearable namespace that the app's own check at open finds undecodable MAY be cleared in that open, before any work starts. A durable namespace is never cleared.** A clearable namespace's data is fetched again or was ruled disposable, so a clear loses nothing, and the clear's reset-journal entry records it. A durable row that does not decode answers [`ErrCorrupt`][errors] on read, the daily verify reports it, and the operator runs `store repair` or restores. Opening a store decodes no row.
+**A clearable namespace that the app's own check at open finds undecodable MAY be cleared in that open, before any work starts. A durable namespace is never cleared.** A clearable namespace's data is fetched again or was ruled disposable, so a clear loses nothing, and the clear's reset-journal entry records it. A durable row that does not decode answers [`ErrCorrupt`][errors] on read, the daily verify reports it, and the operator runs `store repair` or restores.
 
 **A healthy store clears a group of clearable tables online, in one write transaction, and a store that will not open takes `store reset --part product`.** No offline command clears one group, so the operator's tools stay the ones in the command table.
 
-API: the current release has no online clear of a group and no verify at open; [`ResetPolicy`][ResetPolicy] clears a namespace only on a format change. In `/v2` the check is `Verify` over the clearable tables in the `OnOpen` hook. Which namespaces an export carries is [Export](#export)'s rule, and what a restore from an older build clears is [What a restore selects](#what-a-restore-selects)'s.
+API: the current release has no online clear of a group, no verify and no clear at open. The check at open runs in a hook registered with [`Live.OnOpen`][Live.OnOpen]. The hook runs at every open before any call is admitted. It calls `Verify` over the clearable tables once a later development tag adds it. Which namespaces an export carries is [Export](#export)'s rule, and what a restore from an older build clears is [What a restore selects](#what-a-restore-selects)'s.
 
 The accounts file's format handling is the security standard's ([rule 8.8][std-archives]), not this guide's.
 
@@ -60,11 +60,11 @@ The accounts file's format handling is the security standard's ([rule 8.8][std-a
 
 **Only a data folder with no product file, and no accounts store or one that holds no user, is a first start, and it runs behind the setup token of [security standard rule 5.3][std-https]. Every other state MUST put the app in its recovery state, naming the host command that resolves it, apart from the accounts setup below.** access reads an accounts store with no user as one that needs setup ([rule 12.2][std-outages]), and that store holds the setup token, so a restart between printing the token and finishing setup is still a first start. A product file that will not open, or that opens without a setup mark, beside accounts with no user, a product file that is missing or empty beside accounts that hold a user, and an accounts file that is missing, empty or will not open beside a product file are each recovery states, never setup. A lost file then never turns into an empty installation that a neighbour could claim. **An accounts store with no user beside a product file that holds its setup mark MUST be the accounts setup,** behind the same token, and the product data stays. It resumes a first setup stopped before the first owner committed, or follows `store reset --part accounts`, the one way rule 12.2 lets an initialized installation return to first setup. The reset also returns the export settings of [Export](#export) to their defaults, which the command prints and the app's docs name, and the accounts setup records the installed producer ID for the default schedule as Set up fresh does. The decision is the `lifecycle` package's, `github.com/cplieger/bolttable/v2/lifecycle`, which reads the setup mark. That package is planned and not released yet. The app's tests fail each file alone and both together, restart between the token and setup, and check setup, sign-in, the healthy routes, the ops listener and the recovery page each time.
 
-API: leave `Options.InvalidFile` at its zero value, `InvalidFileFail` ([`InvalidFilePolicy`][InvalidFilePolicy]), which returns the error and leaves the file untouched. In the current release [`Open`][Open] creates a missing or empty file and reports no error, so the app checks which files exist, and whether either is empty, before it opens either, and an open alone cannot tell a lost file from a first start. [`OpenFailure`][OpenFailure] names the error's class (`newer`, `damaged`, `format`, `unwritable` or `unreadable`) for the recovery state and `/healthz`. It reports [`ErrLocked`][errors] as no outage, because another process holds the file.
+API: [`Open`][Open] never creates a file. A missing data file answers a [`*FileError`][FileError] matching `fs.ErrNotExist`. An empty one answers [`ErrInvalidFile`][errors], which leaves the file as it found it. The opens themselves tell the app which files are missing or empty. [`Create`][Create] makes a new store and refuses a path that exists, so only the three paths above that create a file call it. [`OutageClass`][OutageClass] names the error's class (`newer`, `upgrade_blocked`, `damaged`, `format`, `unwritable` or `unreadable`) for the recovery state and `/healthz`. It reports [`ErrLocked`][errors] as no outage, because another process holds the file.
 
 **The app MUST exit only when a commit's outcome is unknown,** so the restart policy reopens the file and the app reads what it actually wrote. Every other store failure keeps the process up. A process that cannot know what it committed must not keep serving from memory.
 
-API: none yet. The current release wraps every failure of bbolt's begin or commit in [`ErrCommit`][errors], a refused commit and an unknown one alike, and a commit whose `fdatasync` failed after its meta page was written has landed though its call answered `ErrCommit`, as [`Stats`][Stats] says. **Until the release tells the two apart, an app MUST treat every `ErrCommit` from [`DB.Update`][DB.Update] or [`DB.Batch`][DB.Batch] as an unknown commit and exit.** A restart after a commit that was refused costs only the restart, while serving after one that landed is the outcome this rule exists to prevent. Before it exits, the app answers the failed call as an outcome it cannot confirm, never as a refusal, so a client checks the result before it sends a create again. The exit is a function the app's tests replace, so a test that sets [`Options.CommitFault`][Options] sees it called and the test binary keeps running. **The deployment's restart policy MUST restart with no retry limit,** such as Docker's `unless-stopped` or `always` with the [backoff Docker documents][docker-restart], because a capped policy leaves the app down for good after its last retry. A full disk then restarts the app on each write until space is freed, and the open that follows each restart reads what the file holds.
+API: [`ErrCommit`][errors] means nothing of the commit is visible, so the app keeps running. [`ErrCommitUnknown`][errors] means the commit may have landed, and it is the one store error an app exits on, as [`WriteOutcome`][WriteOutcome] says. Its open is fenced, and every later write on it answers [`ErrWriteFenced`][errors] until the file is reopened. Before it exits, the app answers the failed call as an outcome it cannot confirm, never as a refusal, so a client checks the result before it sends a create again. The exit is a function the app's tests replace, so a test that sets `AfterMeta` in [`bolttabletest.Faults`][Faults] sees it called and the test binary keeps running. **The deployment's restart policy MUST restart with no retry limit,** such as Docker's `unless-stopped` or `always` with the [backoff Docker documents][docker-restart], because a capped policy leaves the app down for good after its last retry.
 
 ## Effects after commit
 
@@ -74,7 +74,7 @@ API: none yet. The current release wraps every failure of bbolt's begin or commi
 
 **A commit callback MAY carry out an effect that a restart is allowed to drop,** because the state it acts on is read again: waking the live stream, signalling a waiter, publishing prepared components.
 
-API: [`Tx.AfterCommit`][Tx.AfterCommit] runs a function once after its transaction commits, never after a rollback. `Options.OnCommit` receives each committed change ([`Options`][Options]). Both run in commit order and must not block or write, as their docs say.
+API: [`Tx.AfterCommit`][Tx.AfterCommit] runs a function once after its transaction's commit is durable, never after a failed run or a commit that failed or whose outcome is unknown. A transaction that wrote nothing also runs it. `Options.OnCommit` receives each committed change ([`Options`][Options]). Both run in commit order. `OnCommit` must be short and must not block, as its doc says, and both run under its delivery context, so a write or a waiting call of the same handle from either answers [`ErrReentrant`][errors].
 
 ## What to store
 
@@ -84,13 +84,13 @@ API: [`Tx.AfterCommit`][Tx.AfterCommit] runs a function once after its transacti
 
 **History an app shows on a statistics page MUST be a durable namespace, or a clearable one its owner ruled disposable, with stated bounds, read from the store, never from `/metrics`.** A metrics series belongs to the operator and lives under the operator's retention, while the product's history is product data. The bound is a row count or an age, stated next to the table.
 
-API: [`DefineCounter`][DefineCounter] keeps a row total, which the insert transaction reads with [`Counter.Value`][Counter.Value], so the transaction that adds a row also deletes the oldest rows past the bound.
+API: [`DefineCounter`][DefineCounter] keeps a row total, which the insert transaction reads with [`Counter.Total`][Counter.Total] on `tx.Read()`, so the transaction that adds a row also deletes the oldest rows past the bound.
 
 ## Facts for conditions
 
 **A store package MUST report plain facts, and the app MUST derive each condition from those facts in one line of its conditions code.** The facts are the open failure's class; for a size ceiling or an attention state the app tracks, whether it is full or not, since when, the bytes used and the maximum; and for [exports](#export), the newest export's time and outcome, whether a scheduled period passed with no export passing, whether the schedule records a producer ID and whether it differs from the installed one, whether a configured export folder is missing or has lost its marker, and whether the folder's custody is wider than the export writes it or cannot be shown, each with the folder path, which only the owner's remediation shows and no condition carries ([security standard rule 8.10][std-archives]). A failed or missed scheduled export then raises a condition until a later export passes. A schedule whose recorded producer ID differs from the installed one skips each scheduled run. Each skip raises a condition until the owner turns the schedule off, or turns it on and a later export passes. A widened folder raises one until it is narrowed. The app owns the words of its own alerts, and the store package imports no health package.
 
-API: [`OpenFailure`][OpenFailure] for the open's class. The current release has no size ceiling or attention package, and no export facts.
+API: [`OutageClass`][OutageClass] for the open's class. The current release has no size ceiling or attention package, and no export facts.
 
 ## Regular validation
 
@@ -100,15 +100,15 @@ API: [`OpenFailure`][OpenFailure] for the open's class. The current release has 
 
 **A verify that finds a mismatch MUST raise a store-drift condition, and only a later complete scan with no mismatch MUST clear it.** The condition is derived in the app's conditions code as [Facts for conditions](#facts-for-conditions) says. Its facts are each mismatch's table, index or counter and its counts, and what a condition may carry is [security standard rule 10.2][std-logging]'s. A scan that fails or is cut short leaves the condition as it was. The daily verify runs on the store's live handle, and one verify or export runs at a time, in the one maintenance slot of [rule 8.5][std-archives]. The scope that serializes them is the [jobs guide](jobs.md#store-maintenance-jobs)'s.
 
-API: [`DB.Verify`][DB.Verify] with `repair` false runs in one read transaction beside the app's writes and answers a [`VerifyReport`][VerifyReport], whose each [`Mismatch`][Mismatch] names a table, index or counter with its `Missing`, `Extra` and `Undecodable` counts. It checks rows against their index entries and counters, not the file's page structure. It honours its context, so the job gives it a deadline. Its one read transaction keeps freed pages from reuse while it runs ([bbolt README][bbolt]), which a once-a-day pass over a small file can afford. An app with a job executor registers the ready-made verify kind of the [jobs guide](jobs.md#store-maintenance-jobs), which also serializes it with the export.
+API: none in the current release. `Verify` arrives in a later development tag. An app with a job executor registers the ready-made verify kind of the [jobs guide](jobs.md#store-maintenance-jobs) once go/jobs has a tag, and that kind also serializes the verify with the export.
 
 ## Scope limits
 
 The current release states these limits, and an app design MUST NOT depend on what they exclude.
 
-- **Compaction runs at open only.** bbolt never shrinks a file in place ([bbolt README][bbolt]), so deleted pages become reusable and the file itself shrinks only on a later open, when the thresholds of [`CompactPolicy`][CompactPolicy] are met and the compaction succeeds. In the current release the zero policy never compacts, so an app sets its thresholds, and a failed compaction keeps the file whole and opens it, reported in `OpenReport.CompactErr` ([`Open`][Open]). A design that deletes most of its rows does not count on getting the space back.
+- **The file does not shrink.** bbolt never shrinks a file in place ([bbolt README][bbolt]), so deleted pages become reusable and the file keeps its size. The current release has no compaction, which arrives in a later development tag. A design that deletes most of its rows does not count on getting the space back.
 - **One process writes a file.** bbolt holds an exclusive lock on the file ([bbolt README][bbolt]), and [`Open`][Open] answers [`ErrLocked`][errors] while another process holds it. A host command uses the same lock ([`LockPath`][LockPath]).
-- **The lock needs a local filesystem.** [`LockPath`][LockPath] uses `flock(2)`, which NFS and CIFS emulate with per-process locks, as its doc says. SQLite reports the same failure on network filesystems ([How to corrupt an SQLite database][sqlite-corrupt]).
+- **The lock needs a local filesystem.** [`LockPath`][LockPath] takes a `flock(2)` lease, and its doc limits the lease to a local filesystem. NFS and CIFS emulate `flock` with per-process byte-range locks ([flock(2)][flock]), so the lease's guarantees do not hold there. SQLite reports the same failure on network filesystems ([How to corrupt an SQLite database][sqlite-corrupt]).
 - **Read transactions stay short.** bbolt warns against long read transactions ([bbolt README][bbolt]), so a long read is paged and network calls run outside every transaction.
 
 ## Export and restore
@@ -149,7 +149,7 @@ The current release states these limits, and an app design MUST NOT depend on wh
 
 **Before an install, a restore or a reset MUST copy each part it replaces into that part's `copies/` folder, under one generation shared by the whole group, and MUST write each copy anew, never as a hard link.** The newest generations are kept to a count, and `store restore --from-copy <generation>` or `store restore --from-copy --part <name>...` is the rollback. A hook then never writes through to a kept file. These copies are the command's rollback, not a backup ([What the app does not do](#what-the-app-does-not-do)).
 
-API: no bolttable package ships these commands in the current release. Its primitives for them are [`LockPath`][LockPath] for the lock, [`DB.Verify`][DB.Verify] with `repair` false for `check` and with `repair` true for `repair`, which rewrites only index entries and counters and never a row. [`OpenReadOnly`][OpenReadOnly] takes a shared lock of its own and cannot open through a lock the command holds, so the current release offers `check` no read-only open under the command's lock. The rotation itself is the sealing library's ([`KeyFile.Rotate`][sealed-rotate] and [`KeyFile.Retire`][sealed-retire]), and key file handling is [security standard rule 7.5][std-secrets].
+API: no bolttable package ships these commands in the current release, and they arrive in a later development tag. The current release has their primitives. [`LockPath`][LockPath] takes the lock, and `Options.Lock` ([`Options`][Options]) opens each part under it. The [`Lock`][Lock] methods `WorkFile`, `TakeCopy`, `MarkInstall`, `Install`, `ClearInstall` and `PruneCopies` stage files, take copies and keep the install marker. [`Copies`][Copies] lists the copies, and [`DeleteUnparsableRows`][DeleteUnparsableRows] serves `store repair --delete-unparsable`. The current release has no verify for `check` or `repair`. [`OpenReadOnly`][OpenReadOnly] takes no lease, so `check` can open a part read-only while the command holds its lock. The rotation itself is the sealing library's ([`KeyFile.Rotate`][sealed-rotate] and [`KeyFile.Retire`][sealed-retire]), and key file handling is [security standard rule 7.5][std-secrets].
 
 ### What a restore selects
 
@@ -215,7 +215,7 @@ A bbolt transaction covers one file, and [`rename(2)`][rename] replaces one name
 | The last rename issued, before every changed directory is synced | Either live name may still need recovery. Blocked, even if both files open |
 | Every install durable, during the marker's removal | Both files are new. A marker that returns after a power loss is blocked until the command confirms completion. With the marker gone, the complete set serves |
 
-API: none in the current release.
+API: the store commands arrive in a later development tag, and the current release has their primitives for one part. [`Lock.MarkInstall`][Lock.MarkInstall] syncs `work/` and then writes the part's install mark. [`Lock.Install`][Lock.Install] renames a staged file from `work/` over the live path and syncs the parent. [`Lock.ClearInstall`][Lock.ClearInstall] syncs the parent, removes the mark and syncs the private directory. While a mark stands, every [`Open`][Open] and [`Create`][Create] of the path refuses with a [`*FileError`][FileError] whose check is `FileInstall`, and [`Lock.InstallMark`][Lock.InstallMark] reads the mark's record.
 
 ### Export
 
@@ -247,7 +247,7 @@ The button, the schedule, the prune and the daily verify run one at a time, on t
 
 **The app MUST NOT encrypt its exports.** The export folder is local recovery staging, and a lost disk takes it with the store. The owner's own tools encrypt the folder and copy it off the host with dated history: for example an encrypted disk, an encrypting backup tool run over the folder, or an encrypted share. **The app's documentation MUST list exactly which secrets its exports carry in clear,** such as password hashes, TOTP secrets and upstream credentials, and what the owner does when an export leaks, as [security standard rule 8.9][std-archives] says.
 
-API: none in the current release. [`DB.Backup`][DB.Backup] writes a compacted copy of every bucket, so it is no export of selected namespaces. The export kind is go/jobs', which has no tag yet. [`scheduler.Daily`][sched-Daily] is in go/scheduler's v3 prereleases.
+API: none in the current release. The export kind is go/jobs', which has no tag yet. [`scheduler.Daily`][sched-Daily] is in go/scheduler's v3 prereleases.
 
 ### What the app does not do
 
@@ -262,15 +262,14 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 - [ ] One store package opens every transaction, and prefixes are declared in one file. Each table has one owning package that keeps its handle unexported. A test lists every declared table, wherever declared, against the declaration file.
 - [ ] Every write goes through one helper with four outcomes: nil, refusal, write fault, corrupt row.
 - [ ] Every namespace is durable unless declared clearable, and each clearable one has its reason written beside it. Tables that reference each other clear together. A retired namespace is dropped behind a whole-file copy, and only a clearable namespace is ever cleared at open.
-- [ ] No code moves a store file aside or creates an empty one in its place. `Options.InvalidFile` is left at its zero value. Only a folder with no product file and no accounts holding a user is a first start, accounts with no user beside a marked product file are the accounts setup, after an interrupted first setup or `store reset --part accounts`, and every other state, a product file with no setup mark and an empty accounts file beside a product file included, is recovery naming its host command, and after the resets that command names, the folder is a first start or the installation serves. `store reset --part product` refuses beside an accounts store that will not open. Only first start, first setup and `store reset --part <name>` create a fresh file. Tests fail each file alone and both together, and restart between the token and setup.
+- [ ] No code moves a store file aside or creates an empty one in its place. Only a folder with no product file and no accounts holding a user is a first start, accounts with no user beside a marked product file are the accounts setup, after an interrupted first setup or `store reset --part accounts`, and every other state, a product file with no setup mark and an empty accounts file beside a product file included, is recovery naming its host command, and after the resets that command names, the folder is a first start or the installation serves. `store reset --part product` refuses beside an accounts store that will not open. Only first start, first setup and `store reset --part <name>` create a fresh file. Tests fail each file alone and both together, and restart between the token and setup.
 - [ ] An open failure keeps `/healthz` and `/metrics` up and answers as rules 12.2 and 12.3 say. Health output is checked against rule 10.6.
-- [ ] The process exits only on an unknown commit, which in the current release is every `ErrCommit` from `DB.Update` or `DB.Batch`. Every other store failure keeps it up. The failed call is answered as an unconfirmed outcome, the exit is replaceable in tests, and the restart policy has no retry limit.
+- [ ] The process exits only on an unknown commit, an `ErrCommitUnknown` from `DB.Update` or `DB.Batch`. Every other store failure keeps it up. The failed call is answered as an unconfirmed outcome, the exit is replaceable in tests, and the restart policy has no retry limit.
 - [ ] Every side effect runs after commit. An effect that must happen at least once is a row written in the same transaction and carried out idempotently by a later pass. The row of a person's unresolved outside act is durable, and on first open the app turns a `pending` one into `unknown`.
 - [ ] Each table's worth is stated: unique and durable, polled from an upstream and clearable, or the process's own and kept in memory.
 - [ ] Statistics history is a durable namespace with a stated bound, never read from `/metrics`.
 - [ ] Store conditions are derived from plain facts, one line each, in the app's conditions code.
 - [ ] A product file with a durable namespace is verified once a day on one serialized loop with no cadence setting, serialized with every verify and export under rule 8.5. A mismatch raises a store-drift condition carrying names and counts only (rule 10.2), a complete clean scan clears it, and the job never repairs.
-- [ ] Compaction thresholds are set, since the current release's zero policy never compacts.
 - [ ] Restore, rollback and reset are host commands only, apart from the restore at first setup, with the names and exit codes 0 to 5 of the two tables above (rules 8.6, 8.7). Each command takes each part's lock once and opens through it, and a restore prints the export's name, time, build and parts first and refuses only a schema the build cannot open, naming a build that can.
 - [ ] A restore installs its selected parts as one group, stages files as "What a restore selects" says, and a restore or a reset copies each replaced part into `copies/` under one generation, never by hard link. A restore from an older build names each namespace it cleared.
 - [ ] The restore bounds the export and stages the bytes it verified (rule 8.3), verifies each stage, and runs each hook on an independent copy, sealing every value under the live key into a fresh stage, and every check finishes before the marker.
@@ -287,38 +286,44 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 - [ ] The app encrypts no export, and its docs list the secrets an export carries in clear and give the leak response of rule 8.9.
 - [ ] The app keeps no archive set besides the export folder.
 
-[pkg]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0
-[Open]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Open
-[OpenReadOnly]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#OpenReadOnly
-[OpenFailure]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#OpenFailure
-[Schema]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Schema
-[Schema.Prefixes]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Schema.Prefixes
-[Define]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Define
-[DefineCounter]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DefineCounter
-[Counter.Value]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Counter.Value
-[CascadePrefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CascadePrefix
-[CascadeIndex]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CascadeIndex
-[DB.Update]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Update
-[DB.Batch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Batch
-[DB.Verify]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Verify
-[VerifyReport]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#VerifyReport
-[Mismatch]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Mismatch
-[Tx.AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Tx.AfterCommit
-[Table.NextID]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Table.NextID
-[Table.Prefix]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Table.Prefix
-[DB.Backup]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#DB.Backup
+[pkg]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1
+[Open]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Open
+[OpenReadOnly]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#OpenReadOnly
+[Schema]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Schema
+[DefineCounter]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DefineCounter
+[DB.Update]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Update
+[DB.Batch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Batch
+[Tx.AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
+[Table.NextID]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Table.NextID
 [inode]: https://man7.org/linux/man-pages/man7/inode.7.html
 [rename]: https://man7.org/linux/man-pages/man2/rename.2.html
 [fsync]: https://man7.org/linux/man-pages/man2/fsync.2.html
-[Stats]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Stats
 [docker-restart]: https://docs.docker.com/reference/cli/docker/container/run/#restart
-[Options]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#Options
-[ResetPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#ResetPolicy
-[FormatError]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#FormatError
-[InvalidFilePolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#InvalidFilePolicy
-[CompactPolicy]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#CompactPolicy
-[LockPath]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#LockPath
-[errors]: https://pkg.go.dev/github.com/cplieger/bolttable@v1.2.0#pkg-variables
+[Options]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Options
+[LockPath]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#LockPath
+[errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
+[ContractError]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#ContractError
+[Copies]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Copies
+[Counter.Total]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Counter.Total
+[Create]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Create
+[DefineTable]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DefineTable
+[DeleteUnparsableRows]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DeleteUnparsableRows
+[Faults]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1/bolttabletest#Faults
+[FileError]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#FileError
+[Live.OnOpen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.OnOpen
+[NewLive]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#NewLive
+[Lock]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Lock
+[Lock.ClearInstall]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Lock.ClearInstall
+[Lock.Install]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Lock.Install
+[Lock.InstallMark]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Lock.InstallMark
+[Lock.MarkInstall]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Lock.MarkInstall
+[NamespaceOptions]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#NamespaceOptions
+[OutageClass]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#OutageClass
+[Schema.Table]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Schema.Table
+[Schema.Tables]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Schema.Tables
+[TableInfo]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#TableInfo
+[TableOptions]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#TableOptions
+[WriteOutcome]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#WriteOutcome
 [sealed-rotate]: https://pkg.go.dev/github.com/cplieger/go/sealed@v1.0.0-dev.6#KeyFile.Rotate
 [sealed-retire]: https://pkg.go.dev/github.com/cplieger/go/sealed@v1.0.0-dev.6#KeyFile.Retire
 [std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
@@ -344,3 +349,4 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 [bbolt]: https://github.com/etcd-io/bbolt/blob/main/README.md
 [bbolt-cli]: https://github.com/etcd-io/bbolt/blob/main/cmd/bbolt/README.md
 [sqlite-corrupt]: https://www.sqlite.org/howtocorrupt.html
+[flock]: https://man7.org/linux/man-pages/man2/flock.2.html

@@ -33,8 +33,8 @@ type OfflinePart struct {
 	// no trust another part's install invalidates.
 	TrustReset TrustResetHook
 	// Verify is the part's own logical checks, report-only, which only
-	// store check and Snapshot.Verify, run by go/jobs' verify kind, run,
-	// after the core's Verify. nil: the part gets the core's Verify alone.
+	// store check and Snapshot.Verify run, after the core's Verify. nil:
+	// the part gets the core's Verify alone.
 	Verify VerifyHook
 	// HoldsUser answers whether the part's file holds a user, read in one
 	// View of its live file opened read-only under the held lease.

@@ -71,9 +71,7 @@ type Filesystem struct {
 // FilesystemAt reads the filesystem holding d, a directory the caller
 // opened (O_DIRECTORY|O_NOFOLLOW), through fstatfs on its descriptor, never
 // by a path lookup. It belongs to no open, so Faults.Free does not answer
-// it. snapshot's ExportTo reads its export folder's free space with it on
-// every run, and CheckExportDir the folder's filesystem type, a warning
-// when Enforced is false, never a refusal.
+// it.
 func FilesystemAt(d *os.File) (Filesystem, error) {
 	if d == nil {
 		return Filesystem{}, fmt.Errorf("%w: FilesystemAt of a nil directory", ErrMisuse)

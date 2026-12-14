@@ -56,7 +56,11 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/bol
 
 ## Status
 
-`v2.0.0-dev.1` is the first development tag of `/v2`. It carries the write core and the files beside a store. That covers the declarations, the opens, the `Live` handle and `Update` and `Batch` through one writer. It also covers the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract. Schema evolution, the change feed's reads, `Verify`, backups, compaction and the store commands arrive in later development tags. Every name can still change before `v2.0.0`.
+`v2.0.0-dev.1` is the first development tag of `/v2`. It carries the write core and the files beside a store. That covers the declarations, the opens, the `Live` handle and `Update` and `Batch` through one writer. It also covers the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract.
+
+Schema evolution, the change feed's reads, `Verify`, backups, compaction and the store commands arrive in later development tags. The dev.1 API does not change after the tag, and later tags only add calls, fields and behaviour.
+
+**Warning:** dev.1 gives no migration or restore guarantee. The next development tag and every later one refuse a dev.1 file with `ErrFormat`. Build on dev.1 only with a store your app can reseed, and reseed it when you upgrade.
 
 ## Files beside a store
 
@@ -71,6 +75,7 @@ An `Update` or `Batch` call that returned nil survives a process kill, and power
 - [Files beside a store](docs/files.md) lists the lock file, the private directory and the copies.
 - [Durability](docs/durability.md) states what an acknowledged commit survives.
 - [Writes and errors](docs/writes-and-errors.md) covers the write rules, the error catalogue and the nesting rules.
+- The app guides design an app's [store](docs/app-store.md), [settings](docs/settings.md), [change feed](docs/changefeed.md) and [job records](docs/jobs.md) on bolttable.
 
 ## Contributing
 

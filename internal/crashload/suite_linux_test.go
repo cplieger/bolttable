@@ -421,111 +421,10 @@ func TestSuiteVerbRefusesBadSelections(t *testing.T) {
 		{"suite", "-work", t.TempDir(), "-controls-only", "-seed", "2"},
 		{"suite", "-work", t.TempDir(), "-seed", "3"},
 		{"suite", "-work", t.TempDir(), "-seed", "0"},
-		{"suite", "-work", t.TempDir(), "-shard", "1/2"},
-		{"suite", "-work", t.TempDir(), "-controls-only", "-shard", "1/2"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "0/2"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "3/2"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "1/0"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "1"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "1/2/3"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "a/2"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", "+1/2"},
-		{"suite", "-work", t.TempDir(), "-seed", "1", "-shard", ""},
 	} {
 		var stderr bytes.Buffer
 		if rc := realMain(args, nil, &bytes.Buffer{}, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
 			t.Errorf("%q = %d, %q, want 2 with the usage", args, rc, stderr.String())
-		}
-	}
-}
-
-// pointsOf lists the entries out's point lines check for seed.
-func pointsOf(out string, seed int64) []int {
-	var points []int
-	re := regexp.MustCompile(fmt.Sprintf(`(?m)^point seed=%d entry=(\d+)/`, seed))
-	for _, m := range re.FindAllStringSubmatch(out, -1) {
-		var p int
-		fmt.Sscan(m[1], &p)
-		points = append(points, p)
-	}
-	return points
-}
-
-func TestShardsSplitTheKillPoints(t *testing.T) {
-	asChild(t, "open-1;start-0;ack-0")
-	withAllPhases(t)
-	newFakeHost(t)
-	rc, out := runSections(t, t.Context(), privateDir(t), sections{seed: 1, oneSeed: true})
-	if rc != 0 {
-		t.Fatalf("the unsharded run: rc %d:\n%s", rc, out)
-	}
-	whole := pointsOf(out, 1)
-	if !slices.Equal(whole, []int{0, 1, 2, 3, 4, 5}) {
-		t.Fatalf("the unsharded run checked %v, want 0 to 5", whole)
-	}
-	for _, n := range []int{1, 2, 3, 4} {
-		var union []int
-		for i := 1; i <= n; i++ {
-			f := newFakeHost(t)
-			rc, out := runSections(t, t.Context(), privateDir(t), sections{seed: 1, oneSeed: true, shard: i, shards: n})
-			if rc != 0 {
-				t.Fatalf("shard %d/%d: rc %d:\n%s", i, n, rc, out)
-			}
-			got := pointsOf(out, 1)
-			var want []int
-			for _, p := range whole {
-				if p%n == i-1 {
-					want = append(want, p)
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("shard %d/%d checked %v, want the entries p with p mod %d = %d: %v", i, n, got, n, i-1, want)
-			}
-			union = append(union, got...)
-			if s := f.state(); len(s) != 0 {
-				t.Errorf("shard %d/%d left %v", i, n, s)
-			}
-		}
-		slices.Sort(union)
-		if !slices.Equal(union, whole) {
-			t.Errorf("the %d shards together checked %v, want each of %v once", n, union, whole)
-		}
-	}
-}
-
-func TestSuiteVerbRunsAShard(t *testing.T) {
-	asChild(t, "open-1;start-0;ack-0")
-	withAllPhases(t)
-	newFakeHost(t)
-	var stdout, stderr bytes.Buffer
-	if rc := realMain([]string{"suite", "-work", privateDir(t), "-seed", "1", "-shard", "2/3"}, nil, &stdout, &stderr); rc != 0 {
-		t.Fatalf("suite -seed 1 -shard 2/3 = %d:\n%s%s", rc, stdout.String(), stderr.String())
-	}
-	if got := pointsOf(stdout.String(), 1); !slices.Equal(got, []int{1, 4}) {
-		t.Errorf("suite -seed 1 -shard 2/3 checked %v, want [1 4]", got)
-	}
-}
-
-func TestShardFailsOnlyWhereItHoldsTheFailure(t *testing.T) {
-	asChild(t, "open-1;start-0;ack-0")
-	withAllPhases(t)
-	// Only point 3's image ends with mark start-0, and shard 2/2 holds it.
-	t.Setenv(failMarkEnv, "start-0")
-	for _, c := range []struct {
-		shard int
-		rc    int
-	}{{1, 0}, {2, 1}} {
-		newFakeHost(t)
-		rc, out := runSections(t, t.Context(), privateDir(t), sections{seed: 1, oneSeed: true, shard: c.shard, shards: 2})
-		if rc != c.rc {
-			t.Errorf("shard %d/2: rc %d, want %d:\n%s", c.shard, rc, c.rc, out)
-		}
-		errs := errorLines(out)
-		if c.rc == 0 && len(errs) != 0 {
-			t.Errorf("shard %d/2 reported %q", c.shard, errs)
-		}
-		if c.rc != 0 && (len(errs) != 1 || !strings.Contains(errs[0], `seed 1 entry 3/5 after mark "start-0": check failed`)) {
-			t.Errorf("shard %d/2 reported %q, want the one failure at entry 3", c.shard, errs)
 		}
 	}
 }
@@ -568,6 +467,30 @@ func TestSuiteReplaysEveryEntry(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(work); len(entries) != 0 {
 		t.Errorf("the suite left %v in its working directory", entries)
+	}
+}
+
+func TestSuiteFailsASeedAtTheImageThatFails(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	// Only point 3's image ends with mark start-0, so only its check fails,
+	// and the seed run still checks every later point.
+	t.Setenv(failMarkEnv, "start-0")
+	f := newFakeHost(t)
+	rc, out := runSections(t, t.Context(), privateDir(t), sections{seed: 1, oneSeed: true})
+	if rc != 1 {
+		t.Errorf("rc %d, want 1:\n%s", rc, out)
+	}
+	if errs := errorLines(out); len(errs) != 1 || !strings.Contains(errs[0], `seed 1 entry 3/5 after mark "start-0": check failed`) {
+		t.Errorf("reported %q, want the one failure at entry 3", errs)
+	}
+	for p := range 6 {
+		if want := fmt.Sprintf("point seed=1 entry=%d/5 ", p); !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the fake still holds %v", s)
 	}
 }
 

@@ -16,6 +16,13 @@ OutageClass names why a file does not serve, for a recovery page, a store-status
 view or a log line, not a health check; WriteOutcome classes a write's answer
 for an app's one write helper.
 
+CONSTANTS
+
+const BlobHeaderSize = 49
+    BlobHeaderSize is the stored length of a blob row's header. A blob table's
+    MaxValue is its largest payload plus BlobHeaderSize.
+
+
 VARIABLES
 
 var ErrCallback = errors.New("bolttable: declared function failed")
@@ -186,6 +193,11 @@ var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failur
 
 FUNCTIONS
 
+func Blobs(o BlobOptions) (Codec[Blob], error)
+    Blobs returns the blob codec, format "bolttable.blob". Its descriptor is
+    OpaqueDescriptor(o.Layout). It answers ErrMisuse for an empty or invalid
+    Layout and an invalid Revision, so it returns an error as DefineTable does.
+
 func Copies(livePath string) ([]Copy, error)
     Copies lists livePath's copies of both kinds, newest first, by the exact
     name parse pruning uses. It reads only copies/ and needs no lease; a file
@@ -200,6 +212,13 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
     Tx's answer as Update gives it, and its panic as a *CallbackError of kind
     CallbackCreate, each linking nothing. A failure after the link leaves a
     complete store for Open.
+
+func DecodeRemovedBlob[K any](t *Table[K, Blob], r Removed) (K, BlobHeader, error)
+    DecodeRemovedBlob decodes a Removed row of a blob table into its key and
+    header. Every removal the library starts on a Blobs table carries the header
+    alone, with Header set. A Removed of another table or without Header set,
+    or a t whose value codec is not one returned by Blobs, answers ErrMisuse;
+    a header that does not parse answers a *CorruptError.
 
 func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
 	via *Index[CK, CV], name string, prefix func(PK) []byte,
@@ -231,6 +250,13 @@ func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
     taken, a Revision outside the declared-revision rules, an empty Revision
     (the message carries a fresh random one to paste), or a sealed schema.
 
+func DefineCounterOnHeader[K any](t *Table[K, Blob], name string, o CounterOptions,
+	weight func(k K, h BlobHeader) (int64, error),
+) (*Counter[K, Blob], error)
+    DefineCounterOnHeader declares a counter whose weights are computed from a
+    blob row's key and header. It answers ErrMisuse unless t's value codec is
+    one returned by Blobs.
+
 func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 	entries func(k K, v *V) ([]Entry, error),
 ) (*Index[K, V], error)
@@ -241,6 +267,14 @@ func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
     a name outside the rules or taken, a Revision outside the declared-revision
     rules, an empty Revision (the message carries a fresh random one to paste),
     or a sealed schema.
+
+func DefineIndexOnHeader[K any](t *Table[K, Blob], name string, o IndexOptions,
+	entries func(k K, h BlobHeader) ([]Entry, error),
+) (*Index[K, Blob], error)
+    DefineIndexOnHeader declares an index whose entries are computed from a blob
+    row's key and header. On a Blobs table every index, counter, grouped counter
+    and expiry is a header variant. It answers ErrMisuse unless t's value codec
+    is one returned by Blobs.
 
 func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	k KeyCodec[K], v Codec[V], o TableOptions,
@@ -272,6 +306,15 @@ func FilesystemAt(d *os.File) (Filesystem, error)
 func FormatDigest(d [32]byte) string
     FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
     digits.
+
+func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, found bool, err error)
+    GetBlobHeader reads k's stored header and the stored value's length, with
+    no payload copy and no payload page read. found is false, with a nil error,
+    only when no row is stored at k. A header that does not parse answers a
+    *CorruptError with What CorruptRowValue, and a stored length that disagrees
+    with Size one with What CorruptPayload; no hash is computed. It answers
+    ErrMisuse unless t's value codec is one returned by Blobs. r is a View's,
+    a write transaction's tx.Read() or a ReadDB's read.
 
 func LockPath(ctx context.Context, path string) (*Lock, error)
     LockPath takes the exclusive lease on path, creating <path>.lock at 0600
@@ -328,6 +371,15 @@ func ParseDigest(s string) ([32]byte, error)
     ParseDigest parses "sha256:" and 64 lowercase hex digits, the form
     FormatDigest prints; any other string answers ErrMisuse.
 
+func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range,
+	fn func(k K, h BlobHeader) (bool, error),
+) error
+    ScanBlobHeaders calls fn with the key and stored header of each row in rg,
+    in rg's order (Range.Reverse honoured), until fn returns false or an error,
+    and returns fn's error as is. It checks each row as GetBlobHeader does, and
+    the context as Table.Scan does (before the first row and after every 256).
+    It answers ErrMisuse unless t's value codec is one returned by Blobs.
+
 func TryLockPath(path string) (*Lock, error)
     TryLockPath is LockPath's single attempt: ErrLocked at once while another
     holder has the lease.
@@ -340,6 +392,41 @@ func WithLabel(ctx context.Context, label string) context.Context
 
 
 TYPES
+
+type Blob struct {
+	// Base is the blob's own time, which retention on its header reads;
+	// usually the operation's Op.Now. It is stored as Unix nanoseconds in
+	// UTC, without a monotonic reading. A Base outside SetOp's range, the
+	// zero time included, makes Append answer an error wrapping ErrMisuse,
+	// a codec fault that poisons the write's transaction.
+	Base time.Time
+	// Data is the payload. Get returns a copy the caller owns, of length
+	// Size and never nil; Put stores a nil Data as an empty payload.
+	Data []byte
+}
+    Blob is one blob table row. Put computes the payload's size and hash;
+    the caller never supplies them.
+
+type BlobHeader struct {
+	Base   time.Time // UTC
+	Size   uint64    // the payload's length in bytes
+	SHA256 [32]byte  // the payload's SHA-256
+}
+    BlobHeader is what a blob row's header holds. The header variants,
+    library-started removals, GetBlobHeader, ScanBlobHeaders and Verify read it
+    without the payload.
+
+type BlobOptions struct {
+	// Revision is the app's revision of what the payload means; empty is a
+	// valid first revision. The codec reports Revision joined to "b1", its
+	// framing's library revision.
+	Revision string
+	// Layout names the payload's encoding (an app's cue encoding, a zip
+	// archive) by OpaqueDescriptor's rules; required. A new encoding under
+	// one Layout is a Revision change.
+	Layout string
+}
+    BlobOptions configures Blobs.
 
 type BytesKey struct{}
     BytesKey stores a []byte key as is. Format "bolttable.bytes", revision "1".
@@ -1904,6 +1991,10 @@ type TableOptions struct {
 	// stored beside Silent, outside every digest. The library cannot read
 	// a codec's bytes, so every table holding a sealed value declares it.
 	Sealed bool
+	// MaxValue is the largest encoded value Put accepts, framing included,
+	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
+	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
+	MaxValue int
 }
     TableOptions configures a table.
 

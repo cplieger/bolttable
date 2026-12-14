@@ -92,8 +92,8 @@ func (b ownerBuild) create(t *testing.T) string {
 }
 
 // refusesOn requires the open of path under b to answer a *ContractError
-// with a constraint finding for cascade owns at each of tables, the
-// directory byte-identical.
+// with a constraint finding for cascade owns at each of tables, in any
+// order, the directory byte-identical.
 func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -114,7 +114,8 @@ func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
 			}
 		}
 	}
-	if !slices.Equal(got, tables) {
+	slices.Sort(got)
+	if !slices.Equal(got, slices.Sorted(slices.Values(tables))) {
 		t.Errorf("constraint findings at %q, want at %q (%+v)", got, tables, ce.Differences)
 	}
 	sameTree(t, dir, before)

@@ -79,7 +79,7 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.decode(bytes.Clone(v))
+		val, err := d.readDerived(v, false)
 		if err != nil {
 			return err
 		}
@@ -131,7 +131,7 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.decode(bytes.Clone(v))
+		val, err := d.readDerived(v, false)
 		if err != nil {
 			return err
 		}

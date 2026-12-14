@@ -42,12 +42,12 @@ func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
 func (w *rowWrite) deleteDamaged() (bool, error) {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
-	stored, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
+	stored, _, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), w.key)
 	if !found {
 		return false, nil
 	}
 	if !nested {
-		if _, err := d.decode(stored); err == nil {
+		if _, err := d.readDerived(stored, true); err == nil {
 			return false, nil
 		}
 	}
@@ -200,7 +200,7 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 			bad = append(bad, bytes.Clone(k))
 			continue
 		}
-		if _, err := d.decode(bytes.Clone(v)); err != nil {
+		if _, err := d.readDerived(v, false); err != nil {
 			return 0, d.undecodable(k, tx.read.fingerprint(k))
 		}
 	}
@@ -238,7 +238,7 @@ func (tx *Tx) rebuild(d *tableDef, tb *bbolt.Bucket) error {
 	sums := make([]wide, len(d.counters))
 	cur := tb.Bucket(rowsBucket).Cursor()
 	for k, v := cur.First(); k != nil; k, v = cur.Next() {
-		if err := tx.rebuildRow(d, tb, bytes.Clone(k), bytes.Clone(v), sums); err != nil {
+		if err := tx.rebuildRow(d, tb, bytes.Clone(k), bytes.Clone(d.headerPrefix(v)), sums); err != nil {
 			return err
 		}
 	}
@@ -253,7 +253,7 @@ func (tx *Tx) rebuildRow(d *tableDef, tb *bbolt.Bucket, rowKey, value []byte, su
 	if err != nil {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
 	}
-	cv, err := d.decode(value)
+	cv, err := d.readDerived(value, true)
 	if err != nil {
 		return d.undecodable(rowKey, fp())
 	}

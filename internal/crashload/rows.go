@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/go/filesafe"
@@ -119,6 +120,39 @@ func deletes(i uint64, update bool) uint64 {
 	return i - 5
 }
 
+// overwrites is the blob operation i overwrites, 0 for none: an Update
+// whose i is a multiple of eleven overwrites blob i - 3, and a Batch
+// member nothing, so no overwrite shares a group with the write of its
+// target.
+func overwrites(i uint64, update bool) uint64 {
+	if !update || i%11 != 0 {
+		return 0
+	}
+	return i - 3
+}
+
+// blob is blob target as operation writer writes it: Base at writer
+// nanoseconds after the Unix epoch, and a payload of target, writer, then
+// eight bytes drawn from the seed, target and writer.
+func (w *workload) blob(target, writer uint64) *bolttable.Blob {
+	r := rand.New(rand.NewPCG(uint64(w.seed)^writer, target)) //nolint:gosec // a fixture's reproducible bytes, no secret
+	p := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, target), writer)
+	p = binary.LittleEndian.AppendUint64(p, r.Uint64())
+	return &bolttable.Blob{Base: time.Unix(0, int64(writer)).UTC(), Data: p} //nolint:gosec // G115: an operation number is far below 2^63
+}
+
+// writeBlobs is operation i's blob writes: blob i, then blob over when
+// over is not 0 and row over is stored in tx.
+func (w *workload) writeBlobs(tx *bolttable.Tx, t *tables, i, over uint64) error {
+	if err := t.blobs.Put(tx, i, w.blob(i, i)); err != nil || over == 0 {
+		return err
+	}
+	if _, found, err := t.rows.Get(tx.Read(), over); err != nil || !found {
+		return err
+	}
+	return t.blobs.Put(tx, over, w.blob(over, i))
+}
+
 // outcome is an operation's answer as its mark records it.
 type outcome int
 
@@ -179,11 +213,12 @@ func (w *workload) open() (*store, error) {
 
 // write is operation i's transaction: its Op and stamp, row i with its
 // payload, which the pipeline indexes and counts, its log row, its two
-// parts, and the scheduled deletion, which cascades to the deleted row's
-// parts.
+// parts, blob i, the scheduled overwrite of an earlier blob when its row
+// is stored, and the scheduled deletion, which cascades to the deleted
+// row's parts and blob.
 func (w *workload) write(t *tables, i uint64, size int, update bool) func(*bolttable.Tx) error {
 	p := payload(w.seed, i, size)
-	gone := deletes(i, update)
+	gone, over := deletes(i, update), overwrites(i, update)
 	open, back := w.opens, w.clockBack
 	return func(tx *bolttable.Tx) error {
 		stamp, stampErr := stampFirst(tx, back)
@@ -202,6 +237,9 @@ func (w *workload) write(t *tables, i uint64, size int, update bool) func(*boltt
 			if err := t.parts.Put(tx, k, &part); err != nil {
 				return err
 			}
+		}
+		if err := w.writeBlobs(tx, t, i, over); err != nil {
+			return err
 		}
 		if gone != 0 {
 			_, err := t.rows.Delete(tx, gone)

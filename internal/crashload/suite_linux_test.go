@@ -470,6 +470,30 @@ func TestSuiteReplaysEveryEntry(t *testing.T) {
 	}
 }
 
+func TestSuiteFailsASeedAtTheImageThatFails(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	// Only point 3's image ends with mark start-0, so only its check fails,
+	// and the seed run still checks every later point.
+	t.Setenv(failMarkEnv, "start-0")
+	f := newFakeHost(t)
+	rc, out := runSections(t, t.Context(), privateDir(t), sections{seed: 1, oneSeed: true})
+	if rc != 1 {
+		t.Errorf("rc %d, want 1:\n%s", rc, out)
+	}
+	if errs := errorLines(out); len(errs) != 1 || !strings.Contains(errs[0], `seed 1 entry 3/5 after mark "start-0": check failed`) {
+		t.Errorf("reported %q, want the one failure at entry 3", errs)
+	}
+	for p := range 6 {
+		if want := fmt.Sprintf("point seed=1 entry=%d/5 ", p); !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the fake still holds %v", s)
+	}
+}
+
 func TestSuiteRefusesAWorkloadDefect(t *testing.T) {
 	for _, c := range []struct{ name, script, want string }{
 		{"a failing workload", "open-1;exit=2", "workload"},

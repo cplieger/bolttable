@@ -101,34 +101,78 @@ func TestJournalEntryPerClearedTable(t *testing.T) {
 	stored := grouped(grouped(clearable(), "app.t", "app.g"), "app.u", "app.g")
 	stored.tables = append(stored.tables, ctable{ns: "app", id: "app.c", prefix: 3, rev: "a"})
 	stored = stored.declaring(cascadeOwns("app.t", "app.c", "c1"))
-	path := createContract(t, stored)
-	for _, id := range []string{"app.t", "app.u", "app.c"} {
-		putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
+	newPath := func(t *testing.T) string {
+		t.Helper()
+		path := createContract(t, stored)
+		for _, id := range []string{"app.t", "app.u", "app.c"} {
+			putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
+		}
+		return path
 	}
-	start := time.Now()
-	entries, epoch := openPending(t, path, revised(stored, "app.t", "b"), "build-b")
-	end := time.Now()
+	t.Run("an open's clear", func(t *testing.T) {
+		path := newPath(t)
+		start := time.Now()
+		entries, epoch := openPending(t, path, revised(stored, "app.t", "b"), "build-b")
+		end := time.Now()
+		wantClosureEntries(t, entries, epoch, bolttable.ClearCodec)
+		for i, e := range entries {
+			if !e.At.Equal(entries[0].At) {
+				t.Errorf("entry %d's At = %v, want the one reading %v", i, e.At, entries[0].At)
+			}
+			if e.At.Before(start) || e.At.After(end) {
+				t.Errorf("%s's At = %v, want between the open's start %v and its return %v", e.Table, e.At, start, end)
+			}
+		}
+	})
+	t.Run("Tx.Clear", func(t *testing.T) {
+		path := newPath(t)
+		db, tables := openUnder(t, path, stored, "build-a")
+		now := time.Now().Add(-time.Hour).Truncate(time.Second)
+		var entries []bolttable.JournalEntry
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := bind(tx, now); err != nil {
+				return err
+			}
+			if err := tx.Clear(tables["app.t"]); err != nil {
+				return err
+			}
+			var err error
+			if entries, err = tx.Read().PendingResets(); err != nil {
+				return err
+			}
+			return ackAll(tx)
+		}); err != nil {
+			t.Fatalf("the clearing Update: %v", err)
+		}
+		wantClosureEntries(t, entries, db.Epoch(), bolttable.ClearRequested)
+		for _, e := range entries {
+			if !e.At.Equal(now) {
+				t.Errorf("%s's At = %v, want the bound Op's Now %v", e.Table, e.At, now)
+			}
+		}
+	})
+}
+
+// wantClosureEntries requires entries to be TestJournalEntryPerClearedTable's
+// closure, app.t cleared for reason, app.c and app.u through it, each at
+// epoch's table generation 2, sorted by table ID.
+func wantClosureEntries(t *testing.T, entries []bolttable.JournalEntry, epoch [16]byte, reason bolttable.ClearReason) {
+	t.Helper()
 	if len(entries) != 3 {
 		t.Fatalf("PendingResets = %+v, want three entries", entries)
 	}
 	want := map[string][2]string{
 		"app.c": {string(bolttable.ClearCascade), "app.t"},
-		"app.t": {string(bolttable.ClearCodec), ""},
+		"app.t": {string(reason), ""},
 		"app.u": {string(bolttable.ClearGrouped), "app.t"},
 	}
-	for i, e := range entries {
+	for _, e := range entries {
 		w := want[e.Table]
 		if string(e.Reason) != w[0] || e.Cause != w[1] || e.Namespace != "app" {
 			t.Errorf("%s's entry = %+v, want reason %s and cause %q", e.Table, e, w[0], w[1])
 		}
 		if e.Generation != genOf(epoch, 2) {
 			t.Errorf("%s's Generation = %x, want the open's epoch and table generation 2", e.Table, e.Generation)
-		}
-		if !e.At.Equal(entries[0].At) {
-			t.Errorf("entry %d's At = %v, want the one reading %v", i, e.At, entries[0].At)
-		}
-		if e.At.Before(start) || e.At.After(end) {
-			t.Errorf("%s's At = %v, want between the open's start %v and its return %v", e.Table, e.At, start, end)
 		}
 	}
 	if !slices.IsSortedFunc(entries, func(a, b bolttable.JournalEntry) int { return strings.Compare(a.Table, b.Table) }) {
@@ -237,6 +281,34 @@ func TestPendingEntryNeverLost(t *testing.T) {
 	if left := pendingOf(t, db); !slices.ContainsFunc(left, func(e bolttable.JournalEntry) bool { return e.Table == "app.u" }) {
 		t.Errorf("app.u's entry is gone: %+v", left)
 	}
+	t.Run("Tx.Clear", func(t *testing.T) {
+		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		reconcile := func(tx *bolttable.Tx) error { return tables["app.k1"].Put(tx, 1, &row{N: 0}) }
+		if err := clearIn(t, db, tables["app.t"], reconcile); !errors.Is(err, bolttable.ErrClearUnacknowledged) {
+			t.Fatalf("an Update that clears and acknowledges nothing = %v, want ErrClearUnacknowledged", err)
+		}
+		wantUncleared(t, db, tables)
+		if n, _ := rowN(t, db, tables["app.k1"], 1); n != 1 {
+			t.Errorf("the kept row naming app.t's row 1 has n %d after the refused Update, want 1", n)
+		}
+		if err := clearIn(t, db, tables["app.t"], func(tx *bolttable.Tx) error {
+			if err := reconcile(tx); err != nil {
+				return err
+			}
+			return ackAll(tx)
+		}); err != nil {
+			t.Fatalf("an Update that clears, reconciles and acknowledges = %v", err)
+		}
+		if _, ok := rowN(t, db, tables["app.t"], 1); ok {
+			t.Error("app.t kept its row 1 after the acknowledged clear")
+		}
+		if n, _ := rowN(t, db, tables["app.k1"], 1); n != 0 {
+			t.Errorf("the reconciled kept row has n %d, want 0", n)
+		}
+		if p := pendingOf(t, db); len(p) != 0 {
+			t.Errorf("PendingResets = %+v, want none", p)
+		}
+	})
 }
 
 func TestPendingResetsReported(t *testing.T) {

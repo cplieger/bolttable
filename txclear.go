@@ -51,15 +51,15 @@ type txClear struct {
 
 // Clear clears the named clearable tables and every table their clear
 // closure reaches in this transaction, as its first write. It checks the
-// closure against the stored manifests and the build, then runs steps 1 to
-// 5 of "What a clear does", writing one reset-journal entry per cleared
+// closure against the stored manifests and the build, then clears it as
+// an open's clear does, writing one reset-journal entry per cleared
 // table. The caller reconciles its kept data and acknowledges each entry
 // with AckClear in the same transaction: a commit with an entry this clear
 // wrote still pending answers ErrClearUnacknowledged and rolls back. Clear
 // answers ErrMisuse for no tables, a table named twice, a table of another
 // schema, a kept table, a call inside Batch and a call after the
 // transaction's first write; ErrNoOp with no Op bound, since each entry
-// it writes holds the Op's Now (2.13); ErrReentrant from a callback context
+// it writes holds the Op's Now; ErrReentrant from a callback context
 // and inside an open iteration; a *ClearRefusedError when the stored contract
 // blocks the closure; and ErrTxDone after the transaction ended. Every
 // refusal is clean: nothing changed and the transaction stays usable. A
@@ -140,7 +140,7 @@ func (tx *Tx) clearDefs(tables []TableRef) ([]*tableDef, error) {
 }
 
 // clearPlan computes the closure of named from the stored manifests and
-// the build in the transaction's snapshot (2.12 step 2) and answers the
+// the build in the transaction's snapshot and answers the
 // plan that clears it, or the clean *ClearRefusedError naming its blocks.
 func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	stored, err := storedManifests(tx.phys.tx)
@@ -234,8 +234,8 @@ func (c *comparison) undeclaredCascades() {
 	}
 }
 
-// applyClear runs steps 1 to 5 of "What a clear does" for p in the
-// transaction, its entries at the bound Op's Now and its mark at the
+// applyClear clears p's tables in the transaction as an open's commit
+// point does, its entries at the bound Op's Now and its mark at the
 // transaction's first reserved revision.
 func (tx *Tx) applyClear(p *plan) error {
 	btx := tx.phys.tx
@@ -267,7 +267,7 @@ func (tx *Tx) applyClear(p *plan) error {
 }
 
 // clearAcknowledged is the commit's check of the entries the
-// transaction's Clear wrote (2.12 step 5): one still pending answers
+// transaction's Clear wrote: one still pending answers
 // ErrClearUnacknowledged, naming its table.
 func (tx *Tx) clearAcknowledged() error {
 	if tx.clear == nil {

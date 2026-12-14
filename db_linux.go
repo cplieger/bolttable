@@ -33,6 +33,7 @@ type opening struct {
 	base   string
 	opts   Options
 	last   lastStamp // the stamp record the planning step read
+	copy   string    // the path of the copy the open took, if any
 	owned  bool
 }
 
@@ -103,6 +104,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	if op.plan != nil {
 		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
 		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.plan.clearedEntries(epoch)
+		db.upgrade.Copy = op.copy
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
@@ -359,6 +361,13 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
+	if len(p.cleared) > 0 {
+		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
+		if err != nil {
+			return err
+		}
+		op.copy = c
+	}
 	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name)
 	h.ws, h.file = op.ws, op.ef
 	cpErr := commitPoint(&h, p, op.opts.Build)

@@ -671,9 +671,14 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 func TestUpgradeReport(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
-	report := clearWith(t, path, cl, "b", 0)
-	db, _ := openUnder(t, path, revised(cl, "app.t", "b"), "build-b")
-	pending := pendingOf(t, db)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	if err != nil {
+		t.Fatalf("the clear: %v", err)
+	}
+	report, pending := db.UpgradeReport(), pendingOf(t, db)
+	closeDB(t, db)
+	db, _ = openUnder(t, path, revised(cl, "app.t", "b"), "build-b")
 	quiet := db.UpgradeReport()
 	closeDB(t, db)
 	copies, err := bolttable.Copies(path)
@@ -688,7 +693,7 @@ func TestUpgradeReport(t *testing.T) {
 	}
 	if len(report.Cleared) != 1 || len(pending) != 1 || report.Cleared[0].Table != "app.t" || report.Cleared[0].Reason != bolttable.ClearCodec ||
 		report.Cleared[0].Generation != pending[0].Generation || len(report.Cleared[0].Findings) == 0 {
-		t.Errorf("Cleared = %+v, want app.t's codec entry with its findings, as PendingResets holds it (%+v)", report.Cleared, pending)
+		t.Errorf("Cleared = %+v, want app.t's codec entry with its findings, as the open's PendingResets holds it (%+v)", report.Cleared, pending)
 	}
 	if quiet.Attempt != 0 || quiet.Copy != "" || quiet.Cleared != nil {
 		t.Errorf("a quiet open's report = %+v, want Attempt 0, no Copy, no Cleared", quiet)

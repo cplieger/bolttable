@@ -47,18 +47,18 @@ func TestOwnerSentinels(t *testing.T) {
 }
 
 // answerCode is the code Owner's first matching entry answers for err, as
-// httpwire matches them; ok is false when no entry matches.
-func answerCode(o *httpwire.Owner, err error) (code errcode.Code, ok bool) {
+// httpwire matches them; it is empty when no entry matches.
+func answerCode(o *httpwire.Owner, err error) errcode.Code {
 	for _, oc := range o.Codes {
 		if !errors.Is(err, oc.Err) {
 			continue
 		}
 		if oc.Answer != nil {
-			return oc.Answer(err, time.Time{}).Code, true
+			return oc.Answer(err, time.Time{}).Code
 		}
-		return oc.Code, true
+		return oc.Code
 	}
-	return "", false
+	return ""
 }
 
 // outageCase is one error of TestOwnerAgreesWithOutageClass's corpus; inner
@@ -113,7 +113,7 @@ func TestOwnerAgreesWithOutageClass(t *testing.T) {
 	var residual []outageCase
 	for _, c := range outageCorpus(o) {
 		class, classed := bolttable.OutageClass(c.err)
-		got, _ := answerCode(o, c.err)
+		got := answerCode(o, c.err)
 		seen[got] = true
 		var want errcode.Code
 		switch {
@@ -167,7 +167,7 @@ func TestOwnerAgreesWithOutageClass(t *testing.T) {
 		})
 		for _, c := range residual {
 			class, _ := bolttable.OutageClass(c.err)
-			got, _ := answerCode(o, c.err)
+			got := answerCode(o, c.err)
 			if class != bolttable.ClassNewer || got != classCode(bolttable.ClassNewer) {
 				t.Errorf("%s: Owner answers %q, OutageClass %q; want newer for both", c.name, got, class)
 			}

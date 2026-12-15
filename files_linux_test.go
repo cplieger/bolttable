@@ -49,15 +49,17 @@ func tryLock(t *testing.T, path string) {
 	})
 }
 
-// fileErr requires err to be a *FileError with check for path.
+// fileErr requires err to be a *FileError with check naming path, a path
+// relative to the data file's directory, "" for the data file and that
+// directory.
 func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) {
 	t.Helper()
 	var fe *bolttable.FileError
 	if !errors.As(err, &fe) {
 		t.Fatalf("err = %v, want a *FileError", err)
 	}
-	if fe.Check != check || fe.Path != path {
-		t.Errorf("FileError{%q, %q}, want {%q, %q}", fe.Path, fe.Check, path, check)
+	if fe.Check != check || fe.Path() != path {
+		t.Errorf("FileError{%q, %q}, want {%q, %q}", fe.Path(), fe.Check, path, check)
 	}
 	if !errors.Is(err, bolttable.ErrFileRefused) {
 		t.Errorf("%v does not match ErrFileRefused", err)
@@ -257,7 +259,7 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 				before := snapshot(t, dir)
 				l, err := e.lock(path)
 				releaseIfHeld(t, l)
-				fileErr(t, err, bolttable.FileLock, path+".lock")
+				fileErr(t, err, bolttable.FileLock, "x.db.lock")
 				for _, s := range engineSentinels {
 					if errors.Is(err, s) {
 						t.Errorf("%v matches the engine's %v", err, s)
@@ -371,16 +373,16 @@ func TestPathRules(t *testing.T) {
 		} {
 			l, err := lock()
 			releaseIfHeld(t, l)
-			fileErr(t, err, bolttable.FileLock, path+".lock")
+			fileErr(t, err, bolttable.FileLock, "x.db.lock")
 			if !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("err = %v, want fs.ErrNotExist", err)
 			}
 		}
 		for _, e := range openSteps {
 			err := e.open(t, path)
-			check, at := bolttable.FileLock, path+".lock"
+			check, at := bolttable.FileLock, "x.db.lock"
 			if e.name == "OpenReadOnly" {
-				check, at = bolttable.FileData, path
+				check, at = bolttable.FileData, ""
 			}
 			fileErr(t, err, check, at)
 			if !errors.Is(err, fs.ErrNotExist) {
@@ -497,7 +499,7 @@ func TestDataFileOwnerOnly(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the open did not return within 5 s")
 			}
-			fileErr(t, err, bolttable.FileData, path)
+			fileErr(t, err, bolttable.FileData, "")
 			if c.want != nil && !errors.Is(err, c.want) {
 				t.Errorf("err = %v, want %v", err, c.want)
 			}
@@ -513,7 +515,7 @@ func TestDataFileOwnerOnly(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatalf("%s did not return within 5 s", e.name)
 				}
-				fileErr(t, err, bolttable.FileData, path)
+				fileErr(t, err, bolttable.FileData, "")
 				if after := snapshot(t, dir); after["x.db"] != before["x.db"] {
 					t.Errorf("%s changed the data path: %q, was %q", e.name, after["x.db"], before["x.db"])
 				}

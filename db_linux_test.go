@@ -200,7 +200,7 @@ func TestOpenNeverCreates(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("err = %v, want fs.ErrNotExist", err)
 		}
@@ -235,7 +235,7 @@ func TestOpenNeverCreates(t *testing.T) {
 		}
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("err = %v, want fs.ErrExist", err)
 		}
@@ -771,7 +771,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		if db != nil {
 			t.Fatal("answered a ReadDB")
 		}
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("err = %v, want fs.ErrNotExist", err)
 		}

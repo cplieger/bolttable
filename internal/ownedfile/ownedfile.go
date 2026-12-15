@@ -24,16 +24,15 @@ const (
 	checkBlocking Check = "blocking mode"  // O_NONBLOCK could not be cleared
 )
 
-// Error is a refusal: the check that refused and the path it names. It
-// carries no byte of the file.
+// Error is a refusal: the check that refused. It carries no path and no
+// byte of the file; the caller knows which file it opened.
 type Error struct {
-	Err   error // the system call's error, for fstat and blocking mode
+	Err   error // the system call's errno, for fstat and blocking mode
 	Check Check
-	Path  string
 }
 
 func (e *Error) Error() string {
-	msg := ErrRefused.Error() + ": " + string(e.Check) + ": " + e.Path
+	msg := ErrRefused.Error() + ": " + string(e.Check)
 	if e.Err != nil {
 		msg += ": " + e.Err.Error()
 	}
@@ -52,8 +51,8 @@ func (e *Error) Unwrap() error { return e.Err }
 // included (which os.Root follows), fails. It fstats the descriptor and
 // requires a regular file owned by the process's effective uid with no
 // group or other permission bits, then clears O_NONBLOCK. A refusal closes
-// what it opened and answers an *Error naming the check and the path; a
-// missing name answers the system's error, matching fs.ErrNotExist.
+// what it opened and answers an *Error naming the check; a failed open
+// answers the system's errno, a missing name matching fs.ErrNotExist.
 func Open(root *os.Root, name string, flag int) (*os.File, error) {
 	return openOwned(root, name, flag)
 }

@@ -160,7 +160,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 		}))
 		_, err := l.TakeCopy(t.Context(), gen)
 		planted := filepath.Join(copies, "old-1-"+gen)
-		fileErr(t, err, bolttable.FileData, planted)
+		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", filepath.Base(planted)))
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("err = %v, want fs.ErrExist", err)
 		}
@@ -351,7 +351,7 @@ func TestLockInstall(t *testing.T) {
 		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Install of a missing name = %v, want fs.ErrNotExist and no ErrMisuse", err)
 		}
-		fileErr(t, err, bolttable.FileReplace, missing)
+		fileErr(t, err, bolttable.FileReplace, filepath.Join(".x.db.bolttable", "work", filepath.Base(missing)))
 		sameTree(t, filepath.Dir(path), before)
 	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
@@ -420,7 +420,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 			}
 		}
 		err := l.Install(filepath.Base(name))
-		fileErr(t, err, bolttable.FileSync, filepath.Dir(path))
+		fileErr(t, err, bolttable.FileSync, "")
 		if !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want EIO", err)
 		}
@@ -483,10 +483,10 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	o.Lock = l
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
 	closeIfOpen(t, db)
-	fileErr(t, err, bolttable.FileInstall, markPath)
+	fileErr(t, err, bolttable.FileInstall, filepath.Join(".x.db.bolttable", "install.mark"))
 	db, err = bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
 	closeIfOpen(t, db)
-	fileErr(t, err, bolttable.FileInstall, markPath)
+	fileErr(t, err, bolttable.FileInstall, filepath.Join(".x.db.bolttable", "install.mark"))
 	sameTree(t, workOf(path), before)
 	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 	if err != nil {

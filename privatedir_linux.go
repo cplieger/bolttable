@@ -17,7 +17,7 @@ import (
 // proved. Every operation inside them goes through these roots, so no name
 // leaves them.
 type privateDir struct {
-	root, work, copies *os.Root
+	root, work, copies dirRoot
 }
 
 const (
@@ -35,7 +35,7 @@ func privateDirName(base string) string { return "." + base + privateDirTail }
 // an interrupted open's Mkdir may never have been synced. A refusal is a
 // *FileError with FilePrivateDir, and a failed sync one with FileSync.
 func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, error) {
-	root, err := provenDir(anchor, privateDirName(base), l)
+	root, err := provenDir(dataDir(anchor), privateDirName(base), l)
 	if err != nil {
 		return nil, err
 	}
@@ -55,13 +55,13 @@ func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, 
 
 // provenExisting proves each of names that exists inside parent before
 // any is created, so a refusal changes nothing.
-func provenExisting(parent *os.Root, names ...string) error {
+func provenExisting(parent dirRoot, names ...string) error {
 	for _, name := range names {
 		if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := filesafe.CheckPrivateDirInRoot(parent, name); err != nil {
-			return &FileError{Path: joinRoot(parent, name), Check: FilePrivateDir, Err: err}
+		if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+			return fileError(FilePrivateDir, parent.path(name), err)
 		}
 	}
 	return nil
@@ -69,24 +69,24 @@ func provenExisting(parent *os.Root, names ...string) error {
 
 // provenDir creates or keeps the directory name inside parent, proves it,
 // syncs parent and answers it opened as a root, proven again through it.
-func provenDir(parent *os.Root, name string, l *slog.Logger) (*os.Root, error) {
-	path := joinRoot(parent, name)
+func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
+	path := parent.path(name)
 	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
+		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
-	if err := filesafe.CheckPrivateDirInRoot(parent, name); err != nil {
-		return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
+	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
 	if err := publicationSync(parent, l); err != nil {
-		return nil, err
+		return dirRoot{}, err
 	}
-	root, err := parent.OpenRoot(name)
+	root, err := parent.openRoot(name)
 	if err != nil {
-		return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
+		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
-	if err := filesafe.CheckPrivateDirInRoot(root, "."); err != nil {
+	if err := filesafe.CheckPrivateDirInRoot(root.Root, "."); err != nil {
 		_ = root.Close()
-		return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
+		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
 	return root, nil
 }
@@ -94,8 +94,8 @@ func provenDir(parent *os.Root, name string, l *slog.Logger) (*os.Root, error) {
 // close closes the roots that are open.
 func (p *privateDir) close() error {
 	var errs []error
-	for _, r := range []*os.Root{p.copies, p.work, p.root} {
-		if r != nil {
+	for _, r := range []dirRoot{p.copies, p.work, p.root} {
+		if r.Root != nil {
 			errs = append(errs, r.Close())
 		}
 	}
@@ -113,16 +113,16 @@ var removeWorkEntry = func(work *os.Root, name string) error { return work.Remov
 // entry that is not a regular file stays and is logged. Nothing else is
 // touched. A failure is a *FileError with FileCleanup.
 func (p *privateDir) clean(l *slog.Logger) error {
-	entries, err := readDir(p.work)
+	entries, err := readDir(p.work.Root)
 	if err != nil {
-		return &FileError{Path: p.work.Name(), Check: FileCleanup, Err: err}
+		return fileError(FileCleanup, p.work.rel, err)
 	}
 	for _, e := range entries {
-		if err := removeWorkEntry(p.work, e.Name()); err != nil {
-			return &FileError{Path: joinRoot(p.work, e.Name()), Check: FileCleanup, Err: err}
+		if err := removeWorkEntry(p.work.Root, e.Name()); err != nil {
+			return fileError(FileCleanup, p.work.path(e.Name()), err)
 		}
 	}
-	for _, dir := range []*os.Root{p.root, p.copies} {
+	for _, dir := range []dirRoot{p.root, p.copies} {
 		if err := removeTemps(dir, l); err != nil {
 			return err
 		}
@@ -131,10 +131,10 @@ func (p *privateDir) clean(l *slog.Logger) error {
 }
 
 // removeTemps removes the regular filesafe temporaries at dir's top.
-func removeTemps(dir *os.Root, l *slog.Logger) error {
-	entries, err := readDir(dir)
+func removeTemps(dir dirRoot, l *slog.Logger) error {
+	entries, err := readDir(dir.Root)
 	if err != nil {
-		return &FileError{Path: dir.Name(), Check: FileCleanup, Err: err}
+		return fileError(FileCleanup, dir.rel, err)
 	}
 	for _, e := range entries {
 		if !filesafe.IsPackageTemp(e.Name()) {
@@ -144,8 +144,8 @@ func removeTemps(dir *os.Root, l *slog.Logger) error {
 			eventEntryLeft.log(l, entryKind(e.Type()))
 			continue
 		}
-		if err := filesafe.RemoveFileInRoot(dir, e.Name()); err != nil {
-			return &FileError{Path: joinRoot(dir, e.Name()), Check: FileCleanup, Err: err}
+		if err := filesafe.RemoveFileInRoot(dir.Root, e.Name()); err != nil {
+			return fileError(FileCleanup, dir.path(e.Name()), err)
 		}
 	}
 	return nil
@@ -196,7 +196,7 @@ var publishHook func(to string)
 // name. A name that exists answers a *FileError with FileData wrapping
 // fs.ErrExist and leaves it untouched; after a failed sync or unlink the
 // work/ name stays for the next writable open's clean-up.
-func publishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logger) error {
+func publishNew(root dirRoot, from, to string, dir, work dirRoot, l *slog.Logger) error {
 	if err := linkNew(root, from, to, dir, l); err != nil {
 		return err
 	}
@@ -204,20 +204,30 @@ func publishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logg
 }
 
 // linkNew is publishNew's link and sync.
-func linkNew(root *os.Root, from, to string, dir *os.Root, l *slog.Logger) error {
+func linkNew(root dirRoot, from, to string, dir dirRoot, l *slog.Logger) error {
 	if publishHook != nil {
 		publishHook(to)
 	}
 	if err := root.Link(from, to); err != nil {
-		return &FileError{Path: joinRoot(root, to), Check: FileData, Err: err}
+		return fileError(FileData, root.published(to), err)
 	}
 	return publicationSync(dir, l)
 }
 
+// published is the path a *FileError names for the name to that d
+// publishes: none in the data file's directory, whose one published name
+// is the data file.
+func (d dirRoot) published(to string) string {
+	if d.rel == "" {
+		return ""
+	}
+	return d.path(to)
+}
+
 // unlinkWork is publishNew's unlink of the published work/ name from.
-func unlinkWork(root *os.Root, from string, work *os.Root) error {
+func unlinkWork(root dirRoot, from string, work dirRoot) error {
 	if err := work.Remove(filepath.Base(from)); err != nil {
-		return &FileError{Path: joinRoot(root, from), Check: FileCleanup, Err: err}
+		return fileError(FileCleanup, root.path(from), err)
 	}
 	return nil
 }
@@ -227,9 +237,9 @@ func unlinkWork(root *os.Root, from string, work *os.Root) error {
 // rename is a *FileError with FileReplace; a failed parent sync answers
 // its *FileError with the new file standing at to; a failed work/ sync is
 // logged and refuses nothing.
-func publishReplace(anchor *os.Root, from, to string, work *os.Root, l *slog.Logger) error {
+func publishReplace(anchor dirRoot, from, to string, work dirRoot, l *slog.Logger) error {
 	if err := anchor.Rename(from, to); err != nil {
-		return &FileError{Path: joinRoot(anchor, to), Check: FileReplace, Err: err}
+		return fileError(FileReplace, "", err)
 	}
 	if err := publicationSync(anchor, l); err != nil {
 		return err

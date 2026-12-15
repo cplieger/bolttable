@@ -941,19 +941,27 @@ const (
 
 type FileError struct {
 	Err   error
-	Path  string
 	Check FileCheck
+	// Has unexported fields.
 }
     FileError reports a file or directory beside a store that bolttable refused
     or could not make durable. It matches ErrFileRefused and unwraps to Err,
-    the filesystem's or filesafe's error. Path is the absolute path it names;
-    it never holds stored bytes.
+    the filesystem's or filesafe's error with the operating system's path
+    errors reduced to their errno, so errors.Is still matches fs.ErrNotExist,
+    the errno and filesafe's sentinels. Neither its text nor any error below it
+    names a path; Path names a file bolttable derived.
 
 func (e *FileError) Error() string
-    Error names the check, the path and the cause.
+    Error names the check and the cause's reason, never a path.
 
 func (*FileError) Is(target error) bool
     Is reports whether target is ErrFileRefused.
+
+func (e *FileError) Path() string
+    Path answers the file the refusal names when bolttable derived it,
+    as a path relative to the data file's directory, such as app.db.lock or
+    .app.db.bolttable/work; it is empty for the data file and its directory,
+    which the caller named.
 
 func (e *FileError) Unwrap() error
     Unwrap returns Err.
@@ -2412,10 +2420,10 @@ func Open(root *os.Root, name string, flag int) (*os.File, error)
     descriptor of root.Open(".") and O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC added
     to flag, so any final symlink, one inside the root included (which os.Root
     follows), fails. It fstats the descriptor and requires a regular file owned
-    by the process's effective uid with no group or other permission bits, then
-    clears O_NONBLOCK. A refusal closes what it opened and answers an *Error
-    naming the check and the path; a missing name answers the system's error,
-    matching fs.ErrNotExist.
+    by the process's effective uid with no group or other permission bits,
+    then clears O_NONBLOCK. A refusal closes what it opened and answers an
+    *Error naming the check; a failed open answers the system's errno, a missing
+    name matching fs.ErrNotExist.
 
 
 TYPES
@@ -2434,12 +2442,11 @@ const (
     The checks Open refuses by.
 
 type Error struct {
-	Err   error // the system call's error, for fstat and blocking mode
+	Err   error // the system call's errno, for fstat and blocking mode
 	Check Check
-	Path  string
 }
-    Error is a refusal: the check that refused and the path it names. It carries
-    no byte of the file.
+    Error is a refusal: the check that refused. It carries no path and no byte
+    of the file; the caller knows which file it opened.
 
 func (e *Error) Error() string
 

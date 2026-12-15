@@ -3,6 +3,7 @@ package ownedfile_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,17 +99,24 @@ func unchanged(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
-func refusedNaming(t *testing.T, err error, check ownedfile.Check, path string) {
+// refusedBy requires err to be an *Error with check whose renderings name
+// no part of path.
+func refusedBy(t *testing.T, err error, check ownedfile.Check, path string) {
 	t.Helper()
 	if !errors.Is(err, ownedfile.ErrRefused) {
 		t.Fatalf("err = %v, want ErrRefused", err)
 	}
 	var re *ownedfile.Error
-	if !errors.As(err, &re) || re.Check != check || re.Path != path {
-		t.Errorf("err = %#v, want an *Error with check %q and path %q", re, check, path)
+	if !errors.As(err, &re) || re.Check != check {
+		t.Errorf("err = %#v, want an *Error with check %q", re, check)
 	}
-	if msg := err.Error(); !strings.Contains(msg, string(check)) || !strings.Contains(msg, path) {
-		t.Errorf("%q names neither the check %q nor the path %q", msg, check, path)
+	if msg := err.Error(); !strings.Contains(msg, string(check)) {
+		t.Errorf("%q does not name the check %q", msg, check)
+	}
+	for _, msg := range []string{err.Error(), fmt.Sprintf("%#v", err), fmt.Sprintf("%+v", *re)} {
+		if strings.Contains(msg, filepath.Dir(path)) {
+			t.Errorf("%q names the directory of %s", msg, path)
+		}
 	}
 	if strings.Contains(err.Error(), content) {
 		t.Errorf("%q holds the file's bytes", err)
@@ -162,7 +170,7 @@ func TestOpenedHandleChecks(t *testing.T) {
 					_ = f.Close()
 				}
 			})
-			refusedNaming(t, err, c.check, path)
+			refusedBy(t, err, c.check, path)
 			if o, cl := opens(), closes(); o != cl {
 				t.Errorf("%d descriptors opened, %d closed", o, cl)
 			}
@@ -192,6 +200,9 @@ func TestOpenedHandleChecks(t *testing.T) {
 		if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ownedfile.ErrRefused) {
 			t.Errorf("err = %v, want fs.ErrNotExist and no ErrRefused", err)
 		}
+		if errno, ok := err.(syscall.Errno); !ok || errno != syscall.ENOENT {
+			t.Errorf("err = %#v, want the bare errno ENOENT, naming no path", err)
+		}
 	})
 }
 
@@ -203,7 +214,7 @@ func TestOwnedOpenRefusesInRootSymlink(t *testing.T) {
 	}
 	root := openRoot(t, dir)
 	_, err := ownedfile.Open(root, "x.db", os.O_RDONLY)
-	refusedNaming(t, err, ownedfile.CheckSymlink, filepath.Join(dir, "x.db"))
+	refusedBy(t, err, ownedfile.CheckSymlink, filepath.Join(dir, "x.db"))
 	unchanged(t, filepath.Join(dir, "target"), 0o600)
 
 	for _, name := range []string{"sub/x.db", "", ".", ".."} {

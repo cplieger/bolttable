@@ -14,7 +14,9 @@ import (
 // outcome_unknown means the write may have run, so read its result before
 // sending it again. store_unavailable carries a StoreUnavailable detail.
 // The programming errors and faults with no outage class answer
-// internal_error.
+// internal_error. Its class and refusal codes are NoEffect, so a handler
+// returns a core error unchanged only from its first write; after a write
+// has committed, it answers its own code.
 func Owner() *httpwire.Owner {
 	o := &httpwire.Owner{
 		Name:      "bolttable",
@@ -102,7 +104,7 @@ var through = []struct {
 	{reflect.TypeFor[*bolttable.DrainError](), "wraps only the context's error, so it answers as that error does"},
 	{reflect.TypeFor[*bolttable.FileError](), "matches ErrFileRefused"},
 	{reflect.TypeFor[*bolttable.LayoutError](), "matches ErrNewerBuild"},
-	{reflect.TypeFor[*bolttable.PanicError](), "reaches a row only under a *CallbackError, which answers callback"},
+	{reflect.TypeFor[*bolttable.PanicError](), "reaches a row only wrapped, under a *CallbackError or a commit sentinel, which answers it"},
 	{reflect.TypeFor[*bolttable.SpaceError](), "matches ErrNoSpace"},
 	{reflect.TypeFor[*bolttable.WriteFenceError](), "matches ErrWriteFenced"},
 }

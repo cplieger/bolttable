@@ -35,7 +35,7 @@ func CodeSpecs() map[errcode.Code]httpwire.Spec {
 		classCode(bolttable.ClassUpgradeBlocked): unserved("The data file needs an upgrade step or a fix this version cannot apply. Check the server's log, then run a version that can."),
 		classCode(bolttable.ClassDamaged):        unserved("The data file is damaged. Restore it from a backup, then retry."),
 		classCode(bolttable.ClassFormat):         unserved("The data file is not one this version reads. Restore a copy this version wrote, then retry."),
-		classCode(bolttable.ClassUnwritable):     unserved("The data file cannot be written. Free space on its disk, then retry."),
+		classCode(bolttable.ClassUnwritable):     unserved("The data file cannot be written. Check the server's log and fix the cause it names, such as disk space or the file's owner or mode, then retry; if writes stay refused, restart the server."),
 		classCode(bolttable.ClassUnreadable):     unserved("The data file cannot be read. Check the server's log, then retry."),
 		codeCallback:                             {Status: http.StatusInternalServerError, Remediation: "The request may have run: check its result before sending it again; if it fails again, report its request id."},
 		codeConflict:                             {Status: http.StatusConflict, NoEffect: true, Remediation: "Another record already holds a value this one must keep unique. Change it, then resend."},
@@ -69,10 +69,7 @@ type StoreUnavailable struct {
 func storeUnavailable(err error, _ time.Time) *httpwire.Error {
 	d := StoreUnavailable{Outage: bolttable.ClassUnreadable}
 	if ce, ok := errors.AsType[*bolttable.ClosedError](err); ok {
-		d.Store = ce.Store
-		if ce.Class != "" {
-			d.Outage = ce.Class
-		}
+		d.Store, d.Outage = ce.Store, ce.Class
 	}
 	return &httpwire.Error{Code: httpwire.CodeStoreUnavailable, Detail: d}
 }

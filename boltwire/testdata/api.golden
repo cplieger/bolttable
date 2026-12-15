@@ -23,6 +23,9 @@ func Owner() *httpwire.Owner
     outcome_unknown means the write may have run, so read its result before
     sending it again. store_unavailable carries a StoreUnavailable detail. The
     programming errors and faults with no outage class answer internal_error.
+    Its class and refusal codes are NoEffect, so a handler returns a core error
+    unchanged only from its first write; after a write has committed, it answers
+    its own code.
 
 
 TYPES

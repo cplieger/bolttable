@@ -471,3 +471,14 @@ func TestStoreUnavailableDetail(t *testing.T) {
 		})
 	}
 }
+
+// TestStoreUnavailableBareClosed holds the answer to an ErrClosed with no
+// *ClosedError under it, as an app's own wrap gives, to no store name and
+// the unreadable class.
+func TestStoreUnavailableBareClosed(t *testing.T) {
+	e := storeUnavailable(fmt.Errorf("x: %w", bolttable.ErrClosed), time.Time{})
+	want := StoreUnavailable{Outage: bolttable.ClassUnreadable}
+	if e.Code != httpwire.CodeStoreUnavailable || e.Detail != want {
+		t.Errorf("answer %q with %+v; want store_unavailable with %+v", e.Code, e.Detail, want)
+	}
+}

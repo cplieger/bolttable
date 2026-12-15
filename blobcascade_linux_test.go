@@ -159,6 +159,43 @@ func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 }
 
 func TestBlobReferenceSurvivesRescan(t *testing.T) {
+	t.Run("a clear and a reversed rescan", testBlobRescanKeepsReference)
+	t.Run("a durable blob table owned from a clearable namespace", func(t *testing.T) {
+		s := mustSchema(t, "app")
+		scan := mustNamespace(t, s, "scan", bolttable.NamespaceOptions{ID: "scan", Clearable: true})
+		keep := mustNamespace(t, s, "keep", bolttable.NamespaceOptions{ID: "keep"})
+		items, err := bolttable.DefineTable(scan, 'i', "items", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "scan.items"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blobs, err := bolttable.DefineTable(keep, 'b', "blobs", bolttable.StringKey{}, blobCodec(t), bolttable.TableOptions{ID: "keep.blobs"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = bolttable.DefineCascadePrefix(items, blobs, "blobs", itemPrefix, itemOwns)
+		if err == nil {
+			_, err = bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+		}
+		if !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("a durable blob table owned from a clearable namespace = %v, want ErrMisuse at the seal", err)
+		}
+	})
+}
+
+// itemRef is a durable row that names an item by its natural key.
+type itemRef struct {
+	Item string `json:"item"`
+}
+
+// itemPrefix and itemOwns key an item's blob by the item's own key.
+func itemPrefix(k string) []byte { return []byte(k) }
+
+var itemOwns = bolttable.CascadeOptions[string, string, bolttable.Blob]{Revision: "a", OwnerKey: func(k string) (string, bool, error) { return k, true, nil }}
+
+// testBlobRescanKeepsReference clears a clearable namespace's items and
+// their OwnerKey blobs, rescans them in reversed order, and requires a
+// durable namespace's reference to resolve to the same item and blob.
+func testBlobRescanKeepsReference(t *testing.T) {
 	s := mustSchema(t, "app")
 	scan := mustNamespace(t, s, "scan", bolttable.NamespaceOptions{ID: "scan", Clearable: true})
 	keep := mustNamespace(t, s, "keep", bolttable.NamespaceOptions{ID: "keep"})
@@ -166,16 +203,83 @@ func TestBlobReferenceSurvivesRescan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blobs, err := bolttable.DefineTable(keep, 'b', "blobs", bolttable.StringKey{}, blobCodec(t), bolttable.TableOptions{ID: "keep.blobs"})
+	blobs, err := bolttable.DefineTable(scan, 'b', "blobs", bolttable.StringKey{}, blobCodec(t), bolttable.TableOptions{ID: "scan.blobs"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = bolttable.DefineCascadePrefix(items, blobs, "blobs", func(k string) []byte { return []byte(k) },
-		bolttable.CascadeOptions[string, string, bolttable.Blob]{Revision: "a", OwnerKey: func(k string) (string, bool, error) { return k, true, nil }})
-	if err == nil {
-		_, err = bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+	refs, err := bolttable.DefineTable(keep, 'r', "refs", bolttable.StringKey{}, bolttable.JSON[itemRef](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "keep.refs"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, bolttable.ErrMisuse) {
-		t.Errorf("a durable blob table owned from a clearable namespace = %v, want ErrMisuse at the seal", err)
+	if _, err := bolttable.DefineCascadePrefix(items, blobs, "blobs", itemPrefix, itemOwns); err != nil {
+		t.Fatal(err)
 	}
+	db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	paths := []string{"docs/a.txt", "docs/b.txt", "docs/c.txt"}
+	scanItems := func(order []string) error {
+		return update(t, db, func(tx *bolttable.Tx) error {
+			if err := bind(tx, blobBase); err != nil {
+				return err
+			}
+			for _, p := range order {
+				i := slices.Index(paths, p)
+				if err := items.Put(tx, p, &row{N: i}); err != nil {
+					return err
+				}
+				if err := blobs.Put(tx, p, &bolttable.Blob{Base: blobBase, Data: payload(uint64(i), 64)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err := scanItems(paths); err != nil {
+		t.Fatalf("the first scan: %v", err)
+	}
+	if err := update(t, db, func(tx *bolttable.Tx) error { return refs.Put(tx, "pinned", &itemRef{Item: "docs/b.txt"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		if err := bind(tx, blobBase); err != nil {
+			return err
+		}
+		if err := tx.Clear(items, blobs); err != nil {
+			return err
+		}
+		return ackAll(tx)
+	}); err != nil {
+		t.Fatalf("the clear: %v", err)
+	}
+	view(t, db, func(r *bolttable.ReadTx) {
+		if _, found, err := items.Get(r, "docs/b.txt"); err != nil || found {
+			t.Errorf("the item after the clear = %v, %v, want gone", found, err)
+		}
+		if _, found, err := blobs.Get(r, "docs/b.txt"); err != nil || found {
+			t.Errorf("the blob after the clear = %v, %v, want gone", found, err)
+		}
+	})
+	reversed := slices.Clone(paths)
+	slices.Reverse(reversed)
+	if err := scanItems(reversed); err != nil {
+		t.Fatalf("the reversed rescan: %v", err)
+	}
+	view(t, db, func(r *bolttable.ReadTx) {
+		ref, found, err := refs.Get(r, "pinned")
+		if err != nil || !found {
+			t.Fatalf("the durable reference = %v, %v, want it kept through the clear", found, err)
+		}
+		it, found, err := items.Get(r, ref.Item)
+		if err != nil || !found || it.N != 1 {
+			t.Errorf("the referenced item = %+v, %v, %v, want docs/b.txt's", it, found, err)
+		}
+		b, found, err := blobs.Get(r, ref.Item)
+		if err != nil || !found {
+			t.Fatalf("the referenced item's blob = %v, %v", found, err)
+		}
+		wantBlob(t, "the referenced item's blob", b, blobBase, payload(1, 64))
+	})
 }

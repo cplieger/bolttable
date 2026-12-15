@@ -24,7 +24,7 @@ go get github.com/cplieger/bolttable/boltwire@latest
 
 ## Usage
 
-List the adapter once on each table that serves a row answering bolttable's errors, and list the owner on each such row:
+List the adapter once on each table that serves a row answering bolttable's errors, and list the owner on each such row. Its class and refusal codes are NoEffect, so a handler returns a core error unchanged only from its first write; after a write has committed, it answers its own code.
 
 ```go
 table := &httpwire.Table{
@@ -51,13 +51,13 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/bol
 
 ## Status
 
-`v1.0.0-dev.1` is boltwire's first development tag. It requires bolttable `v2.0.0-dev.2` and carries the core's mapping: `Adapter`, `Owner`, `CodeSpecs` and `StoreUnavailable`.
+boltwire carries the core's mapping: `Adapter`, `Owner`, `CodeSpecs` and `StoreUnavailable`.
 
-The idempotency store that serves httpwire's keyed rows from a bolttable store arrives in the next development tag. The adapters of bolttable's other packages arrive later, each after its package's bolttable tag. Each boltwire tag moves to the newest bolttable tag, and [Upgrading](docs/migrating.md) names the pair it was tested on. The API can change between development tags, and that page lists what each one asks you to change.
+The Keyed records store, which serves httpwire's Keyed rows from a bolttable store, comes next. The adapters of bolttable's other packages follow, each after its package's bolttable tag. Each boltwire release requires the newest bolttable tag in its `go.mod`, the one its tests ran on. The API can change between development tags, and [Upgrading](docs/migrating.md) lists what each release asks you to change.
 
 ## Documentation
 
-- [Upgrading](docs/migrating.md) lists the bolttable tag each release requires and what each release asks an app to change.
+- [Upgrading](docs/migrating.md) says where each release's bolttable tag is recorded and lists what each release asks an app to change.
 - bolttable's [writes and errors](../docs/writes-and-errors.md) covers the error catalogue the owner maps.
 
 ## Contributing

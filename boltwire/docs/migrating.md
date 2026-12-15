@@ -1,9 +1,3 @@
 # Upgrading
 
-This page lists the bolttable tag each boltwire release was tested on, then, newest first, what each release asks you to change. A release with no section of its own needs no change on your side.
-
-## Tested pairs
-
-Each boltwire release requires the bolttable tag its tests ran on, one line per release, newest first:
-
-- `v1.0.0-dev.1` requires `github.com/cplieger/bolttable/v2 v2.0.0-dev.2`.
+Each boltwire release requires the bolttable tag its tests ran on in its `go.mod` (`require github.com/cplieger/bolttable/v2 <tag>`), whose path `go list -m -json github.com/cplieger/bolttable/boltwire@<tag>` answers in its `GoMod` field; `git diff <old tag>..<new tag> -- boltwire/docs/migrating.md` shows the steps between two pins.

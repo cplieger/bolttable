@@ -50,6 +50,8 @@ schema := bolttable.Must(bolttable.NewSchema("app"))
 keyed, err := boltwire.DeclareKeyed(schema, boltwire.KeyedOptions{Prefix: 1})
 // declare your own namespaces and tables in schema, then open it
 live, err := bolttable.NewLive(ctx, path, schema, bolttable.Options{Name: "app"})
+// a first run makes the file with bolttable.Create before this
+err = live.Open(ctx)
 api, err := httpwire.New(table, bindings,
     httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: keyed.Store(live, nil)}))
 ```

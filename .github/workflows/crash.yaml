@@ -1,28 +1,23 @@
 # Runs the crash-image suite (internal/crashload) as root on a hosted runner:
-# weekly, on pull requests touching the core's sources, its key codec
-# (ordkey), the crash workload, its fault and no-sync switches or go.mod (an
-# engine bump), and by hand, so a branch whose pull request targets no
-# checked base can run it with `gh workflow run crash.yaml --ref <branch>`.
-# An edit to this file alone, such as a bump of the ci pin below, starts no
-# run: the weekly run and the next pull request touching the sources cover
-# it, and a change to the legs is dispatched by hand on its branch. A new
-# push to a pull request cancels the run on its previous head; a weekly or
-# dispatched run has a group of its own.
+# weekly, on pull requests into dev touching the core's sources, the crash
+# workload, its fault and no-sync switches or go.mod (an engine bump), and by
+# hand, so any other branch can run it with
+# `gh workflow run crash.yaml --ref <branch>`.
 name: Crash suite
 
 on:
   pull_request:
+    branches: [dev]
     paths:
       - "*.go"
       - "!*_test.go"
-      - "ordkey/*.go"
-      - "!ordkey/*_test.go"
       - internal/crashload/**
       - internal/nosync/**
       - internal/seam/**
       - internal/ownedfile/**
       - bolttabletest/faults.go
       - go.mod
+      - .github/workflows/crash.yaml
   schedule:
     - cron: "23 3 * * 1"
   workflow_dispatch:
@@ -30,15 +25,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: crash-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   crash:
     permissions:
       contents: read
-    uses: cplieger/ci/.github/workflows/crash-suite.yaml@0ad7870bbe61e8d0c0814f82ce6cb6f6f92e0e8b # v3.67.10
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@dd13b90adcdd6a7db917cfdd00cb21ddd5736db2 # v3.61.1
     with:
       # One parallel job per seed and one for the red controls, so the run
       # takes about one seed's time.

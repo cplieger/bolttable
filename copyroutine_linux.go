@@ -104,7 +104,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	if err != nil {
 		return err
 	}
-	e, err := startEngine(os.NewFile(uintptr(fd), dst.Name()), dst.Name(), false, lg)
+	e, err := startEngine(os.NewFile(uintptr(fd), dst.Name()), false, lg)
 	if err != nil {
 		return spaceError(err)
 	}

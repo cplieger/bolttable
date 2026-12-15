@@ -95,6 +95,24 @@ func reduceOSError(err error) error {
 	}
 }
 
+// engineCause is the engine's error err with no path left in it. The
+// engine names its file by the descriptor's absolute name and wraps an
+// operating system error under its own text, so an err whose chain holds
+// one answers that error reduced, the errno alone; any other engine error
+// carries no path and is err itself.
+func engineCause(err error) error {
+	if e, ok := errors.AsType[*fs.PathError](err); ok {
+		return reduceOSError(e)
+	}
+	if e, ok := errors.AsType[*os.LinkError](err); ok {
+		return reduceOSError(e)
+	}
+	if e, ok := errors.AsType[*os.SyscallError](err); ok {
+		return reduceOSError(e)
+	}
+	return err
+}
+
 // reasons are fixed phrases for the verdicts an errno beside them would
 // hide: the library's own, then filesafe's.
 var reasons = []struct {

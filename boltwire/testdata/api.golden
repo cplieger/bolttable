@@ -44,12 +44,43 @@ func DeclareKeyed(s *bolttable.Schema, o KeyedOptions) (*Keyed, error)
     the declaring call's error unchanged: bolttable.ErrMisuse for a second
     DeclareKeyed in one schema, a prefix already taken or a sealed schema.
 
+func (k *Keyed) Insert(tx *bolttable.Tx, ans httpwire.KeptAnswer) error
+    Insert writes ans in tx as the record of the Keyed row whose handler tx runs
+    in, keyed by httpwire.Idempotency(tx.Context()).Key, after deleting up to 16
+    records due at tx.Op().Now. A record that still stands under the key answers
+    bolttable.ErrExists, a clean refusal, so the effect rolls back with the
+    transaction. Outside a Keyed row's handler it answers bolttable.ErrMisuse,
+    and with no Op bound bolttable.ErrNoOp. Its method value is the Keep
+    function a Keyed bundle takes.
+
+func (k *Keyed) Store(live *bolttable.Live, op func() bolttable.Op) *KeyedStore
+    Store answers a fresh httpwire.IdempotencyStore over the records live
+    serves. Each Confirm binds op() first in its write transaction, as a
+    package that opens its own write transaction binds the app's Op, and Load
+    and Confirm judge each record's Expires by op().Now; a nil op is Op{Now:
+    time.Now()}.
+
 type KeyedOptions struct {
 	// Prefix is the records table's subject byte, unique in the schema;
 	// the app picks it, since its own tables hold others.
 	Prefix byte
 }
     KeyedOptions configures the Keyed records store's declaration.
+
+type KeyedStore struct {
+	// Has unexported fields.
+}
+    KeyedStore is the Keyed records store bound to one Live, the
+    httpwire.IdempotencyStore an app passes in IdempotencyOptions.Store.
+
+func (s *KeyedStore) Confirm(ctx context.Context, k httpwire.IdempotencyKey, a httpwire.KeptAnswer, insert bool) (ans httpwire.KeptAnswer, found bool, err error)
+    Confirm reads k's record in one write transaction with op() bound first:
+    a record before its Expires is answered; with none and insert set, it writes
+    a as Insert does and answers it; else it answers not found.
+
+func (s *KeyedStore) Load(ctx context.Context, k httpwire.IdempotencyKey) (ans httpwire.KeptAnswer, found bool, err error)
+    Load answers k's record before its Expires at op().Now, in one read
+    transaction.
 
 type StoreUnavailable struct {
 	// Store is the open's Options.Name; empty for a ReadDB.

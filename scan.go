@@ -50,9 +50,12 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 		if err != nil {
 			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: CorruptRowKey}
 		}
-		val, err := d.decode(s.value)
-		if err != nil || s.nested {
+		if s.nested {
 			return d.undecodable(s.key, c.r.fingerprint(s.key))
+		}
+		val, err := d.decode(s.value)
+		if err != nil {
+			return d.badValue(s.key, c.r.fingerprint(s.key), err)
 		}
 		kk, _ := k.(K)
 		pv, _ := val.(*V)
@@ -122,11 +125,13 @@ type cursor struct {
 	lo, hi  []byte
 	last    []byte // nil before the first step: a stored key is never empty
 	reverse bool
+	header  bool // copy only a Blobs row's header, with the stored length
 }
 
 // visit is one stored entry, copied; ok is false past the range's end.
 type visit struct {
 	key, value []byte
+	size       int // the stored value's length, set by a header-only cursor
 	nested     bool
 	ok         bool
 }
@@ -160,6 +165,9 @@ func (s *cursor) next() (visit, error) {
 			return visit{}, nil
 		}
 		s.last = bytes.Clone(k)
+		if s.header {
+			return headerVisit(s.b, k, v), nil
+		}
 		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
 	})
 }

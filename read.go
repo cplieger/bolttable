@@ -154,10 +154,27 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if err != nil || !got.found {
 		return v, false, err
 	}
-	val, err := d.decode(got.value)
-	if err != nil || got.nested {
+	if got.nested {
 		return v, false, d.undecodable(key, r.fingerprint(key))
+	}
+	val, err := d.decode(got.value)
+	if err != nil {
+		return v, false, d.badValue(key, r.fingerprint(key), err)
 	}
 	pv, _ := val.(*V)
 	return *pv, true, nil
+}
+
+// rowAt is the package rowAt for d's rows: a Blobs table's row keeps only
+// its header's bytes copied. mapped is the engine's stored value, valid
+// until the transaction's next write.
+func (d *tableDef) rowAt(rows *bbolt.Bucket, key []byte) (value, mapped []byte, found, nested bool) {
+	k, v := rows.Cursor().Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		return nil, nil, false, false
+	}
+	if nestedAt(rows, k, v) {
+		return nil, nil, true, true
+	}
+	return append([]byte{}, d.headerPrefix(v)...), v, true, false
 }

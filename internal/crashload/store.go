@@ -58,14 +58,15 @@ type tables struct {
 	log     *rowsTable
 	scratch *rowsTable
 	parts   *bolttable.Table[[]byte, []byte]
+	blobs   *bolttable.Table[uint64, bolttable.Blob]
 	byTag   *bolttable.Index[uint64, []byte]
 	count   *bolttable.Counter[uint64, []byte]
 }
 
 // workloadSchema is the store's schema with scratch at its revision rev:
 // rows with its unique index by_tag, its counter count and its cascade
-// child parts, and log, in the durable namespace crash; scratch in the
-// clearable namespace scratch.
+// children parts and blobs, and log, in the durable namespace crash;
+// scratch in the clearable namespace scratch.
 func workloadSchema(rev int) (*bolttable.Schema, error) {
 	s, _, err := declare(rev)
 	return s, err
@@ -119,7 +120,27 @@ func declare(rev int) (*bolttable.Schema, *tables, error) {
 	if _, err = bolttable.DefineCascadePrefix(rows, t.parts, "parts", rowKey, bolttable.CascadeOptions[uint64, []byte, []byte]{Revision: "1", OwnerKey: partOwner}); err != nil {
 		return nil, nil, err
 	}
+	if t.blobs, err = declareBlobs(crash, rows); err != nil {
+		return nil, nil, err
+	}
 	return s, t, nil
+}
+
+// declareBlobs declares blobs, the blob table in crash, as a cascade
+// child of rows.
+func declareBlobs(crash *bolttable.Namespace, rows *rowsTable) (*bolttable.Table[uint64, bolttable.Blob], error) {
+	codec, err := bolttable.Blobs(bolttable.BlobOptions{Layout: "crashload.payload"})
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := bolttable.DefineTable(crash, 'b', "blobs", bolttable.Uint64Key{}, codec, bolttable.TableOptions{ID: "crash.blobs"})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = bolttable.DefineCascadePrefix(rows, blobs, "blobs", rowKey, bolttable.CascadeOptions[uint64, uint64, bolttable.Blob]{Revision: "1", OwnerKey: blobOwner}); err != nil {
+		return nil, err
+	}
+	return blobs, nil
 }
 
 // oneRow is count's weight: each row counts one.
@@ -135,6 +156,9 @@ func partOwner(k []byte) (row uint64, ok bool, err error) {
 	}
 	return binary.BigEndian.Uint64(k), true, nil
 }
+
+// blobOwner names blob i's row: row i.
+func blobOwner(i uint64) (row uint64, ok bool, err error) { return i, true, nil }
 
 // partKeys are operation i's two parts: its row key, then one byte.
 func partKeys(i uint64) [][]byte {

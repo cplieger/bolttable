@@ -1,9 +1,11 @@
 ==> github.com/cplieger/bolttable/boltwire
 package boltwire // import "github.com/cplieger/bolttable/boltwire"
 
-Package boltwire is bolttable's HTTP adapter for httpwire: the core's error
-owner and code specs, as one httpwire.Adapter an app lists once in each table
-that serves a bolttable row.
+Package boltwire is bolttable's HTTP adapter for httpwire: the core's
+error owner and code specs, as one httpwire.Adapter an app lists once
+in each table that serves a bolttable row, and the Keyed records store,
+an httpwire.IdempotencyStore that keeps each Keyed row's answer in the app's own
+bolttable store.
 
 FUNCTIONS
 
@@ -51,7 +53,8 @@ func (k *Keyed) Insert(tx *bolttable.Tx, ans httpwire.KeptAnswer) error
     bolttable.ErrExists, a clean refusal, so the effect rolls back with the
     transaction. Outside a Keyed row's handler it answers bolttable.ErrMisuse,
     and with no Op bound bolttable.ErrNoOp. Its method value is the Keep
-    function a Keyed bundle takes.
+    function a package that runs a Keyed row's effect in its own write
+    transaction takes.
 
 func (k *Keyed) Store(live *bolttable.Live, op func() bolttable.Op) *KeyedStore
     Store answers a fresh httpwire.IdempotencyStore over the records live

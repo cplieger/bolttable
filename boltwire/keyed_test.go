@@ -327,13 +327,16 @@ type (
 
 // keyedApp serves one Keyed row, items.add, whose handler inserts one item
 // per run and its kept answer in one transaction, over a store opened
-// under faults.
+// under faults. With noOp set the handler binds no Op, and keepErr holds
+// what the last run's Insert answered.
 type keyedApp struct {
-	api   *httpwire.API
-	st    *bolttabletest.Store
-	items *bolttable.Table[string, itemBody]
-	doc   []byte
-	runs  atomic.Int32
+	api     *httpwire.API
+	st      *bolttabletest.Store
+	items   *bolttable.Table[string, itemBody]
+	keepErr error
+	doc     []byte
+	runs    atomic.Int32
+	noOp    bool
 }
 
 func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
@@ -367,8 +370,10 @@ func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
 	add := func(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, itemBody, httpwire.None]) (itemAnswer, error) {
 		ans := itemAnswer{ID: fmt.Sprintf("item-%d", app.runs.Add(1))}
 		err := app.st.Live.Update(ctx, func(tx *bolttable.Tx) error {
-			if err := tx.SetOp(bolttable.Op{Now: time.Now()}); err != nil {
-				return err
+			if !app.noOp {
+				if err := tx.SetOp(bolttable.Op{Now: time.Now()}); err != nil {
+					return err
+				}
 			}
 			if err := app.items.Insert(tx, ans.ID, &c.Body); err != nil {
 				return err
@@ -377,7 +382,8 @@ func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
 			if tooLarge != nil || !ok {
 				return fmt.Errorf("KeepAnswer kept %t: %w", ok, tooLarge)
 			}
-			return k.Insert(tx, kept)
+			app.keepErr = k.Insert(tx, kept)
+			return app.keepErr
 		})
 		return ans, err
 	}
@@ -471,6 +477,25 @@ func TestKeyedResendAfterUnknownCommit(t *testing.T) {
 			t.Errorf("the handler ran %d times and left %d items, want twice and one", runs, items)
 		}
 	})
+}
+
+// TestKeyedInsertNoOp holds Insert in a Keyed row's handler whose
+// transaction binds no Op to bolttable.ErrNoOp, which rolls the effect
+// back. The handler's internal_error may have had an effect as httpwire
+// sees it, and no record stands, so the write answers outcome_unknown.
+func TestKeyedInsertNoOp(t *testing.T) {
+	app := newKeyedApp(t, bolttabletest.Faults{})
+	app.noOp = true
+	rec := app.add(t, "no-op-key-aaaaaaaaaaaaaaaa")
+	if !errors.Is(app.keepErr, bolttable.ErrNoOp) {
+		t.Errorf("Insert with no Op answered %v, want ErrNoOp", app.keepErr)
+	}
+	if code := keyedCode(t, rec); rec.Code != http.StatusBadGateway || code != httpwire.CodeOutcomeUnknown {
+		t.Errorf("the write answered %d %s, want 502 outcome_unknown", rec.Code, rec.Body)
+	}
+	if n := app.itemCount(t); n != 0 {
+		t.Errorf("a refused Insert left %d items", n)
+	}
 }
 
 // keyedCode is rec's envelope code, "" for a success.

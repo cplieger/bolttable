@@ -222,6 +222,34 @@ func TestKeyedStore(t *testing.T) {
 		}
 		checkKept(t, "Confirm over a due record", got, &next)
 	})
+	t.Run("due record past the deletes", func(t *testing.T) {
+		// The key's own due record sorts after the 16 due records the
+		// insert deletes first, so the insert itself must replace it.
+		clock := &keyedClock{now: keyedStart}
+		_, store, _ := newKeyedStore(t, bolttable.Options{}, clock)
+		ctx := t.Context()
+		for n := range 17 {
+			if _, ok, err := store.Confirm(ctx, keyN(n), keptAt(n, keyedStart.Add(time.Minute)), true); err != nil || !ok {
+				t.Fatalf("Confirm %d = %t, %v; want inserted", n, ok, err)
+			}
+		}
+		const last = 17
+		if _, ok, err := store.Confirm(ctx, keyN(last), keptAt(last, keyedStart.Add(2*time.Minute)), true); err != nil || !ok {
+			t.Fatalf("Confirm %d = %t, %v; want inserted", last, ok, err)
+		}
+		clock.now = keyedStart.Add(3 * time.Minute)
+		next := keptAt(last+1, clock.now.Add(time.Minute))
+		got, ok, err := store.Confirm(ctx, keyN(last), next, true)
+		if err != nil || !ok {
+			t.Fatalf("Confirm over a due record past the deletes = %t, %v; want inserted", ok, err)
+		}
+		checkKept(t, "Confirm over a due record past the deletes", got, &next)
+		got, ok, err = store.Load(ctx, keyN(last))
+		if err != nil || !ok {
+			t.Fatalf("Load = %t, %v; want found", ok, err)
+		}
+		checkKept(t, "Load", got, &next)
+	})
 	t.Run("nil op", func(t *testing.T) {
 		s := bolttable.Must(bolttable.NewSchema("keyedtest"))
 		k := bolttable.Must(DeclareKeyed(s, KeyedOptions{Prefix: keyedPrefix}))

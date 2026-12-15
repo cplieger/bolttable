@@ -28,7 +28,7 @@ jobs:
   crash:
     permissions:
       contents: read
-    uses: cplieger/ci/.github/workflows/crash-suite.yaml@dd13b90adcdd6a7db917cfdd00cb21ddd5736db2 # v3.61.1
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@2061e3670b6d8a7334353ec1396d9745e0a16e25 # v3.64.0
     with:
       # One parallel job per seed and one for the red controls, so the run
       # takes about one seed's time.

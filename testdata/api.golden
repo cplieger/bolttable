@@ -440,10 +440,30 @@ type Change struct {
 	Subjects []Subject
 	Marks    []string
 	Rev      uint64
+	// Epoch is DB.Epoch() of the open that committed the change. Every
+	// delivered Change carries it, gap and reserved changes included; a
+	// Change read back by Since carries the zero value, because the log
+	// stores no epoch.
+	Epoch [16]byte
 }
-    Change is one committed revision as OnCommit gives it. An app commit has
-    Subjects and Marks and a nil Reserved; a reserved change has Reserved set
-    and no Subjects or Marks. Its slices are copies.
+    Change is one committed revision as OnCommit and Since give it. An app
+    commit has Subjects and Marks and a nil Reserved; a reserved change has
+    Reserved set and no Subjects or Marks. Since never returns a reserved
+    change: it answers Full across a reserved mark, and a gap is never logged.
+    Its slices are copies.
+
+type ChangePage struct {
+	// Changes are in revision order, the first at after+1 and each one
+	// after the previous; empty, never nil, unless Full.
+	Changes []Change
+	// Full reports that the log cannot answer from after and the reader
+	// must re-read everything it derived from the store. Changes is then
+	// nil and More false.
+	Full bool
+	// More reports that changes follow the last one returned.
+	More bool
+}
+    ChangePage is one page of the change log.
 
 type Class string
     Class names why a file does not serve; its values are the constants below,
@@ -693,6 +713,10 @@ func (db *DB) Report(ctx context.Context) (Report, error)
     Report returns this open's report, built now in one read transaction.
     Its Cause is OpenStart; a Live's open names the Live's cause. It answers as
     View does when the transaction cannot begin.
+
+func (db *DB) Retention() int
+    Retention answers the number of newest revisions this open's log keeps:
+    Options.Retention, or 10,000 when it was 0.
 
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     Update runs fn in a write transaction of its own and commits it. A ctx
@@ -1303,6 +1327,12 @@ type Options struct {
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
 	LockWait time.Duration
+
+	// Retention is how many of the newest revisions the change log keeps.
+	// Zero means 10,000; a negative value refuses the open with
+	// ErrMisuse. A reopen with a smaller value trims the log after
+	// admission; a larger one keeps every stored entry.
+	Retention int
 	// Has unexported fields.
 }
     Options configures Open and Create. Every zero value but Build's and Name's
@@ -1474,6 +1504,19 @@ func (r *ReadTx) PendingResets() ([]JournalEntry, error)
     epoch. An entry that does not split answers a *CorruptError (CorruptRecord);
     after the transaction ended it answers ErrTxDone.
 
+func (r *ReadTx) Rev() (uint64, error)
+    Rev returns the head revision: the newest committed one, 0 in a new file.
+    It answers ErrTxDone after the transaction ended and a *CorruptError
+    (CorruptRecord) when the head record is damaged.
+
+func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error)
+    Since returns at most limit changes with Rev above after, in revision order.
+    It answers Full when after is above the head, when after is below the first
+    retained revision minus one, when a reserved mark lies above after, and when
+    the log is damaged in the range (a hole or an entry that does not decode).
+    limit below 1 answers ErrMisuse. To read on, call again with after set to
+    the last returned Rev; pages read in one transaction agree.
+
 func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     StampHead returns the last commit stamp the file holds, as this
     transaction's snapshot sees it: the stamp record of the library bucket.
@@ -1563,7 +1606,8 @@ const (
 	ReservedMark ReservedKind = iota + 1
 	// ReservedGap records that the revisions Rev to Through are logged
 	// app commits whose OnCommit never ran, because their commit's outcome was
-	// unknown. It is delivered through OnCommit only and never logged.
+	// unknown. It is delivered through OnCommit only and never logged;
+	// Since returns those revisions as the app commits they are.
 	ReservedGap
 )
 type ResetPolicy struct {

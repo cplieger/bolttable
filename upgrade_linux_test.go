@@ -683,6 +683,10 @@ func marksOver(t *testing.T, path string, c contract, build string) (added []uin
 	return revs, head, lastMark, entries
 }
 
+// markKind is a mark's kind byte in a stored log entry, the file layout's
+// value, so a reorder of the ReservedKind enum cannot move it.
+const markKind byte = 1
+
 func TestCommitPointOneMark(t *testing.T) {
 	stored := threeTables(true)
 	path := createContract(t, stored)
@@ -704,9 +708,13 @@ func TestCommitPointOneMark(t *testing.T) {
 	if head != head0+1 || lastMark != head || len(revs) != len(revs0)+1 {
 		t.Fatalf("the open moved the head from %d to %d with lastmark %d and %d entries added, want one mark at %d", head0, head, lastMark, len(revs)-len(revs0), head0+1)
 	}
-	if e := entries[head]; len(e) == 0 || e[0] != byte(bolttable.ReservedMark) {
+	if e := entries[head]; len(e) == 0 || e[0] != markKind {
 		t.Errorf("the entry at %d is %x, want a kind-1 reserved mark", head, e)
 	}
+	db, _ = openUnder(t, path, build, "build-b")
+	wantFull(t, "Since from below the mark", since(t, db, head0, 10))
+	wantFull(t, "Since from below the mark, the mark beyond the first page", since(t, db, head0-1, 1))
+	wantPage(t, "Since from the mark", since(t, db, head, 10), []uint64{}, false)
 }
 
 func TestLibraryStepsRecordOneMark(t *testing.T) {
@@ -736,7 +744,7 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 			if head != head0+1 || lastMark != head {
 				t.Fatalf("the head moved from %d to (%d, %d), want (D, D) at D = %d", head0, head, lastMark, head0+1)
 			}
-			if e := entries[head]; len(e) != 1 || e[0] != byte(bolttable.ReservedMark) {
+			if e := entries[head]; len(e) != 1 || e[0] != markKind {
 				t.Errorf("the entry at %d is %x, want kind 1 and no subject", head, e)
 			}
 		})
@@ -762,7 +770,7 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 		if head != head0+2 || lastMark != head0+1 {
 			t.Fatalf("the Update moved the head from %d to (%d, %d), want (%d, %d)", head0, head, lastMark, head0+2, head0+1)
 		}
-		if len(mark) != 1 || mark[0] != byte(bolttable.ReservedMark) {
+		if len(mark) != 1 || mark[0] != markKind {
 			t.Errorf("the entry at the first revision %d is %x, want kind 1 and no subject", head0+1, mark)
 		}
 		if len(change) == 0 || change[0] != 0 {

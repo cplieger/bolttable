@@ -191,7 +191,7 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 	r := &db.retired
 	var deleted, failures int
 	for {
-		err := db.retiredStop()
+		err := db.maintenanceStop()
 		if err == nil {
 			var keys int
 			var finished bool
@@ -227,7 +227,7 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 // the next, after a retry's pause when it failed, else the error it stops
 // with, nil when retired/ is gone.
 func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
-	switch stop := db.retiredStop(); {
+	switch stop := db.maintenanceStop(); {
 	case err == nil && !finished:
 		*failures = 0
 		return true, nil
@@ -264,9 +264,10 @@ func (db *DB) retiredPause() bool {
 	}
 }
 
-// retiredStop answers why the deletion must stop before its next
+// maintenanceStop answers why a maintenance goroutine (the retired
+// area's deletion, the change log's trim) must stop before its next
 // transaction: the handle draining or closed, or the open's fence.
-func (db *DB) retiredStop() error {
+func (db *DB) maintenanceStop() error {
 	db.mu.Lock()
 	closing := db.draining || db.closed
 	db.mu.Unlock()
@@ -304,7 +305,7 @@ func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 // fences the open and answers the fence's gap delivery for the caller to
 // run once it releases the writer.
 func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
-	if serr := db.retiredStop(); serr != nil {
+	if serr := db.maintenanceStop(); serr != nil {
 		return nil, 0, false, serr
 	}
 	p, err := db.handle.beginWrite()

@@ -1492,17 +1492,17 @@ func WriteOutcome(err error) Outcome
 
 type PanicError struct {
 	Value any
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the recovering goroutine's frames, one "function file:line"
-	// line each, with no argument values and no frame of package runtime.
-	// Its first line is the function that panicked, faulted or called
-	// runtime.Goexit, or a deferred function that recovered and re-panicked.
+	// line each, the function package-qualified and the file its base name,
+	// with no argument values and no frame of package runtime. Its first
+	// line is the function that panicked, faulted or called runtime.Goexit,
+	// or a deferred function that recovered and re-panicked.
 	Trace string
 }
     PanicError holds a value recovered from a panic in a function the library
-    called. The library never formats Value or Stack into an error message or
-    a log line: both may hold data the function read (Stack prints argument
-    words). They are for the app, through errors.As and OnCallbackPanic.
+    called. The library never formats Value into an error message or a log line:
+    it may hold data the function read. It is for the app, through errors.As and
+    OnCallbackPanic.
 
 func (e *PanicError) Error() string
     Error returns "panic at " followed by Trace's first line. It never formats

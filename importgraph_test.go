@@ -23,6 +23,7 @@ const (
 	modulePath = "github.com/cplieger/bolttable/v2"
 	firstParty = "github.com/cplieger/go/"
 	filesafe   = firstParty + "filesafe"
+	slogx      = firstParty + "slogx"
 	httpwire   = firstParty + "httpwire"
 	sse        = firstParty + "sse/v3"
 	xsysUnix   = "golang.org/x/sys/unix"
@@ -51,7 +52,7 @@ var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync"
 
 // coreModules are the modules besides this one a program importing just the
 // core may link (rule 1).
-var coreModules = []string{engine, "golang.org/x/sys", filesafe}
+var coreModules = []string{engine, "golang.org/x/sys", filesafe, slogx}
 
 // coveredModules are the module path roots no build list of the module may
 // hold, of any major (rule 9).

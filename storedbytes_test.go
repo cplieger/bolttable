@@ -25,7 +25,7 @@ var storedBytesCases []storedBytesCase
 
 // causeFields are the named cause fields that may hold stored bytes.
 var causeFields = map[string]bool{
-	"CallbackError.Err": true, "PanicError.Value": true, "PanicError.Stack": true, "CorruptError.Subject": true,
+	"CallbackError.Err": true, "PanicError.Value": true, "CorruptError.Subject": true,
 }
 
 const marker = "Mk7markerQ9"

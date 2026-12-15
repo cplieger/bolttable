@@ -90,4 +90,4 @@ Inside a write transaction, `Scan` seeks again after each call of `fn`, so `fn` 
 | `Batch` group | 1,000 calls or 10 ms |
 | `Scan`'s context check | before the first row and every 256 rows |
 
-At run time the module depends on `go.etcd.io/bbolt`, `golang.org/x/sys` and `github.com/cplieger/go/filesafe`. Its own tests also use `github.com/cplieger/go/apptest`, which an app's build never links.
+At run time the module depends on `go.etcd.io/bbolt`, `golang.org/x/sys`, `github.com/cplieger/go/filesafe` and `github.com/cplieger/go/slogx`. Its own tests also use `github.com/cplieger/go/apptest`, which an app's build never links.

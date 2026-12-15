@@ -207,7 +207,9 @@ func clearEntriesAllowed(marks []string, k, n int) error {
 	return nil
 }
 
-// checkClearCopy checks clear k's copy against the marks.
+// checkClearCopy checks clear k's copy against the marks. Clear k+1's
+// pruning removes it, and pruning syncs nothing, so a crash may undo the
+// removal until clear k+2 publishes its copy, which syncs copies/.
 func checkClearCopy(img image, k int) error {
 	path := clearCopyPath(img.dir, k)
 	_, err := os.Lstat(path)
@@ -216,8 +218,8 @@ func checkClearCopy(img image, k int) error {
 		return err
 	}
 	switch {
-	case present && k < clears && slices.Contains(img.marks, markClear(k+1, "ok")):
-		return fmt.Errorf("after %q clear %d's copy is not pruned", markClear(k+1, "ok"), k)
+	case present && k+2 <= clears && slices.Contains(img.marks, markClear(k+2, "ok")):
+		return fmt.Errorf("after %q clear %d's copy is not pruned", markClear(k+2, "ok"), k)
 	case !present && slices.Contains(img.marks, markClear(k, "ok")) && (k == clears || !slices.Contains(img.marks, markClear(k+1, "start"))):
 		return fmt.Errorf("after %q clear %d's copy is gone", markClear(k, "ok"), k)
 	case present && !slices.Contains(img.marks, markClear(k, "start")):

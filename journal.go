@@ -182,15 +182,13 @@ func (r *ReadTx) PendingResets() ([]JournalEntry, error) {
 	return guardRead(func() ([]JournalEntry, error) { return journalEntries(r.tx, r.epoch) })
 }
 
-// AckClear acknowledges the entry of the table whose table generation
-// equals generation's table half (its last 8 bytes). Pass the Generation
-// of a JournalEntry this open's PendingResets returned. It answers nil
-// when no such entry is pending (a clean-up repeated after a crash that
-// already acknowledged it), and ErrMisuse for a namespace and table ID
-// the build does not declare, for the zero Generation, and for an epoch
-// half other than this open's. Every refusal is clean: the transaction
-// stays usable. It answers ErrTxDone after the transaction ended and the
-// poisoning fault on a poisoned transaction.
+// AckClear acknowledges the entry of the table whose table generation is
+// generation's last 8 bytes; pass a Generation this open's PendingResets
+// returned. It answers nil when no such entry is pending (a clean-up
+// repeated after a crash), and ErrMisuse for a table the build does not
+// declare, the zero Generation or another open's epoch half, each a clean
+// refusal leaving the transaction usable. It answers ErrTxDone after the
+// transaction ended and the poisoning fault on a poisoned transaction.
 func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error {
 	return tx.mutate(func() error {
 		switch {

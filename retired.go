@@ -132,6 +132,10 @@ var retiredTxHook func(keys int, held time.Duration)
 // deletion with its error before the transaction commits.
 var retiredTxFault func() error
 
+// retiredStopHook, set only by tests, sees the error the deletion's
+// goroutine is about to stop with, before it records the stop.
+var retiredStopHook func(err error)
+
 // retiredRun is an open's retired area's deletion: at most one goroutine,
 // which a start while it runs makes walk retired/ again before it
 // finishes.
@@ -169,10 +173,12 @@ func (db *DB) startRetired() {
 }
 
 // resumeRetired restarts a deletion a drain stopped, once that drain
-// failed and the handle serves again.
+// failed and the handle serves again. A goroutine still running may have
+// seen the drain already, so it is told to check again before it stops.
 func (db *DB) resumeRetired() {
 	r := &db.retired
 	r.mu.Lock()
+	r.again = r.again || r.running
 	resume := !r.running && r.closing
 	r.mu.Unlock()
 	if resume {
@@ -196,14 +202,17 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 				continue
 			}
 		}
+		if retiredStopHook != nil {
+			retiredStopHook(err)
+		}
+		_, closing := errors.AsType[*ClosedError](err)
 		r.mu.Lock()
-		if err == nil && r.again {
+		if r.again && (err == nil || closing) {
 			r.again = false
 			r.mu.Unlock()
 			continue
 		}
-		_, r.closing = errors.AsType[*ClosedError](err)
-		r.running, r.err = false, err
+		r.running, r.err, r.closing = false, err, closing
 		r.mu.Unlock()
 		if err == nil {
 			eventRetiredDeleted.log(db.writer.logger, strconv.Itoa(deleted))

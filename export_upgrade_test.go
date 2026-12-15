@@ -48,6 +48,13 @@ func SetRetiredTxFault(f func() error) (restore func()) {
 	return func() { retiredTxFault = nil }
 }
 
+// SetRetiredStopHook makes f see the error the retired area's deletion is
+// about to stop with, before it records the stop, until restore.
+func SetRetiredStopHook(f func(err error)) (restore func()) {
+	retiredStopHook = f
+	return func() { retiredStopHook = nil }
+}
+
 // WaitRetiredDeletion waits within ctx for db's retired area's deletion to
 // stop and answers why: nil when it finished or none started.
 func WaitRetiredDeletion(ctx context.Context, db *DB) error {

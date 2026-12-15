@@ -579,6 +579,53 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			t.Error("a failing deletion left no retired key")
 		}
 	})
+	t.Run("a drain failing as the deletion stops resumes it", func(t *testing.T) {
+		path := createContract(t, cl)
+		putRows(t, path, "app", "app.t", manyRows(20_000))
+		stopping, proceed := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		t.Cleanup(bolttable.SetRetiredStopHook(func(err error) {
+			if _, ok := errors.AsType[*bolttable.ClosedError](err); ok {
+				once.Do(func() { close(stopping) })
+				<-proceed
+			}
+		}))
+		db, err := openWith(t, path, build, "build-b", bolttable.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inView, leave := make(chan struct{}), make(chan struct{})
+		viewDone := make(chan error, 1)
+		go func() {
+			viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
+				close(inView)
+				<-leave
+				return nil
+			})
+		}()
+		<-inView
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		closed := make(chan error, 1)
+		go func() { closed <- db.Close(ctx) }()
+		<-stopping
+		cancel()
+		if _, ok := errors.AsType[*bolttable.DrainError](<-closed); !ok {
+			t.Fatal("Close with a View in flight did not answer *DrainError")
+		}
+		close(proceed)
+		close(leave)
+		if err := <-viewDone; err != nil {
+			t.Fatal(err)
+		}
+		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+			t.Fatalf("after the failed drain, the deletion answered %v, want it resumed and finished", err)
+		}
+		closeDB(t, db)
+		if n, b := retiredKeys(t, path); n != 0 || b {
+			t.Errorf("after the resumed deletion: %d retired keys, buckets %v, want none", n, b)
+		}
+	})
 }
 
 func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {

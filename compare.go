@@ -151,14 +151,12 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 }
 
 // readOnlyRefusals is a read-only open's answer for each declared table,
-// decided in tx: the open's *ContractError when the
-// table or its namespace has a difference, a blocked clear closure's
-// included, else ErrUpgradePending for a table a writable open of the
-// build clears, since its rows are the rows that open deletes, else the
-// ErrUpgradeBlocked refusal of the steps its plan needs that this tag
-// lacks, since its rows may be under a codec this build cannot decode,
-// else absent for a table the file does not store, which a read-only open
-// never creates.
+// decided in tx, first match wins: the open's *ContractError for a
+// difference in the table or its namespace (a blocked clear closure's
+// included); ErrUpgradePending for a table a writable open would clear;
+// the ErrUpgradeBlocked refusal of steps this tag lacks, since the rows
+// may be under a codec it cannot decode; else absent for a table the file
+// does not store, which a read-only open never creates.
 func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tableDef) (absent bool, err error), error) {
 	c, created, err := runComparison(tx, s, stored)
 	if err != nil {

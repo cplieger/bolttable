@@ -127,7 +127,7 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
 		return nil, fmt.Errorf("%w: the file's schema is %q, this build's %q", ErrFormat, name, s.name)
 	}
-	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 {
+	if a := lib.Get(attemptsKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	manifests, err := storedManifests(tx)

@@ -339,7 +339,7 @@ func TestDecodePassRoundTrip(t *testing.T) {
 		cl := base.kind("app", true)
 		path = createContract(t, valued(cl, jsonValue[caseTwinA]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"foo":"private"}`})
-		refusedUnchanged(t, path, valued(cl, jsonValue[caseTwinB]()), wantBlocked("the clear (descriptor)", "app.t"))
+		clearsOne("app.t", bolttable.ClearDescriptor)(t, path, valued(cl, jsonValue[caseTwinB]()), "build-b")
 	})
 	t.Run("two map keys that differ only in case", func(t *testing.T) {
 		cl := base.kind("app", true)
@@ -479,13 +479,21 @@ func TestDecodePassKeepsEightKeys(t *testing.T) {
 	refusedUnchanged(t, path, base, wantContract(diff("app", "app.t", notKept(`"hold"`, keys...))))
 }
 
-// This tag lacks the clear, so a finding on a table clearable on both
-// sides refuses with ErrUpgradeBlocked.
 func TestDecodePassClearableTableIsCleared(t *testing.T) {
 	cl := storedPair().kind("app", true)
 	path := createContract(t, valued(cl, jsonValue[holdRow]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"hold":"h","n":1}`})
-	refusedUnchanged(t, path, cl, wantBlockedFor("the clear (descriptor)", "app.t", `member "hold" (not kept)`))
+	want := notKept(`"hold"`, fileFingerprint(t, path, rowKey(1)))
+	entries, _ := openPending(t, path, cl, "build-b")
+	if len(entries) != 1 || entries[0].Table != "app.t" || entries[0].Reason != bolttable.ClearDescriptor {
+		t.Fatalf("PendingResets = %+v, want one descriptor entry for app.t", entries)
+	}
+	if f := entries[0].Findings; len(f) != 1 || f[0].Declaration != want.Declaration || !slices.Equal(f[0].Keys, want.Keys) {
+		t.Errorf("the entry's findings = %+v, want %+v", f, want)
+	}
+	if n := storedRowCount(t, path, "app", "app.t"); n != 0 {
+		t.Errorf("app.t holds %d rows after its clear", n)
+	}
 }
 
 func TestHotfixRewriteRefused(t *testing.T) {

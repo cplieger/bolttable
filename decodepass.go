@@ -54,13 +54,13 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 	}
 	for _, f := range found {
 		if c.clearableBoth(d) {
-			c.block(d, stepClearDescriptor, f.Declaration)
+			c.clearTrigger(d, f)
 		} else {
 			c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, f)
 		}
 	}
 	if len(found) > 0 && !c.clearableBoth(d) {
-		c.keptSide(d, st.m)
+		c.keptSide(d)
 	}
 	return nil
 }

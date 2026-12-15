@@ -38,7 +38,7 @@ const (
 // store creates the private directory and answers fs.ErrNotExist for the
 // missing data file, the answer the mark follows.
 func runDirectoryCreate(w *workload) error {
-	s, err := workloadSchema()
+	s, err := workloadSchema(w.scratchRev())
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func runDirectoryCreate(w *workload) error {
 
 // runCreate creates the store.
 func runCreate(w *workload) error {
-	s, err := workloadSchema()
+	s, err := workloadSchema(w.scratchRev())
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func runCreate(w *workload) error {
 
 // runReopen opens the linked name for writing and closes it.
 func runReopen(w *workload) error {
-	s, err := workloadSchema()
+	s, err := workloadSchema(w.scratchRev())
 	if err != nil {
 		return err
 	}
@@ -126,9 +126,13 @@ func checkStoreWhole(img image) error {
 }
 
 // opensWhole opens the store file at path read-only and requires the
-// workload's declarations.
+// workload's declarations, with scratch at the revision the file stores.
 func opensWhole(path string) error {
-	s, err := workloadSchema()
+	rev, err := storedScratchRev(path)
+	if err != nil {
+		return err
+	}
+	s, err := workloadSchema(rev)
 	if err != nil {
 		return err
 	}

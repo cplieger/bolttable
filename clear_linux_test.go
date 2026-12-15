@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
@@ -390,7 +391,49 @@ func TestClearGeneration(t *testing.T) {
 			t.Errorf("after clear %d the generation record is %d, want %d", i+1, g, want)
 		}
 		wantManifestOf(t, path, build, "app", map[string]uint64{"app.t": want, "app.u": want})
+		db, tables := openUnder(t, path, build, "build-b")
+		wantTableGenerations(t, db, tables, map[string]uint64{"app.t": want, "app.u": want, "app.v": 1})
+		closeDB(t, db)
 	}
+	build := revised(cl, "app.t", "c")
+	db, tables := openUnder(t, path, build, "build-b")
+	if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
+		t.Fatalf("the Tx.Clear: %v", err)
+	}
+	wantTableGenerations(t, db, tables, map[string]uint64{"app.t": 4, "app.u": 4, "app.v": 1})
+	closeDB(t, db)
+	if g := fileGeneration(t, path); g != 4 {
+		t.Errorf("after the Tx.Clear the generation record is %d, want 4", g)
+	}
+	wantManifestOf(t, path, build, "app", map[string]uint64{"app.t": 4, "app.u": 4})
+}
+
+// wantTableGenerations requires TableGeneration of each table of db named
+// in want to answer db's epoch and the table generation want gives it.
+func wantTableGenerations(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], want map[string]uint64) {
+	t.Helper()
+	view(t, db, func(r *bolttable.ReadTx) {
+		for _, id := range slices.Sorted(maps.Keys(want)) {
+			if g, err := r.TableGeneration(tables[id]); err != nil || g != genOf(db.Epoch(), want[id]) {
+				t.Errorf("TableGeneration(%s) = %x, %v; want the open's epoch and table generation %d", id, g, err, want[id])
+			}
+		}
+	})
+}
+
+// clearIn runs one Update of db that binds an Op, clears tb with Tx.Clear,
+// then runs then, and answers the Update's error.
+func clearIn(t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, row], then func(tx *bolttable.Tx) error) error {
+	t.Helper()
+	return db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		if err := bind(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := tx.Clear(tb); err != nil {
+			return err
+		}
+		return then(tx)
+	})
 }
 
 func TestClearClosureIsUnion(t *testing.T) {
@@ -578,14 +621,32 @@ func TestClearKeepsReservations(t *testing.T) {
 		})
 	}
 	cl := clearable()
-	path := createContract(t, removing(cl))
-	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	next := revised(cl, "app.t", "b")
-	clearsOne("app.t", bolttable.ClearCodec)(t, path, next, "build-c")
-	wantManifestOf(t, path, removing(next), "app", map[string]uint64{"app.t": 2})
-	a := next.declaring(uniqueByN("u1"))
-	clearsOne("app.t", bolttable.ClearConstraint)(t, path, a, "build-a")
-	wantManifestOf(t, path, a, "app", map[string]uint64{"app.t": 3})
+	for _, c := range []struct {
+		name  string
+		next  contract
+		clear func(t *testing.T, path string, next contract)
+	}{
+		{"at open", revised(cl, "app.t", "b"), func(t *testing.T, path string, next contract) {
+			clearsOne("app.t", bolttable.ClearCodec)(t, path, next, "build-c")
+		}},
+		{"through Tx.Clear", cl, func(t *testing.T, path string, next contract) {
+			db, tables := openUnder(t, path, next, "build-c")
+			if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
+				t.Fatalf("the Tx.Clear: %v", err)
+			}
+			closeDB(t, db)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := createContract(t, removing(cl))
+			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+			c.clear(t, path, c.next)
+			wantManifestOf(t, path, removing(c.next), "app", map[string]uint64{"app.t": 2})
+			a := c.next.declaring(uniqueByN("u1"))
+			clearsOne("app.t", bolttable.ClearConstraint)(t, path, a, "build-a")
+			wantManifestOf(t, path, a, "app", map[string]uint64{"app.t": 3})
+		})
+	}
 }
 
 // The two builds of TestClearRemovesRedeclaredReservation's member case.
@@ -615,6 +676,28 @@ func TestClearRemovesRedeclaredReservation(t *testing.T) {
 
 func TestClearKeepsSequence(t *testing.T) {
 	cl := clearable()
+	build := revised(cl, "app.t", "b")
+	t.Run("at open", func(t *testing.T) {
+		path := issueIDsTo91(t, cl)
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, build, "build-b")
+		wantNextIDAbove91(t, path, build)
+	})
+	t.Run("through Tx.Clear", func(t *testing.T) {
+		path := issueIDsTo91(t, cl)
+		db, tables := openUnder(t, path, cl, "build-a")
+		if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
+			t.Fatalf("the Tx.Clear: %v", err)
+		}
+		closeDB(t, db)
+		wantNextIDAbove91(t, path, cl)
+	})
+}
+
+// issueIDsTo91 creates a store under c whose app.t issued IDs 1 to 3 and
+// 91, wrote rows 1 to 3 and 90 and deleted row 91, the last ID issued
+// after the high-water record was written.
+func issueIDsTo91(t *testing.T, cl contract) string {
+	t.Helper()
 	path := createContract(t, cl)
 	db, tables := openUnder(t, path, cl, "build-a")
 	tb := tables["app.t"]
@@ -640,9 +723,14 @@ func TestClearKeepsSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeDB(t, db)
-	build := revised(cl, "app.t", "b")
-	clearsOne("app.t", bolttable.ClearCodec)(t, path, build, "build-b")
-	db, tables = openUnder(t, path, build, "build-b")
+	return path
+}
+
+// wantNextIDAbove91 requires app.t's NextID, opened under build, to answer
+// above 91.
+func wantNextIDAbove91(t *testing.T, path string, build contract) {
+	t.Helper()
+	db, tables := openUnder(t, path, build, "build-b")
 	var next uint64
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		var err error
@@ -675,7 +763,16 @@ func TestClearNeverReadsRows(t *testing.T) {
 	calls = 0
 	clearsOne("app.t", bolttable.ClearCodec)(t, path, counting(revised(cl, "app.t", "b")), "build-b")
 	if reads() != 0 || calls != 0 {
-		t.Errorf("the clear read %d rows and called the index function %d times, want none", reads(), calls)
+		t.Errorf("the clear at open read %d rows and called the index function %d times, want none", reads(), calls)
+	}
+	putRows(t, path, "app", "app.t", map[uint64]string{1: "not json", 2: "\x00\xff", 3: `{"n":`})
+	db, tables := openUnder(t, path, counting(revised(cl, "app.t", "b")), "build-b")
+	before, calls := reads(), 0
+	if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
+		t.Fatalf("the Tx.Clear: %v", err)
+	}
+	if reads() != before || calls != 0 {
+		t.Errorf("the Tx.Clear read %d rows and called the index function %d times, want none", reads()-before, calls)
 	}
 }
 

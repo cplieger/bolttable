@@ -138,6 +138,14 @@ var ErrInvalidFile = errors.New("bolttable: not a valid store file")
 // ErrFileRefused matches a *FileError.
 var ErrFileRefused = errors.New("bolttable: store file refused")
 
+// ErrUpgrade reports an upgrade at open that failed for a storage reason:
+// too little space, an I/O error, a copy that could not be written, or a
+// commit that failed. Alone, it changed no live table. Joined with
+// ErrCommitUnknown, the retirement of an earlier attempt, a staging chunk
+// or the commit point may have committed: reopen and read the stored
+// contract and PendingResets before retrying.
+var ErrUpgrade = errors.New("bolttable: upgrade failed")
+
 // ErrUpgradeBlocked reports declarations that cannot be applied to this
 // file as they stand: a staged open would leave an index quarantined, a
 // conversion cannot be applied as declared, or the open needs an
@@ -156,9 +164,9 @@ var ErrUpgradePending = errors.New("bolttable: upgrade pending")
 // maximum, or a file whose commit stamp is.
 var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
 
-// ErrNoOp reports Stamp, or a write to an expiring table, with no Op
-// bound to the transaction, or a write to, or a step, Current or Next
-// over, a retention table with no Op.Keep entry.
+// ErrNoOp reports Stamp, Tx.Clear, or a write to an expiring table, with
+// no Op bound to the transaction, or a write to, or a step, Current or
+// Next over, a retention table with no Op.Keep entry.
 var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 
 // ErrNoSpace reports that the filesystem holding the store lacks the

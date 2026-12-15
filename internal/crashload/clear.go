@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 )
@@ -18,7 +19,9 @@ import (
 // writes its journal entry and links its copy, and each later one prunes
 // the copy before it (Keep 1). Before each clearing reopen an open fills
 // scratch, and after it one Update acknowledges the entry, as an app's
-// hook reconciles a clear.
+// hook reconciles a clear. Then a last fill, and one Update whose first
+// write is Tx.Clear of scratch, which acknowledges its entry in the same
+// transaction and takes no copy.
 func init() { register("clear", runClears, checkFunc(checkClears)) }
 
 const (
@@ -33,6 +36,9 @@ const (
 func markFill(k int, step string) string  { return "scratch fill " + strconv.Itoa(k) + " " + step }
 func markClear(k int, step string) string { return "file clear " + strconv.Itoa(k) + " " + step }
 func markAck(k int, step string) string   { return "reset ack " + strconv.Itoa(k) + " " + step }
+
+// markTxClear is the Tx.Clear step's mark; its fill is fill clears+1.
+func markTxClear(step string) string { return "tx clear " + step }
 
 // clearCopyName is the copy clear k links: the install's copy holds
 // number 1, so clear k's is old-<k+1>.
@@ -51,7 +57,10 @@ func runClears(w *workload) error {
 			return err
 		}
 	}
-	return nil
+	if err := w.fillScratch(clears + 1); err != nil {
+		return err
+	}
+	return w.txClear()
 }
 
 // fillScratch opens the store and writes scratchFill rows into scratch in
@@ -117,14 +126,47 @@ func (w *workload) clearingReopen(k int) error {
 	return closing(s, err)
 }
 
-// checkClears is the clear phase's oracle. Each clear commits its new
-// revision, its journal entry and scratch's emptying together, so an
-// image holds scratch's rows and no entry before a clear's commit point,
-// and after it the entry and no row until the acknowledgement removes the
-// entry and the next fill writes the rows: never a mix. Each clear's copy
-// stands from its ok until the next clear's start, may be pruned between
-// that clear's marks, and is gone after its ok; a copy present opens
-// whole.
+// txClear opens the store and runs one Update that binds an Op, clears
+// scratch with Tx.Clear and acknowledges the clear's one requested entry.
+// Any other entry is a workload defect.
+func (w *workload) txClear() error {
+	s, err := w.open()
+	if err != nil {
+		return err
+	}
+	if err = w.mark(markTxClear("start")); err != nil {
+		return closing(s, err)
+	}
+	err = s.db.Update(context.Background(), func(tx *bolttable.Tx) error {
+		if oerr := tx.SetOp(bolttable.Op{Now: time.Now()}); oerr != nil {
+			return oerr
+		}
+		if cerr := tx.Clear(s.t.scratch); cerr != nil {
+			return cerr
+		}
+		entries, rerr := tx.Read().PendingResets()
+		if rerr != nil {
+			return rerr
+		}
+		if len(entries) != 1 || entries[0].Table != scratchTable || entries[0].Reason != bolttable.ClearRequested {
+			return fmt.Errorf("the Tx.Clear left the entries %+v, want one requested clear of scratch", entries)
+		}
+		return tx.AckClear(entries[0].Namespace, entries[0].Table, entries[0].Generation)
+	})
+	if err == nil {
+		err = w.mark(markTxClear("ok"))
+	}
+	return closing(s, err)
+}
+
+// checkClears is the clear phase's oracle. Each clear commits its revision,
+// journal entry and scratch's emptying together: before its commit point an
+// image holds scratch's rows and no entry, after it the entry and no row
+// until the acknowledgement and the next fill, never a mix. The Tx.Clear
+// commits with its acknowledgement: after the last fill, the fill's rows
+// until that commit and none after, no entry either side. Each clear's copy
+// stands from its ok to the next clear's start, may be pruned between that
+// clear's marks and is gone after its ok; a copy present opens whole.
 func checkClears(img image) error {
 	path := storePath(img.dir)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
@@ -182,10 +224,22 @@ func clearStateAllowed(marks []string, k int, entries []bolttable.JournalEntry, 
 		return fmt.Errorf("scratch holds %d rows, a fill's part", rows)
 	case len(entries) == 1 && rows != 0:
 		return fmt.Errorf("clear %d's entry is pending with scratch holding %d rows", k, rows)
-	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")):
-		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
 	case rows != 0 && !slices.Contains(marks, markFill(k+1, "start")):
 		return fmt.Errorf("scratch holds rows clear %d's commit point emptied", k)
+	}
+	return fillRowsAllowed(marks, k, rows)
+}
+
+// fillRowsAllowed is clearStateAllowed's rule for scratch's rows after
+// clear k's next fill: they stand from its ok, unless the Tx.Clear after
+// the last fill has started, and are gone after that Tx.Clear's ok.
+func fillRowsAllowed(marks []string, k, rows int) error {
+	txCleared := k == clears && slices.Contains(marks, markTxClear("start"))
+	switch {
+	case rows == 0 && slices.Contains(marks, markFill(k+1, "ok")) && !txCleared:
+		return fmt.Errorf("after %q scratch is empty", markFill(k+1, "ok"))
+	case rows != 0 && k == clears && slices.Contains(marks, markTxClear("ok")):
+		return errors.New("scratch holds rows the Tx.Clear's commit emptied")
 	}
 	return nil
 }

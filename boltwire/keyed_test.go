@@ -2,15 +2,21 @@ package boltwire
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 )
 
@@ -295,4 +301,187 @@ func checkKept(t *testing.T, call string, got httpwire.KeptAnswer, want *httpwir
 	if !reflect.DeepEqual(g, w) {
 		t.Errorf("%s answered %+v, want %+v", call, g, w)
 	}
+}
+
+// keyedHint is the account hint of keyedGuard's one session.
+const keyedHint = "AAAAAAAAAAAAAAAAAAAAAA"
+
+// keyedGuard admits every request as one session, by the table's one
+// scheme.
+type keyedGuard struct{}
+
+func (keyedGuard) Admit(r *http.Request, _ string, _ httpwire.Access, _ bool) httpwire.Admission {
+	return httpwire.Admitted(r.Context(), httpwire.SessionPrincipal("s:keyed", keyedHint, nil), "session")
+}
+
+func (keyedGuard) Codes(httpwire.Access) []errcode.Code { return nil }
+
+type (
+	itemBody struct {
+		Name string `json:"name"`
+	}
+	itemAnswer struct {
+		ID string `json:"id"`
+	}
+)
+
+// keyedApp serves one Keyed row, items.add, whose handler inserts one item
+// per run and its kept answer in one transaction, over a store opened
+// under faults.
+type keyedApp struct {
+	api   *httpwire.API
+	st    *bolttabletest.Store
+	items *bolttable.Table[string, itemBody]
+	doc   []byte
+	runs  atomic.Int32
+}
+
+func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
+	t.Helper()
+	s := bolttable.Must(bolttable.NewSchema("keyedtest"))
+	k := bolttable.Must(DeclareKeyed(s, KeyedOptions{Prefix: keyedPrefix}))
+	ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
+	app := &keyedApp{
+		items: bolttable.Must(bolttable.DefineTable(ns, keyedPrefix+1, "items", bolttable.StringKey{},
+			bolttable.JSON[itemBody](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.items"})),
+		doc: []byte(`{"openapi": "3.1.0", "info": {"title": "app", "version": "1"}, "paths": {}}`),
+	}
+	app.st = bolttabletest.NewStore(t, s, bolttabletest.WithFaults(bolttable.Options{Name: "app"}, faults), nil)
+	cat, err := httpwire.NewCatalog()
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	table := &httpwire.Table{
+		Prefix:  "/api",
+		Catalog: cat,
+		Schemes: []httpwire.Scheme{{Name: "session", Kind: httpwire.SchemeAPIKeyCookie, Param: "sid"}},
+		Endpoints: []httpwire.Endpoint{{
+			Name: "items.add", Method: http.MethodPost, Path: "/items", Summary: "Add an item", Description: "Adds one item.",
+			Request: reflect.TypeFor[itemBody](), Response: reflect.TypeFor[itemAnswer](), Status: http.StatusCreated,
+			Access: httpwire.Access{Class: httpwire.Session, Schemes: []string{"session"}}, Keyed: true,
+			Owners: []*httpwire.Owner{Owner()},
+		}},
+		Areas:    []httpwire.Area{{Name: "items", Description: "The items the app keeps."}},
+		Adapters: []httpwire.AdapterUse{{Adapter: Adapter()}},
+	}
+	add := func(ctx context.Context, c httpwire.Call[httpwire.None, httpwire.None, itemBody, httpwire.None]) (itemAnswer, error) {
+		ans := itemAnswer{ID: fmt.Sprintf("item-%d", app.runs.Add(1))}
+		err := app.st.Live.Update(ctx, func(tx *bolttable.Tx) error {
+			if err := tx.SetOp(bolttable.Op{Now: time.Now()}); err != nil {
+				return err
+			}
+			if err := app.items.Insert(tx, ans.ID, &c.Body); err != nil {
+				return err
+			}
+			kept, ok, tooLarge := httpwire.KeepAnswer(tx.Context(), ans, nil)
+			if tooLarge != nil || !ok {
+				return fmt.Errorf("KeepAnswer kept %t: %w", ok, tooLarge)
+			}
+			return k.Insert(tx, kept)
+		})
+		return ans, err
+	}
+	app.api, err = httpwire.New(table, []httpwire.Binding{httpwire.Bind("items.add", add)},
+		httpwire.WithSchema(app.doc),
+		httpwire.WithGuard(keyedGuard{}),
+		httpwire.WithCursorOwner(func(httpwire.Principal) string { return "u:keyed" }),
+		httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: k.Store(app.st.Live, nil)}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return app
+}
+
+// add sends items.add under the Idempotency-Key key.
+func (app *keyedApp) add(t *testing.T, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(httpserver.WithTestAuthority(t.Context(), "example.com"),
+		http.MethodPost, "/api/items", strings.NewReader(`{"name":"lamp"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", `"`+key+`"`)
+	req.Header.Set("Wire-Version", httpwire.WireVersion(app.doc))
+	req.Header.Set("Account-Expect", `"`+keyedHint+`"`)
+	req.AddCookie(&http.Cookie{Name: "sid", Value: "session"})
+	rec := httptest.NewRecorder()
+	app.api.ServeHTTP(rec, req)
+	return rec
+}
+
+// itemCount is how many items the effect inserted.
+func (app *keyedApp) itemCount(t *testing.T) int {
+	t.Helper()
+	n := 0
+	err := app.st.Live.View(t.Context(), func(r *bolttable.ReadTx) error {
+		return app.items.Scan(r, bolttable.Range{}, func(string, *itemBody) (bool, error) {
+			n++
+			return true, nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	return n
+}
+
+// TestKeyedResendAfterUnknownCommit holds a resend after an unknown commit
+// to the record that committed with the effect, and a resend after a
+// failed commit to one run of the effect.
+func TestKeyedResendAfterUnknownCommit(t *testing.T) {
+	const key = "resend-key-aaaaaaaaaaaaaaa"
+	t.Run("after meta", func(t *testing.T) {
+		var armed atomic.Bool
+		armed.Store(true)
+		app := newKeyedApp(t, bolttabletest.Faults{AfterMeta: func(bolttabletest.Commit) bool { return armed.Swap(false) }})
+		rec := app.add(t, key)
+		if code := keyedCode(t, rec); rec.Code != http.StatusBadGateway || code != httpwire.CodeOutcomeUnknown {
+			t.Fatalf("the write under an unknown commit answered %d %s, want 502 outcome_unknown", rec.Code, rec.Body)
+		}
+		app.st.Reopen(t)
+		rec = app.add(t, key)
+		if rec.Code != http.StatusCreated || strings.TrimSpace(rec.Body.String()) != `{"id":"item-1"}` {
+			t.Errorf("the resend answered %d %s, want the committed 201 {\"id\":\"item-1\"}", rec.Code, rec.Body)
+		}
+		if runs, items := app.runs.Load(), app.itemCount(t); runs != 1 || items != 1 {
+			t.Errorf("the effect ran %d times and left %d items, want once and one", runs, items)
+		}
+	})
+	t.Run("commit", func(t *testing.T) {
+		// The fault fails every write while armed, settlement's Confirm
+		// included, so nothing commits and the run settles unknown.
+		var armed atomic.Bool
+		armed.Store(true)
+		app := newKeyedApp(t, bolttabletest.Faults{Commit: func(context.Context) error {
+			if armed.Load() {
+				return errors.New("injected commit failure")
+			}
+			return nil
+		}})
+		if rec := app.add(t, key); keyedCode(t, rec) != httpwire.CodeOutcomeUnknown {
+			t.Fatalf("the write under a failed commit answered %d %s, want outcome_unknown", rec.Code, rec.Body)
+		}
+		if n := app.itemCount(t); n != 0 {
+			t.Fatalf("a failed commit left %d items", n)
+		}
+		armed.Store(false)
+		rec := app.add(t, key)
+		if rec.Code != http.StatusCreated || strings.TrimSpace(rec.Body.String()) != `{"id":"item-2"}` {
+			t.Errorf("the resend answered %d %s, want its own run's 201 {\"id\":\"item-2\"}", rec.Code, rec.Body)
+		}
+		if runs, items := app.runs.Load(), app.itemCount(t); runs != 2 || items != 1 {
+			t.Errorf("the handler ran %d times and left %d items, want twice and one", runs, items)
+		}
+	})
+}
+
+// keyedCode is rec's envelope code, "" for a success.
+func keyedCode(t *testing.T, rec *httptest.ResponseRecorder) errcode.Code {
+	t.Helper()
+	if rec.Code < http.StatusBadRequest {
+		return ""
+	}
+	env, err := httpwire.DecodeEnvelope(rec.Body.Bytes())
+	if err != nil {
+		t.Fatalf("DecodeEnvelope(%s): %v", rec.Body, err)
+	}
+	return env.Code
 }

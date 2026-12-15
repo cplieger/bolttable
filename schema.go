@@ -192,6 +192,7 @@ func (s *Schema) Seal() error {
 			}
 		}
 		refusals = append(refusals, s.cascadeRefusals()...)
+		refusals = append(refusals, s.headerOnlyRefusals()...)
 		if len(refusals) > 0 {
 			s.sealErr = fmt.Errorf("%w: schema %q does not seal: %s", ErrMisuse, s.name, strings.Join(refusals, "; "))
 		}

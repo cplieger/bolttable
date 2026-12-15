@@ -53,7 +53,7 @@ func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocriti
 	case d == nil:
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a nil table", ErrMisuse)
 	case r.Header:
-		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a header-only row of %s", ErrMisuse, r.Table)
+		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a header-only row of %s; DecodeRemovedBlob reads it", ErrMisuse, r.Table)
 	case r.Table != d.qualified():
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a row of %s on table %s", ErrMisuse, r.Table, d.qualified())
 	}

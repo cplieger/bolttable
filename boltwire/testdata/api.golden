@@ -1,0 +1,43 @@
+==> github.com/cplieger/bolttable/boltwire
+package boltwire // import "github.com/cplieger/bolttable/boltwire"
+
+Package boltwire is bolttable's HTTP adapter for httpwire: the core's error
+owner and code specs, as one httpwire.Adapter an app lists once in each table
+that serves a bolttable row.
+
+FUNCTIONS
+
+func Adapter() *httpwire.Adapter
+    Adapter answers the core's bundle, built fresh on each call: Owner and
+    CodeSpecs, with no rows. An app lists it once in each table that serves a
+    row listing Owner, so the core's codes are in that table's catalog.
+
+func CodeSpecs() map[errcode.Code]httpwire.Spec
+    CodeSpecs answers a fresh map of every code Owner answers that httpwire's
+    built-ins do not give, plus store_unavailable, which it restates whole with
+    StoreUnavailable as its detail. The app passes it once, through Adapter.
+
+func Owner() *httpwire.Owner
+    Owner answers the core's errors as httpwire owner entries, built fresh
+    on each call. A row whose handler calls the core lists it in its Owners.
+    outcome_unknown means the write may have run, so read its result before
+    sending it again. store_unavailable carries a StoreUnavailable detail. The
+    programming errors and faults with no outage class answer internal_error.
+    Its class and refusal codes are NoEffect, so a handler returns a core error
+    unchanged only from its first write; after a write has committed, it answers
+    its own code.
+
+
+TYPES
+
+type StoreUnavailable struct {
+	// Store is the open's Options.Name; empty for a ReadDB.
+	Store string `json:"store"`
+	// Outage is the closing failure's class, ClassUnreadable when it has
+	// none; never empty.
+	Outage bolttable.Class `json:"outage"`
+}
+    StoreUnavailable is store_unavailable's detail: which store a closed handle
+    belongs to and why it does not serve. It holds no path or error text.
+
+

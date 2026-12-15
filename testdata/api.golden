@@ -1484,14 +1484,13 @@ func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     ErrTxDone after the transaction ended. It reads only: it needs no Op.
 
 func (r *ReadTx) TableGeneration(t TableRef) (Generation, error)
-    TableGeneration returns t's Generation: the open's epoch (DB.Epoch) and
-    the table generation the table was given when it was created and changed
-    when it was last cleared. Every open changes its epoch half. A quarantined
-    table answers its Generation, since this is a read and a clear is how such
-    a clearable table is recovered. It answers ErrMisuse for a table of another
-    schema; ErrUpgradePending, in a read-only open or in Inspect, for a declared
-    table the file does not store (its generation is a value the upgrade would
-    create); and ErrTxDone after the transaction ended.
+    TableGeneration returns t's Generation: the open's epoch (DB.Epoch),
+    which every open changes, and the table generation set when the table was
+    created and changed when it was last cleared. A quarantined table answers
+    its Generation, since a clear is how it is recovered. It answers ErrMisuse
+    for a table of another schema; ErrUpgradePending, in a read-only open or in
+    Inspect, for a declared table the file does not store (its generation is a
+    value the upgrade would create); and ErrTxDone after the transaction ended.
 
 type Removal struct {
 	// Name is the removed declaration's name.
@@ -1863,21 +1862,14 @@ func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     fault as Mark does.
 
 func (tx *Tx) Clear(tables ...TableRef) error
-    Clear clears the named clearable tables and every table their clear closure
-    reaches in this transaction, as its first write. It checks the closure
-    against the stored manifests and the build, then clears it as an open's
-    clear does, writing one reset-journal entry per cleared table. The caller
-    reconciles its kept data and acknowledges each entry with AckClear in the
-    same transaction: a commit with an entry this clear wrote still pending
-    answers ErrClearUnacknowledged and rolls back. Clear answers ErrMisuse for
-    no tables, a table named twice, a table of another schema, a kept table,
-    a call inside Batch and a call after the transaction's first write;
-    ErrNoOp with no Op bound, since each entry it writes holds the Op's Now;
-    ErrReentrant from a callback context and inside an open iteration;
-    a *ClearRefusedError when the stored contract blocks the closure;
-    and ErrTxDone after the transaction ended. Every refusal is clean: nothing
-    changed and the transaction stays usable. A quarantined clearable table may
-    be named: a clear is how it is recovered.
+    Clear clears the named clearable tables, a quarantined one included, and
+    every table their clear closure reaches, as the transaction's first write
+    and as an open's clear does. Each cleared table gets a reset-journal entry
+    to acknowledge with AckClear in the transaction, else its commit answers
+    ErrClearUnacknowledged. Clean refusals, the transaction usable: ErrMisuse
+    (no, repeated, kept or another schema's tables; in Batch; after a write),
+    ErrNoOp with no Op bound, ErrReentrant in a callback or an open iteration,
+    *ClearRefusedError for a blocked closure, ErrTxDone once ended.
 
 func (tx *Tx) Context() context.Context
     Context returns the call's context with a marker of this transaction and

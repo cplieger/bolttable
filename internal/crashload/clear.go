@@ -159,17 +159,14 @@ func (w *workload) txClear() error {
 	return closing(s, err)
 }
 
-// checkClears is the clear phase's oracle. Each clear commits its new
-// revision, its journal entry and scratch's emptying together, so an
-// image holds scratch's rows and no entry before a clear's commit point,
-// and after it the entry and no row until the acknowledgement removes the
-// entry and the next fill writes the rows: never a mix. The Tx.Clear
-// commits its clear with its acknowledgement, so after the last fill
-// scratch holds the fill's rows until its commit and none after it, and
-// no entry either side. Each clear's copy
-// stands from its ok until the next clear's start, may be pruned between
-// that clear's marks, and is gone after its ok; a copy present opens
-// whole.
+// checkClears is the clear phase's oracle. Each clear commits its revision,
+// journal entry and scratch's emptying together: before its commit point an
+// image holds scratch's rows and no entry, after it the entry and no row
+// until the acknowledgement and the next fill, never a mix. The Tx.Clear
+// commits with its acknowledgement: after the last fill, the fill's rows
+// until that commit and none after, no entry either side. Each clear's copy
+// stands from its ok to the next clear's start, may be pruned between that
+// clear's marks and is gone after its ok; a copy present opens whole.
 func checkClears(img image) error {
 	path := storePath(img.dir)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {

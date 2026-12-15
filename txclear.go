@@ -49,21 +49,14 @@ type txClear struct {
 	tables []string
 }
 
-// Clear clears the named clearable tables and every table their clear
-// closure reaches in this transaction, as its first write. It checks the
-// closure against the stored manifests and the build, then clears it as
-// an open's clear does, writing one reset-journal entry per cleared
-// table. The caller reconciles its kept data and acknowledges each entry
-// with AckClear in the same transaction: a commit with an entry this clear
-// wrote still pending answers ErrClearUnacknowledged and rolls back. Clear
-// answers ErrMisuse for no tables, a table named twice, a table of another
-// schema, a kept table, a call inside Batch and a call after the
-// transaction's first write; ErrNoOp with no Op bound, since each entry
-// it writes holds the Op's Now; ErrReentrant from a callback context
-// and inside an open iteration; a *ClearRefusedError when the stored contract
-// blocks the closure; and ErrTxDone after the transaction ended. Every
-// refusal is clean: nothing changed and the transaction stays usable. A
-// quarantined clearable table may be named: a clear is how it is recovered.
+// Clear clears the named clearable tables, a quarantined one included,
+// and every table their clear closure reaches, as the transaction's first
+// write and as an open's clear does. Each cleared table gets a reset-journal
+// entry to acknowledge with AckClear in the transaction, else its commit
+// answers ErrClearUnacknowledged. Clean refusals, the transaction usable:
+// ErrMisuse (no, repeated, kept or another schema's tables; in Batch; after
+// a write), ErrNoOp with no Op bound, ErrReentrant in a callback or an open
+// iteration, *ClearRefusedError for a blocked closure, ErrTxDone once ended.
 func (tx *Tx) Clear(tables ...TableRef) error {
 	named, err := tx.admitClear(tables)
 	if err != nil {

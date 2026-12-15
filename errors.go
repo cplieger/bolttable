@@ -2,10 +2,9 @@ package bolttable
 
 import (
 	"errors"
-	"fmt"
-	"runtime"
-	"runtime/debug"
 	"strings"
+
+	"github.com/cplieger/go/slogx"
 )
 
 // ErrClosed reports a call on a closed DB or ReadDB, on a Live that is
@@ -270,18 +269,16 @@ func (*CallbackError) Is(target error) bool { return target == ErrCallback }
 func (e *CallbackError) Unwrap() error { return e.Err }
 
 // PanicError holds a value recovered from a panic in a function the library
-// called. The library never formats Value or Stack into an error message or
-// a log line: both may hold data the function read (Stack prints argument
-// words). They are for the app, through errors.As and OnCallbackPanic.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
+// called. The library never formats Value into an error message or a log
+// line: it may hold data the function read. It is for the app, through
+// errors.As and OnCallbackPanic.
 type PanicError struct {
 	Value any
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the recovering goroutine's frames, one "function file:line"
-	// line each, with no argument values and no frame of package runtime.
-	// Its first line is the function that panicked, faulted or called
-	// runtime.Goexit, or a deferred function that recovered and re-panicked.
+	// line each, the function package-qualified and the file its base name,
+	// with no argument values and no frame of package runtime. Its first
+	// line is the function that panicked, faulted or called runtime.Goexit,
+	// or a deferred function that recovered and re-panicked.
 	Trace string
 }
 
@@ -293,24 +290,11 @@ func (e *PanicError) Error() string {
 }
 
 // recoveredPanic is the *PanicError of v, recovered by the deferred
-// function that calls it. Trace starts past that function's own frames
-// (runtime.Callers, recoveredPanic and the deferred function) and drops
-// every frame of package runtime, so its first line is the function that
-// panicked.
+// function that calls it. Trace starts past recoveredPanic and the
+// deferred function, and slogx.Frames drops every frame of package
+// runtime, so its first line is the function that panicked.
 func recoveredPanic(v any) *PanicError {
-	pcs := make([]uintptr, 64)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
-	var trace strings.Builder
-	for {
-		f, more := frames.Next()
-		if !strings.HasPrefix(f.Function, "runtime.") {
-			fmt.Fprintf(&trace, "%s %s:%d\n", f.Function, f.File, f.Line)
-		}
-		if !more {
-			break
-		}
-	}
-	return &PanicError{Value: v, Stack: debug.Stack(), Trace: strings.TrimSuffix(trace.String(), "\n")}
+	return &PanicError{Value: v, Trace: slogx.Frames(3)}
 }
 
 // Goexit is the Value of the *PanicError the library answers when a

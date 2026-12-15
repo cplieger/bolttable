@@ -4,7 +4,7 @@
 
 bolttable gives your Go code typed tables, declared indexes, counters and cascades over one bbolt file, written through one pipeline that keeps them in step.
 
-It replaces the hand-written bucket code and index upkeep that grow around a bbolt store. It depends on bbolt, `golang.org/x/sys`, the standard library and `github.com/cplieger/go/filesafe`, and is licensed under Apache-2.0. It opens stores on Linux only. On another system the module compiles, and every open answers an error matching `errors.ErrUnsupported`. A big-endian build's opens answer the same error.
+It replaces the hand-written bucket code and index upkeep that grow around a bbolt store. It depends on bbolt, `golang.org/x/sys`, the standard library, `github.com/cplieger/go/filesafe` and `github.com/cplieger/go/slogx`, and is licensed under Apache-2.0. It opens stores on Linux only. On another system the module compiles, and every open answers an error matching `errors.ErrUnsupported`. A big-endian build's opens answer the same error.
 
 ## Why use it
 

@@ -24,14 +24,13 @@ type diagnosticsCase struct {
 	run  func(*testing.T) (answers []error, logged []string)
 }
 
-const panicSite = "app.extract /src/app/extract.go:12"
+const panicSite = "app.extract extract.go:12"
 
-// markedPanic is a recovered panic whose value and stack quote a row.
+// markedPanic is a recovered panic whose value quotes a row.
 func markedPanic() *bolttable.PanicError {
 	return &bolttable.PanicError{
 		Value: "row " + storedMarker,
-		Stack: []byte("app.extract(" + storedMarker + ")"),
-		Trace: panicSite + "\napp.run /src/app/run.go:30",
+		Trace: panicSite + "\napp.run run.go:30",
 	}
 }
 

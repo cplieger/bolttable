@@ -190,8 +190,8 @@ func TestCallbackPanicIsIsolated(t *testing.T) {
 			t.Fatalf("OnCallbackPanic received %d reports, want 1", len(ps))
 		}
 		p := ps[0]
-		if p.Hook != bolttable.HookAfterCommit || p.Rev != 1 || p.Label != "first" || p.Panic == nil || p.Panic.Value != "boom" || len(p.Panic.Stack) == 0 {
-			t.Errorf("report = %+v, want AfterCommit, revision 1, label first and the panic with a stack", p)
+		if p.Hook != bolttable.HookAfterCommit || p.Rev != 1 || p.Label != "first" || p.Panic == nil || p.Panic.Value != "boom" || p.Panic.Trace == "" {
+			t.Errorf("report = %+v, want AfterCommit, revision 1, label first and the panic with a trace", p)
 		}
 	})
 	t.Run("an OnCommit for the first change", func(t *testing.T) {

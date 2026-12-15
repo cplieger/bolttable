@@ -115,8 +115,8 @@ func TestCreateInit(t *testing.T) {
 			t.Fatalf("Create = %v, want a *CallbackError of kind create", err)
 		}
 		pe, ok := errors.AsType[*bolttable.PanicError](err)
-		if !ok || pe.Value != "boom" || len(pe.Stack) == 0 {
-			t.Fatalf("Create = %v, want a *PanicError holding the value and a stack", err)
+		if !ok || pe.Value != "boom" || pe.Trace == "" {
+			t.Fatalf("Create = %v, want a *PanicError holding the value and a trace", err)
 		}
 		if first, _, _ := strings.Cut(pe.Trace, "\n"); !strings.Contains(first, "TestCreateInit") || strings.HasPrefix(first, "runtime.") {
 			t.Errorf("Trace's first frame is %q, want the init function", first)

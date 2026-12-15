@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -164,6 +166,99 @@ func TestOwnerAgreesWithOutageClass(t *testing.T) {
 			if class != bolttable.ClassNewer || got != classCode(bolttable.ClassNewer) {
 				t.Errorf("%s: Owner answers %q, OutageClass %q; want newer for both", c.name, got, class)
 			}
+		}
+	})
+}
+
+// ownerCodes is every code Owner's entries answer, an Answer's built code
+// included.
+func ownerCodes(o *httpwire.Owner) []errcode.Code {
+	var out []errcode.Code
+	for _, oc := range o.Codes {
+		code := oc.Code
+		if oc.Answer != nil {
+			code = oc.Answer(oc.Err, time.Time{}).Code
+		}
+		if !slices.Contains(out, code) {
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
+// TestCodeSpecsNoEffect holds every code Owner answers to NoEffect true in
+// the catalog, but callback and outcome_unknown, whose write may have run.
+func TestCodeSpecsNoEffect(t *testing.T) {
+	cat, err := httpwire.NewCatalog(CodeSpecs())
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	for _, code := range ownerCodes(Owner()) {
+		spec, ok := cat.Lookup(code)
+		if !ok {
+			t.Errorf("%q: not in the catalog", code)
+			continue
+		}
+		want := code != codeCallback && code != httpwire.CodeOutcomeUnknown
+		if spec.NoEffect != want {
+			t.Errorf("%q: NoEffect = %t, want %t", code, spec.NoEffect, want)
+		}
+	}
+}
+
+type ownerRowAnswer struct {
+	Name string `json:"name"`
+}
+
+// TestCodeSpecsAddToCatalog holds CodeSpecs to httpwire's catalog: it adds
+// beside the built-ins, restates store_unavailable alone among them, and
+// lets a row listing Owner derive.
+func TestCodeSpecsAddToCatalog(t *testing.T) {
+	specs := CodeSpecs()
+	cat, err := httpwire.NewCatalog(specs)
+	if err != nil {
+		t.Fatalf("NewCatalog(CodeSpecs()): %v", err)
+	}
+	builtin, err := httpwire.NewCatalog()
+	if err != nil {
+		t.Fatalf("NewCatalog(): %v", err)
+	}
+	for _, code := range slices.Sorted(maps.Keys(specs)) {
+		if _, ok := builtin.Lookup(code); ok != (code == httpwire.CodeStoreUnavailable) {
+			t.Errorf("%q: a built-in code is %t, want %t", code, ok, code == httpwire.CodeStoreUnavailable)
+		}
+	}
+	t.Run("store_unavailable restated whole", func(t *testing.T) {
+		got := specs[httpwire.CodeStoreUnavailable]
+		base, _ := builtin.Lookup(httpwire.CodeStoreUnavailable)
+		if got.Status != base.Status || got.NoEffect != base.NoEffect || got.Remediation != base.Remediation {
+			t.Errorf("spec %+v, built-in %+v", got, base)
+		}
+		if got.RetryAfter != 5*time.Second {
+			t.Errorf("RetryAfter = %v, want 5s", got.RetryAfter)
+		}
+		if d, _ := cat.Detail(httpwire.CodeStoreUnavailable); d != reflect.TypeFor[StoreUnavailable]() {
+			t.Errorf("catalog detail = %v, want StoreUnavailable", d)
+		}
+	})
+	t.Run("a row listing Owner derives", func(t *testing.T) {
+		table := &httpwire.Table{
+			Prefix:  "/api",
+			Catalog: cat,
+			Endpoints: []httpwire.Endpoint{{
+				Name: "items.status", Method: http.MethodGet, Path: "/items/status",
+				Summary: "Read the items' status", Description: "Reads the items' status.", Response: reflect.TypeFor[ownerRowAnswer](),
+				Access: httpwire.Access{Class: httpwire.Public}, Owners: []*httpwire.Owner{Owner()},
+			}},
+			Areas: []httpwire.Area{{Name: "items", Description: "The items the app keeps."}},
+		}
+		if _, err := httpwire.Derive(table, nil); err != nil {
+			t.Fatalf("Derive: %v", err)
+		}
+		bare := *table
+		bare.Catalog = builtin
+		if _, err := httpwire.Derive(&bare, nil); err == nil {
+			t.Error("Derive over the built-ins alone answers nil; want the owner's codes refused")
 		}
 	})
 }

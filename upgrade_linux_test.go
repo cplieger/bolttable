@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,12 +18,6 @@ import (
 	"go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
 )
-
-func init() {
-	eventRows["bolttable.retired.deleted"] = bolttable.LogEventRow{Level: slog.LevelInfo, Fields: []string{"rows"}}
-	eventRows["bolttable.retired.retried"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"error_type"}}
-	eventRows["bolttable.retired.stopped"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"error_type"}}
-}
 
 // manyRows is n rows keyed 1 to n, each {"n":k}.
 func manyRows(n int) map[uint64]string {

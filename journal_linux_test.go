@@ -16,7 +16,6 @@ import (
 )
 
 func init() {
-	eventRows["bolttable.reset.pending"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"table_id", "code"}}
 	txDoneCases = append(txDoneCases,
 		txDoneCase{name: "ReadTx.PendingResets", call: func(_ *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
 			_, err := r.PendingResets()

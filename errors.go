@@ -145,6 +145,13 @@ var ErrFileRefused = errors.New("bolttable: store file refused")
 // until the build or the file changes.
 var ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declarations")
 
+// ErrUpgradePending answers a read, in a read-only open or in
+// Options.Inspect, of a table or structure the build's declaration would
+// change before serving it: a table to be cleared or converted, an index or
+// counter to be built or rebuilt. A declared table the file does not store
+// reads empty.
+var ErrUpgradePending = errors.New("bolttable: upgrade pending")
+
 // ErrSequenceExhausted reports a table whose sequence is at its
 // maximum, or a file whose commit stamp is.
 var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")

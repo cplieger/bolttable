@@ -15,3 +15,10 @@ func SetCopyCommitHook(f func(n int) error) (restore func()) {
 	copyCommitHook = f
 	return func() { copyCommitHook = prev }
 }
+
+// SetUpgradeCopyHook makes f run with the path of each open's copy just
+// before it is published, until restore.
+func SetUpgradeCopyHook(f func(name string)) (restore func()) {
+	upgradeCopyHook = f
+	return func() { upgradeCopyHook = nil }
+}

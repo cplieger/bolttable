@@ -87,7 +87,7 @@ func checkSequences(img image) error {
 // storedSequences answers the sequences of rows and log in the store in
 // dir, opened read-only.
 func storedSequences(dir string) (rows, log uint64, err error) {
-	s, t, err := declare()
+	s, t, err := declareStored(storePath(dir))
 	if err != nil {
 		return 0, 0, err
 	}

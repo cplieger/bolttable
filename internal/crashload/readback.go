@@ -98,7 +98,7 @@ func checkRows(img image) error {
 // part and count's total against the marks and the seed, and answers
 // what it read.
 func readBack(img image) (stored, error) {
-	s, t, err := declare()
+	s, t, err := declareStored(storePath(img.dir))
 	if err != nil {
 		return stored{}, err
 	}

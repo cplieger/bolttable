@@ -141,3 +141,26 @@ func (s *Schema) checkSubject(sub Subject) error {
 	}
 	return nil
 }
+
+// logMark writes a reserved mark's kind-1 entry at the next revision D
+// and moves the head to (D, D), two engine writes of p.
+func (p *physical) logMark() error {
+	rev, err := p.reserve()
+	if err != nil {
+		return err
+	}
+	lb, err := p.tx.Bucket(libraryBucket).CreateBucketIfNotExists(logBucket)
+	if err != nil {
+		return engineFault("create the change log", err)
+	}
+	key := binary.BigEndian.AppendUint64(nil, rev)
+	if err := lb.Put(key, []byte{byte(ReservedMark)}); err != nil {
+		return engineFault("write a change-log entry", err)
+	}
+	if err := p.tx.Bucket(libraryBucket).Put(headKeyName, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(make([]byte, 0, 16), rev), rev)); err != nil {
+		return engineFault("write the head record", err)
+	}
+	p.writes += 2
+	p.head = head{rev: rev, lastMark: rev}
+	return nil
+}

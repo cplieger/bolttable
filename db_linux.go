@@ -191,7 +191,7 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "data-file"); err != nil {
 		return err
 	}
-	pages, verr := validate(f, op.abs)
+	pages, verr := validate(f)
 	if verr != nil {
 		return verr
 	}
@@ -250,7 +250,7 @@ func metaNotDurable(err error) error {
 }
 
 func (op *opening) startEngine(f *os.File) error {
-	e, err := startEngine(f, op.abs, false, op.logger)
+	e, err := startEngine(f, false, op.logger)
 	op.file = nil
 	if err != nil {
 		return err
@@ -427,7 +427,7 @@ func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 
 // validate is the page validation and layout read through the locked
 // descriptor f, before anything is removed or rewritten.
-func validate(f *os.File, path string) (*checkedPages, error) {
+func validate(f *os.File) (*checkedPages, error) {
 	if descriptorHook != nil {
 		descriptorHook("validated", f)
 	}
@@ -437,7 +437,7 @@ func validate(f *os.File, path string) (*checkedPages, error) {
 	}
 	c, err := checkPages(f, fi.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, path)
+		return nil, err
 	}
 	layout, ok, err := c.layout()
 	if err != nil {
@@ -464,11 +464,11 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		return nil, err
 	}
 	logger := openLogger(o.Logger, "")
-	if cerr := checkReadOnly(ctx, f, abs); cerr != nil {
+	if cerr := checkReadOnly(ctx, f); cerr != nil {
 		closeDescriptor(f)
 		return nil, cerr
 	}
-	e, err := startEngine(f, abs, true, logger)
+	e, err := startEngine(f, true, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -502,14 +502,14 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 
 // checkReadOnly takes the shared engine lock on f and validates its pages
 // and layout.
-func checkReadOnly(ctx context.Context, f *os.File, abs string) error {
+func checkReadOnly(ctx context.Context, f *os.File) error {
 	if err := lockData(f, "", false); err != nil {
 		return err
 	}
 	if err := step(ctx, "data-file"); err != nil {
 		return err
 	}
-	if _, err := validate(f, abs); err != nil {
+	if _, err := validate(f); err != nil {
 		return err
 	}
 	return step(ctx, "pages")

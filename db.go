@@ -403,7 +403,7 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 // has closed f when the engine took it; a panic or memory fault while the
 // engine reads the file is ErrInvalidFile, f then closed here, since the
 // engine answered no handle.
-func startEngine(f *os.File, path string, readOnly bool, l *slog.Logger) (e *bbolt.DB, err error) {
+func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err error) {
 	o := engineOptions(f, readOnly, l)
 	if engineOptionsHook != nil {
 		engineOptionsHook(*o)
@@ -412,28 +412,28 @@ func startEngine(f *os.File, path string, readOnly bool, l *slog.Logger) (e *bbo
 	defer func() {
 		if v := recover(); v != nil {
 			closeDescriptor(f)
-			e, err = nil, fmt.Errorf("%w: %s: the engine panicked reading the file", ErrInvalidFile, path)
+			e, err = nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
 		}
 	}()
 	e, err = engineOpen(f.Name(), 0o600, o)
 	if err != nil {
-		return nil, engineOpenError(path, err)
+		return nil, engineOpenError(err)
 	}
 	return e, nil
 }
 
 // engineOpenError translates the engine's open error at the boundary: a
 // meta the engine rejects is an invalid file, any other engine error a
-// defect; an OS error stays in the chain.
-func engineOpenError(path string, err error) error {
+// defect; an OS error stays in the chain as its errno alone.
+func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
 		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
-		return fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, err)
+		return fmt.Errorf("%w: %v", ErrInvalidFile, err)
 	case isEngineError(err):
 		return engineFault("open the engine", err)
 	}
-	return fmt.Errorf("bolttable: open the engine: %s: %w", path, err)
+	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
 }
 
 // isEngineError reports whether err matches a sentinel of the engine.

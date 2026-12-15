@@ -272,11 +272,11 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 	if err != nil {
 		return nil, err
 	}
-	if err := checkReadOnly(ctx, f, path); err != nil {
+	if err := checkReadOnly(ctx, f); err != nil {
 		closeDescriptor(f)
 		return nil, err
 	}
-	return startEngine(f, path, true, lg)
+	return startEngine(f, true, lg)
 }
 
 func (l *Lock) pruneCopies(keep int) error {

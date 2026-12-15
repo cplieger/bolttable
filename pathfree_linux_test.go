@@ -1,9 +1,12 @@
 package bolttable_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // tenantDir is the name of the directory every refusal below runs under:
@@ -297,5 +302,96 @@ func assertRendersNoTenant(t *testing.T, err error) {
 		free(verb, fmt.Sprintf(verb, err))
 		free(verb+" of a copy", fmt.Sprintf(verb, cp))
 		free(verb+" of a nested copy", fmt.Sprintf(verb, nested))
+	}
+}
+
+// failure is one error a caller can meet that names no file of its own:
+// a check of the data file's pages or the engine's open, driven on a store
+// at <tmp>/s3cr3t-tenant/app.db.
+type failure struct {
+	name  string
+	want  error
+	drive func(t *testing.T, path string) error
+}
+
+// failingReader serves r and fails every read at or past from as reading
+// the file at path fails.
+type failingReader struct {
+	r    io.ReaderAt
+	from int64
+	path string
+}
+
+func (f failingReader) ReadAt(b []byte, off int64) (int, error) {
+	if off >= f.from {
+		return 0, &fs.PathError{Op: "read", Path: f.path, Err: syscall.EIO}
+	}
+	return f.r.ReadAt(b, off)
+}
+
+// failEngineOpen makes the engine's open take its file, close it and
+// answer what returns; what may panic.
+func failEngineOpen(t *testing.T, what func(path string) error) {
+	t.Helper()
+	t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+		f, err := o.OpenFile(path, os.O_RDWR, mode)
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+		return nil, what(path)
+	}))
+}
+
+// engineFailures is every failure of the data file's checks and the engine's
+// open, each with the error it matches.
+var engineFailures = []failure{
+	{"Open of a file whose meta pages are not the engine's", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+		createAt(t, path)
+		if err := os.WriteFile(path, make([]byte, 2*craftPageSize), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return openTenant(t, path)
+	}},
+	{"a page read that fails", syscall.EIO, func(t *testing.T, path string) error {
+		b := validPages().bytes()
+		_, err := bolttable.CheckPages(failingReader{bytes.NewReader(b), 2 * craftPageSize, path}, int64(len(b)))
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("err = %v, want ErrInvalidFile", err)
+		}
+		return err
+	}},
+	{"Open whose engine rejects the meta", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(string) error { return bolterrors.ErrInvalid })
+		return openTenant(t, path)
+	}},
+	{"OpenReadOnly whose engine panics reading the file", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(string) error { panic("a fault reading the file") })
+		return readTenant(t, path)
+	}},
+	{"Open whose engine fails to stat the file", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(p string) error {
+			return fmt.Errorf("file stat error: %w", &fs.PathError{Op: "stat", Path: p, Err: syscall.EIO})
+		})
+		return openTenant(t, path)
+	}},
+}
+
+// TestFailuresNameNoPath drives every failure of the data file's checks
+// and the engine's open under a directory named like a secret: each
+// matches its error, and no rendering of it, nor of any error errors.As
+// reaches below it, carries the caller's directory.
+func TestFailuresNameNoPath(t *testing.T) {
+	for _, f := range engineFailures {
+		t.Run(f.name, func(t *testing.T) {
+			err := f.drive(t, tenantStore(t))
+			if !errors.Is(err, f.want) {
+				t.Fatalf("err = %v, want %v", err, f.want)
+			}
+			eachInTree(err, func(e error) { assertRendersNoTenant(t, e) })
+		})
 	}
 }

@@ -120,17 +120,27 @@ func declare(rev int) (*bolttable.Schema, *tables, error) {
 	if _, err = bolttable.DefineCascadePrefix(rows, t.parts, "parts", rowKey, bolttable.CascadeOptions[uint64, []byte, []byte]{Revision: "1", OwnerKey: partOwner}); err != nil {
 		return nil, nil, err
 	}
-	blobs, err := bolttable.Blobs(bolttable.BlobOptions{Layout: "crashload.payload"})
-	if err != nil {
-		return nil, nil, err
-	}
-	if t.blobs, err = bolttable.DefineTable(crash, 'b', "blobs", bolttable.Uint64Key{}, blobs, bolttable.TableOptions{ID: "crash.blobs"}); err != nil {
-		return nil, nil, err
-	}
-	if _, err = bolttable.DefineCascadePrefix(rows, t.blobs, "blobs", rowKey, bolttable.CascadeOptions[uint64, uint64, bolttable.Blob]{Revision: "1", OwnerKey: blobOwner}); err != nil {
+	if t.blobs, err = declareBlobs(crash, rows); err != nil {
 		return nil, nil, err
 	}
 	return s, t, nil
+}
+
+// declareBlobs declares blobs, the blob table in crash, as a cascade
+// child of rows.
+func declareBlobs(crash *bolttable.Namespace, rows *rowsTable) (*bolttable.Table[uint64, bolttable.Blob], error) {
+	codec, err := bolttable.Blobs(bolttable.BlobOptions{Layout: "crashload.payload"})
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := bolttable.DefineTable(crash, 'b', "blobs", bolttable.Uint64Key{}, codec, bolttable.TableOptions{ID: "crash.blobs"})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = bolttable.DefineCascadePrefix(rows, blobs, "blobs", rowKey, bolttable.CascadeOptions[uint64, uint64, bolttable.Blob]{Revision: "1", OwnerKey: blobOwner}); err != nil {
+		return nil, err
+	}
+	return blobs, nil
 }
 
 // oneRow is count's weight: each row counts one.

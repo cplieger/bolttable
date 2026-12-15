@@ -1,8 +1,13 @@
 # Runs the crash-image suite (internal/crashload) as root on a hosted runner:
-# weekly, on pull requests touching the core's sources, the crash workload,
-# its fault and no-sync switches or go.mod (an engine bump), and by hand, so a
-# branch whose pull request targets no checked base can run it with
-# `gh workflow run crash.yaml --ref <branch>`.
+# weekly, on pull requests touching the core's sources, its key codec
+# (ordkey), the crash workload, its fault and no-sync switches or go.mod (an
+# engine bump), and by hand, so a branch whose pull request targets no
+# checked base can run it with `gh workflow run crash.yaml --ref <branch>`.
+# An edit to this file alone, such as a bump of the ci pin below, starts no
+# run: the weekly run and the next pull request touching the sources cover
+# it, and a change to the legs is dispatched by hand on its branch. A new
+# push to a pull request cancels the run on its previous head; a weekly or
+# dispatched run has a group of its own.
 name: Crash suite
 
 on:
@@ -10,19 +15,24 @@ on:
     paths:
       - "*.go"
       - "!*_test.go"
+      - "ordkey/*.go"
+      - "!ordkey/*_test.go"
       - internal/crashload/**
       - internal/nosync/**
       - internal/seam/**
       - internal/ownedfile/**
       - bolttabletest/faults.go
       - go.mod
-      - .github/workflows/crash.yaml
   schedule:
     - cron: "23 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: crash-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   crash:

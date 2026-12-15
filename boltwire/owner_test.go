@@ -1,11 +1,19 @@
 package boltwire
 
 import (
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/httpwire/httpwiretest"
 )
 
@@ -29,4 +37,133 @@ func domainDir(t *testing.T) string {
 func TestOwnerSentinels(t *testing.T) {
 	t.Chdir(domainDir(t))
 	httpwiretest.Sentinels(t, Owner())
+}
+
+// answerCode is the code Owner's first matching entry answers for err, as
+// httpwire matches them; ok is false when no entry matches.
+func answerCode(o *httpwire.Owner, err error) (code errcode.Code, ok bool) {
+	for _, oc := range o.Codes {
+		if !errors.Is(err, oc.Err) {
+			continue
+		}
+		if oc.Answer != nil {
+			return oc.Answer(err, time.Time{}).Code, true
+		}
+		return oc.Code, true
+	}
+	return "", false
+}
+
+// outageCase is one error of TestOwnerAgreesWithOutageClass's corpus; inner
+// is the sentinel a callback wraps, nil for an error outside a callback.
+type outageCase struct {
+	err   error
+	inner error
+	name  string
+}
+
+// outageCorpus builds the corpus from the owner's sentinels: each alone,
+// wrapped sentinel-first as a typed error wraps it, joined pairwise in both
+// orders, and wrapped under a callback.
+func outageCorpus(o *httpwire.Owner) []outageCase {
+	names := slices.Sorted(maps.Keys(o.Sentinels))
+	var corpus []outageCase
+	for _, a := range names {
+		s := o.Sentinels[a]
+		corpus = append(corpus,
+			outageCase{name: a, err: s},
+			outageCase{name: a + " wrapped", err: fmt.Errorf("%w: %w", s, errors.New("cause"))},
+			outageCase{
+				name:  "callback over " + a,
+				err:   &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: s},
+				inner: s,
+			},
+		)
+		for _, b := range names {
+			if a != b {
+				corpus = append(corpus, outageCase{name: a + " joined with " + b, err: errors.Join(s, o.Sentinels[b])})
+			}
+		}
+	}
+	return corpus
+}
+
+// TestOwnerAgreesWithOutageClass holds Owner's first match to OutageClass:
+// a classed error answers its class's code, except that a callback's error
+// answers callback, ErrCommitUnknown outcome_unknown and ErrClosed
+// store_unavailable, each unless ErrNewerBuild also matches; an error
+// OutageClass does not class answers no outage code. A callback over
+// ErrNewerBuild answers newer, its own arm.
+func TestOwnerAgreesWithOutageClass(t *testing.T) {
+	o := Owner()
+	outage := map[errcode.Code]bool{
+		codeCallback: true, httpwire.CodeOutcomeUnknown: true, httpwire.CodeStoreUnavailable: true,
+	}
+	for _, c := range new(bolttable.Class).Values() {
+		outage[errcode.Code(c)] = true
+	}
+	seen := map[errcode.Code]bool{}
+	var residual []outageCase
+	for _, c := range outageCorpus(o) {
+		class, classed := bolttable.OutageClass(c.err)
+		got, _ := answerCode(o, c.err)
+		seen[got] = true
+		var want errcode.Code
+		switch {
+		case errors.Is(c.err, bolttable.ErrNewerBuild) && errors.Is(c.err, bolttable.ErrCallback):
+			residual = append(residual, c)
+			continue
+		case errors.Is(c.err, bolttable.ErrNewerBuild):
+			want = classCode(bolttable.ClassNewer)
+		case errors.Is(c.err, bolttable.ErrCallback):
+			want = codeCallback
+			if c.inner != nil {
+				innerClass, innerClassed := bolttable.OutageClass(c.inner)
+				if class != innerClass || classed != innerClassed {
+					t.Errorf("%s: OutageClass = %q, %t; the wrapped sentinel's is %q, %t", c.name, class, classed, innerClass, innerClassed)
+				}
+			}
+		case errors.Is(c.err, bolttable.ErrCommitUnknown):
+			want = httpwire.CodeOutcomeUnknown
+		case classed && class == bolttable.ClassUnreadable && errors.Is(c.err, bolttable.ErrClosed):
+			want = httpwire.CodeStoreUnavailable
+		case classed:
+			want = classCode(class)
+		default:
+			if outage[got] {
+				t.Errorf("%s: OutageClass classes it as none, Owner answers outage code %q", c.name, got)
+			}
+			continue
+		}
+		if !classed && want != codeCallback {
+			t.Errorf("%s: Owner answers %q, OutageClass classes it as none", c.name, got)
+		}
+		if got != want {
+			t.Errorf("%s: Owner answers %q, want %q (OutageClass %q)", c.name, got, want, class)
+		}
+	}
+	for code := range outage {
+		if !seen[code] {
+			t.Errorf("no corpus error answers %q", code)
+		}
+	}
+	t.Run("residual", func(t *testing.T) {
+		// A callback that returns another store's ErrNewerBuild answers
+		// newer, as the open's contract refusal must; the client's action
+		// is the same.
+		residual = append(residual, outageCase{
+			name: "callback over another store's open",
+			err: &bolttable.CallbackError{
+				Kind: bolttable.CallbackOpen, Name: "app.reload",
+				Err: fmt.Errorf("open other store: %w", &bolttable.LayoutError{Stored: 4, Served: 3}),
+			},
+		})
+		for _, c := range residual {
+			class, _ := bolttable.OutageClass(c.err)
+			got, _ := answerCode(o, c.err)
+			if class != bolttable.ClassNewer || got != classCode(bolttable.ClassNewer) {
+				t.Errorf("%s: Owner answers %q, OutageClass %q; want newer for both", c.name, got, class)
+			}
+		}
+	})
 }

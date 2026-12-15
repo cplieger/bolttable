@@ -8,11 +8,10 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// TableGeneration returns t's Generation: the open's epoch (DB.Epoch) and
-// the table generation the table was given when it was created and changed
-// when it was last cleared. Every open changes its
-// epoch half. A quarantined table answers its Generation, since this is a
-// read and a clear is how such a clearable table is recovered. It answers
+// TableGeneration returns t's Generation: the open's epoch (DB.Epoch),
+// which every open changes, and the table generation set when the table
+// was created and changed when it was last cleared. A quarantined table
+// answers its Generation, since a clear is how it is recovered. It answers
 // ErrMisuse for a table of another schema; ErrUpgradePending, in a
 // read-only open or in Inspect, for a declared table the file does not
 // store (its generation is a value the upgrade would create); and ErrTxDone

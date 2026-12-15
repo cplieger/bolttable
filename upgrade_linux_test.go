@@ -214,8 +214,8 @@ func TestPreflightRefuses(t *testing.T) {
 	_, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
 	restore()
 	var se *bolttable.SpaceError
-	if !errors.Is(err, bolttable.ErrNoSpace) || !errors.As(err, &se) {
-		t.Fatalf("Open with 1 byte free = %v, want a *SpaceError matching ErrNoSpace", err)
+	if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrNoSpace) || !errors.As(err, &se) {
+		t.Fatalf("Open with 1 byte free = %v, want a *SpaceError matching ErrUpgrade and ErrNoSpace", err)
 	}
 	if se.Op != "upgrade" || se.Free != 1 || se.Need <= se.Free {
 		t.Errorf("the *SpaceError has Op %q, Need %d, Free %d, want upgrade with Need above Free 1", se.Op, se.Need, se.Free)
@@ -741,6 +741,34 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an Update that calls Tx.Clear, then writes a row", func(t *testing.T) {
+		path := createContract(t, clearable())
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+		db, tables := openUnder(t, path, clearable(), "build-a")
+		head0, _, _ := logState(t, db)
+		if err := clearIn(t, db, tables["app.t"], func(tx *bolttable.Tx) error {
+			if err := ackAll(tx); err != nil {
+				return err
+			}
+			return tables["app.t"].Put(tx, 2, &row{N: 2})
+		}); err != nil {
+			t.Fatalf("the clearing Update: %v", err)
+		}
+		head, lastMark, _ := logState(t, db)
+		var mark, change []byte
+		view(t, db, func(r *bolttable.ReadTx) {
+			mark, change = bolttable.LogEntry(r, head0+1), bolttable.LogEntry(r, head0+2)
+		})
+		if head != head0+2 || lastMark != head0+1 {
+			t.Fatalf("the Update moved the head from %d to (%d, %d), want (%d, %d)", head0, head, lastMark, head0+2, head0+1)
+		}
+		if len(mark) != 1 || mark[0] != byte(bolttable.ReservedMark) {
+			t.Errorf("the entry at the first revision %d is %x, want kind 1 and no subject", head0+1, mark)
+		}
+		if len(change) == 0 || change[0] != 0 {
+			t.Errorf("the entry at the next revision %d is %x, want the row's kind-0 subject", head0+2, change)
+		}
+	})
 }
 
 func TestUpgradeReport(t *testing.T) {

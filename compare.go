@@ -115,16 +115,7 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 // finding and blocked step, and answers the declared tables the file does
 // not store; its error is a stored descriptor that does not split.
 func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []*tableDef, error) {
-	c := &comparison{
-		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{},
-		diffs: map[[2]string]*Difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{},
-	}
-	for _, m := range stored {
-		c.ns[m.namespace] = m
-		for i := range m.tables {
-			c.tables[m.tables[i].id] = storedTable{m: m, entry: &m.tables[i], rec: &m.records[i]}
-		}
-	}
+	c := newComparison(tx, s, stored)
 	for _, ns := range s.namespaces {
 		c.compareNamespace(ns)
 	}
@@ -148,6 +139,22 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 	c.cascades()
 	c.closures()
 	return c, created, nil
+}
+
+// newComparison is a comparison of s with stored in tx that has found
+// nothing yet.
+func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
+	c := &comparison{
+		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{},
+		diffs: map[[2]string]*Difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{},
+	}
+	for _, m := range stored {
+		c.ns[m.namespace] = m
+		for i := range m.tables {
+			c.tables[m.tables[i].id] = storedTable{m: m, entry: &m.tables[i], rec: &m.records[i]}
+		}
+	}
+	return c
 }
 
 // readOnlyRefusals is a read-only open's answer for each declared table,
@@ -819,6 +826,7 @@ func (p *plan) write(ph *physical, build string) error {
 	if err := p.writeRecords(lib, build); err != nil {
 		return err
 	}
+	p.at = time.Now()
 	if err := p.writeJournal(lib); err != nil {
 		return err
 	}
@@ -831,6 +839,18 @@ func (p *plan) write(ph *physical, build string) error {
 // writeRecords writes p's library records into lib: the raised
 // generation, each changed manifest and the build record.
 func (p *plan) writeRecords(lib *bbolt.Bucket, build string) error {
+	if err := p.writeContract(lib); err != nil {
+		return err
+	}
+	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
+		return engineFault("write the build record", err)
+	}
+	return nil
+}
+
+// writeContract writes the raised generation and each changed manifest of
+// p into lib.
+func (p *plan) writeContract(lib *bbolt.Bucket) error {
 	if p.generation != 0 {
 		if err := lib.Put(generationKeyName, binary.BigEndian.AppendUint64(nil, p.generation)); err != nil {
 			return engineFault("write the generation record", err)
@@ -841,9 +861,6 @@ func (p *plan) writeRecords(lib *bbolt.Bucket, build string) error {
 		if err := manifests.Put([]byte(id), p.manifests[id]); err != nil {
 			return engineFault("write a manifest", err)
 		}
-	}
-	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
-		return engineFault("write the build record", err)
 	}
 	return nil
 }

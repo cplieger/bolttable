@@ -436,6 +436,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 		dir      func(pd *bolttable.PrivateDir, anchor *os.Root) *os.Root
 		final    func(dir string) string
 		syncPath func(dir string) string
+		named    string // the *FileError's path of the published name
 	}
 	targets := map[string]target{
 		"a new store in the parent": {
@@ -445,6 +446,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 			dir:      func(_ *bolttable.PrivateDir, a *os.Root) *os.Root { return a },
 			final:    func(d string) string { return filepath.Join(d, "x.db") },
 			syncPath: func(d string) string { return d },
+			named:    "",
 		},
 		"a copy in copies/": {
 			root:     func(pd *bolttable.PrivateDir, _ *os.Root) *os.Root { return pd.Root },
@@ -453,6 +455,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 			dir:      func(pd *bolttable.PrivateDir, _ *os.Root) *os.Root { return pd.Copies },
 			final:    func(d string) string { return filepath.Join(d, ".x.db.bolttable", "copies", "old-1") },
 			syncPath: func(d string) string { return filepath.Join(d, ".x.db.bolttable", "copies") },
+			named:    filepath.Join(".x.db.bolttable", "copies", "old-1"),
 		},
 	}
 	for name, tg := range targets {
@@ -492,7 +495,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 			restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", tg.final(dir)) })
 			defer restore()
 			err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work, slog.New(slog.DiscardHandler))
-			fileErr(t, err, bolttable.FileData, tg.final(dir))
+			fileErr(t, err, bolttable.FileData, tg.named)
 			if !errors.Is(err, fs.ErrExist) {
 				t.Errorf("err = %v, want fs.ErrExist", err)
 			}
@@ -515,7 +518,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("err = %v, want fs.ErrExist", err)
 		}
@@ -573,7 +576,7 @@ func TestReplaceSyncsBothDirectories(t *testing.T) {
 		syncs := recordSyncs(t)
 		syncs.fail[dir] = syscall.EIO
 		err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, slog.New(slog.DiscardHandler))
-		fileErr(t, err, bolttable.FileSync, dir)
+		fileErr(t, err, bolttable.FileSync, "")
 		if !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want EIO", err)
 		}
@@ -601,7 +604,7 @@ func TestReplaceSyncsBothDirectories(t *testing.T) {
 	t.Run("a failed rename answers FileReplace", func(t *testing.T) {
 		dir, pd, anchor, _ := setup(t)
 		err := bolttable.PublishReplace(anchor, filepath.Join(".x.db.bolttable", "work", "absent"), "x.db", pd.Work, slog.New(slog.DiscardHandler))
-		fileErr(t, err, bolttable.FileReplace, filepath.Join(dir, "x.db"))
+		fileErr(t, err, bolttable.FileReplace, "")
 		if b, err := os.ReadFile(filepath.Join(dir, "x.db")); err != nil || string(b) != "old" {
 			t.Errorf("the data path holds %q (%v), want the old file", b, err)
 		}

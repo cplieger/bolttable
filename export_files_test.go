@@ -3,7 +3,6 @@ package bolttable
 import (
 	"io"
 	"log/slog"
-	"os"
 
 	"go.etcd.io/bbolt"
 )
@@ -17,21 +16,23 @@ func SetHostLittleEndian(little bool) (restore func()) {
 }
 
 // SetSyncDir runs f before every directory sync until restore is called; f
-// gets the directory's path, and its error replaces the sync's answer.
+// gets the directory's absolute path, and its error replaces the sync's
+// answer.
 func SetSyncDir(f func(dir string) error) (restore func()) {
 	prev := syncDir
-	syncDir = func(root *os.Root, name string, l *slog.Logger) error {
-		if err := f(joinRoot(root, name)); err != nil {
-			return syncAnswer(joinRoot(root, name), false, err)
+	syncDir = func(dir dirRoot, l *slog.Logger) error {
+		if err := f(dir.Name()); err != nil {
+			return syncAnswer(dir.rel, false, err)
 		}
-		return prev(root, name, l)
+		return prev(dir, l)
 	}
 	return func() { syncDir = prev }
 }
 
-// SyncAnswer is syncDir's verdict on what filesafe answered for dir.
-func SyncAnswer(dir string, durable bool, err error) error {
-	return syncAnswer(dir, durable, err)
+// SyncAnswer is syncDir's verdict on what filesafe answered for the
+// directory at rel.
+func SyncAnswer(rel string, durable bool, err error) error {
+	return syncAnswer(rel, durable, err)
 }
 
 // BirthFingerprintKey writes a new file's fingerprint key in tx and answers

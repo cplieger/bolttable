@@ -298,7 +298,7 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 		}
 		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("Create = %v, want fs.ErrExist", err)
 		}
@@ -342,7 +342,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileSync, dir)
+		fileErr(t, err, bolttable.FileSync, "")
 		if !errors.Is(err, cause) {
 			t.Errorf("err = %v, want the sync's cause", err)
 		}

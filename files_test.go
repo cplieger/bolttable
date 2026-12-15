@@ -14,15 +14,15 @@ func init() {
 	typedErrors = append(typedErrors,
 		typedRow{
 			name:  "FileError",
-			err:   &bolttable.FileError{Path: "/d/x.db.lock", Check: bolttable.FileLock, Err: fs.ErrPermission},
+			err:   &bolttable.FileError{Check: bolttable.FileLock, Err: fs.ErrPermission},
 			match: bolttable.ErrFileRefused, class: unwritable, outcome: writeFault,
-			parts: []string{"/d/x.db.lock", string(bolttable.FileLock), fs.ErrPermission.Error()},
+			parts: []string{string(bolttable.FileLock), fs.ErrPermission.Error()},
 		},
 		typedRow{
 			name:  "FileError without a cause",
-			err:   &bolttable.FileError{Path: "/d/.x.db.bolttable", Check: bolttable.FileInstall},
+			err:   &bolttable.FileError{Check: bolttable.FileInstall},
 			match: bolttable.ErrFileRefused, class: unwritable, outcome: writeFault,
-			parts: []string{"/d/.x.db.bolttable", string(bolttable.FileInstall)},
+			parts: []string{string(bolttable.FileInstall)},
 		},
 	)
 	entryPoints = append(entryPoints,
@@ -103,7 +103,7 @@ func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {
 		{"an error", false, cause, cause},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := bolttable.SyncAnswer("/d", c.durable, c.err)
+			err := bolttable.SyncAnswer(".x.db.bolttable/work", c.durable, c.err)
 			if c.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)
@@ -111,8 +111,8 @@ func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {
 				return
 			}
 			var fe *bolttable.FileError
-			if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || fe.Path != "/d" || !errors.Is(err, c.want) {
-				t.Errorf("err = %v, want a FileSync *FileError for /d matching %v", err, c.want)
+			if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable/work" || !errors.Is(err, c.want) {
+				t.Errorf("err = %v, want a FileSync *FileError for .x.db.bolttable/work matching %v", err, c.want)
 			}
 		})
 	}

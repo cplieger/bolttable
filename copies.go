@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -121,6 +122,9 @@ func (l *Lock) PruneCopies(keep int) error {
 
 // maxMarkRecord is the largest install mark record.
 const maxMarkRecord = 4 << 10
+
+// errMarkTooLarge is an install mark over maxMarkRecord bytes.
+var errMarkTooLarge = errors.New("the record is over 4 KiB")
 
 // isKind reports whether kind is 1 to 16 bytes of a-z.
 func isKind(kind string) bool { return isLower(kind, 16) }

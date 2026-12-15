@@ -3,7 +3,6 @@ package bolttable
 import (
 	"errors"
 	"log/slog"
-	"os"
 	"sync/atomic"
 
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -14,21 +13,22 @@ import (
 // Durable false: it confirmed nothing, so it fails as a sync.
 var errNotDurable = errors.New("the directory sync confirmed nothing")
 
-// syncDir makes name's entries inside root durable, the module's one
-// directory sync and the package's sync test seam. A failure is a
-// *FileError with FileSync naming the directory.
-var syncDir = func(root *os.Root, name string, l *slog.Logger) error {
-	res, err := filesafe.SyncDirInRoot(root, name, filesafe.WithLogger(l))
-	return syncAnswer(joinRoot(root, name), res.Durable, err)
+// syncDir makes dir's entries durable, the module's one directory sync
+// and the package's sync test seam. A failure is a *FileError with
+// FileSync.
+var syncDir = func(dir dirRoot, l *slog.Logger) error {
+	res, err := filesafe.SyncDirInRoot(dir.Root, ".", filesafe.WithLogger(l))
+	return syncAnswer(dir.rel, res.Durable, err)
 }
 
-// syncAnswer is the verdict on filesafe's answer for the directory dir.
-func syncAnswer(dir string, durable bool, err error) error {
+// syncAnswer is the verdict on filesafe's answer for the directory at
+// rel, relative to the data file's directory.
+func syncAnswer(rel string, durable bool, err error) error {
 	if err == nil && !durable {
 		err = errNotDurable
 	}
 	if err != nil {
-		return &FileError{Path: dir, Check: FileSync, Err: err}
+		return fileError(FileSync, rel, err)
 	}
 	return nil
 }
@@ -39,12 +39,12 @@ var skipPublicationSyncs atomic.Bool
 
 func init() { seam.SetPublishFault = skipPublicationSyncs.Store }
 
-// publicationSync syncs root's own entries for a publication: a new name,
+// publicationSync syncs dir's own entries for a publication: a new name,
 // a replaced name or the private directory's creation. The red control
 // skips it.
-func publicationSync(root *os.Root, l *slog.Logger) error {
+func publicationSync(dir dirRoot, l *slog.Logger) error {
 	if skipPublicationSyncs.Load() {
 		return nil
 	}
-	return syncDir(root, ".", l)
+	return syncDir(dir, l)
 }

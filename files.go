@@ -9,12 +9,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/cplieger/bolttable/v2/internal/ownedfile"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx"
 	"go.etcd.io/bbolt"
 )
 
@@ -35,19 +38,27 @@ const (
 
 // FileError reports a file or directory beside a store that bolttable
 // refused or could not make durable. It matches ErrFileRefused and unwraps
-// to Err, the filesystem's or filesafe's error. Path is the absolute path
-// it names; it never holds stored bytes.
+// to Err, the filesystem's or filesafe's error with the operating
+// system's path errors reduced to their errno, so errors.Is still matches
+// fs.ErrNotExist, the errno and filesafe's sentinels. Neither its text nor
+// any error below it names a path; Path names a file bolttable derived.
 type FileError struct {
 	Err   error
-	Path  string
 	Check FileCheck
+	path  string
 }
 
-// Error names the check, the path and the cause.
+// Path answers the file the refusal names when bolttable derived it, as a
+// path relative to the data file's directory, such as app.db.lock or
+// .app.db.bolttable/work; it is empty for the data file and its directory,
+// which the caller named.
+func (e *FileError) Path() string { return e.path }
+
+// Error names the check and the cause's reason, never a path.
 func (e *FileError) Error() string {
-	msg := "bolttable: " + string(e.Check) + ": " + e.Path
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+	msg := "bolttable: " + string(e.Check)
+	if r := reasonOf(e.Err); r != "" {
+		msg += ": " + r
 	}
 	return msg
 }
@@ -57,6 +68,127 @@ func (*FileError) Is(target error) bool { return target == ErrFileRefused }
 
 // Unwrap returns Err.
 func (e *FileError) Unwrap() error { return e.Err }
+
+// fileError is the *FileError for check at path, relative to the data
+// file's directory and "" for the data file or that directory, with err
+// reduced.
+func fileError(check FileCheck, path string, err error) *FileError {
+	return &FileError{Check: check, path: path, Err: reduceOSError(err)}
+}
+
+// reduceOSError strips the paths the operating system's error types carry
+// off err's top: an *fs.PathError, *os.LinkError or *os.SyscallError
+// becomes the error it wraps, the errno where the system gave one, which
+// still matches fs.ErrNotExist and its other sentinels.
+func reduceOSError(err error) error {
+	for {
+		switch e := err.(type) {
+		case *fs.PathError:
+			err = e.Err
+		case *os.LinkError:
+			err = e.Err
+		case *os.SyscallError:
+			err = e.Err
+		default:
+			return err
+		}
+	}
+}
+
+// reasons are fixed phrases for the verdicts an errno beside them would
+// hide: the library's own, then filesafe's.
+var reasons = []struct {
+	err    error
+	reason string
+}{
+	{errNotDurable, errNotDurable.Error()},
+	{errMarkTooLarge, errMarkTooLarge.Error()},
+	{filesafe.ErrSymlinkTarget, "a symlink"},
+	{filesafe.ErrNotRegular, "not a regular file"},
+	{filesafe.ErrNotDirectory, "not a directory"},
+	{filesafe.ErrNotOwned, "not owned by the effective uid"},
+	{filesafe.ErrModeTooOpen, "mode grants group or other access"},
+	{filesafe.ErrModeNotStored, "the filesystem did not store the mode"},
+	{filesafe.ErrLeaseHeld, "lease held by another holder"},
+	{filesafe.ErrRaced, "changed between the check and the open"},
+	{filesafe.ErrUnsafePath, "unsafe path"},
+}
+
+// ownedReasons are the phrases of the opened-handle check's refusals.
+var ownedReasons = map[ownedfile.Check]string{
+	ownedfile.CheckSymlink: "a symlink",
+	ownedfile.CheckRegular: "not a regular file",
+	ownedfile.CheckOwner:   "not owned by the effective uid",
+	ownedfile.CheckMode:    "mode grants group or other access",
+}
+
+// laterReasons are fixed phrases for the causes an errno names better.
+var laterReasons = []struct {
+	err    error
+	reason string
+}{
+	{context.Canceled, "canceled"},
+	{context.DeadlineExceeded, "context deadline exceeded"},
+	{fs.ErrNotExist, "not found"},
+	{fs.ErrPermission, "permission denied"},
+	{fs.ErrExist, "already exists"},
+	{fs.ErrClosed, "file already closed"},
+}
+
+// reasonOf is the reason a *FileError renders for err: a fixed phrase
+// where reasons or the opened-handle check has one, else the operating
+// system's text for its errno, else a phrase from laterReasons, else "".
+// A cause's own text never reaches the message, since a foreign one can
+// name a path.
+func reasonOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	for _, r := range reasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	if oe, ok := errors.AsType[*ownedfile.Error](err); ok && ownedReasons[oe.Check] != "" {
+		return ownedReasons[oe.Check]
+	}
+	if r := slogx.Reason(err); r != "" {
+		return r
+	}
+	for _, r := range laterReasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	return ""
+}
+
+// dirRoot is a directory of a store's file set opened as a root: the data
+// file's directory, the private directory, its work/ or its copies/. rel
+// is its path relative to the data file's directory, "" for that
+// directory, the only form a *FileError names it in.
+type dirRoot struct {
+	*os.Root
+	rel string
+}
+
+// dataDir is the data file's directory, opened as anchor.
+func dataDir(anchor *os.Root) dirRoot { return dirRoot{Root: anchor} }
+
+// path answers name inside d relative to the data file's directory; "."
+// answers d itself.
+func (d dirRoot) path(name string) string {
+	if name == "." {
+		return d.rel
+	}
+	return filepath.Join(d.rel, name)
+}
+
+// openRoot opens d's directory name as a dirRoot.
+func (d dirRoot) openRoot(name string) (dirRoot, error) {
+	r, err := d.OpenRoot(name)
+	return dirRoot{Root: r, rel: d.path(name)}, err
+}
 
 // Lock is the exclusive lease on a store path, held on its lock file
 // <path>.lock. A Lock that is no longer reachable releases its lease, so
@@ -117,7 +249,7 @@ func (l *Lock) Release() error {
 		err = cerr
 	}
 	if err != nil {
-		return &FileError{Path: l.path + lockSuffix, Check: FileLock, Err: err}
+		return fileError(FileLock, filepath.Base(l.path)+lockSuffix, err)
 	}
 	return nil
 }

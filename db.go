@@ -77,6 +77,7 @@ type dbOpen struct {
 	hooks   hooks
 	lock    *Lock
 	retired retiredRun
+	logTrim logTrimRun
 	sealed  []sealedTable // the stored Sealed tables the build does not declare
 	upgrade UpgradeReport
 	writer  writer
@@ -152,17 +153,19 @@ type handle struct {
 	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
 	file     *os.File                                   // the data-file descriptor the engine took
+	damage   *logDamage                                 // the change-log damage this open's reads met
 	path     string                                     // the data file's absolute path, which orders writes on two files
 	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
 	name     string
 	epoch    [16]byte // the open's, drawn as it begins
+	keep     uint64   // Options.retention, which each logged revision trims by; 0 on a read-only open, which logs none
 	mu       sync.Mutex
 	draining bool
 	closed   bool
 }
 
-func newHandle(engine *bbolt.DB, s *Schema, path, name string) handle {
-	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), stop: make(chan struct{}), holders: map[*holder]struct{}{}}
+func newHandle(engine *bbolt.DB, s *Schema, path, name string, keep uint64) handle {
+	return handle{engine: engine, schema: s, path: path, name: name, keep: keep, closing: make(chan struct{}, 1), stop: make(chan struct{}), holders: map[*holder]struct{}{}}
 }
 
 // closedError is the package's one closed-handle constructor.
@@ -238,7 +241,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.epoch = h.epoch
-	r.refused = h.refused
+	r.refused, r.damage = h.refused, h.damage
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

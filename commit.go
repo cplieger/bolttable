@@ -23,6 +23,7 @@ type physical struct {
 	head     head              // the head as the last run reserved it, read once
 	stamp    int64
 	writes   int
+	keep     uint64 // the handle's, which logChange and logMark trim by
 	ended    bool
 	cleared  bool // a run's Tx.Clear moved buckets into the retired area
 	stamped  bool
@@ -49,7 +50,7 @@ func (h *handle) beginWrite() (*physical, error) {
 	if txIDHook != nil {
 		txIDHook(tx.ID())
 	}
-	return &physical{tx: tx}, nil
+	return &physical{tx: tx, keep: h.keep}, nil
 }
 
 // beginWrite begins a write transaction of the DB's writer, which the

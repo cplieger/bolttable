@@ -130,6 +130,9 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if a := lib.Get(attemptsKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
+	if _, err := checkedHead(tx); err != nil {
+		return nil, err
+	}
 	manifests, err := storedManifests(tx)
 	if err != nil {
 		return nil, err

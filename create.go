@@ -21,7 +21,7 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit}, openAs{})
+	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{})
 }
 
 // birth is a new store's birth transaction: the library bucket and the
@@ -32,6 +32,7 @@ type birth struct {
 	init   func(*Tx) error
 	before beforeCommitFunc
 	build  string
+	keep   uint64 // Options.retention, which the logged birth trims by
 }
 
 // write runs the birth of the store at path in tx, which the caller
@@ -43,7 +44,7 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	if b.init == nil {
 		return nil
 	}
-	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx}, b.schema)
+	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx, keep: b.keep}, b.schema)
 	t.run.birth, t.run.removals = true, b.before != nil
 	defer t.read.end()
 	initErr := runInit(b.init, t)

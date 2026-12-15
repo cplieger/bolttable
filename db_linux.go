@@ -36,6 +36,7 @@ type opening struct {
 	last    lastStamp // the stamp record the planning step read
 	owned   bool
 	retired bool // retired/ holds something after the commit point
+	logTrim bool // the log holds an entry at or below head − retention after the commit point
 }
 
 // openStore runs the open's file steps, with the new store's steps for
@@ -91,12 +92,12 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 }
 
 // newDB is the DB of the open op completed, serving as. A plain open
-// admits it here, so its retired deletion starts; a Live's starts at the
-// Live's admission.
+// admits it here, so its retired deletion and log trim start; a Live's
+// start at the Live's admission.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
-		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		handle: newHandle(op.engine, op.schema, op.abs, o.Name, o.retention()), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
 		cause: OpenStart,
 	}}
@@ -111,9 +112,15 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
-	db.retired.left, db.resume = op.retired, db.resumeRetired
+	db.damage = &logDamage{logger: op.logger}
+	db.retired.left, db.logTrim.left = op.retired, op.logTrim
+	db.resume = func() {
+		db.resumeRetired()
+		db.resumeLogTrim()
+	}
 	if as.live == nil {
 		db.admitRetired()
+		db.admitLogTrim()
 	}
 	return db
 }
@@ -377,7 +384,7 @@ func (op *opening) planningRead() error {
 		}
 		op.copy = c
 	}
-	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name)
+	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
 	h.ws, h.file = op.ws, op.ef
 	cpErr := commitPoint(&h, p, op.opts.Build)
 	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
@@ -389,9 +396,10 @@ func (op *opening) planningRead() error {
 	if cpErr != nil {
 		return upgradeFailed(cpErr)
 	}
-	return readLibrary(op.engine, func(tx *bbolt.Tx) error {
+	return readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
 		logPending(tx, op.logger)
-		return nil
+		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
+		return derr
 	})
 }
 
@@ -482,8 +490,8 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		_ = engineClose(e.Close)
 		return nil, err
 	}
-	db := &ReadDB{handle: newHandle(e, s, abs, "")}
-	db.refused = refused
+	db := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
+	db.refused, db.damage = refused, &logDamage{logger: logger}
 	_, _ = rand.Read(db.epoch[:])
 	return db, nil
 }

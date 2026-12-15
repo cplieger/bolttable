@@ -68,6 +68,12 @@ type Options struct {
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
 	LockWait time.Duration
+
+	// Retention is how many of the newest revisions the change log keeps.
+	// Zero means 10,000; a negative value refuses the open with
+	// ErrMisuse. A reopen with a smaller value trims the log after
+	// admission; a larger one keeps every stored entry.
+	Retention int
 }
 
 // ResetPolicy configures the copies an open takes before it deletes or
@@ -104,8 +110,23 @@ func (o *Options) accepted() (Options, error) {
 		return Options{}, fmt.Errorf("%w: Options.LockWait is negative", ErrMisuse)
 	case o.Reset.Keep < 0:
 		return Options{}, fmt.Errorf("%w: Options.Reset.Keep is negative", ErrMisuse)
+	case o.Retention < 0:
+		return Options{}, fmt.Errorf("%w: Options.Retention is negative", ErrMisuse)
 	}
 	return *o, nil
+}
+
+// defaultRetention is the change log's Retention when Options.Retention
+// is zero: enough for a client away over a typical restart window to
+// catch up.
+const defaultRetention = 10000
+
+// retention is the number of newest revisions the change log keeps.
+func (o *Options) retention() uint64 {
+	if o.Retention == 0 {
+		return defaultRetention
+	}
+	return uint64(o.Retention) //nolint:gosec // G115: accepted refuses a negative Retention
 }
 
 // openLogger is the logger the library writes through: l, or the

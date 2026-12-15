@@ -254,6 +254,7 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 		{"empty Build", func(o *bolttable.Options) { o.Build = "" }, "Build"},
 		{"empty Name", func(o *bolttable.Options) { o.Name = "" }, "Name"},
 		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
+		{"negative Retention", func(o *bolttable.Options) { o.Retention = -1 }, "Retention"},
 	} {
 		for _, call := range []struct {
 			name string

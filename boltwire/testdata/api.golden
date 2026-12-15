@@ -30,6 +30,27 @@ func Owner() *httpwire.Owner
 
 TYPES
 
+type Keyed struct {
+	// Has unexported fields.
+}
+    Keyed is the Keyed records store's declaration in an app's schema: one table
+    holding one record per (row, key), with an index by Expires.
+
+func DeclareKeyed(s *bolttable.Schema, o KeyedOptions) (*Keyed, error)
+    DeclareKeyed declares the Keyed records store in s: the durable
+    namespace "boltwire" (ID "boltwire") holding the Silent table "keyed"
+    (ID "boltwire.keyed") at o.Prefix, keyed by IdempotencyKey.Sum,
+    with the non-unique index "expires" over each record's Expires. It answers
+    the declaring call's error unchanged: bolttable.ErrMisuse for a second
+    DeclareKeyed in one schema, a prefix already taken or a sealed schema.
+
+type KeyedOptions struct {
+	// Prefix is the records table's subject byte, unique in the schema;
+	// the app picks it, since its own tables hold others.
+	Prefix byte
+}
+    KeyedOptions configures the Keyed records store's declaration.
+
 type StoreUnavailable struct {
 	// Store is the open's Options.Name; empty for a ReadDB.
 	Store string `json:"store"`

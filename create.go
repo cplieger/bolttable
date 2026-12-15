@@ -31,6 +31,7 @@ type birth struct {
 	schema *Schema
 	init   func(*Tx) error
 	before beforeCommitFunc
+	data   *dataFile // the work/ file the birth writes
 	build  string
 	keep   uint64 // Options.retention, which the logged birth trims by
 }
@@ -46,6 +47,7 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	}
 	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx, keep: b.keep}, b.schema)
 	t.run.birth, t.run.removals = true, b.before != nil
+	t.read.data = b.data
 	defer t.read.end()
 	initErr := runInit(b.init, t)
 	t.read.end()

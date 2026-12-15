@@ -50,6 +50,12 @@ type Faults struct {
 	// error is answered as the engine's close failure, wrapped in
 	// ErrCloseFailed.
 	Close func() error
+
+	// Free is asked by DiskFree in place of the filesystem's free-space
+	// call, with the data file's directory. Its answer is the bytes
+	// available; an error is answered as the call's own failure. nil asks
+	// the filesystem.
+	Free func(dir string) (int64, error)
 }
 
 // Commit describes one physical commit attempt to Faults.BeforeMeta and
@@ -62,7 +68,7 @@ type Commit struct {
 
 // WithFaults returns o with f set.
 func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocritic // hugeParam: Options by value is the exported signature
-	sf := seam.Faults{Commit: f.Commit, Close: f.Close}
+	sf := seam.Faults{Commit: f.Commit, Close: f.Close, Free: f.Free}
 	if f.AfterMeta != nil {
 		sf.AfterMeta = func(c seam.Commit) bool { return f.AfterMeta(Commit(c)) }
 	}

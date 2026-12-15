@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/bolttable/boltwire.svg)](https://pkg.go.dev/github.com/cplieger/bolttable/boltwire) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/bolttable?filename=boltwire%2Fgo.mod)](https://github.com/cplieger/bolttable/blob/main/boltwire/go.mod)
 
-boltwire answers your HTTP API's [bolttable](../README.md) errors: one [`httpwire`](https://pkg.go.dev/github.com/cplieger/go/httpwire) adapter that maps each error the store returns to a declared error code, with its status, retry advice and remediation.
+boltwire answers your HTTP API's [bolttable](../README.md) errors: one [`httpwire`](https://pkg.go.dev/github.com/cplieger/go/httpwire) adapter that maps each error the store returns to a declared error code, with its status, retry advice and remediation. Its Keyed records store keeps the answers of httpwire's Keyed rows in your own bolttable store, committed with each write's effect.
 
 It is licensed under Apache-2.0.
 
@@ -14,6 +14,7 @@ boltwire is built for apps that serve a bolttable store through httpwire rows an
 - `ErrCommitUnknown` answers `outcome_unknown`, so the client reads the write's result before it sends the write again.
 - A closed store answers `503 store_unavailable` with `Retry-After: 5` and a `StoreUnavailable` detail naming the store and why it does not serve, never a path or error text.
 - Each outage class code is one `httpserver.OutagePage` accepts, so an outage page and an API answer name the same class.
+- A Keyed write's answer commits in the transaction of its effect, so a resend after a crash or an unknown commit replays the answer that committed and never runs the effect twice. Expired records drain as new ones are written, with no sweeper.
 - The tests run against the bolttable tag `go.mod` requires, and fail when that tag exports an error the owner does not map.
 
 ## Install
@@ -40,20 +41,56 @@ table := &httpwire.Table{
 
 The table's fold brings in `CodeSpecs()`, so your catalog holds only your own codes and your guard's. A row listing `Owner()` holds every code the owner answers in its union.
 
+### Keyed rows
+
+Declare the records store in your schema beside your own tables, at a prefix byte none of them uses, then pass it to httpwire once the store is open:
+
+```go
+schema := bolttable.Must(bolttable.NewSchema("app"))
+keyed, err := boltwire.DeclareKeyed(schema, boltwire.KeyedOptions{Prefix: 1})
+// declare your own namespaces and tables in schema, then open it
+live, err := bolttable.NewLive(ctx, path, schema, bolttable.Options{Name: "app"})
+// a first run makes the file with bolttable.Create before this
+err = live.Open(ctx)
+api, err := httpwire.New(table, bindings,
+    httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: keyed.Store(live, nil)}))
+```
+
+A Keyed row's handler commits its kept answer in the transaction of its effect:
+
+```go
+err := live.Update(ctx, func(tx *bolttable.Tx) error {
+    // bind your Op and write the effect
+    kept, ok, tooLarge := httpwire.KeepAnswer(tx.Context(), answer, nil)
+    if tooLarge != nil {
+        return tooLarge
+    }
+    if !ok {
+        return nil
+    }
+    return keyed.Insert(tx, kept)
+})
+```
+
+`Insert` judges expiry by the transaction's `Op`, so the write binds one first. `Store`'s second argument supplies the `Op` each of the store's own write transactions binds; `nil` uses the wall clock.
+
 ## API
 
 - `Adapter` answers the owner and the code specs as one `httpwire.Adapter` with no rows.
 - `Owner` maps bolttable's errors to their codes.
 - `CodeSpecs` declares the codes the owner answers that httpwire does not give, and restates `store_unavailable` with its detail.
 - `StoreUnavailable` is `store_unavailable`'s detail: the store's name and its outage class.
+- `DeclareKeyed` declares the Keyed records store, `Keyed`, in your schema: the durable namespace `boltwire` holding the table `boltwire.keyed`. `KeyedOptions` picks the table's prefix.
+- `Keyed.Insert` writes a Keyed row's kept answer in the transaction of its effect, deleting up to 16 expired records first.
+- `Keyed.Store` binds the records to an open store as a `KeyedStore`, the `httpwire.IdempotencyStore` you pass to `httpwire.WithIdempotency`.
 
 The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/bolttable/boltwire).
 
 ## Status
 
-boltwire carries the core's mapping: `Adapter`, `Owner`, `CodeSpecs` and `StoreUnavailable`.
+boltwire carries the core's mapping (`Adapter`, `Owner`, `CodeSpecs` and `StoreUnavailable`) and the Keyed records store (`DeclareKeyed`, `Keyed` and `KeyedStore`), which serves httpwire's Keyed rows from a bolttable store.
 
-The Keyed records store, which serves httpwire's Keyed rows from a bolttable store, comes next. The adapters of bolttable's other packages follow, each after its package's bolttable tag. Each boltwire release requires the newest bolttable tag in its `go.mod`, the one its tests ran on. The API can change between development tags, and [Upgrading](docs/migrating.md) lists what each release asks you to change.
+The adapters of bolttable's other packages come next, each after its package's bolttable tag. Each boltwire release requires the newest bolttable tag in its `go.mod`, the one its tests ran on. The API can change between development tags, and [Upgrading](docs/migrating.md) lists what each release asks you to change.
 
 ## Documentation
 

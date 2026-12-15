@@ -27,13 +27,6 @@ func SetCommitPointStatsHook(f func(bbolt.TxStats)) (restore func()) {
 	return func() { commitPointStatsHook = nil }
 }
 
-// SetUpgradeCopyHook makes f run with the path of each open's copy just
-// before it is published, until restore.
-func SetUpgradeCopyHook(f func(name string)) (restore func()) {
-	upgradeCopyHook = f
-	return func() { upgradeCopyHook = nil }
-}
-
 // SetRetiredTxHook makes f see the keys each transaction of the retired
 // area's deletion deleted and how long it held the writer, until restore.
 func SetRetiredTxHook(f func(keys int, held time.Duration)) (restore func()) {

@@ -96,7 +96,7 @@ type beforeCommitFunc = func(tx *Tx, p *Pending) ([]Subject, error)
 type runState struct {
 	caller   context.Context //nolint:containedctx // the committing call's context, which the run's delivery derives from
 	seen     map[string]struct{}
-	change   *Change // the change the finish step logged, nil when the run reserved no revision
+	changes  []*Change // the changes the run reserved, in revision order: a Tx.Clear's mark, then the change the finish step logged
 	subjects []Subject
 	marks    []string
 	after    []func(context.Context)
@@ -201,11 +201,17 @@ func (tx *Tx) refuseInBeforeCommit(d *tableDef) error {
 }
 
 // finish is the run's finish step, after fn returned nil on an
-// unpoisoned transaction whose context is live: a run that recorded a
-// subject or a mark reserves the next revision, runs before when set,
-// and logs its change in its own engine transaction.
+// unpoisoned transaction whose context is live: it records a Tx.Clear's
+// mark among the run's changes, then a run that recorded a subject or a
+// mark reserves the next revision, runs before when set, and logs its
+// change in its own engine transaction.
 func (tx *Tx) finish(before beforeCommitFunc) error {
 	r := &tx.run
+	if tx.clear != nil {
+		// Tx.Clear is the transaction's first write and runs at most once,
+		// so the newest mark the head records is its mark.
+		r.changes = append(r.changes, &Change{Rev: tx.phys.head.lastMark, Reserved: &Reserved{Kind: ReservedMark}})
+	}
 	if len(r.subjects) == 0 && len(r.marks) == 0 {
 		return nil
 	}
@@ -224,7 +230,7 @@ func (tx *Tx) finish(before beforeCommitFunc) error {
 	if err := tx.phys.logChange(c); err != nil {
 		return err
 	}
-	r.change = c
+	r.changes = append(r.changes, c)
 	return nil
 }
 

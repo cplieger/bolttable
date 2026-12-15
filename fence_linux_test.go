@@ -700,6 +700,16 @@ func TestGapChangeShape(t *testing.T) {
 	if err := db.Update(gapCtx, putRow(users, 9, 1)); !errors.Is(err, bolttable.ErrReentrant) {
 		t.Errorf("a write from the gap change's context = %v, want ErrReentrant", err)
 	}
+	p := since(t, db, 1, 10)
+	wantPage(t, "Since(1) in the fenced open", p, []uint64{2, 3, 4}, false)
+	for i, c := range p.Changes {
+		if len(c.Subjects) != 1 {
+			t.Fatalf("Since's revision %d = %+v, want one subject", c.Rev, c)
+		}
+		if k, err := users.Key(c.Subjects[0]); c.Reserved != nil || err != nil || k != uint64(i)+2 {
+			t.Errorf("Since's revision %d = %+v, want the app commit of key %d", c.Rev, c, i+2)
+		}
+	}
 }
 
 func init() {

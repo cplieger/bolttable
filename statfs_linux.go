@@ -36,6 +36,9 @@ const zfsSuperMagic = 0x2fc12fc1
 
 // filesystemTypes maps a statfs type to its name and whether that
 // filesystem enforces POSIX owners and modes.
+// unmappedFilesystem is Filesystem.Type for a type filesystemTypes lacks.
+const unmappedFilesystem = "unknown"
+
 var filesystemTypes = map[uint32]struct {
 	name     string
 	enforced bool
@@ -59,7 +62,7 @@ func readFilesystem(d *os.File) (Filesystem, error) {
 	if err := fstatfs(int(d.Fd()), &st); err != nil {
 		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem of %s: %w", d.Name(), err)
 	}
-	fs := Filesystem{Free: availableBytes(&st), Type: "unknown"}
+	fs := Filesystem{Free: availableBytes(&st), Type: unmappedFilesystem}
 	if t, ok := filesystemTypes[uint32(st.Type)]; ok { //nolint:gosec // the type is a 32-bit magic number
 		fs.Type, fs.Enforced = t.name, t.enforced
 	}

@@ -174,14 +174,19 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 			}
 		}
 	})
-	t.Run("pruning leaves an install's copy", func(t *testing.T) {
+	t.Run("pruning counts both kinds of copy", func(t *testing.T) {
 		cl := clearable()
 		path := createContract(t, cl)
-		plant(t, copiesOf(path), "old-1-"+gen)
-		clearWith(t, path, cl, "b", 0)
+		plant(t, copiesOf(path), "old-1")
+		plant(t, copiesOf(path), "old-2-"+gen)
+		clearWith(t, path, cl, "b", 2)
 		copies, err := bolttable.Copies(path)
-		if err != nil || len(copies) != 2 || copies[0].N != 2 || copies[0].Generation != "" || copies[1].N != 1 || copies[1].Generation != gen {
-			t.Errorf("Copies = %+v (%v), want the open's old-2 and the install's old-1-%s", copies, err, gen)
+		var got []string
+		for _, c := range copies {
+			got = append(got, filepath.Base(c.Path))
+		}
+		if want := []string{"old-3", "old-2-" + gen}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("Copies = %v (%v), want %v: Keep 2 keeps the two highest numbers of either kind", got, err, want)
 		}
 	})
 	t.Run("a file planted at the copy's name refuses the open", func(t *testing.T) {

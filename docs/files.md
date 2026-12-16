@@ -13,7 +13,7 @@ For a store at `/d/x.db`:
 | `/d/.x.db.bolttable/` | the private directory | 0700 | the first writable open, or the first `Lock` method that needs it | never |
 | `/d/.x.db.bolttable/work/` | disposable files only | 0700, files 0600 | each writable open | its contents, at every writable open and by `(*Lock).ClearWork` |
 | `/d/.x.db.bolttable/copies/` | the operator's copies of this store | 0700 | each writable open | never |
-| `/d/.x.db.bolttable/copies/old-<n>-<generation>` | the copy of the live file an install replaces | 0600 | `(*Lock).TakeCopy` | `(*Lock).PruneCopies` |
+| `/d/.x.db.bolttable/copies/old-<n>-<generation>` | the copy of the live file an install replaces | 0600 | `(*Lock).TakeCopy` | the open's pruning to `Options.Reset.Keep`, and `(*Lock).PruneCopies` |
 | `/d/.x.db.bolttable/copies/old-<n>` | a copy an open takes before it deletes or rewrites rows | 0600 | a writable open, before it applies a clear or retires a table | the open's pruning to `Options.Reset.Keep`, and `(*Lock).PruneCopies` |
 | `/d/.x.db.bolttable/install.mark` | an install's mark | 0600 | `(*Lock).MarkInstall`, before the install's first rename | `(*Lock).ClearInstall`, once every rename is durable |
 
@@ -21,7 +21,7 @@ Everything under `work/` is disposable, and nothing else is. You may delete `wor
 
 ## Copies
 
-A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Copies` lists a store's copies newest first, and needs no lease. `PruneCopies` keeps the highest numbers and never removes a name that does not parse as a copy's. To free disk, prune the copies, or remove one by hand with the app stopped.
+A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Copies` lists a store's copies newest first, and needs no lease. `PruneCopies`, and a writable open right after it takes a copy, keep the highest numbers of either kind, `Options.Reset.Keep` of them at an open, and never remove a name that does not parse as a copy's. An install's copy is pruned with the open's copies, so an app that wants to keep one through later opens sets `Keep` high enough. To free disk, prune the copies, or remove one by hand with the app stopped.
 
 ## The lease
 

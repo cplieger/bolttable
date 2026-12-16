@@ -248,7 +248,7 @@ func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog
 	if err := publishNew(p.root, filepath.Join(workDir, work), filepath.Join(copiesDir, name), p.copies, p.work, lg); err != nil {
 		return "", err
 	}
-	if err := prune(p.copies, keep, true); err != nil {
+	if err := prune(p.copies, keep); err != nil {
 		return "", err
 	}
 	return joinRoot(p.copies.Root, name), nil
@@ -281,20 +281,14 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 }
 
 func (l *Lock) pruneCopies(keep int) error {
-	return l.private(func(p *privateDir, _ *slog.Logger) error { return prune(p.copies, keep, false) })
+	return l.private(func(p *privateDir, _ *slog.Logger) error { return prune(p.copies, keep) })
 }
 
-// prune removes every copy of copies below its keep highest numbers. With
-// opens set it counts and removes only the copies an open took (old-<n>),
-// so an open's pruning never removes an install's copy (old-<n>-<generation>),
-// which is its operator's to prune.
-func prune(copies dirRoot, keep int, opens bool) error {
+// prune removes every copy of copies below its keep highest numbers.
+func prune(copies dirRoot, keep int) error {
 	names, err := copyNames(copies)
 	if err != nil {
 		return err
-	}
-	if opens {
-		names = slices.DeleteFunc(names, func(c copyName) bool { return c.generation != "" })
 	}
 	var numbers []int
 	for _, c := range names {

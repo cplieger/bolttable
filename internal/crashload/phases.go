@@ -37,9 +37,9 @@ type image struct {
 	seed  int64    // the run's seed, which derives every payload
 }
 
-// phaseTable is the tag's required phases, v2.0.0-dev.1's and then set
-// r1a's, in the order the workload runs them; a phase whose run is nil is missing from the tree,
-// which fails the suite.
+// phaseTable is the tag's required phases, v2.0.0-dev.1's and then the
+// ones added since, in the order the workload runs them; a phase whose run
+// is nil is missing from the tree, which fails the suite.
 var phaseTable = []*phase{
 	{name: "directory-create"},
 	{name: "new-store"},

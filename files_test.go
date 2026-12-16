@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -91,7 +92,7 @@ func TestOpenRefusesBigEndian(t *testing.T) {
 }
 
 func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {
-	cause := errors.New("sync failed")
+	var cause error = syscall.EIO
 	for _, c := range []struct {
 		name    string
 		durable bool

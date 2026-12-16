@@ -99,7 +99,7 @@ func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 // file; a failed read answers the errno alone, without the file's path.
 func readAt(r io.ReaderAt, buf []byte, off uint64) error {
 	_, err := r.ReadAt(buf, int64(off)) //nolint:gosec // off lies inside the file, whose size fits an int64
-	return pathFree(err, "")
+	return free(err)
 }
 
 // chosenMeta follows bbolt's open: the page size from the first valid meta

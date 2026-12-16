@@ -306,7 +306,7 @@ func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
 			if !named {
 				t.Fatalf("filesafe's error %v names no %s, so the case proves nothing", c.err, tenantDir)
 			}
-			got := bolttable.PathFree(fmt.Errorf("bolttable: %w", c.err), "")
+			got := bolttable.PathFree(fmt.Errorf("bolttable: %w", c.err))
 			if !errors.Is(got, c.want) {
 				t.Errorf("PathFree(%v) = %v, want it to match %v", c.err, got, c.want)
 			}
@@ -466,6 +466,18 @@ var pathFreeFailures = []failure{
 		})
 		return openTenant(t, path)
 	}},
+	{"Open whose engine names the file in its own text, spelled another way", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(p string) error {
+			return fmt.Errorf("open %s: %w", filepath.Join(filepath.Dir(p), ".", filepath.Base(p)), syscall.EIO)
+		})
+		return openTenant(t, path)
+	}},
+	{"Open whose engine rejects the meta in text naming the file", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(p string) error { return fmt.Errorf("%w: %s/./app.db", bolterrors.ErrInvalid, filepath.Dir(p)) })
+		return openTenant(t, path)
+	}},
 	{"an Update whose page write fails", syscall.EIO, func(t *testing.T, path string) error {
 		return updateFailing(t, path, &fs.PathError{Op: "write", Path: path, Err: syscall.EIO})
 	}},
@@ -499,9 +511,8 @@ var pathFreeFailures = []failure{
 			return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})
 		}))
 		err = db.Close(closeContext(t))
-		var faults closeFaults
-		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.As(err, &faults) {
-			t.Errorf("Close = %v, want ErrCloseFailed and the engine's closeFaults", err)
+		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, syscall.EIO) {
+			t.Errorf("Close = %v, want ErrCloseFailed over the errno", err)
 		}
 		return err
 	}},

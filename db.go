@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/cplieger/bolttable/v2/internal/nosync"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -310,13 +312,12 @@ func (h *handle) closeEngine() error {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
 	}
-	file := h.engine.Path() // the engine forgets it as it closes
-	err := engineClose(h.engine.Close)
+	err := engineCause(engineClose(h.engine.Close))
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCloseFailed, pathFree(err, file))
+		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
 	}
 	return nil
 }
@@ -418,41 +419,59 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err er
 	}()
 	e, err = engineOpen(f.Name(), 0o600, o)
 	if err != nil {
-		return nil, engineOpenError(err, f.Name())
+		return nil, engineOpenError(err)
 	}
 	return e, nil
 }
 
-// engineOpenError translates the engine's open error on file at the
-// boundary: a meta the engine rejects is an invalid file, any other engine
-// error a defect; an OS error stays in the chain as its errno alone.
-func engineOpenError(err error, file string) error {
+// engineOpenError translates the engine's open error at the boundary: a
+// meta the engine rejects is an invalid file, any other engine error a
+// defect; an OS error stays in the chain as its errno alone.
+func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
 		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
-		return fmt.Errorf("%w: %v", ErrInvalidFile, err)
+		return fmt.Errorf("%w: %w", ErrInvalidFile, engineCause(err))
 	case isEngineError(err):
 		return engineFault("open the engine", err)
 	}
-	return fmt.Errorf("bolttable: open the engine: %w", pathFree(err, file))
+	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
+}
+
+// engineSentinels are the engine's sentinels.
+var engineSentinels = []error{
+	bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
+	bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
+	bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
+	bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
+	bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
+	bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
+	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
 }
 
 // isEngineError reports whether err matches a sentinel of the engine.
 func isEngineError(err error) bool {
-	for _, s := range []error{
-		bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
-		bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
-		bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
-		bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
-		bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
-		bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
-		bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
-	} {
+	for _, s := range engineSentinels {
 		if errors.Is(err, s) {
 			return true
 		}
 	}
 	return false
+}
+
+// engineSentinelsFree are the sentinels engineCause keeps: free's and
+// the engine's.
+var engineSentinelsFree = append(slices.Clone(freeSentinels), engineSentinels...)
+
+// engineCause is err, an error of the engine, projected as free projects
+// it but keeping the engine's sentinels; when one remains, the answer is
+// the projection's text alone, so no error of the engine joins a chain.
+func engineCause(err error) error {
+	p := pathfree.Free(err, engineSentinelsFree)
+	if isEngineError(p) {
+		return errors.New(p.Error())
+	}
+	return p
 }
 
 // step runs the open-step hook at the named step after checking ctx, so

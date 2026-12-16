@@ -191,9 +191,8 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 			return oerr
 		}
 		work, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
-		file := e.Path() // the engine forgets it as it closes
-		if xerr := engineClose(e.Close); cerr == nil && xerr != nil {
-			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, pathFree(xerr, file))
+		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
+			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
 		}
 		if cerr != nil {
 			return cerr

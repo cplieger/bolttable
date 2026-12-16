@@ -741,7 +741,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		wantEmptyWork(t, path)
 	})
 	t.Run("a copy commit whose rollback panics", func(t *testing.T) {
-		failed := errors.New("the copy's commit failed")
+		var failed error = syscall.EIO
 		for _, c := range []struct {
 			name   string
 			commit func(int) error

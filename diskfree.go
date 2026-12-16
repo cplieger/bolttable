@@ -78,7 +78,7 @@ func FilesystemAt(d *os.File) (Filesystem, error) {
 	}
 	fi, err := d.Stat()
 	if err != nil {
-		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem: %w", pathFree(err, ""))
+		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem: %w", free(err))
 	}
 	if !fi.IsDir() {
 		return Filesystem{}, fmt.Errorf("%w: FilesystemAt of a file that is not a directory", ErrMisuse)

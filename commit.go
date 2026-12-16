@@ -174,7 +174,6 @@ func (h *handle) commit(p *physical, library bool) error {
 		err = errAfterMetaFault
 	} else {
 		p.rollback()
-		cause = pathFree(cause, h.engine.Path())
 		if h.metaCheck(attempted) == commitKnown {
 			err = commitFailure(ErrCommit, cause, true)
 		} else {
@@ -206,6 +205,7 @@ func commitEngine(tx *bbolt.Tx) error {
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
 // reading a page answers ErrInvalidFile, any other panic its *PanicError.
+// Its error is the engine's, made path-free (engineCause).
 func guardCommit(commit func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
@@ -217,7 +217,7 @@ func guardCommit(commit func() error) (err error) {
 			err = recoveredPanic(v)
 		}
 	}()
-	return commit()
+	return engineCause(commit())
 }
 
 // commitFailure wraps cause under the commit sentinel s. An engine error

@@ -45,9 +45,9 @@ func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
 func leaseError(ctx context.Context, name string, err error) error {
 	switch {
 	case errors.Is(err, filesafe.ErrLeaseHeld), errors.Is(err, filesafe.ErrRaced):
-		return fmt.Errorf("%w: %w", ErrLocked, pathFree(err, ""))
+		return fmt.Errorf("%w: %w", ErrLocked, free(err))
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return pathFree(err, "")
+		return free(err)
 	}
 	return fileError(FileLock, name, err)
 }

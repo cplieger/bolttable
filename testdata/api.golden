@@ -2460,6 +2460,31 @@ func (e *Error) Unwrap() error
     Unwrap returns Err.
 
 
+==> github.com/cplieger/bolttable/v2/internal/pathfree
+package pathfree // import "github.com/cplieger/bolttable/v2/internal/pathfree"
+
+Package pathfree projects another package's error onto what a bolttable package
+may answer: errnos, the sentinels its caller names, this module's own errors,
+and their structure. A foreign error's own text, fields and type never reach the
+result, since any of them can name a path.
+
+VARIABLES
+
+var ErrWithheld = errors.New("cause withheld")
+    ErrWithheld stands for a foreign error that keeps no part.
+
+
+FUNCTIONS
+
+func Free(err error, sentinels []error) error
+    Free is err projected. A syscall.Errno, one of sentinels and an error
+    of a type this module defines are kept as themselves; an *fs.PathError,
+    *os.LinkError or *os.SyscallError stands for its cause. Any other error
+    stands for its parts: the sentinels its own Is matches, then its causes
+    projected. One part stands alone; several join under an error whose text is
+    theirs joined by ": "; none is ErrWithheld. A nil err is nil.
+
+
 ==> github.com/cplieger/bolttable/v2/internal/seam
 package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 

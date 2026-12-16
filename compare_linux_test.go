@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1431,7 +1432,7 @@ func init() {
 }
 
 func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
-	failed := errors.New("the commit point's commit failed")
+	var failed error = syscall.EIO
 	for _, c := range []struct {
 		name   string
 		commit func(func() error) error

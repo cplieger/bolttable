@@ -61,7 +61,7 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string
 	// The pending file's create, the engine's writes and the commit's
 	// syncs can each meet a full filesystem.
 	failed := func(step string, err error) error {
-		err = spaceError(err, "")
+		err = spaceError(err)
 		se, ok := errors.AsType[*SpaceError](err)
 		if !ok {
 			return fmt.Errorf("bolttable: %s the copy: %w", step, err)
@@ -121,7 +121,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	f := os.NewFile(uintptr(fd), dst.Name())
 	e, err := startEngine(f, false, lg)
 	if err != nil {
-		return spaceError(err, dst.Name())
+		return spaceError(err)
 	}
 	w := &copyWriter{ctx: ctx, dst: e}
 	defer func() {
@@ -132,23 +132,23 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 			err = errors.Join(err, pe)
 			return
 		}
-		if cerr := engineClose(e.Close); err == nil && cerr != nil {
-			err = pathFree(cerr, dst.Name())
+		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
+			err = cerr
 		}
 	}()
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
 	if err == nil {
 		err = w.commit()
 	}
-	return spaceError(err, dst.Name())
+	return spaceError(err)
 }
 
-// spaceError answers err, an error of the engine on file, with no path
-// left in it: a *SpaceError when it is ENOSPC or EDQUOT, else err; the
-// caller fills in the rest of the *SpaceError. A chain that holds a
-// *SpaceError stays itself.
-func spaceError(err error, file string) error {
-	err = pathFree(err, file)
+// spaceError answers err, an error of the engine or filesafe, with no
+// path left in it (engineCause): a *SpaceError when it is ENOSPC or
+// EDQUOT, else err; the caller fills in the rest of the *SpaceError. A
+// chain that holds a *SpaceError stays itself.
+func spaceError(err error) error {
+	err = engineCause(err)
 	if _, ok := errors.AsType[*SpaceError](err); ok {
 		return err
 	}

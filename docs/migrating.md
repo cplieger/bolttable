@@ -8,12 +8,12 @@ This build writes layout 3. An open of a file written by `v2.0.0-dev.1` or `v2.0
 
 ## Errors hold no file name
 
-Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`, and no filesafe error that answers a name through `Name()`. They keep the errno, and each error that named a file is replaced by one with the same text less the name.
+Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`, and no filesafe error that answers a name through `Name()`. They keep the errno and the sentinels of bolttable, filesafe, `context` and `io/fs`. Another package's error is replaced by those parts, and its own text, which can name a file, is not kept: an error that keeps no part reads `cause withheld`. An error your own callback or `Faults` hook returns comes back as you built it.
 
 1. Replace `errors.As` with one of those types by `errors.Is`: `fs.ErrNotExist`, `fs.ErrPermission`, a `syscall.Errno` and filesafe's sentinels still match.
 2. To name the file in your own log line, read `FileError.Path()` for a file bolttable derived. For the data file, or an error that is not a `*FileError`, such as a failed `Update` or `Close`, use the path you passed to `Open` or `Create`.
 
-A failure to grow the data file carries the engine's text with the file's name cut out, and no errno.
+A failure to grow the data file reads `cause withheld` after `ErrCommit`'s text, with no errno, since the engine keeps none for it.
 
 ## `SpaceError.Dir` is removed
 

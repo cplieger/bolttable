@@ -687,7 +687,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 	t.Run("a failed engine close", func(t *testing.T) {
 		path := newStore(t)
 		db := openStore(t, path)
-		cause := errors.New("engine close failed")
+		var cause error = syscall.EIO
 		restore := bolttable.SetEngineClose(func(close func() error) error {
 			_ = close()
 			return cause
@@ -706,7 +706,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		path := newStore(t)
 		var ours int
 		t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++ }))
-		cause := errors.New("engine open failed")
+		var cause error = syscall.EIO
 		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 			f, err := o.OpenFile(path, os.O_RDWR, mode)
 			if err != nil {

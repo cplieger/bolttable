@@ -151,7 +151,7 @@ func TestCreateInit(t *testing.T) {
 		closeDB(t, db)
 	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
-		failed := errors.New("the birth commit failed")
+		var failed error = syscall.EIO
 		for _, c := range []struct {
 			name   string
 			commit func(func() error) error
@@ -389,7 +389,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x.db")
 		s := recordSyncs(t)
-		cause := errors.New("sync failed")
+		var cause error = syscall.EIO
 		restore := bolttable.SetPublishHook(func(to string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()

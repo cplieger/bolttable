@@ -37,5 +37,5 @@ func SetCommitPending(f func() error) (restore func()) {
 	return func() { commitPending = prev }
 }
 
-// PathFree is pathFree.
-var PathFree = pathFree
+// PathFree is free.
+var PathFree = free

@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/cplieger/bolttable/v2/internal/ownedfile"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx"
 	"go.etcd.io/bbolt"
@@ -71,136 +72,35 @@ func (e *FileError) Unwrap() error { return e.Err }
 
 // fileError is the *FileError for check at path, relative to the data
 // file's directory and "" for the data file or that directory, with err
-// made path-free.
+// projected by free.
 func fileError(check FileCheck, path string, err error) *FileError {
-	return &FileError{Check: check, path: path, Err: pathFree(err, "")}
+	return &FileError{Check: check, path: path, Err: free(err)}
 }
 
-// pathFree is err with no file name left in it, for an error of the
-// operating system, of filesafe or of the engine, which name a file by its
-// path. Every *fs.PathError, *os.LinkError and *os.SyscallError in err's
-// tree is replaced by the error it wraps, the errno where the system gave
-// one. Every error on the way to one, every error with a Name method (the
-// form filesafe's errors answer a name in) and every error whose text
-// holds file, the name the engine opened, becomes a *namelessError. Errors
-// below none of these are kept as they are, so errors.Is matches what err
-// matched and errors.As reaches the errnos and every error that names no
-// file. A nil err is nil.
-func pathFree(err error, file string) error {
-	if err == nil {
-		return nil
-	}
-	names := namesIn(err, nil)
-	if file != "" {
-		names = append(names, file)
-	}
-	_, free := withoutNames(err, names)
-	return free
+// free is err, an error of the operating system, filesafe or the engine,
+// projected so that no path is left in it (internal/pathfree): it keeps
+// the errnos, the library's own errors and the sentinels of filesafe, the
+// context and io/fs.
+func free(err error) error { return pathfree.Free(err, freeSentinels) }
+
+// freeSentinels are the sentinels free keeps.
+var freeSentinels = []error{
+	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
+	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
+	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
+	ErrLocked, ErrInvalidFile, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
+	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
+	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, ownedfile.ErrRefused,
+	filesafe.ErrEmptyPath, filesafe.ErrUnsafePath, filesafe.ErrInvalidArgument,
+	filesafe.ErrFileTooLarge, filesafe.ErrSymlinkTarget, filesafe.ErrRaced,
+	filesafe.ErrNotRegular, filesafe.ErrNotDirectory, filesafe.ErrNotOwned,
+	filesafe.ErrModeTooOpen, filesafe.ErrLeaseHeld, filesafe.ErrModeNotStored,
+	filesafe.ErrParentNotSynced, filesafe.ErrAborted, filesafe.ErrFileBusy,
+	filesafe.ErrModeUnsupported,
+	context.Canceled, context.DeadlineExceeded, os.ErrDeadlineExceeded,
+	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,
+	errors.ErrUnsupported,
 }
-
-// namesIn appends the names err's tree carries in its typed errors.
-func namesIn(err error, names []string) []string {
-	switch e := err.(type) {
-	case *fs.PathError:
-		names = append(names, e.Path)
-	case *os.LinkError:
-		names = append(names, e.Old, e.New)
-	case interface{ Name() string }:
-		names = append(names, e.Name())
-	}
-	for _, c := range children(err) {
-		names = namesIn(c, names)
-	}
-	return names
-}
-
-// withoutNames rebuilds err's tree as pathFree describes, cutting names
-// out of every text it rebuilds, and reports whether it changed anything.
-// It never compares errors, which may be of an incomparable type.
-func withoutNames(err error, names []string) (changed bool, free error) {
-	switch e := err.(type) {
-	case nil:
-		return false, nil
-	case *fs.PathError:
-		_, free = withoutNames(e.Err, names)
-		return true, free
-	case *os.LinkError:
-		_, free = withoutNames(e.Err, names)
-		return true, free
-	case *os.SyscallError:
-		_, free = withoutNames(e.Err, names)
-		return true, free
-	}
-	_, named := err.(interface{ Name() string })
-	kids := children(err)
-	rebuilt := make([]error, len(kids))
-	changed = named || textNames(err.Error(), names)
-	for i, c := range kids {
-		var kid bool
-		kid, rebuilt[i] = withoutNames(c, names)
-		changed = changed || kid
-	}
-	if !changed {
-		return false, err
-	}
-	return true, &namelessError{
-		text:  cutNames(err.Error(), names),
-		match: func(target error) bool { return errors.Is(err, target) },
-		errs:  rebuilt,
-	}
-}
-
-// children answers the errors err wraps.
-func children(err error) []error {
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		if c := u.Unwrap(); c != nil {
-			return []error{c}
-		}
-	case interface{ Unwrap() []error }:
-		return u.Unwrap()
-	}
-	return nil
-}
-
-// textNames reports whether text holds one of names.
-func textNames(text string, names []string) bool {
-	for _, n := range names {
-		if n != "" && strings.Contains(text, n) {
-			return true
-		}
-	}
-	return false
-}
-
-// cutNames is text with each of names, and the space before it, cut out.
-func cutNames(text string, names []string) string {
-	for _, n := range names {
-		if n != "" {
-			text = strings.ReplaceAll(strings.ReplaceAll(text, " "+n, ""), n, "")
-		}
-	}
-	return text
-}
-
-// namelessError stands for an error of another package whose text or
-// accessors named a file: its text is that error's with the names cut
-// out, it matches what that error matched, and it unwraps to that error's
-// own causes made path-free. Only match holds the error it stands for, so
-// neither errors.As nor a formatting of the struct reaches it.
-type namelessError struct {
-	match func(target error) bool // errors.Is of the error it stands for
-	text  string
-	errs  []error
-}
-
-func (e *namelessError) Error() string { return e.text }
-
-// Is reports whether the error e stands for matches target.
-func (e *namelessError) Is(target error) bool { return e.match(target) }
-
-// Unwrap answers the causes, made path-free.
-func (e *namelessError) Unwrap() []error { return e.errs }
 
 // reasons are fixed phrases for the verdicts an errno beside them would
 // hide: the library's own, then filesafe's.
@@ -444,7 +344,7 @@ func storePath(path string, writable bool) (string, error) {
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, pathFree(err, path))
+		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, free(err))
 	}
 	if hasFoldedSuffix(filepath.Base(abs), lockSuffix) {
 		return "", fmt.Errorf("%w: the store path is a lock file's name", ErrMisuse)

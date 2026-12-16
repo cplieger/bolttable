@@ -43,8 +43,8 @@ type plan struct {
 	created       []*tableDef
 	newNamespaces []*Namespace
 	damaged       []DamagedRows // the rows the decode pass skipped, by table
-	sealed        []sealedTable // the stored Sealed tables the build does not declare
 	cleared       []clearedTable
+	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
 	attempt       uint64
 	silentOff     bool // a stored Silent table is declared without it
@@ -84,21 +84,16 @@ type difference struct {
 	findings []finding
 }
 
-// sealedTable is a stored Sealed table the build does not declare.
-type sealedTable struct {
-	ns, id string // its namespace ID and table ID
-}
-
-// undeclaredSealed answers the stored Sealed tables s does not declare
-// in their stored namespace.
-func (c *comparison) undeclaredSealed() []sealedTable {
-	var out []sealedTable
+// undeclaredSealed counts the stored Sealed tables the build does not
+// declare in their stored namespace.
+func (c *comparison) undeclaredSealed() int {
+	n := 0
 	for id, st := range c.tables {
 		if st.rec.sealed && c.decl[id] == nil {
-			out = append(out, sealedTable{ns: st.m.namespace, id: id})
+			n++
 		}
 	}
-	return out
+	return n
 }
 
 // compare decides the open's plan from the stored manifests and s, in tx,

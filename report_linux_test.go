@@ -7,13 +7,11 @@ import (
 )
 
 func init() {
-	sealedStoredArms["undeclared and populated in Report"] = undeclaredSealedArm
+	sealedStoredArms["undeclared in Report"] = undeclaredSealedArm
 }
 
-// undeclaredSealedArm stores two Sealed tables, one holding a row, and
-// opens a build that declares neither, beside a declared Sealed table
-// holding a row: Report.UndeclaredSealed counts the populated undeclared
-// one only.
+// undeclaredSealedArm: an undeclared Sealed table counts whether or not it
+// holds a row, and a declared one never does.
 func undeclaredSealedArm(t *testing.T) {
 	stored := contract{
 		namespaces: []cns{{id: "app"}},
@@ -34,7 +32,7 @@ func undeclaredSealedArm(t *testing.T) {
 	}
 	defer closeDB(t, db)
 	r, err := db.Report(t.Context())
-	if err != nil || r.UndeclaredSealed != 1 {
-		t.Errorf("Report = %+v, %v; want UndeclaredSealed 1", r, err)
+	if err != nil || r.UndeclaredSealed != 2 {
+		t.Errorf("Report = %+v, %v; want UndeclaredSealed 2", r, err)
 	}
 }

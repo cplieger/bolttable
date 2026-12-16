@@ -79,10 +79,10 @@ type dbOpen struct {
 	lock    *Lock
 	retired retiredRun
 	logTrim logTrimRun
-	sealed  []sealedTable // the stored Sealed tables the build does not declare
 	upgrade UpgradeReport
 	writer  writer
 	handle
+	sealed  int // how many stored Sealed tables the build does not declare
 	cause   OpenCause
 	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing
 	ownLock bool        // the open took the lease, so its close releases it

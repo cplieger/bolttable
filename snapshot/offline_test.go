@@ -2,10 +2,13 @@ package snapshot
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -246,7 +249,7 @@ func TestOpenOfflineLeases(t *testing.T) {
 		}
 	})
 
-	t.Run("a held key file refuses within keyFileWait naming its lock path", func(t *testing.T) {
+	t.Run("a held key file refuses within keyFileWait naming no path", func(t *testing.T) {
 		saved := keyFileWait
 		keyFileWait = 100 * time.Millisecond
 		t.Cleanup(func() { keyFileWait = saved })
@@ -274,12 +277,68 @@ func TestOpenOfflineLeases(t *testing.T) {
 	})
 }
 
-// wantNoPath requires err's text to name no directory of c's paths.
+// wantNoPath requires that no rendering of err names a directory of c's
+// paths and that no error in its tree answers a path: no *fs.PathError,
+// *os.LinkError or *os.SyscallError, and no Name or Path method answering
+// an absolute path.
 func wantNoPath(t *testing.T, err error, c OfflineConfig) {
 	t.Helper()
+	text := fmt.Sprintf("%v %+v %#v", err, err, err)
 	for _, p := range []string{c.Accounts.Path, c.Product.Path, c.KeyFile} {
-		if dir := filepath.Dir(p); strings.Contains(err.Error(), dir) {
-			t.Errorf("error %q names %s", err, dir)
+		if dir := filepath.Dir(p); strings.Contains(text, dir) {
+			t.Errorf("error %q names %s", text, dir)
 		}
+	}
+	walkErrors(err, func(e error) {
+		switch e := e.(type) {
+		case *fs.PathError, *os.LinkError, *os.SyscallError:
+			t.Errorf("error %v reaches a %T", err, e)
+		case interface{ Path() string }:
+			if filepath.IsAbs(e.Path()) {
+				t.Errorf("error %v reaches a %T answering a path", err, e)
+			}
+		case interface{ Name() string }:
+			if filepath.IsAbs(e.Name()) {
+				t.Errorf("error %v reaches a %T answering a name", err, e)
+			}
+		}
+	})
+}
+
+// walkErrors calls f for err and every error in its tree.
+func walkErrors(err error, f func(error)) {
+	if err == nil {
+		return
+	}
+	f(err)
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		walkErrors(u.Unwrap(), f)
+	case interface{ Unwrap() []error }:
+		for _, c := range u.Unwrap() {
+			walkErrors(c, f)
+		}
+	}
+}
+
+// TestOpenOfflineNamesNoPath pins that a file operation failing with an
+// error naming a path answers an error that names none and still matches
+// the errno.
+func TestOpenOfflineNamesNoPath(t *testing.T) {
+	for _, call := range []string{"makeParent", "installMark", "clearWork"} {
+		t.Run(call, func(t *testing.T) {
+			c := validConfig(t)
+			r := recordOps(t)
+			key := call
+			if call == "makeParent" {
+				key += " " + filepath.Dir(c.Accounts.Path)
+			}
+			r.fail[key] = &fs.PathError{Op: "open", Path: filepath.Join(filepath.Dir(c.Accounts.Path), "x"), Err: syscall.EIO}
+			_, err := OpenOffline(t.Context(), c)
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatalf("error %v: want EIO", err)
+			}
+			wantNoPath(t, err, c)
+		})
 	}
 }

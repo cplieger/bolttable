@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"github.com/cplieger/go/sealed/v2"
 )
 
@@ -118,10 +119,11 @@ var keyFileWait = 2 * time.Second
 // answering bolttable.ErrMisuse naming each refused field. It takes
 // bolttable.TryLockPath on each part's live path in part order, making a
 // missing parent at 0700, and opens the key file within keyFileWait; a
-// held lease answers bolttable.ErrLocked naming its path. Then it finishes
-// or abandons an interrupted install (Finished), answering ErrDamaged for
-// a damaged marker (naming both copies) or a staged entry that is no
-// regular file, and empties work/. An error frees all.
+// held lease answers bolttable.ErrLocked naming its part or the key file.
+// Then it finishes or abandons an interrupted install (Finished),
+// answering ErrDamaged for a damaged marker (naming both copies) or a
+// staged entry that is no regular file, and empties work/. An error frees
+// all. No error it answers names a path.
 //
 //nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
@@ -130,10 +132,10 @@ func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
 	}
 	o := &Offline{sealed: c.Accounts.sealed() || c.Product.sealed()}
 	if err := o.hold(ctx, &c); err != nil {
-		return nil, errors.Join(err, o.Close())
+		return nil, pathfree.Free(errors.Join(err, o.Close()), "")
 	}
 	if err := o.recover(); err != nil {
-		return nil, errors.Join(err, o.Close())
+		return nil, pathfree.Free(errors.Join(err, o.Close()), "")
 	}
 	return o, nil
 }
@@ -178,7 +180,7 @@ func (o *Offline) KeyFile() *sealed.KeyFile {
 }
 
 // Close closes the key file and releases both leases. A second Close
-// returns nil.
+// returns nil. No error it answers names a path.
 func (o *Offline) Close() error {
 	if o.closed {
 		return nil
@@ -195,7 +197,7 @@ func (o *Offline) Close() error {
 			errs = append(errs, fmt.Errorf("snapshot: release %s: %w", p.part, err))
 		}
 	}
-	return errors.Join(errs...)
+	return pathfree.Free(errors.Join(errs...), "")
 }
 
 // hold takes each part's lease in part order, then the key file's.
@@ -461,8 +463,6 @@ func (o *Offline) readMarks() (records [2][]byte, stands [2]bool, err error) {
 	return records, stands, nil
 }
 
-// damagedMarker names both parts' marker copies around err, which matches
-// ErrDamaged.
 func (o *Offline) damagedMarker(err error) error {
 	return fmt.Errorf("snapshot: the install markers of %s and %s: %w", o.parts[0].part, o.parts[1].part, err)
 }

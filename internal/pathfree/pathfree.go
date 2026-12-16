@@ -51,12 +51,12 @@ var common = []error{
 
 // Free is err projected. A syscall.Errno, one of common or keep and an
 // error of a type this module defines are kept as themselves; one of
-// asText is kept as an error of its text alone, outside any chain. An
-// *fs.PathError, *os.LinkError or *os.SyscallError stands for its cause.
-// Any other error stands for its parts: the sentinels its own Is matches,
-// then its causes projected. One part stands alone; several join under an
-// error whose text is theirs joined by ": "; none is ErrWithheld. A nil
-// err is nil.
+// asText as an error of its text alone, outside any chain. An *fs.PathError,
+// *os.LinkError or *os.SyscallError stands for its cause; any other error
+// for its parts, the sentinels its own Is matches then its causes
+// projected: one stands alone, several join with ": ", none is ErrWithheld,
+// as are a typed nil and a foreign Is or Unwrap that panics. A nil cause
+// is no part but spends a visit; a nil err is nil.
 func Free(err error, keep, asText []error) error {
 	if err == nil {
 		return nil
@@ -71,9 +71,8 @@ type projection struct {
 }
 
 // project is err at depth projected. Every node it looks at spends a
-// visit, one past maxDepth included. A nil value of any type, and a node
-// whose foreign method panics, are withheld.
-func (p *projection) project(err error, depth int) (q error) {
+// visit, one past maxDepth included.
+func (p *projection) project(err error, depth int) error {
 	if p.visits <= 0 {
 		return ErrWithheld
 	}
@@ -81,8 +80,6 @@ func (p *projection) project(err error, depth int) (q error) {
 	if depth >= maxDepth || isNil(err) {
 		return ErrWithheld
 	}
-	q = ErrWithheld // stands when node panics, panic(nil) included
-	defer func() { _ = recover() }()
 	return p.node(err, depth)
 }
 
@@ -120,19 +117,19 @@ func (p *projection) cause(err error, depth int) error {
 	return p.project(err, depth+1)
 }
 
-// parts are the sentinels err's own Is matches, then its causes projected
-// while visits last; the first cause past them is ErrWithheld.
+// parts are the sentinels err's own Is matches, then its causes projected.
 func (p *projection) parts(err error, depth int) joined {
 	parts := p.matched(err)
-	for _, c := range children(err) {
-		switch {
-		case p.visits <= 0:
-			return parts.add(ErrWithheld)
-		case c == nil:
+	causes, ok := children(err)
+	if !ok {
+		return parts.add(ErrWithheld)
+	}
+	for _, c := range causes {
+		if c == nil {
 			p.visits--
-		default:
-			parts = parts.add(p.project(c, depth+1))
+			continue
 		}
+		parts = parts.add(p.project(c, depth+1))
 	}
 	return parts
 }
@@ -145,21 +142,21 @@ func (p *projection) matched(err error) joined {
 		return nil
 	}
 	var parts joined
-	for _, s := range p.keep {
-		if m.Is(s) {
+	for i, s := range slices.Concat(p.keep, p.asText) {
+		hit, ok := call(func() bool { return m.Is(s) })
+		switch {
+		case !ok:
+			return parts.add(ErrWithheld)
+		case hit && i < len(p.keep):
 			parts = parts.add(s)
-		}
-	}
-	for _, s := range p.asText {
-		if m.Is(s) {
+		case hit:
 			parts = parts.add(text(s.Error()))
 		}
 	}
 	return parts
 }
 
-// isNil reports whether err holds a nil of a kind that has one, whose
-// methods may use it.
+// isNil reports whether err is a typed nil.
 func isNil(err error) bool {
 	switch v := reflect.ValueOf(err); v.Kind() {
 	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.UnsafePointer:
@@ -187,14 +184,27 @@ func same(err error) func(error) bool {
 	}
 }
 
-func children(err error) []error {
+// children are err's causes; ok is false when its Unwrap panicked.
+func children(err error) (causes []error, ok bool) {
 	switch u := err.(type) {
 	case interface{ Unwrap() error }:
-		return []error{u.Unwrap()}
+		return call(func() []error { return []error{u.Unwrap()} })
 	case interface{ Unwrap() []error }:
-		return u.Unwrap()
+		return call(u.Unwrap)
 	}
-	return nil
+	return nil, true
+}
+
+// call is f's answer, f being a foreign method; ok is false when f
+// panicked, panic(nil) included, which recover alone cannot tell from no
+// panic under GODEBUG=panicnil=1.
+func call[T any](f func() T) (v T, ok bool) {
+	defer func() {
+		if !ok {
+			_ = recover()
+		}
+	}()
+	return f(), true
 }
 
 // text is a kept error's text, standing outside its chain.

@@ -89,17 +89,21 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 // panics on a page it cannot read, such as one of no valid type.
 func guardRead[T any](read func() (T, error)) (v T, err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
-			what := "the engine panicked reading a page"
-			if isFault(p) {
-				what = "a memory fault reading a page"
-			}
-			var zero T
-			v, err = zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
+		if returned {
+			return
 		}
+		what := "the engine panicked reading a page"
+		if isFault(recover()) {
+			what = "a memory fault reading a page"
+		}
+		var zero T
+		v, err = zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
 	}()
-	return read()
+	v, err = read()
+	returned = true
+	return v, err
 }
 
 // declares reports whether s declares the namespace id.

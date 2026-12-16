@@ -160,7 +160,8 @@ func (d *delivery) invoke(c callback) (pe *PanicError) {
 			pe = recoveredPanic(v)
 			return
 		}
-		d.goexit = recoveredPanic(Goexit{})
+		// A Goexit reads d.goexit; panic(nil) under GODEBUG=panicnil=1, pe.
+		pe, d.goexit = recoveredPanic(nil), recoveredPanic(Goexit{})
 	}()
 	c.fn(c.ctx)
 	returned = true

@@ -347,8 +347,8 @@ func (r *runner) runMember(m *batchCall) (failed bool) {
 		}
 		if v := recover(); v != nil {
 			eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), recoveredPanic(v).Trace)
-			failed = true
 		}
+		failed = true
 	}()
 	err := m.fn(t)
 	t.read.end()

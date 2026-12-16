@@ -410,13 +410,16 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err er
 		engineOptionsHook(*o)
 	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	returned := false
 	defer func() {
-		if v := recover(); v != nil {
+		if !returned {
+			_ = recover()
 			closeDescriptor(f)
 			e, err = nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
 		}
 	}()
 	e, err = engineOpen(f.Name(), 0o600, o)
+	returned = true
 	if err != nil {
 		return nil, engineOpenError(err)
 	}

@@ -73,17 +73,28 @@ func (unwrapPanics) Unwrap() error    { panic("unwrap " + secret) }
 func (isPanics) Error() string        { return "is " + secret }
 func (isPanics) Is(target error) bool { panic("is " + secret) }
 
-// unwrapPanicsNil calls panic(nil) in its Unwrap.
 type unwrapPanicsNil struct{}
 
 func (unwrapPanicsNil) Error() string { return "unwrap nil " + secret }
 func (unwrapPanicsNil) Unwrap() error { panic(nil) }
 
-// nilFunc is a nilable error whose Unwrap calls its nil receiver.
-type nilFunc func() error
+// Errors of each nilable kind whose methods answer EIO on a nil receiver,
+// which only the typed-nil check withholds.
+type (
+	nilMap   map[int]int
+	nilSlice []int
+	nilFunc  func()
+	nilChan  chan int
+)
 
-func (f nilFunc) Error() string { return "nil func " + secret }
-func (f nilFunc) Unwrap() error { return f() }
+func (nilMap) Error() string   { return "nil map " + secret }
+func (nilMap) Unwrap() error   { return syscall.EIO }
+func (nilSlice) Error() string { return "nil slice " + secret }
+func (nilSlice) Unwrap() error { return syscall.EIO }
+func (nilFunc) Error() string  { return "nil func " + secret }
+func (nilFunc) Unwrap() error  { return syscall.EIO }
+func (nilChan) Error() string  { return "nil chan " + secret }
+func (nilChan) Unwrap() error  { return syscall.EIO }
 
 // boxed is comparable by type but not when v holds a slice.
 type boxed struct{ v any }
@@ -125,7 +136,8 @@ func assertNoSecret(t *testing.T, err error) {
 		if pe, ok := errors.AsType[*fs.PathError](e); ok {
 			t.Errorf("errors.As reaches a *fs.PathError naming %q", pe.Path)
 		}
-		for _, c := range children(e) {
+		causes, _ := children(e)
+		for _, c := range causes {
 			walk(c, depth+1)
 		}
 	}
@@ -162,7 +174,11 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 		{"an Unwrap that panics", errors.Join(syscall.EIO, unwrapPanics{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
 		{"an Is that panics", errors.Join(isPanics{}, syscall.EIO), "cause withheld: " + syscall.EIO.Error(), []error{syscall.EIO, ErrWithheld}},
 		{"an Unwrap that panics with nil", errors.Join(syscall.EIO, unwrapPanicsNil{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
+		{"a nil map", fmt.Errorf("w: %w", nilMap(nil)), "cause withheld", []error{ErrWithheld}},
+		{"a nil slice", fmt.Errorf("w: %w", nilSlice(nil)), "cause withheld", []error{ErrWithheld}},
 		{"a nil func", fmt.Errorf("w: %w", nilFunc(nil)), "cause withheld", []error{ErrWithheld}},
+		{"a nil chan", fmt.Errorf("w: %w", nilChan(nil)), "cause withheld", []error{ErrWithheld}},
+		{"a nil cause beside an errno", incomparable{nil, syscall.EIO}, syscall.EIO.Error(), []error{syscall.EIO}},
 		{"a value that cannot be compared", boxed{v: []int{1}}, "cause withheld", []error{ErrWithheld}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -244,6 +260,41 @@ func TestFreeCountsEveryNodeItLooksAt(t *testing.T) {
 			got := Free(err, nil, nil)
 			if errors.Is(got, syscall.ENOSPC) || !errors.Is(got, ErrWithheld) {
 				t.Errorf("Free = %v, want the visits spent before the ENOSPC sibling", got)
+			}
+		})
+	}
+}
+
+// TestFreeLimitsAreExact checks each bound from both sides: the root and
+// one node per nil cause spend the visits, and a cause at depth maxDepth
+// is the first past the depth bound.
+func TestFreeLimitsAreExact(t *testing.T) {
+	foreign(t)
+	nilsThen := func(n int) error {
+		return append(make(incomparable, n), syscall.ENOSPC)
+	}
+	wrapped := func(n int) error {
+		var err error = syscall.EIO
+		for range n {
+			err = fmt.Errorf("w: %w", err)
+		}
+		return err
+	}
+	for _, c := range []struct {
+		name string
+		err  error
+		want error
+		kept bool
+	}{
+		{"the last visit", nilsThen(maxVisits - 2), syscall.ENOSPC, true},
+		{"one visit past", nilsThen(maxVisits - 1), syscall.ENOSPC, false},
+		{"the deepest cause", wrapped(maxDepth - 1), syscall.EIO, true},
+		{"one level past", wrapped(maxDepth), syscall.EIO, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := Free(c.err, nil, nil)
+			if errors.Is(got, c.want) != c.kept || errors.Is(got, ErrWithheld) == c.kept {
+				t.Errorf("Free = %v, want %v kept %v", got, c.want, c.kept)
 			}
 		})
 	}

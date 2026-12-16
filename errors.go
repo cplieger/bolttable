@@ -31,12 +31,12 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
 // ErrCommit wraps a commit the engine failed before its meta write, so
-// nothing of the transaction is visible and the next commit may succeed,
-// and a writable open whose meta pages could not be made durable. The
-// cause keeps its errnos and the engine sentinels' texts, and no path; a
-// memory fault reading a page also matches ErrInvalidFile. A failed remap
-// answers ErrCommitUnknown instead, and ErrCommit never matches
-// ErrCommitUnknown.
+// nothing of the transaction is visible and the next commit may succeed;
+// a writable open whose meta pages could not be made durable; and any
+// failure of Create's first commit, which nothing reads yet. The cause
+// keeps its errnos and the engine sentinels' texts, and no path; a memory
+// fault reading a page also matches ErrInvalidFile. An open store's failed
+// remap answers ErrCommitUnknown instead, and ErrCommit never matches it.
 var ErrCommit = errors.New("bolttable: commit failed")
 
 // ErrCommitUnknown reports a commit that failed at or after its meta

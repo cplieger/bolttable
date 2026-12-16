@@ -214,12 +214,15 @@ func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
 // weightOf runs c's function over one row under a recover; an error or a
 // panic answers a *CallbackError of kind counter.
 func (c *counterDef) weightOf(k, v any, fp func() string) (w int64, err error) {
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
-			w, err = 0, &CallbackError{Kind: CallbackCounter, Name: c.qualified(), Key: fp(), Err: recoveredPanic(p)}
+		if !returned {
+			w, err = 0, &CallbackError{Kind: CallbackCounter, Name: c.qualified(), Key: fp(), Err: recoveredPanic(recover())}
 		}
 	}()
-	if w, err = c.fn(k, v); err != nil {
+	w, err = c.fn(k, v)
+	returned = true
+	if err != nil {
 		return 0, &CallbackError{Kind: CallbackCounter, Name: c.qualified(), Key: fp(), Err: err}
 	}
 	return w, nil

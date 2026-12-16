@@ -49,11 +49,12 @@ var ErrClosed = errors.New("bolttable: closed")
 
 var ErrCommit = errors.New("bolttable: commit failed")
     ErrCommit wraps a commit the engine failed before its meta write,
-    so nothing of the transaction is visible and the next commit may succeed,
-    and a writable open whose meta pages could not be made durable. The cause
-    keeps its errnos and the engine sentinels' texts, and no path; a memory
-    fault reading a page also matches ErrInvalidFile. A failed remap answers
-    ErrCommitUnknown instead, and ErrCommit never matches ErrCommitUnknown.
+    so nothing of the transaction is visible and the next commit may succeed;
+    a writable open whose meta pages could not be made durable; and any failure
+    of Create's first commit, which nothing reads yet. The cause keeps its
+    errnos and the engine sentinels' texts, and no path; a memory fault reading
+    a page also matches ErrInvalidFile. An open store's failed remap answers
+    ErrCommitUnknown instead, and ErrCommit never matches it.
 
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
     ErrCommitUnknown reports a commit that failed at or after its meta write,
@@ -2477,12 +2478,13 @@ FUNCTIONS
 
 func Free(err error, keep, asText []error) error
     Free is err projected. A syscall.Errno, one of common or keep and an error
-    of a type this module defines are kept as themselves; one of asText is
-    kept as an error of its text alone, outside any chain. An *fs.PathError,
-    *os.LinkError or *os.SyscallError stands for its cause. Any other error
-    stands for its parts: the sentinels its own Is matches, then its causes
-    projected. One part stands alone; several join under an error whose text is
-    theirs joined by ": "; none is ErrWithheld. A nil err is nil.
+    of a type this module defines are kept as themselves; one of asText as an
+    error of its text alone, outside any chain. An *fs.PathError, *os.LinkError
+    or *os.SyscallError stands for its cause; any other error for its parts,
+    the sentinels its own Is matches then its causes projected: one stands
+    alone, several join with ": ", none is ErrWithheld, as are a typed nil and a
+    foreign Is or Unwrap that panics. A nil cause is no part but spends a visit;
+    a nil err is nil.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

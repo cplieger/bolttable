@@ -238,12 +238,15 @@ func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []by
 // under a recover; a panic answers a *CallbackError of kind prefix keyed
 // by the parent row's fingerprint fp.
 func (cs *cascadeDef) prefixOf(pk any, fp func() string) (p []byte, err error) {
+	returned := false
 	defer func() {
-		if r := recover(); r != nil {
-			p, err = nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: recoveredPanic(r)}
+		if !returned {
+			p, err = nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: recoveredPanic(recover())}
 		}
 	}()
-	return cs.prefix(pk), nil
+	p = cs.prefix(pk)
+	returned = true
+	return p, nil
 }
 
 // prefixChildren reads every row of d's rows bucket whose key starts with p.
@@ -375,9 +378,10 @@ func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error
 	if cs.owner == nil && cs.ownerKey == nil {
 		return nil, false, nil
 	}
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
-			parent, err = nil, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: recoveredPanic(p)}
+		if !returned {
+			parent, err = nil, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: recoveredPanic(recover())}
 		}
 	}()
 	var pk any
@@ -389,11 +393,12 @@ func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error
 	}
 	switch {
 	case err != nil:
-		return nil, true, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: err}
-	case !ok:
-		return nil, true, nil
+		err = &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: err}
+	case ok:
+		parent = cs.parent.appendKey(pk)
 	}
-	return cs.parent.appendKey(pk), true, nil
+	returned = true
+	return parent, true, err
 }
 
 // childKeys answers the encoded keys of the children the walk's first

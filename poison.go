@@ -66,15 +66,23 @@ func (tx *Tx) mutate(do func() error) error {
 // file's and goes on to the caller.
 func guardMutation(do func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
-			if !isFault(p) {
-				panic(p)
-			}
+		if returned {
+			return
+		}
+		switch p := recover(); {
+		case isFault(p):
 			err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+		case p != nil:
+			panic(p)
+		default:
+			err = recoveredPanic(nil)
 		}
 	}()
-	return do()
+	err = do()
+	returned = true
+	return err
 }
 
 // answer is a write function's answer once it returned fnErr: fnErr as is

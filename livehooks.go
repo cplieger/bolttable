@@ -41,7 +41,12 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	if len(l.hooks) == 0 {
 		return nil
 	}
+	closed := false
 	fail := func(err error) error {
+		if closed {
+			return err
+		}
+		closed = true
 		if cerr := db.closeEngineOnce(); cerr != nil {
 			return errors.Join(err, cerr)
 		}
@@ -72,7 +77,10 @@ func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i in
 			err = &CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(v)}
 			return
 		}
+		// A Goexit ends the goroutine here; panic(nil) under
+		// GODEBUG=panicnil=1 returns err.
 		l.failed(fail(&CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(Goexit{})}))
+		err = &CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(nil)}
 	}()
 	err = fn(ctx, db, *r)
 	returned = true

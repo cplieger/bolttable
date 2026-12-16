@@ -129,17 +129,21 @@ func (p *physical) answer(err error) error {
 }
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
+// Each guard of this module tells a finished call by a flag, since
+// recover answers nil for panic(nil) under GODEBUG=panicnil=1.
 func rollbackEngine(tx *bbolt.Tx) (pe *PanicError) {
+	returned := false
 	defer func() {
-		if v := recover(); v != nil {
-			pe = recoveredPanic(v)
+		if !returned {
+			pe = recoveredPanic(recover())
 		}
 	}()
 	if rollbackHook != nil {
 		_ = rollbackHook(tx.Rollback)
-		return nil
+	} else {
+		_ = tx.Rollback()
 	}
-	_ = tx.Rollback()
+	returned = true
 	return nil
 }
 
@@ -208,16 +212,20 @@ func commitEngine(tx *bbolt.Tx) error {
 // and a returned error its engineCause.
 func guardCommit(commit func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	returned := false
 	defer func() {
-		if v := recover(); v != nil {
-			if isFault(v) {
-				err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
-				return
-			}
+		if returned {
+			return
+		}
+		if v := recover(); isFault(v) {
+			err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+		} else {
 			err = recoveredPanic(v)
 		}
 	}()
-	return engineCause(commit())
+	err = commit()
+	returned = true
+	return engineCause(err)
 }
 
 // commitFailure wraps cause, guardCommit's answer, under the commit

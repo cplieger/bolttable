@@ -168,12 +168,15 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 // runInit runs Create's init; a panic answers a *CallbackError of kind
 // CallbackCreate.
 func runInit(init func(*Tx) error, tx *Tx) (err error) {
+	returned := false
 	defer func() {
-		if v := recover(); v != nil {
-			err = &CallbackError{Kind: CallbackCreate, Err: recoveredPanic(v)}
+		if !returned {
+			err = &CallbackError{Kind: CallbackCreate, Err: recoveredPanic(recover())}
 		}
 	}()
-	return init(tx)
+	err = init(tx)
+	returned = true
+	return err
 }
 
 // engineFault is an engine error the library's own structure prevents:

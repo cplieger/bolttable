@@ -144,14 +144,11 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 			return nil, cerr
 		}
 	}
-	err = tx.ForEach(func(name []byte, _ *bbolt.Bucket) error {
+	c := tx.Cursor()
+	for name, _ := c.First(); name != nil; name, _ = c.Next() {
 		if _, ok := recorded[string(name)]; !ok && !bytes.Equal(name, libraryBucket) {
-			return &CorruptError{Namespace: string(name), What: CorruptManifest}
+			return nil, &CorruptError{Namespace: string(name), What: CorruptManifest}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	return manifests, nil
 }
@@ -167,10 +164,11 @@ func crossCheck(ns *bbolt.Bucket, m *manifest) error {
 			return &CorruptError{Namespace: m.namespace, Table: id, What: CorruptManifest}
 		}
 	}
-	return ns.ForEach(func(k, _ []byte) error {
+	c := ns.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
 		if !slices.ContainsFunc(m.tables, func(t tableEntry) bool { return t.id == string(k) }) {
 			return &CorruptError{Namespace: m.namespace, Table: string(k), What: CorruptManifest}
 		}
-		return nil
-	})
+	}
+	return nil
 }

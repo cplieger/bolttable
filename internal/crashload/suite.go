@@ -354,26 +354,92 @@ const (
 func (s *suiteRun) record(seed int64) {
 	base := len(s.teardowns)
 	defer s.unwindTo(base)
+	var rec *os.Root
+	if s.step("open the record directory", func() (err error) {
+		rec, err = s.openRecordDir()
+		return err
+	}) != nil {
+		return
+	}
+	defer func() { _ = rec.Close() }()
 	wl, ok := s.logSeed(seed, "")
 	if !ok {
 		return
 	}
 	if s.step("write the record", func() error {
-		rec, err := ensurePrivate(s.recordDir)
+		err := writeRecord(rec, s.file("baseline.img"), s.file("log.img"), s.marks)
 		if err != nil {
-			return err
+			for _, name := range []string{recordBaseline, recordLog, recordMarks} {
+				_ = rec.Remove(name)
+			}
 		}
-		s.recordDir = rec
-		if err := cloneFile(s.recordFile(recordBaseline), s.file("baseline.img")); err != nil {
-			return err
-		}
-		if err := cloneFile(s.recordFile(recordLog), s.file("log.img")); err != nil {
-			return err
-		}
-		return os.WriteFile(s.recordFile(recordMarks), []byte(strings.Join(append(slices.Clone(s.marks), ""), "\n")), 0o600)
+		return err
 	}) == nil {
 		fmt.Fprintf(s.out, "record seed=%d entries=%d points=%d\n", seed, len(wl.entries), len(wl.entries)+1)
 	}
+}
+
+// openRecordDir makes the record directory private, refuses one that is
+// the mount point or under it, or that holds anything, and opens it, so
+// the record is written through the directory the check proved.
+func (s *suiteRun) openRecordDir() (*os.Root, error) {
+	mnt := filepath.Join(s.work, "mnt")
+	under := func(dir string) error {
+		if rel, err := filepath.Rel(mnt, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("the record directory %s is the suite's mount point or inside it", dir)
+		}
+		return nil
+	}
+	// Checked before ensurePrivate makes it, and again once resolved.
+	dir, err := filepath.Abs(s.recordDir)
+	if err == nil {
+		err = under(dir)
+	}
+	if err == nil {
+		dir, err = ensurePrivate(dir)
+	}
+	if err == nil {
+		err = under(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := root.Open(".")
+	if err == nil {
+		var names []string
+		names, err = f.Readdirnames(1)
+		_ = f.Close()
+		switch {
+		case errors.Is(err, io.EOF):
+			err = nil
+		case err == nil:
+			err = fmt.Errorf("the record directory %s holds %s; a record is written into an empty one", dir, names[0])
+		}
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// writeRecord writes the baseline image, the log device and the marks
+// into rec as new files.
+func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
+	for _, f := range []struct{ name, src string }{{recordBaseline, baseline}, {recordLog, logFile}} {
+		out, err := rec.OpenFile(f.name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := cloneInto(out, f.src); err != nil {
+			return err
+		}
+	}
+	return rec.WriteFile(recordMarks, []byte(strings.Join(append(slices.Clone(marks), ""), "\n")), 0o600)
 }
 
 // replayRecord checks the points sh holds of the record directory's record.

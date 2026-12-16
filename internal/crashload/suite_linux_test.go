@@ -938,8 +938,18 @@ func TestReplayShardsCheckEveryPointOfTheRecordOnce(t *testing.T) {
 				t.Fatalf("shard %d/%d rc %d:\n%s", i, n, rc, out.String())
 			}
 			points := pointLine.FindAllStringSubmatch(out.String(), -1)
+			var got, want []string
 			for _, m := range points {
 				seen[m[1]]++
+				got = append(got, m[1])
+			}
+			for p := range 6 {
+				if p%n == i-1 {
+					want = append(want, strconv.Itoa(p))
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("shard %d/%d checked points %v, want %v", i, n, got, want)
 			}
 			if want := fmt.Sprintf("shard %d/%d seed=1 points=%d of 6\n", i, n, len(points)); !strings.Contains(out.String(), want) {
 				t.Errorf("shard %d/%d printed %q, want %q", i, n, out.String(), want)
@@ -966,14 +976,15 @@ func TestReplayShardsCheckEveryPointOfTheRecordOnce(t *testing.T) {
 func TestReplayFailsTheShardHoldingAFailedPoint(t *testing.T) {
 	asChild(t, "open-1;start-0;ack-0")
 	withAllPhases(t)
-	newFakeHost(t)
+	f := newFakeHost(t)
 	dir := recordSeed(t)
 	// Only point 3's image ends with mark start-0; of three shards, the
 	// first holds it.
 	t.Setenv(failMarkEnv, "start-0")
 	for i := 1; i <= 3; i++ {
 		var out bytes.Buffer
-		rc := replayRecord(t.Context(), privateDir(t), dir, 1, shard{i: i, n: 3}, &out)
+		work := privateDir(t)
+		rc := replayRecord(t.Context(), work, dir, 1, shard{i: i, n: 3}, &out)
 		errs := errorLines(out.String())
 		switch {
 		case i == 1 && (rc != 1 || len(errs) != 1 || !strings.Contains(errs[0], `seed 1 entry 3/5 after mark "start-0": check failed`)):
@@ -981,6 +992,51 @@ func TestReplayFailsTheShardHoldingAFailedPoint(t *testing.T) {
 		case i != 1 && (rc != 0 || len(errs) != 0):
 			t.Errorf("shard %d/3 = rc %d, %q, want 0", i, rc, errs)
 		}
+		if entries, _ := os.ReadDir(work); len(entries) != 0 {
+			t.Errorf("shard %d/3 left %v in its working directory", i, entries)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the fake still holds %v", s)
+	}
+}
+
+func TestRecordRefusesADirectoryInUse(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	for _, c := range []struct {
+		name string
+		dir  func(work string) string
+	}{
+		{"a directory that holds a file", func(work string) string {
+			dir := filepath.Join(work, "record")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, recordLog), []byte("an earlier log"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}},
+		{"the mount point", func(work string) string { return filepath.Join(work, "mnt") }},
+		{"a directory under the mount point", func(work string) string { return filepath.Join(work, "mnt", "record") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			work := privateDir(t)
+			dir := c.dir(work)
+			var out bytes.Buffer
+			rc := record(t.Context(), work, dir, 1, &out)
+			if errs := errorLines(out.String()); rc != 1 || len(errs) != 1 || !strings.Contains(errs[0], "the record directory") {
+				t.Errorf("record into %s = rc %d, %q, want 1 and the record directory refused", c.name, rc, errs)
+			}
+			if slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "mkfs") }) {
+				t.Errorf("record into %s ran the workload", c.name)
+			}
+		})
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the fake still holds %v", s)
 	}
 }
 

@@ -21,15 +21,22 @@ const (
 // extents, else a copy of src's data regions that keeps its holes, so a
 // disposable copy of a sparse image costs what the image holds.
 func cloneFile(dst, src string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
+	return cloneInto(out, src)
+}
+
+// cloneInto makes out, an empty file, a copy of src as cloneFile does, and
+// closes it.
+func cloneInto(out *os.File, src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		_ = out.Close()
+		return err
+	}
+	defer func() { _ = in.Close() }()
 	if err := clone(out, in); err != nil {
 		_ = out.Close()
 		return err

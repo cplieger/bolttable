@@ -17,7 +17,7 @@ import (
 )
 
 // phase is one step of the workload with the oracle that checks every
-// replayed image of it. A unit that adds a durability path fills its row
+// replayed image of it. A change that adds a durability path fills its row
 // of phaseTable from its own file's init function, through register.
 type phase struct {
 	run    func(w *workload) error

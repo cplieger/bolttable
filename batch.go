@@ -159,23 +159,28 @@ type runner struct {
 
 // run is a group's runner: with the writer held it fixes the members,
 // answers each the fence on a fenced open, runs them in one engine
-// transaction, reruns the rest after a failure and
-// commits once. Its one deferred clean-up tells a Goexit from a member's
-// fn, which recover cannot see, by the completion flag.
+// transaction, reruns the rest after a failure and commits once. A panic
+// in the runner goes on; its deferred clean-up handles a Goexit, which
+// leaves the body neither returned nor panicked.
 func (db *DB) run(g *group, c *holder) {
 	r := &runner{db: db}
-	completed := false
+	ended := false
 	defer func() {
-		if !completed {
-			if v := recover(); v != nil {
-				panic(v)
-			}
-			if !r.delivering {
-				r.goexit(recoveredPanic(Goexit{}))
-			}
+		if !ended && !r.delivering {
+			r.goexit(recoveredPanic(Goexit{}))
 		}
 		db.leave(c)
 	}()
+	pe := catch(func() { r.start(g) })
+	ended = true
+	if pe != nil {
+		panic(pe.Value)
+	}
+}
+
+// start is run's body.
+func (r *runner) start(g *group) {
+	db := r.db
 	if runnerHook != nil {
 		runnerHook()
 	}
@@ -192,12 +197,10 @@ func (db *DB) run(g *group, c *holder) {
 			m.answer(f.err)
 		}
 		r.pending = nil
-		completed = true
 		return
 	}
 	r.dropEnded()
 	r.runAll()
-	completed = true
 }
 
 // dropEnded answers each member whose ctx has ended.

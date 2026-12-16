@@ -130,13 +130,25 @@ func (p *physical) answer(err error) error {
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
 func rollbackEngine(tx *bbolt.Tx) *PanicError {
-	return catch(func() {
+	return enginePanic(catch(func() {
 		if rollbackHook != nil {
 			_ = rollbackHook(tx.Rollback)
 			return
 		}
 		_ = tx.Rollback()
-	})
+	}))
+}
+
+// enginePanic is pe, a panic the engine raised, with an error Value
+// projected by free, so it holds no path; the trace stays.
+func enginePanic(pe *PanicError) *PanicError {
+	if pe == nil {
+		return nil
+	}
+	if err, ok := pe.Value.(error); ok {
+		pe.Value = free(err)
+	}
+	return pe
 }
 
 // errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
@@ -147,11 +159,15 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 // recorded in the open's write health with the attempt the faults see. A
 // transaction with no engine write rolls back, records nothing and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
-// pages even when nothing changed (tx.go, commitFreelist).
+// pages even when nothing changed (tx.go, commitFreelist); a panic in that
+// rollback answers ErrCommit wrapping its *PanicError.
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
-		return p.answer(nil)
+		if p.rolled != nil {
+			return fmt.Errorf("%w: the rollback of a transaction with no write: %w", ErrCommit, p.rolled)
+		}
+		return nil
 	}
 	ws := h.ws
 	a := ws.attempt(p.runs, library)
@@ -209,7 +225,7 @@ func guardCommit(commit func() error) error {
 		if isFault(pe.Value) {
 			return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
 		}
-		return pe
+		return enginePanic(pe)
 	}
 	return engineCause(err)
 }

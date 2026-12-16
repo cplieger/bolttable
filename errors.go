@@ -2,10 +2,10 @@ package bolttable
 
 import (
 	"errors"
-	"fmt"
-	"runtime"
-	"runtime/debug"
+	"slices"
 	"strings"
+
+	"github.com/cplieger/go/slogx"
 )
 
 // ErrClosed reports a call on a closed DB or ReadDB, on a Live that is
@@ -31,14 +31,14 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 // another file inside a read", "write on another file out of path order").
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
-// ErrCommit wraps a failure of the engine to begin or commit a write
-// transaction before its meta write. Nothing of the transaction is
-// visible, and the next commit may succeed. A failed page write keeps
-// its *os.PathError and a failed page sync its syscall.Errno; a failure
-// to grow the file carries the engine's text only, with no errno. A
-// memory fault reading a page during the commit also matches
-// ErrInvalidFile. A failed remap answers ErrCommitUnknown instead, and
-// ErrCommit never matches ErrCommitUnknown.
+// ErrCommit wraps a commit the engine failed before its meta write, so
+// nothing of the transaction is visible and the next commit may succeed;
+// a writable open whose meta pages could not be made durable; any failure
+// of Create's first commit, which nothing reads yet; and the rollback of a
+// transaction with no write that panicked, which fences the open. The cause
+// keeps its errnos and the engine sentinels' texts, and no path; a memory
+// fault reading a page also matches ErrInvalidFile. An open store's failed
+// remap answers ErrCommitUnknown instead, and ErrCommit never matches it.
 var ErrCommit = errors.New("bolttable: commit failed")
 
 // ErrCommitUnknown reports a commit that failed at or after its meta
@@ -114,7 +114,8 @@ var ErrCloseFailed = errors.New("bolttable: close did not complete")
 
 // ErrInternal reports a defect of this library: an engine error its own
 // structure prevents reached the boundary anyway, or the engine asked
-// for its file a second time. The message keeps the engine's text. A
+// for its file a second time. The message names the step and keeps the
+// engine's errnos and sentinel texts, any other engine text withheld. A
 // caller treats it as an outage and reports it upstream; it is never
 // the caller's own error.
 var ErrInternal = errors.New("bolttable: internal error")
@@ -175,9 +176,10 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
 // structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes; Subject holds the row's
-// prefix and stored key and is never formatted. It does not wrap the
-// codec's error.
+// every field but Subject carry no stored bytes: a location is the name of
+// the build's declaration there, or "[*]" where the build declares none.
+// Subject holds the row's prefix and stored key and is never formatted. It
+// does not wrap the codec's error.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
@@ -196,6 +198,54 @@ func (e *CorruptError) Error() string {
 
 // Is reports whether target is ErrCorrupt.
 func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
+
+// unnamed stands for a stored identity in a diagnostic (error text, an
+// exported error or Finding field, a log line) where the build declares
+// nothing it matches at that place.
+const unnamed = "[*]"
+
+// manifestFault is the CorruptManifest error of the stored namespace nsID
+// and, unless tableID is empty, its table tableID, each named as s
+// declares it there.
+func (s *Schema) manifestFault(nsID, tableID string) *CorruptError {
+	ce := &CorruptError{Namespace: unnamed, What: CorruptManifest}
+	if ns := s.namespaceOf(nsID); ns != nil {
+		ce.Namespace = ns.name
+	}
+	if tableID != "" {
+		ce.Table = unnamed
+		if d := s.tableOf(nsID, tableID); d != nil {
+			ce.Table = d.name
+		}
+	}
+	return ce
+}
+
+// namespaceOf answers the namespace s declares under id, nil for none or
+// a nil s.
+func (s *Schema) namespaceOf(id string) *Namespace {
+	if s == nil {
+		return nil
+	}
+	i := slices.IndexFunc(s.namespaces, func(ns *Namespace) bool { return ns.id == id })
+	if i < 0 {
+		return nil
+	}
+	return s.namespaces[i]
+}
+
+// tableOf answers the table s declares under id in namespace ns, nil for
+// none or a nil s.
+func (s *Schema) tableOf(ns, id string) *tableDef {
+	if s == nil {
+		return nil
+	}
+	i := slices.IndexFunc(s.tables, func(d *tableDef) bool { return d.ns.id == ns && d.id == id })
+	if i < 0 {
+		return nil
+	}
+	return s.tables[i]
+}
 
 // CorruptWhat names the fault a *CorruptError found. Its only values are
 // the Corrupt constants of this package; an app may switch on them.
@@ -270,18 +320,16 @@ func (*CallbackError) Is(target error) bool { return target == ErrCallback }
 func (e *CallbackError) Unwrap() error { return e.Err }
 
 // PanicError holds a value recovered from a panic in a function the library
-// called. The library never formats Value or Stack into an error message or
-// a log line: both may hold data the function read (Stack prints argument
-// words). They are for the app, through errors.As and OnCallbackPanic.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
+// called. The library never formats Value into an error message or a log
+// line: it may hold data the function read. It is for the app, through
+// errors.As and OnCallbackPanic.
 type PanicError struct {
 	Value any
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the recovering goroutine's frames, one "function file:line"
-	// line each, with no argument values and no frame of package runtime.
-	// Its first line is the function that panicked, faulted or called
-	// runtime.Goexit, or a deferred function that recovered and re-panicked.
+	// line each, the function package-qualified and the file its base name,
+	// with no argument values and no frame of package runtime. Its first
+	// line is the function that panicked, faulted or called runtime.Goexit,
+	// or a deferred function that recovered and re-panicked.
 	Trace string
 }
 
@@ -293,24 +341,27 @@ func (e *PanicError) Error() string {
 }
 
 // recoveredPanic is the *PanicError of v, recovered by the deferred
-// function that calls it. Trace starts past that function's own frames
-// (runtime.Callers, recoveredPanic and the deferred function) and drops
-// every frame of package runtime, so its first line is the function that
-// panicked.
+// function that calls it. Trace starts past recoveredPanic and the
+// deferred function, and slogx.Frames drops every frame of package
+// runtime, so its first line is the function that panicked.
 func recoveredPanic(v any) *PanicError {
-	pcs := make([]uintptr, 64)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
-	var trace strings.Builder
-	for {
-		f, more := frames.Next()
-		if !strings.HasPrefix(f.Function, "runtime.") {
-			fmt.Fprintf(&trace, "%s %s:%d\n", f.Function, f.File, f.Line)
+	return &PanicError{Value: v, Trace: slogx.Frames(3)}
+}
+
+// catch runs f and answers the panic that ended it, or nil when f
+// returned. It tells the two apart by f's return, not by recover, which
+// answers nil for panic(nil) under GODEBUG=panicnil=1. A runtime.Goexit in
+// f still ends the goroutine, so a caller handles one in its own defer.
+func catch(f func()) (pe *PanicError) {
+	returned := false
+	defer func() {
+		if !returned {
+			pe = recoveredPanic(recover())
 		}
-		if !more {
-			break
-		}
-	}
-	return &PanicError{Value: v, Stack: debug.Stack(), Trace: strings.TrimSuffix(trace.String(), "\n")}
+	}()
+	f()
+	returned = true
+	return nil
 }
 
 // Goexit is the Value of the *PanicError the library answers when a

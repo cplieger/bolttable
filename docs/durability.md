@@ -52,7 +52,7 @@ The suite replays a block-device log of a real workload to every entry and check
 
 | Claim | Test |
 | --- | --- |
-| Points 1 to 3 and 8, power loss | the crash-image suite, `crashload suite`, with its red control `crashload run -red` failing first |
+| Points 1 to 3 and 8, power loss | the crash-image suite, `crashload suite`, with its red control `crashload run -red` failing first; in CI each seed runs as one `crashload record` and parallel `crashload replay -shard i/n` jobs, which together check every point of the record once |
 | Point 2 | `TestDeliveryOrderMatchesCommitOrder` and the suite's ordered-presence check |
 | Points 4 and 5 | `TestMetaCheckClassifies`, `TestSyncFailureOutcomes` and the suite's meta-fault phase |
 | Point 5, the reopen | `TestDurableMetaStep`, `TestTornMetaFallsBack` and `TestMetaWritebackFailureReopen` |

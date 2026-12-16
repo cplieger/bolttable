@@ -157,7 +157,7 @@ func (db *DB) logTrimTx() (*delivery, logTrimTx, error) {
 	if err := db.maintenanceStop(); err != nil {
 		return nil, logTrimTx{}, err
 	}
-	p, err := db.handle.beginWrite()
+	p, err := db.beginWrite()
 	if err != nil {
 		return nil, logTrimTx{}, err
 	}

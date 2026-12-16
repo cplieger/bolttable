@@ -39,7 +39,7 @@ func TestPhaseTableIsTheTagsRequiredList(t *testing.T) {
 		got = append(got, p.name)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("phase table %v, want v2.0.0-dev.1's and set r1a's %v", got, want)
+		t.Errorf("phase table %v, want v2.0.0-dev.1's and the later ones %v", got, want)
 	}
 }
 

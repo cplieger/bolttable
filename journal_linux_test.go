@@ -282,7 +282,7 @@ func TestPendingEntryNeverLost(t *testing.T) {
 		t.Errorf("app.u's entry is gone: %+v", left)
 	}
 	t.Run("Tx.Clear", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		reconcile := func(tx *bolttable.Tx) error { return tables["app.k1"].Put(tx, 1, &row{N: 0}) }
 		if err := clearIn(t, db, tables["app.t"], reconcile); !errors.Is(err, bolttable.ErrClearUnacknowledged) {
 			t.Fatalf("an Update that clears and acknowledges nothing = %v, want ErrClearUnacknowledged", err)
@@ -351,6 +351,47 @@ func TestPendingResetsReported(t *testing.T) {
 	}
 }
 
+// putJournalEntry writes a pending entry of table id of namespace ns at
+// table generation 1, its reason reason and its At the epoch.
+func putJournalEntry(t *testing.T, path, ns, id, reason string) {
+	t.Helper()
+	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
+	v := binary.BigEndian.AppendUint64(binary.AppendUvarint(str(str(nil, reason), ""), 0), 0)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		j, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("journal"))
+		if err != nil {
+			return err
+		}
+		return j.Put(binary.BigEndian.AppendUint64([]byte(ns+"\x00"+id+"\x00"), 1), v)
+	})
+}
+
+// The reset.pending line names a table and reason only as the build and
+// this package declare them.
+func TestPendingLogNamesOnlyDeclared(t *testing.T) {
+	path := createContract(t, clearable())
+	putJournalEntry(t, path, "app", "app.t", "later")
+	putJournalEntry(t, path, "app", "app.z", string(bolttable.ClearCodec))
+	putJournalEntry(t, path, "app.other", "app.t", string(bolttable.ClearCodec))
+	rec, logger := newRecorder()
+	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	var got [][2]string
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.reset.pending" {
+			a := attrs(r)
+			got = append(got, [2]string{a["table_id"].String(), a["code"].String()})
+		}
+	}
+	want := [][2]string{{"app.t", "[*]"}, {"[*]", string(bolttable.ClearCodec)}, {"[*]", string(bolttable.ClearCodec)}}
+	if !slices.Equal(got, want) {
+		t.Errorf("reset.pending lines = %v, want %v", got, want)
+	}
+}
+
 func TestJournalKeepsFindings(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, valued(cl, jsonValue[moreMembers]()))
@@ -363,8 +404,9 @@ func TestJournalKeepsFindings(t *testing.T) {
 		t.Fatalf("after a restart PendingResets = %+v, want one entry with one finding", entries)
 	}
 	f := entries[0].Findings[0]
-	if f.Reason != bolttable.FindingDescriptor || f.Declaration != `member "extra" (not kept)` || !slices.Equal(f.Keys, []string{key}) {
-		t.Errorf("the finding = %+v, want descriptor %q with key %s", f, `member "extra" (not kept)`, key)
+	want := notKept(fileFingerprint(t, path, []byte("extra")), key)
+	if f.Reason != want.Reason || f.Declaration != want.Declaration || !slices.Equal(f.Keys, want.Keys) {
+		t.Errorf("the finding = %+v, want %+v", f, want)
 	}
 	for _, kv := range journalBytes(t, path) {
 		if strings.Contains(kv, secret) {

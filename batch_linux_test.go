@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -592,6 +593,23 @@ func TestBatchAllMembersFailDoesNotCommit(t *testing.T) {
 			t.Errorf("the commit hook fired %d times, served ID %d (was %d); want no commit", fired.Load(), servedID(t, f.db), before)
 		}
 	})
+}
+
+func TestBatchRollbackPanicFencesTheGroup(t *testing.T) {
+	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+	f := seeded(t)
+	restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+	t.Cleanup(restore)
+	b := bolttable.FormingMembers(f.db)
+	e := goBatch(t.Context(), f.db, func(*bolttable.Tx) error { return errMemberFails })
+	eventually(t, "the erring member", func() bool { return bolttable.FormingMembers(f.db) == b+1 })
+	x := goBatch(t.Context(), f.db, func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "x"}) })
+	wantFenced(t, "the erring member's solo run", answer(t, e, "the erring member"))
+	wantFenced(t, "the member left after the rollback panicked", answer(t, x, "the member left"))
+	if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	restore()
 }
 
 func TestBatchPoisonedMemberWithEndedContext(t *testing.T) {

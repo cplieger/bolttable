@@ -800,8 +800,8 @@ func TestDeleteUnparsableRows(t *testing.T) {
 			t.Errorf("no Lock = %v, want ErrMisuse", err)
 		}
 		o := lockedOptions(t, path)
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.nope"); !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "app.nope") {
-			t.Errorf("an undeclared table = %v, want ErrMisuse naming app.nope", err)
+		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.nope"); !errors.Is(err, bolttable.ErrMisuse) || strings.Contains(err.Error(), "app.nope") {
+			t.Errorf("an undeclared table = %v, want ErrMisuse that does not echo the name", err)
 		}
 		db, err := bolttable.Open(t.Context(), path, s, o)
 		if err != nil {
@@ -836,7 +836,7 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	if n != 0 {
 		t.Errorf("deleted %d rows, want 0", n)
 	}
-	wantContract(diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))(t, err)
+	wantContract(diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")))(t, err)
 	sameTree(t, dir, before)
 }
 

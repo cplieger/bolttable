@@ -66,7 +66,7 @@ func wantMark(t *testing.T, c bolttable.Change, rev uint64, epoch [16]byte) {
 
 func TestRunTimeMarksAreDelivered(t *testing.T) {
 	var d deliveries
-	db, tables, _, _ := newTxClearStore(t, bolttable.Options{OnCommit: d.onCommit})
+	db, tables, _ := newTxClearStore(t, bolttable.Options{OnCommit: d.onCommit})
 	w := tables["app.w"]
 	head0, _, _ := logState(t, db)
 	write := func(what string, fn func(tx *bolttable.Tx) error) {

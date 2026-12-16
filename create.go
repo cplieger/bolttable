@@ -167,18 +167,17 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 
 // runInit runs Create's init; a panic answers a *CallbackError of kind
 // CallbackCreate.
-func runInit(init func(*Tx) error, tx *Tx) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = &CallbackError{Kind: CallbackCreate, Err: recoveredPanic(v)}
-		}
-	}()
-	return init(tx)
+func runInit(init func(*Tx) error, tx *Tx) error {
+	var err error
+	if pe := catch(func() { err = init(tx) }); pe != nil {
+		return &CallbackError{Kind: CallbackCreate, Err: pe}
+	}
+	return err
 }
 
 // engineFault is an engine error the library's own structure prevents:
-// a defect, answered as ErrInternal with the engine's text and none of
-// its errors in the chain.
+// a defect, answered as ErrInternal wrapping its projection (engineCause),
+// whose errnos stay in the chain and whose engine sentinels stay text.
 func engineFault(what string, err error) error {
-	return fmt.Errorf("%w: %s: %v", ErrInternal, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrInternal, what, engineCause(err))
 }

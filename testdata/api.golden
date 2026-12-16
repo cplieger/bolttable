@@ -48,13 +48,14 @@ var ErrClosed = errors.New("bolttable: closed")
     a storage fault.
 
 var ErrCommit = errors.New("bolttable: commit failed")
-    ErrCommit wraps a failure of the engine to begin or commit a write
-    transaction before its meta write. Nothing of the transaction is visible,
-    and the next commit may succeed. A failed page write keeps its *os.PathError
-    and a failed page sync its syscall.Errno; a failure to grow the file
-    carries the engine's text only, with no errno. A memory fault reading a
-    page during the commit also matches ErrInvalidFile. A failed remap answers
-    ErrCommitUnknown instead, and ErrCommit never matches ErrCommitUnknown.
+    ErrCommit wraps a commit the engine failed before its meta write, so nothing
+    of the transaction is visible and the next commit may succeed; a writable
+    open whose meta pages could not be made durable; any failure of Create's
+    first commit, which nothing reads yet; and the rollback of a transaction
+    with no write that panicked, which fences the open. The cause keeps its
+    errnos and the engine sentinels' texts, and no path; a memory fault reading
+    a page also matches ErrInvalidFile. An open store's failed remap answers
+    ErrCommitUnknown instead, and ErrCommit never matches it.
 
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
     ErrCommitUnknown reports a commit that failed at or after its meta write,
@@ -94,8 +95,9 @@ var ErrFormat = errors.New("bolttable: file has another layout or schema")
 var ErrInternal = errors.New("bolttable: internal error")
     ErrInternal reports a defect of this library: an engine error its own
     structure prevents reached the boundary anyway, or the engine asked for its
-    file a second time. The message keeps the engine's text. A caller treats it
-    as an outage and reports it upstream; it is never the caller's own error.
+    file a second time. The message names the step and keeps the engine's errnos
+    and sentinel texts, any other engine text withheld. A caller treats it as an
+    outage and reports it upstream; it is never the caller's own error.
 
 var ErrInvalidFile = errors.New("bolttable: not a valid store file")
     ErrInvalidFile reports a data file whose bytes the engine cannot use safely.
@@ -592,7 +594,8 @@ type ClearBlock struct {
 	// "unknown" (the file stores a table the build does not declare).
 	Why string
 }
-    ClearBlock names one member of a clear closure that cannot be cleared.
+    ClearBlock names one member of a clear closure that cannot be cleared,
+    each ID "[*]" where the build declares none.
 
 type ClearReason string
     ClearReason says why a table was cleared.
@@ -611,7 +614,7 @@ const (
     The reasons a journal entry records.
 
 type ClearRefusedError struct {
-	Blocks []ClearBlock // sorted by namespace and table ID
+	Blocks []ClearBlock // sorted by namespace ID, then table ID, compared before a name reads [*]
 }
     ClearRefusedError is Tx.Clear's answer when the stored contract blocks its
     closure. errors.Is(err, ErrNewerBuild) holds: every block is a contract a
@@ -682,7 +685,6 @@ func (*ConflictError) Is(target error) bool
 
 type ContractError struct {
 	Differences []Difference // sorted by namespace ID, then table ID, so a namespace's own comes first
-	StoredBuild string       // the library bucket's build record
 	// Has unexported fields.
 }
     ContractError refuses an open whose build does not meet the stored contract
@@ -691,8 +693,8 @@ type ContractError struct {
 
 func (e *ContractError) Error() string
     Error names each table by its ID, and each namespace's own difference as
-    "namespace <ID>", with its reasons, then StoredBuild. It never formats the
-    cause, which a caller reads through errors.As.
+    "namespace <ID>", with its reasons. It never formats the cause, which a
+    caller reads through errors.As.
 
 func (*ContractError) Is(target error) bool
     Is reports whether target is ErrNewerBuild.
@@ -719,8 +721,10 @@ type CorruptError struct {
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
     that contradicts its rows. It matches ErrCorrupt. Its text and every field
-    but Subject carry no stored bytes; Subject holds the row's prefix and stored
-    key and is never formatted. It does not wrap the codec's error.
+    but Subject carry no stored bytes: a location is the name of the build's
+    declaration there, or "[*]" where the build declares none. Subject holds
+    the row's prefix and stored key and is never formatted. It does not wrap the
+    codec's error.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.
@@ -878,8 +882,8 @@ func (d Descriptor) String() string
 type Difference struct {
 	Namespace string    // namespace ID
 	Table     string    // table ID; empty for the namespace's own difference
-	Name      string    // the table's name in this build, or its stored name for a table the build does not declare; empty for the namespace's own difference
-	Findings  []Finding // at least one, sorted by Reason, then Declaration
+	Name      string    // the table's name in this build; empty for the namespace's own difference
+	Findings  []Finding // at least one, sorted by Reason, then by what each names, compared before a name reads [*]
 }
     Difference is one table the build differs on, or a namespace's own
     difference when Table and Name are empty: a namespace ID the file holds
@@ -930,7 +934,7 @@ type FileCheck string
 
 const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, too open, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open; or a copy that pruning could not remove
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
@@ -941,19 +945,29 @@ const (
 
 type FileError struct {
 	Err   error
-	Path  string
 	Check FileCheck
+
+	// Has unexported fields.
 }
     FileError reports a file or directory beside a store that bolttable refused
     or could not make durable. It matches ErrFileRefused and unwraps to Err,
-    the filesystem's or filesafe's error. Path is the absolute path it names;
-    it never holds stored bytes.
+    the filesystem's or filesafe's error with the operating system's path
+    errors reduced to their errno, so errors.Is still matches fs.ErrNotExist,
+    the errno and filesafe's sentinels. Neither its text nor any error below it
+    names a path; Path names a file bolttable derived.
 
 func (e *FileError) Error() string
-    Error names the check, the path and the cause.
+    Error names the check, the step that failed where one is named, and the
+    cause's reason, never a path.
 
 func (*FileError) Is(target error) bool
     Is reports whether target is ErrFileRefused.
+
+func (e *FileError) Path() string
+    Path answers the file the refusal names when bolttable derived it,
+    as a path relative to the data file's directory, such as app.db.lock or
+    .app.db.bolttable/work; it is empty for the data file and its directory,
+    which the caller named.
 
 func (e *FileError) Unwrap() error
     Unwrap returns Err.
@@ -968,15 +982,17 @@ type Filesystem struct {
 type Finding struct {
 	Reason FindingReason
 	// Declaration in SchemaGolden's form: "unique index by_email (revision a)",
-	// `member "meta".{}."hold"`, "section expiry",
+	// `member "meta".{}."hold"`, "section [*]",
 	// "value codec bolttable.json (revision 3+j1)".
 	Declaration string
 	// Keys holds up to 8 keyed fingerprints of rows that show the finding,
 	// for decode-pass findings; empty otherwise.
 	Keys []string
 }
-    Finding is one difference, with the declaration it names. It is built from
-    the stored descriptor's and the build's declarations only.
+    Finding is one difference, with the declaration it names. It is built
+    from the stored descriptor's and the build's declarations only,
+    and names a stored name or revision only as the build declares it there,
+    "[*]" otherwise.
 
 type FindingReason string
     FindingReason names one way the build fails the stored contract.
@@ -1122,14 +1138,14 @@ type JournalEntry struct {
 	// Cause is the table ID whose own reason started the clear, for
 	// ClearCascade and ClearGrouped; empty otherwise.
 	Cause string
-	// Findings are the typed findings that made the table a clear
-	// candidate, every trigger's (codec, descriptor-format, member-kind,
-	// constraint or descriptor), with the finding of its own conversion
-	// that did not run. Each holds its Declaration, the path or selector it
-	// names, in SchemaGolden's form, printed from descriptor segments only,
-	// and up to 8 keyed fingerprints in Keys. A callback finding holds no
-	// error text. Empty for ClearRequested, ClearCascade, ClearGrouped and
-	// ClearLeftOut.
+	// Findings are the clear triggers that made the table a clear
+	// candidate, in the order codec, descriptor-format, member-kind,
+	// constraint, reserved, descriptor, then by what each names, compared
+	// before a name reads [*]; the first gives Reason, ClearConstraint for
+	// a reserved one.
+	// Each holds its Declaration in SchemaGolden's form, as the clearing
+	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
+	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The
@@ -1492,17 +1508,17 @@ func WriteOutcome(err error) Outcome
 
 type PanicError struct {
 	Value any
-	Stack []byte // the panicking goroutine's stack (runtime/debug.Stack)
 	// Trace is the recovering goroutine's frames, one "function file:line"
-	// line each, with no argument values and no frame of package runtime.
-	// Its first line is the function that panicked, faulted or called
-	// runtime.Goexit, or a deferred function that recovered and re-panicked.
+	// line each, the function package-qualified and the file its base name,
+	// with no argument values and no frame of package runtime. Its first
+	// line is the function that panicked, faulted or called runtime.Goexit,
+	// or a deferred function that recovered and re-panicked.
 	Trace string
 }
     PanicError holds a value recovered from a panic in a function the library
-    called. The library never formats Value or Stack into an error message or
-    a log line: both may hold data the function read (Stack prints argument
-    words). They are for the app, through errors.As and OnCallbackPanic.
+    called. The library never formats Value into an error message or a log line:
+    it may hold data the function read. It is for the app, through errors.As and
+    OnCallbackPanic.
 
 func (e *PanicError) Error() string
     Error returns "panic at " followed by Trace's first line. It never formats
@@ -1735,10 +1751,11 @@ const (
 	ReservedGap
 )
 type ResetPolicy struct {
-	// Keep is how many copies (copies/old-<n>) pruning keeps: the Keep
-	// highest-numbered, the one just taken included (the lock's pruning).
-	// Zero means 1; a negative value refuses the open with ErrMisuse. An
-	// app that alternates builds over one file sets Keep to at least 2 per
+	// Keep is how many copies an open's pruning keeps: the Keep
+	// highest-numbered of either kind, an open's (copies/old-<n>) and an
+	// install's (old-<n>-<generation>), the one just taken included. Zero
+	// means 1; a negative value refuses the open with ErrMisuse. An app
+	// that alternates builds over one file sets Keep to at least 2 per
 	// build switch it wants to survive, or gives each build its own data
 	// path.
 	Keep int
@@ -1809,9 +1826,8 @@ type Space struct {
     counts can come from commits made after it began, clamped to its mark.
 
 type SpaceError struct {
-	Err  error  // the write's ENOSPC or EDQUOT error; nil for a check's refusal
+	Err  error  // the write's error, projected, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
 	Op   string // "install" ((*Lock).TakeCopy)
-	Dir  string // the directory whose filesystem was checked
 	Need int64  // bytes the operation needs
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }
@@ -1819,7 +1835,7 @@ type SpaceError struct {
     refused it before it wrote anything (Err nil), or a copy whose write ran out
     of space after the check passed (Err the write's error; the pending copy is
     discarded). It matches ErrNoSpace. Its text names Op, Need and Free only,
-    never Dir or Err, so it carries no host path.
+    never Err.
 
 func (e *SpaceError) Error() string
     Error prints Op, Need and Free only.
@@ -2039,13 +2055,13 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     AfterCommit registers fn to run once after the run's commit is durable,
-    after OnCommit received the run's change, in registration order.
-    A run of a transaction that wrote nothing still runs fn, in the same order,
-    with no change. fn never runs after a failed run, a discarded Batch run, or
-    a commit that failed or whose outcome is unknown. Its context is OnCommit's.
-    A nil fn, or one registered in Create's init (whose birth commit delivers
-    nothing), answers ErrMisuse, a fault; it answers ErrTxDone and the poisoning
-    fault as Mark does.
+    after OnCommit received the run's change, in registration order. A run of
+    a transaction that wrote nothing still runs fn, in the same order, with
+    no change, once its rollback returned. fn never runs after a failed run,
+    a discarded Batch run, or a commit that failed or whose outcome is unknown.
+    Its context is OnCommit's. A nil fn, or one registered in Create's init
+    (whose birth commit delivers nothing), answers ErrMisuse, a fault;
+    it answers ErrTxDone and the poisoning fault as Mark does.
 
 func (tx *Tx) Clear(tables ...TableRef) error
     Clear clears the named clearable tables, a quarantined one included, and
@@ -2375,9 +2391,11 @@ func (st *Store) Restart(t testing.TB)
 
 ==> github.com/cplieger/bolttable/v2/internal/crashload
 Command crashload is bolttable's crash-image suite: "crashload suite -work
-<dir>" runs the workload on a logged ext4 device and checks an image replayed to
-every log entry; "crashload run" is the workload and "crashload check" the check
-of one image.
+<dir>" runs the workload on a logged ext4 device and checks an image replayed
+to every log entry; "crashload record" logs one seed's run into a directory
+and "crashload replay -shard i/n" checks its share of that record's points,
+so a seed's points run as parallel jobs; "crashload run" is the workload and
+"crashload check" the check of one image.
 
 ==> github.com/cplieger/bolttable/v2/internal/nosync
 package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"
@@ -2412,10 +2430,10 @@ func Open(root *os.Root, name string, flag int) (*os.File, error)
     descriptor of root.Open(".") and O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC added
     to flag, so any final symlink, one inside the root included (which os.Root
     follows), fails. It fstats the descriptor and requires a regular file owned
-    by the process's effective uid with no group or other permission bits, then
-    clears O_NONBLOCK. A refusal closes what it opened and answers an *Error
-    naming the check and the path; a missing name answers the system's error,
-    matching fs.ErrNotExist.
+    by the process's effective uid with no group or other permission bits,
+    then clears O_NONBLOCK. A refusal closes what it opened and answers an
+    *Error naming the check; a failed open answers the system's errno, a missing
+    name matching fs.ErrNotExist.
 
 
 TYPES
@@ -2434,12 +2452,11 @@ const (
     The checks Open refuses by.
 
 type Error struct {
-	Err   error // the system call's error, for fstat and blocking mode
+	Err   error // the system call's errno, for fstat and blocking mode
 	Check Check
-	Path  string
 }
-    Error is a refusal: the check that refused and the path it names. It carries
-    no byte of the file.
+    Error is a refusal: the check that refused. It carries no path and no byte
+    of the file; the caller knows which file it opened.
 
 func (e *Error) Error() string
 
@@ -2448,6 +2465,33 @@ func (*Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
     Unwrap returns Err.
+
+
+==> github.com/cplieger/bolttable/v2/internal/pathfree
+package pathfree // import "github.com/cplieger/bolttable/v2/internal/pathfree"
+
+Package pathfree projects another package's error onto what a bolttable package
+may answer: errnos, the sentinels its caller names, this module's own errors,
+and their structure. A foreign error's own text, fields and type never reach the
+result, since any of them can name a path.
+
+VARIABLES
+
+var ErrWithheld = errors.New("cause withheld")
+    ErrWithheld stands for a foreign error that keeps no part.
+
+
+FUNCTIONS
+
+func Free(err error, keep, asText []error) error
+    Free is err projected. A syscall.Errno, one of common or keep and an error
+    of a type this module defines are kept as themselves; one of asText as an
+    error of its text alone, outside any chain. An *fs.PathError, *os.LinkError
+    or *os.SyscallError stands for its cause; any other error for its parts, the
+    sentinels its own Is matches then its causes projected: one stands alone,
+    several join with ": ", none is ErrWithheld, as is a typed nil or a node
+    whose foreign Is or Unwrap panics. A nil cause adds no part but spends a
+    visit; a nil err is nil.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

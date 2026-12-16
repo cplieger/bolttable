@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,11 +13,10 @@ import (
 // refused it before it wrote anything (Err nil), or a copy whose write ran
 // out of space after the check passed (Err the write's error; the pending
 // copy is discarded). It matches ErrNoSpace. Its text names Op, Need and
-// Free only, never Dir or Err, so it carries no host path.
+// Free only, never Err.
 type SpaceError struct {
-	Err  error  // the write's ENOSPC or EDQUOT error; nil for a check's refusal
+	Err  error  // the write's error, projected, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
 	Op   string // "install" ((*Lock).TakeCopy)
-	Dir  string // the directory whose filesystem was checked
 	Need int64  // bytes the operation needs
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }
@@ -121,6 +121,9 @@ func (l *Lock) PruneCopies(keep int) error {
 
 // maxMarkRecord is the largest install mark record.
 const maxMarkRecord = 4 << 10
+
+// errMarkTooLarge is an install mark over maxMarkRecord bytes.
+var errMarkTooLarge = errors.New("the record is over 4 KiB")
 
 // isKind reports whether kind is 1 to 16 bytes of a-z.
 func isKind(kind string) bool { return isLower(kind, 16) }

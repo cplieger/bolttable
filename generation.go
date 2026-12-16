@@ -53,7 +53,7 @@ func storedGeneration(tx *bbolt.Tx, d *tableDef) (uint64, error) {
 	if i < 0 {
 		return 0, nil
 	}
-	m, err := decodeManifests(entries[i : i+1])
+	m, err := decodeManifests(d.ns.schema, entries[i:i+1])
 	if err != nil {
 		return 0, err
 	}

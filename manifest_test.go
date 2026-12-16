@@ -377,8 +377,8 @@ func wantCorruptManifest(t *testing.T, name, key string, b []byte) {
 	t.Helper()
 	_, err := bolttable.ReencodeManifest(key, b)
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
-	if !ok || ce.What != bolttable.CorruptManifest || ce.Namespace != key {
-		t.Errorf("%s: %v, want a *CorruptError CorruptManifest naming %s", name, err, key)
+	if !ok || ce.What != bolttable.CorruptManifest || ce.Namespace != "[*]" {
+		t.Errorf("%s: %v, want a *CorruptError CorruptManifest naming no namespace no schema declares", name, err)
 	}
 }
 

@@ -99,24 +99,37 @@ func opensAt(t *testing.T, path string, layout uint32, check func(t *testing.T, 
 }
 
 func layoutNewerArm(t *testing.T) {
-	path := createAtLayout(t, 3)
-	opensAt(t, path, 2, func(t *testing.T, err error) {
+	served := bolttable.ServedLayout
+	path := createAtLayout(t, served+1)
+	opensAt(t, path, served, func(t *testing.T, err error) {
 		le, ok := errors.AsType[*bolttable.LayoutError](err)
-		if !ok || le.Stored != 3 || le.Served != 2 {
-			t.Errorf("err = %v, want *LayoutError{Stored: 3, Served: 2}", err)
+		if !ok || le.Stored != served+1 || le.Served != served {
+			t.Errorf("err = %v, want *LayoutError{Stored: %d, Served: %d}", err, served+1, served)
 		}
 	})
-	restore := bolttable.SetServedLayout(3)
+	restore := bolttable.SetServedLayout(served + 1)
 	defer restore()
 	closeDB(t, openStore(t, path))
-	if got := storedLayout(t, path); got != 3 {
-		t.Errorf("the layout record holds %d, want 3", got)
+	if got := storedLayout(t, path); got != served+1 {
+		t.Errorf("the layout record holds %d, want %d", got, served+1)
 	}
 }
 
 func layoutEarlierArm(t *testing.T) {
+	served := bolttable.ServedLayout
 	path := newStore(t)
-	opensAt(t, path, 3, func(t *testing.T, err error) {
+	opensAt(t, path, served+1, func(t *testing.T, err error) {
+		if !errors.Is(err, bolttable.ErrFormat) {
+			t.Errorf("err = %v, want ErrFormat", err)
+		}
+	})
+	if got := storedLayout(t, path); got != served {
+		t.Errorf("the layout record holds %d, want %d", got, served)
+	}
+	// A file of layout 2, as the earlier development tags wrote, through
+	// this build as it is.
+	path = createAtLayout(t, 2)
+	opensAt(t, path, served, func(t *testing.T, err error) {
 		if !errors.Is(err, bolttable.ErrFormat) {
 			t.Errorf("err = %v, want ErrFormat", err)
 		}
@@ -153,7 +166,7 @@ func TestManifestRecordsEveryIdentity(t *testing.T) {
 			key  string
 			want []byte
 		}{
-			{"layout", []byte{0, 0, 0, 2}},
+			{"layout", []byte{0, 0, 0, 3}},
 			{"schema", []byte("app")},
 			{"build", []byte("test-1")},
 			{"generation", binary.BigEndian.AppendUint64(nil, 1)},

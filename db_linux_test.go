@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -200,7 +201,7 @@ func TestOpenNeverCreates(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("err = %v, want fs.ErrNotExist", err)
 		}
@@ -235,7 +236,7 @@ func TestOpenNeverCreates(t *testing.T) {
 		}
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("err = %v, want fs.ErrExist", err)
 		}
@@ -687,7 +688,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 	t.Run("a failed engine close", func(t *testing.T) {
 		path := newStore(t)
 		db := openStore(t, path)
-		cause := errors.New("engine close failed")
+		var cause error = syscall.EIO
 		restore := bolttable.SetEngineClose(func(close func() error) error {
 			_ = close()
 			return cause
@@ -706,7 +707,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		path := newStore(t)
 		var ours int
 		t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++ }))
-		cause := errors.New("engine open failed")
+		var cause error = syscall.EIO
 		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 			f, err := o.OpenFile(path, os.O_RDWR, mode)
 			if err != nil {
@@ -725,6 +726,73 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		}
 		if n := descriptorsOn(t, path); n != 0 {
 			t.Errorf("%d descriptors after the failed open", n)
+		}
+	})
+	for _, c := range []struct {
+		open     func(path string, s *bolttable.Schema, l *bolttable.Lock)
+		name     string
+		readOnly bool // the engine open that ends its goroutine
+		lock     bool
+	}{
+		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
+			_, _ = bolttable.Open(context.Background(), path, s, storeOptions())
+		}, "Open", false, false},
+		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
+			_, _ = bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+		}, "OpenReadOnly", true, false},
+		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+			_, _ = l.TakeCopy(context.Background(), gen)
+		}, "TakeCopy's read of the live file", true, true},
+		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+			_, _ = l.TakeCopy(context.Background(), gen)
+		}, "TakeCopy's write of the copy", false, true},
+	} {
+		t.Run("an engine open that ends its goroutine under "+c.name, func(t *testing.T) {
+			path := newStore(t)
+			s := storeSchema(t)
+			var l *bolttable.Lock
+			if c.lock {
+				l = holdLock(t, path)
+			}
+			var ours int
+			t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
+			t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+				if o.ReadOnly != c.readOnly {
+					return bbolt.Open(path, mode, o)
+				}
+				runtime.Goexit()
+				return nil, nil
+			}))
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				c.open(path, s, l)
+			}()
+			<-ended
+			if ours != 1 {
+				t.Errorf("the descriptor was closed %d times, want once", ours)
+			}
+			if n := descriptorsOn(t, path) + descriptorsUnder(t, workOf(path)) + descriptorsUnder(t, copiesOf(path)); n != 0 {
+				t.Errorf("%d descriptors after the open's goroutine ended", n)
+			}
+		})
+	}
+	t.Run("an engine open that asks for the file twice", func(t *testing.T) {
+		t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+		path := newStore(t)
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			_, err = o.OpenFile(path, os.O_RDWR, mode)
+			return nil, err
+		}))
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrInternal) || !strings.Contains(err.Error(), "asked for its file a second time") {
+			t.Errorf("err = %v, want ErrInternal naming the second ask", err)
 		}
 	})
 }
@@ -771,7 +839,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		if db != nil {
 			t.Fatal("answered a ReadDB")
 		}
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("err = %v, want fs.ErrNotExist", err)
 		}

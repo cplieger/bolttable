@@ -1,7 +1,10 @@
 // Command crashload is bolttable's crash-image suite: "crashload suite
 // -work <dir>" runs the workload on a logged ext4 device and checks an
-// image replayed to every log entry; "crashload run" is the workload and
-// "crashload check" the check of one image.
+// image replayed to every log entry; "crashload record" logs one seed's
+// run into a directory and "crashload replay -shard i/n" checks its share
+// of that record's points, so a seed's points run as parallel jobs;
+// "crashload run" is the workload and "crashload check" the check of one
+// image.
 package main
 
 import (
@@ -22,6 +25,8 @@ func main() {
 
 const usage = `usage:
   crashload suite -work <dir> [-seed <n> | -controls-only]
+  crashload record -work <dir> -out <dir> -seed <n>
+  crashload replay -work <dir> -in <dir> -shard <i>/<n> -seed <n>
   crashload run -dir <dir> -seed <n> [-sync] [-red | -red-publish]
   crashload check -dir <dir> -marks <file> -seed <n>`
 
@@ -37,6 +42,10 @@ func realMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "suite":
 		return suiteVerb(fs, args[1:], stdout, stderr)
+	case "record":
+		return recordVerb(fs, args[1:], stdout, stderr)
+	case "replay":
+		return replayVerb(fs, args[1:], stdout, stderr)
 	case "run":
 		return runVerb(fs, args[1:], stdin, stdout, stderr)
 	case "check":
@@ -63,6 +72,39 @@ func suiteVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return suite(ctx, *work, sel, stdout)
+}
+
+func recordVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
+	work := fs.String("work", "", "the suite's working directory")
+	out := fs.String("out", "", "the directory the record is written to")
+	seed := fs.Int64("seed", 0, "the seed whose run is recorded")
+	if fs.Parse(args) != nil || *work == "" || *out == "" || fs.NArg() != 0 || !slices.Contains(seeds, *seed) {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	// The table's own seed, so a flag's value reaches no command line.
+	return record(ctx, *work, *out, seeds[slices.Index(seeds, *seed)], stdout)
+}
+
+func replayVerb(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
+	work := fs.String("work", "", "the suite's working directory")
+	in := fs.String("in", "", "the directory record wrote")
+	shardArg := fs.String("shard", "", "the share of the points to check, i/n")
+	seed := fs.Int64("seed", 0, "the seed the record was written for")
+	sh, ok := shard{}, false
+	if fs.Parse(args) == nil {
+		sh, ok = parseShard(*shardArg)
+	}
+	if !ok || *work == "" || *in == "" || fs.NArg() != 0 || !slices.Contains(seeds, *seed) {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	// The table's own seed, as record passes it.
+	return replayRecord(ctx, *work, *in, seeds[slices.Index(seeds, *seed)], sh, stdout)
 }
 
 func runVerb(fs *flag.FlagSet, args []string, stdin io.Reader, stdout, stderr io.Writer) int {

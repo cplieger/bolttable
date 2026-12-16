@@ -223,7 +223,7 @@ func putW(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uin
 }
 
 func TestSinceAcrossMarks(t *testing.T) {
-	db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+	db, tables, _ := newTxClearStore(t, bolttable.Options{})
 	head0, _, _ := logState(t, db)
 	for k := uint64(5); k <= 7; k++ {
 		putW(t, db, tables, k)
@@ -278,7 +278,7 @@ func TestSincePagesAgreeInOneTransaction(t *testing.T) {
 // a Tx.Clear committed between two pages leaves one View's pages on the
 // pre-clear log and turns a later View's page Full.
 func testPagesAcrossClear(t *testing.T) {
-	db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+	db, tables, _ := newTxClearStore(t, bolttable.Options{})
 	head0, _, _ := logState(t, db)
 	for k := uint64(5); k <= 8; k++ {
 		putW(t, db, tables, k)
@@ -340,7 +340,7 @@ func TestEpochPerOpen(t *testing.T) {
 		t.Errorf("epochs %x, %x and the read-only open's %x, want three different nonzero values", first, second, third)
 	}
 	t.Run("a Tx.Clear keeps it", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		before := db.Epoch()
 		if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
 			t.Fatalf("the clearing Update: %v", err)

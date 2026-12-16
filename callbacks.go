@@ -155,11 +155,11 @@ func (tx *Tx) Touch(s Subject) error {
 // AfterCommit registers fn to run once after the run's commit is durable,
 // after OnCommit received the run's change, in registration order. A run
 // of a transaction that wrote nothing still runs fn, in the same order,
-// with no change. fn never runs after a failed run, a discarded Batch run,
-// or a commit that failed or whose outcome is unknown. Its context is
-// OnCommit's. A nil fn, or one registered in Create's init (whose birth
-// commit delivers nothing), answers ErrMisuse, a fault; it answers
-// ErrTxDone and the poisoning fault as Mark does.
+// with no change, once its rollback returned. fn never runs after a failed
+// run, a discarded Batch run, or a commit that failed or whose outcome is
+// unknown. Its context is OnCommit's. A nil fn, or one registered in
+// Create's init (whose birth commit delivers nothing), answers ErrMisuse,
+// a fault; it answers ErrTxDone and the poisoning fault as Mark does.
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error {
 	return tx.record(func() error {
 		switch {

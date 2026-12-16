@@ -71,14 +71,14 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 	if err != nil {
 		return nil, err
 	}
-	manifests, err := decodeManifests(entries)
+	manifests, err := decodeManifests(r.schema, entries)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DeclarationDigest, 0, len(manifests))
 	for _, m := range manifests {
 		b, end := m.encode()
-		out = append(out, DeclarationDigest{Namespace: m.namespace, Digest: sha256.Sum256(b[:end]), Declared: r.schema.declares(m.namespace)})
+		out = append(out, DeclarationDigest{Namespace: m.namespace, Digest: sha256.Sum256(b[:end]), Declared: r.schema.namespaceOf(m.namespace) != nil})
 	}
 	slices.SortFunc(out, func(a, b DeclarationDigest) int { return cmp.Compare(a.Namespace, b.Namespace) })
 	return out, nil
@@ -87,22 +87,17 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 // guardRead runs read, which makes only engine calls and copies, and
 // answers ErrInvalidFile for a panic or memory fault in it: the engine
 // panics on a page it cannot read, such as one of no valid type.
-func guardRead[T any](read func() (T, error)) (v T, err error) {
+func guardRead[T any](read func() (T, error)) (T, error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	defer func() {
-		if p := recover(); p != nil {
-			what := "the engine panicked reading a page"
-			if isFault(p) {
-				what = "a memory fault reading a page"
-			}
-			var zero T
-			v, err = zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
+	var v T
+	var err error
+	if pe := catch(func() { v, err = read() }); pe != nil {
+		what := "the engine panicked reading a page"
+		if isFault(pe.Value) {
+			what = "a memory fault reading a page"
 		}
-	}()
-	return read()
-}
-
-// declares reports whether s declares the namespace id.
-func (s *Schema) declares(id string) bool {
-	return slices.ContainsFunc(s.namespaces, func(ns *Namespace) bool { return ns.id == id })
+		var zero T
+		return zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
+	}
+	return v, err
 }

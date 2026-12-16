@@ -268,13 +268,12 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 }
 
 // newTxClearStore is txClearStoreOf over txClearContract.
-func newTxClearStore(t *testing.T, o bolttable.Options) (*bolttable.DB, map[string]*bolttable.Table[uint64, row], string, *clearHooks) {
+func newTxClearStore(t *testing.T, o bolttable.Options) (*bolttable.DB, map[string]*bolttable.Table[uint64, row], string) {
 	t.Helper()
-	h := &clearHooks{}
-	c := txClearContract(h)
+	c := txClearContract(&clearHooks{})
 	s, tables := declareRows(t, c)
 	db, path := txClearStoreOf(t, c, s, o)
-	return db, tables, path, h
+	return db, tables, path
 }
 
 func TestTxClear(t *testing.T) {
@@ -311,7 +310,7 @@ func TestTxClear(t *testing.T) {
 			}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+				db, tables, _ := newTxClearStore(t, bolttable.Options{})
 				var got error
 				if err := update(t, db, func(tx *bolttable.Tx) error {
 					if err := bind(tx, time.Now()); err != nil {
@@ -335,7 +334,7 @@ func TestTxClear(t *testing.T) {
 		}
 	})
 	t.Run("inside Batch", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		var mu sync.Mutex
 		var got []error
 		if err := db.Batch(t.Context(), func(tx *bolttable.Tx) error {
@@ -360,7 +359,7 @@ func TestTxClear(t *testing.T) {
 	t.Run("from OnCommit", func(t *testing.T) {
 		var armed atomic.Pointer[func(ctx context.Context) error]
 		answered := make(chan error, 1)
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{OnCommit: func(ctx context.Context, _ bolttable.Change) {
+		db, tables, _ := newTxClearStore(t, bolttable.Options{OnCommit: func(ctx context.Context, _ bolttable.Change) {
 			if try := armed.Swap(nil); try != nil {
 				answered <- (*try)(ctx)
 			}
@@ -385,7 +384,7 @@ func TestTxClear(t *testing.T) {
 	t.Run("reentrant", runReentrantArms)
 	t.Run("refused by the stored contract", func(t *testing.T) {
 		t.Run("stored-kept", func(t *testing.T) {
-			db, tables, path, _ := newTxClearStore(t, bolttable.Options{})
+			db, tables, path := newTxClearStore(t, bolttable.Options{})
 			kept := ungrouped(txClearContract(&clearHooks{})).kind("app", false)
 			gens := map[string]uint64{"app.t": 1, "app.c": 1, "app.v": 1, "app.w": 1}
 			if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -413,7 +412,7 @@ func TestTxClear(t *testing.T) {
 				t.Fatalf("Open without app.u: %v", err)
 			}
 			t.Cleanup(func() { _ = db.Close(closeContext(t)) })
-			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "app.u", Why: "unknown"}})
+			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "[*]", Why: "unknown"}})
 		})
 	})
 	t.Run("a clean run", testTxClearCleanRun)
@@ -423,7 +422,7 @@ func TestTxClear(t *testing.T) {
 			acks int
 		}{{"no AckClear", 0}, {"one of three acknowledged", 1}} {
 			t.Run(c.name, func(t *testing.T) {
-				db, tables, path, _ := newTxClearStore(t, bolttable.Options{})
+				db, tables, path := newTxClearStore(t, bolttable.Options{})
 				dir := filepath.Dir(path)
 				before := snapshot(t, dir)
 				err := update(t, db, func(tx *bolttable.Tx) error {
@@ -579,7 +578,7 @@ func wantClearRefused(t *testing.T, db *bolttable.DB, path string, tables map[st
 // after it; the retired area empties with no reopen, no copy is taken and
 // the epoch stays.
 func testTxClearCleanRun(t *testing.T) {
-	db, tables, path, _ := newTxClearStore(t, bolttable.Options{})
+	db, tables, path := newTxClearStore(t, bolttable.Options{})
 	epoch := db.Epoch()
 	copiesBefore := listDir(t, copiesOf(path))
 	now := time.Now().Add(-time.Hour).Truncate(time.Second)
@@ -804,7 +803,7 @@ func TestTxClearContexts(t *testing.T) {
 		}
 	})
 	t.Run("no Op bound", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		if err := update(t, db, func(tx *bolttable.Tx) error {
 			if err := tx.Clear(tables["app.t"]); !errors.Is(err, bolttable.ErrNoOp) {
 				t.Errorf("Tx.Clear with no Op = %v, want ErrNoOp", err)
@@ -856,7 +855,7 @@ func TestTxClearContexts(t *testing.T) {
 
 func TestTableGenerationAnswers(t *testing.T) {
 	t.Run("a stored table", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		view(t, db, func(r *bolttable.ReadTx) {
 			g, err := r.TableGeneration(tables["app.t"])
 			if err != nil {
@@ -868,7 +867,7 @@ func TestTableGenerationAnswers(t *testing.T) {
 		})
 	})
 	t.Run("a table of another schema", func(t *testing.T) {
-		db, _, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, _, _ := newTxClearStore(t, bolttable.Options{})
 		other := mustSchema(t, "other")
 		foreign := mustTable(t, mustNamespace(t, other, "app", bolttable.NamespaceOptions{ID: "app", Clearable: true}), 1, "app.t", bolttable.TableOptions{ID: "app.t"})
 		view(t, db, func(r *bolttable.ReadTx) {

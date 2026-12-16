@@ -1,5 +1,11 @@
 package bolttable
 
+import (
+	"context"
+
+	"github.com/cplieger/go/filesafe"
+)
+
 // SetFreeSpace makes the copy routine's free-space call answer f for the
 // directory it reads.
 func SetFreeSpace(f func(dir string) (int64, error)) (restore func()) {
@@ -22,3 +28,14 @@ func SetUpgradeCopyHook(f func(name string)) (restore func()) {
 	upgradeCopyHook = f
 	return func() { upgradeCopyHook = nil }
 }
+
+// SetCommitPending makes a copy's pending-file commit answer f's error in
+// place of committing, until restore.
+func SetCommitPending(f func() error) (restore func()) {
+	prev := commitPending
+	commitPending = func(context.Context, *filesafe.PendingFile) error { return f() }
+	return func() { commitPending = prev }
+}
+
+// PathFree is free.
+var PathFree = free

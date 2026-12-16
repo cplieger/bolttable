@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2/internal/nosync"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -310,7 +311,7 @@ func (h *handle) closeEngine() error {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
 	}
-	err := engineClose(h.engine.Close)
+	err := engineCause(engineClose(h.engine.Close))
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
@@ -389,7 +390,7 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 		OpenFile: func(string, int, os.FileMode) (*os.File, error) {
 			if handed.Swap(true) {
 				eventEngineFileReopened.log(l)
-				return nil, fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
+				return nil, errFileAskedAgain
 			}
 			if descriptorHook != nil {
 				descriptorHook("handed", f)
@@ -399,60 +400,80 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 	}
 }
 
-// startEngine opens the engine on f with the fixed options. A failed open
-// has closed f when the engine took it; a panic or memory fault while the
-// engine reads the file is ErrInvalidFile, f then closed here, since the
-// engine answered no handle.
-func startEngine(f *os.File, path string, readOnly bool, l *slog.Logger) (e *bbolt.DB, err error) {
+// startEngine opens the engine on f with the fixed options, and owns f
+// from the call on. A failed open has closed f when the engine took it; a
+// panic or memory fault while the engine reads the file is ErrInvalidFile,
+// f then closed here, since the engine answered no handle, and so is f
+// when the engine's open ends the goroutine.
+func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	o := engineOptions(f, readOnly, l)
 	if engineOptionsHook != nil {
 		engineOptionsHook(*o)
 	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	var e *bbolt.DB
+	var err error
+	ended := false
 	defer func() {
-		if v := recover(); v != nil {
+		if !ended {
 			closeDescriptor(f)
-			e, err = nil, fmt.Errorf("%w: %s: the engine panicked reading the file", ErrInvalidFile, path)
 		}
 	}()
-	e, err = engineOpen(f.Name(), 0o600, o)
+	pe := catch(func() { e, err = engineOpen(f.Name(), 0o600, o) })
+	ended = true
+	if pe != nil {
+		closeDescriptor(f)
+		return nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
+	}
 	if err != nil {
-		return nil, engineOpenError(path, err)
+		return nil, engineOpenError(err)
 	}
 	return e, nil
 }
 
 // engineOpenError translates the engine's open error at the boundary: a
 // meta the engine rejects is an invalid file, any other engine error a
-// defect; an OS error stays in the chain.
-func engineOpenError(path string, err error) error {
+// defect; an OS error stays in the chain as engineCause projects it.
+func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
 		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
-		return fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, err)
+		return fmt.Errorf("%w: %w", ErrInvalidFile, engineCause(err))
 	case isEngineError(err):
 		return engineFault("open the engine", err)
 	}
-	return fmt.Errorf("bolttable: open the engine: %s: %w", path, err)
+	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
+}
+
+// errFileAskedAgain refuses the engine's second OpenFile call; the
+// projection keeps it by identity, so its words come back whole.
+var errFileAskedAgain = fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
+
+// engineSentinels are the engine's sentinels.
+var engineSentinels = []error{
+	bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
+	bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
+	bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
+	bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
+	bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
+	bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
+	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
 }
 
 // isEngineError reports whether err matches a sentinel of the engine.
 func isEngineError(err error) bool {
-	for _, s := range []error{
-		bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
-		bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
-		bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
-		bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
-		bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
-		bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
-		bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
-	} {
+	for _, s := range engineSentinels {
 		if errors.Is(err, s) {
 			return true
 		}
 	}
 	return false
 }
+
+// engineCause is err, an error of the engine, projected as free projects
+// it, with each of the engine's sentinels kept as its text alone, so no
+// error of the engine joins a chain.
+func engineCause(err error) error { return pathfree.Free(err, freeSentinels, engineSentinels) }
 
 // step runs the open-step hook at the named step after checking ctx, so
 // a cancelled open changes nothing more.

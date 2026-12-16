@@ -19,9 +19,15 @@ import (
 // a larger value commits alone.
 const copyCommitBytes = 16 << 20
 
-// copyCommitHook, when set by a test, answers an error in place of the
-// n-th commit of a copy's engine, from 1.
+// copyCommitHook, when set by a test, runs before the n-th commit of a
+// copy's engine, from 1; an error it answers replaces the commit.
 var copyCommitHook func(n int) error
+
+// commitPending commits a copy's pending file; a test replaces it.
+var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
+	_, err := pf.Commit(ctx)
+	return err
+}
 
 // The library bucket's keys of an upgrade or a clear in progress, which
 // no copy holds.
@@ -34,7 +40,7 @@ var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 // file to a fresh work/<kind>-<n> name, which it answers. op
 // names the operation in a *SpaceError. Every failure discards the
 // pending file.
-func copyStore(ctx context.Context, src *bbolt.DB, work *os.Root, kind, op string, lg *slog.Logger) (string, error) {
+func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string, lg *slog.Logger) (string, error) {
 	read, err := src.Begin(false)
 	if err != nil {
 		return "", engineFault("begin the copy's read", err)
@@ -44,33 +50,41 @@ func copyStore(ctx context.Context, src *bbolt.DB, work *os.Root, kind, op strin
 	if err != nil {
 		return "", err
 	}
-	free, err := freeSpace(work.Name())
+	avail, err := freeSpace(work.Name())
 	if err != nil {
 		return "", err
 	}
-	if free < need {
-		return "", &SpaceError{Op: op, Dir: work.Name(), Need: need, Free: free}
+	if avail < need {
+		return "", &SpaceError{Op: op, Need: need, Free: avail}
 	}
 	name := freshWorkName(kind)
-	pf, err := filesafe.NewPendingFileInRoot(ctx, work, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
+	// The pending file's create, the engine's writes and the commit's
+	// syncs can each meet a full filesystem. err is projected already.
+	failed := func(step string, err error) error {
+		err = spaceError(err)
+		se, ok := errors.AsType[*SpaceError](err)
+		if !ok {
+			return fmt.Errorf("bolttable: %s the copy: %w", step, err)
+		}
+		se.Op, se.Need = op, need
+		var ferr error
+		if se.Free, ferr = freeSpace(work.Name()); ferr != nil {
+			se.Free = 0
+		}
+		return err
+	}
+	pf, err := filesafe.NewPendingFileInRoot(ctx, work.Root, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
 	if err != nil {
-		return "", fmt.Errorf("bolttable: create the copy in %s: %w", work.Name(), err)
+		return "", failed("create", free(err))
 	}
 	defer func() { _ = pf.Cleanup() }()
 	err = writeCopy(ctx, read, pf.File, lg)
 	_ = read.Rollback()
 	if err != nil {
-		if se, ok := errors.AsType[*SpaceError](err); ok {
-			se.Op, se.Dir, se.Need = op, work.Name(), need
-			if se.Free, err = freeSpace(work.Name()); err != nil {
-				se.Free = 0
-			}
-			return "", se
-		}
-		return "", fmt.Errorf("bolttable: the copy %s: %w", pf.Name(), err)
+		return "", failed("write", err)
 	}
-	if _, err := pf.Commit(ctx); err != nil {
-		return "", fmt.Errorf("bolttable: commit the copy %s: %w", pf.Name(), err)
+	if err := commitPending(ctx, pf); err != nil {
+		return "", failed("commit", free(err))
 	}
 	return name, nil
 }
@@ -96,22 +110,31 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 
 // writeCopy opens an engine on a duplicate of dst's descriptor with the
 // fixed options and writes every bucket, key, value and bucket sequence
-// read reaches into it in key order, leaving out the left-out keys. An
-// open or write that answers ENOSPC or EDQUOT is a *SpaceError for the
-// caller to complete.
+// read reaches into it in key order, leaving out the left-out keys. Each
+// engine and system call's error is projected where it is made, and the
+// library's own refusals pass whole; an open or write that answers ENOSPC
+// or EDQUOT is a *SpaceError for the caller to complete, beside the
+// engine rollback's panic if there was one.
 func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
 	fd, err := unix.Dup(int(dst.Fd()))
 	if err != nil {
-		return err
+		return free(err)
 	}
-	e, err := startEngine(os.NewFile(uintptr(fd), dst.Name()), dst.Name(), false, lg)
+	f := os.NewFile(uintptr(fd), dst.Name())
+	e, err := startEngine(f, false, lg)
 	if err != nil {
 		return spaceError(err)
 	}
 	w := &copyWriter{ctx: ctx, dst: e}
 	defer func() {
-		w.rollback()
-		if cerr := engineClose(e.Close); err == nil && cerr != nil {
+		if pe := w.rollback(); pe != nil {
+			// The engine's close would wait forever on the writer lock the
+			// panic left held.
+			releaseEngineFile(f)
+			err = errors.Join(err, pe)
+			return
+		}
+		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
 			err = cerr
 		}
 	}()
@@ -122,9 +145,13 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	return spaceError(err)
 }
 
-// spaceError answers err as a *SpaceError when it is ENOSPC or EDQUOT,
-// else err; the caller fills in the rest of the *SpaceError.
+// spaceError answers err, a projected error, as a *SpaceError when it
+// matches ENOSPC or EDQUOT, else as itself; the caller fills in the rest
+// of the *SpaceError. A *SpaceError is answered as it stands.
 func spaceError(err error) error {
+	if _, ok := errors.AsType[*SpaceError](err); ok {
+		return err
+	}
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 		return &SpaceError{Err: err}
 	}
@@ -200,16 +227,16 @@ func (w *copyWriter) create(path [][]byte, name []byte, seq uint64) error {
 		b, err = parent.CreateBucket(name)
 	}
 	if err != nil {
-		return err
+		return engineCause(err)
 	}
-	return b.SetSequence(seq)
+	return engineCause(b.SetSequence(seq))
 }
 
 func (w *copyWriter) put(path [][]byte, k, v []byte) error {
 	if err := w.room(len(k) + len(v)); err != nil {
 		return err
 	}
-	return w.at(path).Put(k, v)
+	return engineCause(w.at(path).Put(k, v))
 }
 
 // room commits the open transaction when n more bytes would take it past
@@ -226,7 +253,7 @@ func (w *copyWriter) room(n int) error {
 		}
 		tx, err := w.dst.Begin(true)
 		if err != nil {
-			return err
+			return engineCause(err)
 		}
 		w.tx = tx
 	}
@@ -249,28 +276,36 @@ func (w *copyWriter) at(path [][]byte) *bbolt.Bucket {
 	return b
 }
 
-// commit commits the open transaction, if any.
+// commit commits the open transaction, if any; a failed commit leaves it
+// for rollback.
 func (w *copyWriter) commit() error {
 	if w.tx == nil {
 		return nil
 	}
-	tx := w.tx
-	w.tx, w.pending = nil, 0
 	w.commits++
-	if copyCommitHook != nil {
-		if err := copyCommitHook(w.commits); err != nil {
-			_ = tx.Rollback()
-			return err
+	if err := guardCommit(func() error {
+		if copyCommitHook != nil {
+			if err := copyCommitHook(w.commits); err != nil {
+				return err
+			}
 		}
+		return w.tx.Commit()
+	}); err != nil {
+		return err
 	}
-	return tx.Commit()
+	w.tx, w.pending = nil, 0
+	return nil
 }
 
-func (w *copyWriter) rollback() {
-	if w.tx != nil {
-		_ = w.tx.Rollback()
-		w.tx = nil
+// rollback rolls the open transaction back, if any, answering a panic in
+// the engine's rollback.
+func (w *copyWriter) rollback() *PanicError {
+	tx := w.tx
+	if tx == nil {
+		return nil
 	}
+	w.tx = nil
+	return rollbackEngine(tx)
 }
 
 // keyAbove refuses k when it is not above prev, so a damaged page never

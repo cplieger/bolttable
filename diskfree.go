@@ -27,7 +27,7 @@ func (db *DB) diskFree() (int64, error) {
 	}
 	n, err := db.ws.faults.Free(dir)
 	if err != nil {
-		return 0, fmt.Errorf("bolttable: read the free space of %s: %w", dir, err)
+		return 0, fmt.Errorf("bolttable: read the free space: %w", err)
 	}
 	return n, nil
 }
@@ -78,10 +78,10 @@ func FilesystemAt(d *os.File) (Filesystem, error) {
 	}
 	fi, err := d.Stat()
 	if err != nil {
-		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem of %s: %w", d.Name(), err)
+		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem: %w", free(err))
 	}
 	if !fi.IsDir() {
-		return Filesystem{}, fmt.Errorf("%w: FilesystemAt of %s, which is not a directory", ErrMisuse, d.Name())
+		return Filesystem{}, fmt.Errorf("%w: FilesystemAt of a file that is not a directory", ErrMisuse)
 	}
 	return readFilesystem(d)
 }

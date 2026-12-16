@@ -533,13 +533,13 @@ func (ix *indexDef) entriesOf(k, v any, rowKey []byte, fp func() string) ([]Entr
 }
 
 // call runs ix's function; a panic answers its *PanicError.
-func (ix *indexDef) call(k, v any) (entries []Entry, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			entries, err = nil, recoveredPanic(p)
-		}
-	}()
-	return ix.fn(k, v)
+func (ix *indexDef) call(k, v any) ([]Entry, error) {
+	var entries []Entry
+	var err error
+	if pe := catch(func() { entries, err = ix.fn(k, v) }); pe != nil {
+		return nil, pe
+	}
+	return entries, err
 }
 
 // diff plans ix's writes from the row's old and new entries. A

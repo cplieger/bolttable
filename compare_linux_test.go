@@ -462,7 +462,7 @@ func TestContractDifferenceRefusesOpen(t *testing.T) {
 		},
 		{
 			"one side durable: stored as kept", base.kind("app", true).with("app.t", func(d *ctable) { d.rev = "b" }), nil,
-			[]bolttable.Difference{diff("app", "app.t", storedAsKept("[*]"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"))},
+			[]bolttable.Difference{diff("app", "app.t", storedAsKept(), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"))},
 		},
 		{
 			"every changed table", base.with("app.t", func(d *ctable) { d.prefix = 3 }).with("app.u", func(d *ctable) { d.rev = "b" }), nil,
@@ -693,7 +693,7 @@ func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 		path := createContract(t, base)
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
 		refusedUnchanged(t, path, changed(base.kind("app", true)), wantContract(diff("app", "app.t",
-			storedAsKept("[*]"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"))))
+			storedAsKept(), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"))))
 	})
 }
 
@@ -790,7 +790,7 @@ func TestSilentComparedAtEveryOpen(t *testing.T) {
 }
 
 func TestIDMapCrossKind(t *testing.T) {
-	held := finding(bolttable.FindingReserved, "namespace ID app.shared (held by table app.shared of namespace app.live)")
+	held := finding(bolttable.FindingReserved, "namespace ID app.shared (held by table [*] of namespace app.live)")
 	live := contract{
 		namespaces: []cns{{id: "app.live"}},
 		tables:     []ctable{{ns: "app.live", id: "app.shared", prefix: 1}, {ns: "app.live", id: "app.live.t", prefix: 2}},
@@ -829,7 +829,7 @@ func TestIDMapCrossKind(t *testing.T) {
 	t.Run("a declared table at a stored namespace's ID", func(t *testing.T) {
 		path := createContract(t, contract{namespaces: []cns{{id: "app"}, {id: "app.x"}}, tables: []ctable{{ns: "app.x", id: "app.x.t", prefix: 1}}})
 		build := contract{namespaces: []cns{{id: "app"}}, tables: []ctable{{ns: "app", id: "app.x", prefix: 2}}}
-		refusedUnchanged(t, path, build, wantContract(diff("app", "app.x", finding(bolttable.FindingReserved, "table ID app.x (held by namespace app.x)"))))
+		refusedUnchanged(t, path, build, wantContract(diff("app", "app.x", finding(bolttable.FindingReserved, "table ID app.x (held by namespace [*])"))))
 	})
 	t.Run("a stored table declared in another namespace", func(t *testing.T) {
 		path := createContract(t, live)
@@ -1085,7 +1085,7 @@ func TestConstraintComparedByFullIdentity(t *testing.T) {
 	}{
 		{"a unique index no longer declared", base.declaring(index("u1", true)), base, unique},
 		{"a unique index under a new revision", base.declaring(index("u1", true)), base.declaring(index("u2", true)), uniqueBound},
-		{"a unique index made non-unique", base.declaring(index("u1", true)), base.declaring(index("u1", false)), uniqueAs("unique index by_n (revision u1)")},
+		{"a unique index made non-unique", base.declaring(index("u1", true)), base.declaring(index("u1", false)), uniqueAs("unique index [*] (revision [*])")},
 		{
 			"a unique index removed by a tombstone of another revision", base.declaring(index("u1", true)),
 			base.with("app.t", func(d *ctable) {

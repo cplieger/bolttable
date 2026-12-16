@@ -14,6 +14,12 @@ func FileFingerprint(tx *bbolt.Tx, b []byte) string {
 	return k.of(b)
 }
 
+// FingerprintUnder answers b's keyed fingerprint under key.
+func FingerprintUnder(key [32]byte, b []byte) string {
+	k := fingerprintKey(key)
+	return k.of(b)
+}
+
 // SetPassRowHook calls f for every row the decode pass reads.
 func SetPassRowHook(f func()) (restore func()) {
 	was := passRowHook
@@ -36,7 +42,11 @@ func DecodePassRow[V any](b []byte) (findings []string, damaged bool) {
 	p.encode = func(v any) ([]byte, error) { return codec.Append(nil, v.(*V)) }
 	var k fingerprintKey
 	p.fp = k.of
-	return roundTripRow(p, b)
+	members, damaged := roundTripRow(p, b)
+	for i := range members {
+		findings = append(findings, (*Schema)(nil).render(&members[i]))
+	}
+	return findings, damaged
 }
 
 // PassFingerprint answers name's fingerprint under DecodePassRow's key.

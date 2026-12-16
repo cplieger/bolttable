@@ -36,7 +36,6 @@ const (
 	ClearLeftOut          ClearReason = "left-out"          // its namespace was left out of the copy the file was restored from (CopyOptions.LeaveOut); At is the copy's Taken
 )
 
-// journalReasons are the ClearReason constants.
 var journalReasons = []ClearReason{
 	ClearCodec, ClearDescriptorFormat, ClearMemberKind, ClearDescriptor, ClearCascade,
 	ClearGrouped, ClearConstraint, ClearRequested, ClearLeftOut,
@@ -57,11 +56,10 @@ type JournalEntry struct {
 	// Findings are the typed findings that made the table a clear
 	// candidate, every trigger's (codec, descriptor-format, member-kind,
 	// constraint or descriptor), with the finding of its own conversion
-	// that did not run. Each holds its Declaration, the path or selector it
-	// names, in SchemaGolden's form, printed from descriptor segments only,
-	// and up to 8 keyed fingerprints in Keys. A callback finding holds no
-	// error text. Empty for ClearRequested, ClearCascade, ClearGrouped and
-	// ClearLeftOut.
+	// that did not run. Each holds its Declaration in SchemaGolden's form,
+	// as the clearing build named it, and up to 8 keyed fingerprints in
+	// Keys. A callback finding holds no error text. Empty for
+	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The

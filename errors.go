@@ -201,9 +201,7 @@ func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
 
 // unnamed stands for a stored identity in a diagnostic (error text, an
 // exported error or Finding field, a log line) where the build declares
-// nothing it matches: a diagnostic names a stored identity only as the
-// caller's own declaration at that place. Comparisons keep the stored
-// bytes; the name is bound once, where the diagnostic is built.
+// nothing it matches at that place.
 const unnamed = "[*]"
 
 // manifestFault is the CorruptManifest error of the stored namespace nsID
@@ -247,23 +245,6 @@ func (s *Schema) tableOf(ns, id string) *tableDef {
 		return nil
 	}
 	return s.tables[i]
-}
-
-// namespaceID answers the stored namespace ID id as a diagnostic names it.
-func (s *Schema) namespaceID(id string) string {
-	if s.namespaceOf(id) == nil {
-		return unnamed
-	}
-	return id
-}
-
-// tableID answers the stored table ID id as a diagnostic names it: id when
-// s declares a table of that ID in any namespace.
-func (s *Schema) tableID(id string) string {
-	if s == nil || !slices.ContainsFunc(s.tables, func(d *tableDef) bool { return d.id == id }) {
-		return unnamed
-	}
-	return id
 }
 
 // CorruptWhat names the fault a *CorruptError found. Its only values are

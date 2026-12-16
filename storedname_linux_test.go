@@ -9,19 +9,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
 )
 
 // The stored-name arms of TestErrorsCarryNoStoredBytes: each plants a
-// stored name holding the marker where a declaration's name goes (a
-// namespace, table, index, counter, cascade, clear group, revision,
-// feature section, codec format, JSON member or schema), opens the file
-// both ways, and requires the writable open's answer to be the class the
-// arm names. An error names a stored identity only as the build's
-// declaration at that place, so neither the path-and-newline form nor
-// the token form, which passes the ID rules, reaches the text.
+// stored name holding the marker where a declaration's name goes, opens
+// the file both ways, and requires the writable open's answer to be the
+// class the arm names.
 func init() {
 	for _, a := range storedNameArms {
 		storedBytesCases = append(storedBytesCases, storedBytesCase{"the stored name in " + a.name, a.run})
@@ -284,16 +281,36 @@ var storedNameArms = []storedBytesCase{
 		wantCorruptAt(t, err, "app", "[*]")
 		return both
 	}},
-	{"a stored table the build does not declare", func(t *testing.T, m string, logger *slog.Logger) error {
+	{"a stored table the build does not declare in a clear closure", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, holder := planted(m, "app.", 0)
-		stored := storedPair()
-		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a"})
+		stored := grouped(clearable(), "app.t", "app.g")
+		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a", o: bolttable.TableOptions{ClearGroup: "app.g"}})
 		path := storedNamesFile(t, stored, [2]string{holder, name})
-		err, both := openBoth(t, path, storedPair(), logger)
-		if err != nil {
-			t.Errorf("Open = %v, want the stored table kept", err)
-		}
+		err, both := openBoth(t, path, grouped(revised(clearable(), "app.t", "b"), "app.t", "app.g"), logger)
+		wantRefused(t, err)
 		return both
+	}},
+	{"a stored table the build does not declare in a Tx.Clear closure", func(t *testing.T, m string, logger *slog.Logger) error {
+		name, holder := planted(m, "app.", 0)
+		stored := grouped(clearable(), "app.t", "app.g")
+		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a", o: bolttable.TableOptions{ClearGroup: "app.g"}})
+		path := storedNamesFile(t, stored, [2]string{holder, name})
+		s, tables := declareRows(t, grouped(clearable(), "app.t", "app.g"))
+		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeDB(t, db)
+		err = update(t, db, func(tx *bolttable.Tx) error {
+			if err := bind(tx, time.Now()); err != nil {
+				return err
+			}
+			return tx.Clear(tables["app.t"])
+		})
+		if _, ok := errors.AsType[*bolttable.ClearRefusedError](err); !ok {
+			t.Errorf("Tx.Clear = %v, want a *ClearRefusedError", err)
+		}
+		return err
 	}},
 	{"a stored namespace holding a declared table", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, holder := planted(m, "app.", 0)
@@ -380,7 +397,11 @@ var storedNameArms = []storedBytesCase{
 		if err == nil {
 			t.Error("the open of a file whose key format the build does not declare succeeded")
 		}
-		return both
+		// A build that declares the kept namespace clearable is told to
+		// pass through a release first.
+		err, promoted := openBoth(t, path, storedPair().kind("app", true), logger)
+		wantRefused(t, err)
+		return errors.Join(both, promoted)
 	}},
 	{"stored feature sections", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, _ := planted(m, "", 0)
@@ -396,17 +417,16 @@ var storedNameArms = []storedBytesCase{
 		stored := grouped(grouped(clearable(), "app.t", holder), "app.u", holder)
 		path := storedNamesFile(t, stored, [2]string{holder, name})
 		_, both := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
-		return both
-	}},
-	{"a clearable namespace's undeclared table", func(t *testing.T, m string, logger *slog.Logger) error {
-		name, holder := planted(m, "app.", 0)
-		stored := clearable()
-		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a"})
-		path := storedNamesFile(t, stored, [2]string{holder, name})
-		_, both := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
 		// A second open logs the journal's pending entries.
 		_, again := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
 		return errors.Join(both, again)
+	}},
+	{"a pending entry of an unknown table and reason", func(t *testing.T, m string, logger *slog.Logger) error {
+		name, _ := planted(m, "app.", 0)
+		path := createContract(t, clearable())
+		putJournalEntry(t, path, "app", name, name)
+		_, both := openBoth(t, path, clearable(), logger)
+		return both
 	}},
 	{"a stored JSON member", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, holder := planted(m, "", 0)
@@ -421,16 +441,6 @@ var storedNameArms = []storedBytesCase{
 		wantRefused(t, err)
 		return both
 	}},
-	{"a planted build record", func(t *testing.T, m string, logger *slog.Logger) error {
-		name, _ := planted(m, "", 0)
-		path := createContract(t, storedPair())
-		writeEngine(t, path, func(tx *bbolt.Tx) error {
-			return tx.Bucket(bolttable.LibraryBucket).Put([]byte("build"), []byte(name))
-		})
-		err, both := openBoth(t, path, revised(storedPair(), "app.t", "b"), logger)
-		wantRefused(t, err)
-		return both
-	}},
 	{"a caller's AckClear and DeleteUnparsableRows", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, _ := planted(m, "app.", 0)
 		path := createContract(t, clearable())
@@ -438,9 +448,14 @@ var storedNameArms = []storedBytesCase{
 		if err != nil {
 			t.Fatal(err)
 		}
-		ack := update(t, db, func(tx *bolttable.Tx) error { return tx.AckClear("app", name, bolttable.Generation{}) })
+		ack := update(t, db, func(tx *bolttable.Tx) error { return tx.AckClear("app", name, bolttable.Generation{15: 1}) })
 		closeDB(t, db)
-		_, del := bolttable.DeleteUnparsableRows(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-a", Logger: logger}, name)
+		l, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = l.Release() }()
+		_, del := bolttable.DeleteUnparsableRows(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-a", Logger: logger, Lock: l}, name)
 		if !errors.Is(ack, bolttable.ErrMisuse) || !errors.Is(del, bolttable.ErrMisuse) {
 			t.Errorf("AckClear = %v, DeleteUnparsableRows = %v, want ErrMisuse", ack, del)
 		}

@@ -178,7 +178,6 @@ func (db *DB) run(g *group, c *holder) {
 	}
 }
 
-// start is run's body.
 func (r *runner) start(g *group) {
 	db := r.db
 	if runnerHook != nil {

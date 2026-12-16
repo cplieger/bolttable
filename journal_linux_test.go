@@ -351,6 +351,45 @@ func TestPendingResetsReported(t *testing.T) {
 	}
 }
 
+// putJournalEntry writes a pending entry of table id of namespace ns at
+// table generation 1, its reason reason and its At the epoch.
+func putJournalEntry(t *testing.T, path, ns, id, reason string) {
+	t.Helper()
+	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
+	v := binary.BigEndian.AppendUint64(binary.AppendUvarint(str(str(nil, reason), ""), 0), 0)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		j, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("journal"))
+		if err != nil {
+			return err
+		}
+		return j.Put(binary.BigEndian.AppendUint64([]byte(ns+"\x00"+id+"\x00"), 1), v)
+	})
+}
+
+// The reset.pending line names a table and reason only as the build and
+// this package declare them.
+func TestPendingLogNamesOnlyDeclared(t *testing.T) {
+	path := createContract(t, clearable())
+	putJournalEntry(t, path, "app", "app.t", "later")
+	putJournalEntry(t, path, "app", "app.z", string(bolttable.ClearCodec))
+	rec, logger := newRecorder()
+	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	var got [][2]string
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.reset.pending" {
+			a := attrs(r)
+			got = append(got, [2]string{a["table_id"].String(), a["code"].String()})
+		}
+	}
+	if want := [][2]string{{"app.t", "[*]"}, {"[*]", string(bolttable.ClearCodec)}}; !slices.Equal(got, want) {
+		t.Errorf("reset.pending lines = %v, want %v", got, want)
+	}
+}
+
 func TestJournalKeepsFindings(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, valued(cl, jsonValue[moreMembers]()))

@@ -182,8 +182,8 @@ func (c *comparison) txBlocks(members []string, defs map[string]*tableDef) []Cle
 	slices.SortFunc(blocks, func(a, b ClearBlock) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 	})
-	for i := range blocks {
-		blocks[i].Namespace, blocks[i].Table = c.s.namespaceID(blocks[i].Namespace), c.s.tableID(blocks[i].Table)
+	for i, b := range blocks {
+		blocks[i].Namespace, blocks[i].Table = c.s.render(new(namespacePiece(b.Namespace))), c.s.render(new(tablePiece(b.Namespace, b.Table)))
 	}
 	return blocks
 }

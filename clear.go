@@ -25,12 +25,12 @@ var blockingReasons = []FindingReason{FindingFeature, FindingReserved, FindingCa
 // clear triggers' findings.
 type clearCandidate struct {
 	d        *tableDef
-	findings []Finding
+	findings []finding
 }
 
 // reason is the candidate's journal reason.
 func (cc *clearCandidate) reason() ClearReason {
-	return clearReasons[cc.findings[0].Reason]
+	return clearReasons[cc.findings[0].reason]
 }
 
 // clearedTable is a table the commit point clears, with its journal
@@ -44,17 +44,15 @@ type clearedTable struct {
 
 // clearTrigger records f as a clear trigger of d, which is stored and
 // clearable on both sides.
-func (c *comparison) clearTrigger(d *tableDef, f Finding) {
+func (c *comparison) clearTrigger(d *tableDef, f finding) {
 	cc := c.candidates[d.id]
 	if cc == nil {
 		cc = &clearCandidate{d: d}
 		c.candidates[d.id] = cc
 	}
-	if !slices.ContainsFunc(cc.findings, func(g Finding) bool { return g.Reason == f.Reason && g.Declaration == f.Declaration }) {
-		cc.findings = append(cc.findings, f)
-	}
-	slices.SortStableFunc(cc.findings, func(a, b Finding) int {
-		return cmp.Compare(slices.Index(clearOrder, a.Reason), slices.Index(clearOrder, b.Reason))
+	cc.findings = appendFinding(cc.findings, f)
+	slices.SortFunc(cc.findings, func(a, b finding) int {
+		return cmp.Or(cmp.Compare(slices.Index(clearOrder, a.reason), slices.Index(clearOrder, b.reason)), compareFindings(a, b))
 	})
 }
 
@@ -80,11 +78,12 @@ func (c *comparison) closures() {
 		}
 		merged = append(merged, cl)
 	}
-	blocks := make([][]Finding, len(merged))
+	defs := c.declaredByID()
+	blocks := make([][]finding, len(merged))
 	for i, members := range merged {
 		for _, id := range slices.Sorted(slices.Values(members)) {
 			if why := c.blocks(id); why != "" {
-				blocks[i] = append(blocks[i], Finding{Reason: FindingClearBlocked, Declaration: "table " + c.s.tableID(id) + ": " + why})
+				blocks[i] = append(blocks[i], newFinding(FindingClearBlocked, literal("table "), tablePiece(c.namespaceOf(id, defs[id]), id), literal(": "+why)))
 			}
 		}
 	}
@@ -209,7 +208,7 @@ func (c *comparison) blocks(id string) string {
 	for _, key := range [][2]string{{d.ns.id, ""}, {d.ns.id, d.id}} {
 		if td := c.diffs[key]; td != nil {
 			for _, r := range blockingReasons {
-				if slices.ContainsFunc(td.Findings, func(f Finding) bool { return f.Reason == r }) {
+				if slices.ContainsFunc(td.findings, func(f finding) bool { return f.reason == r }) {
 					return string(r) + " finding"
 				}
 			}
@@ -220,7 +219,7 @@ func (c *comparison) blocks(id string) string {
 
 // refuseClosure gives each candidate among members its triggers as
 // kept-table findings and every block.
-func (c *comparison) refuseClosure(members []string, blocks []Finding) {
+func (c *comparison) refuseClosure(members []string, blocks []finding) {
 	for _, id := range members {
 		cc := c.candidates[id]
 		if cc == nil {
@@ -246,15 +245,15 @@ func (c *comparison) clearClosure(members []string) {
 		}
 		ct := clearedTable{d: defs[id]}
 		if cc := c.candidates[id]; cc != nil {
-			ct.reason, ct.findings = cc.reason(), cc.findings
+			ct.reason, ct.findings = cc.reason(), c.s.publishAll(cc.findings)
 		} else {
 			ct.reason, ct.cause = c.reachedBy(id, members), cause[id]
 		}
 		c.cleared = append(c.cleared, ct)
 		key := [2]string{ct.d.ns.id, id}
 		if td := c.diffs[key]; td != nil {
-			td.Findings = slices.DeleteFunc(td.Findings, func(f Finding) bool { return f.Reason == FindingSealed })
-			if len(td.Findings) == 0 {
+			td.findings = slices.DeleteFunc(td.findings, func(f finding) bool { return f.reason == FindingSealed })
+			if len(td.findings) == 0 {
 				delete(c.diffs, key)
 			}
 		}

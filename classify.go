@@ -47,43 +47,26 @@ const (
 	stepRemoval     = "the constraint removal"
 )
 
-// blockedStep is a step a table's plan needs that this tag lacks, with
-// the declaration that needs it.
+// blockedStep is a step a declared table's plan needs that this tag
+// lacks, with the structure that needs it.
 type blockedStep struct {
-	table, step, declaration string
+	table, step string
+	what        piece
 }
 
-func (c *comparison) block(d *tableDef, step, declaration string) {
-	c.blocked = append(c.blocked, blockedStep{table: d.id, step: step, declaration: declaration})
+func (c *comparison) block(d *tableDef, step string, what *piece) {
+	c.blocked = append(c.blocked, blockedStep{table: d.id, step: step, what: *what})
 }
 
 // blockedError is the ErrUpgradeBlocked refusal naming the linked version
-// and each step with its table and declaration.
-func blockedError(steps []blockedStep) error {
+// and each step with its table and structure.
+func (s *Schema) blockedError(steps []blockedStep) error {
 	parts := make([]string, 0, len(steps))
-	for _, b := range steps {
-		parts = append(parts, fmt.Sprintf("table %q needs %s for %s", b.table, b.step, b.declaration))
+	for i := range steps {
+		b := &steps[i]
+		parts = append(parts, fmt.Sprintf("table %q needs %s for %s", b.table, b.step, s.render(&b.what)))
 	}
 	return fmt.Errorf("%w: %s lacks a step this open needs: %s", ErrUpgradeBlocked, linkedVersion(), strings.Join(parts, "; "))
-}
-
-// declaration names the index or counter id, stored or declared, as a
-// finding on d does: its name and revision as d declares them, by a
-// structure or a Removal.
-func (id derivedID) declaration(d *tableDef) string {
-	kind := "counter"
-	switch id.kind {
-	case 'u':
-		kind = "unique index"
-	case 'i':
-		kind = "index"
-	}
-	declared := d.removalsOf(RemoveIndex)
-	for _, b := range d.derived() {
-		declared = append(declared, [2]string{b.name, b.revision})
-	}
-	name, revision := bound(id.name, id.revision, declared)
-	return kind + " " + name + " (revision " + revision + ")"
 }
 
 // removalsOf answers the name and revision of each of d's Removals of

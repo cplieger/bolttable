@@ -81,7 +81,7 @@ func TestRollbackSequences(t *testing.T) {
 			{build: holding, outcome: opens(nil), rows: held},
 			{build: base.kind("app", true), outcome: refusesAt(func(path string) []bolttable.Difference {
 				return []bolttable.Difference{diff("app", "app.t",
-					storedAsKept("a+j1"),
+					storedAsKept(),
 					notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1))))}
 			})},
 		}},

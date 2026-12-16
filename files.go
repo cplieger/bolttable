@@ -94,7 +94,8 @@ func pathFree(err error, file string) error {
 	if file != "" {
 		names = append(names, file)
 	}
-	return withoutNames(err, names)
+	_, free := withoutNames(err, names)
+	return free
 }
 
 // namesIn appends the names err's tree carries in its typed errors.
@@ -114,28 +115,35 @@ func namesIn(err error, names []string) []string {
 }
 
 // withoutNames rebuilds err's tree as pathFree describes, cutting names
-// out of every text it rebuilds.
-func withoutNames(err error, names []string) error {
+// out of every text it rebuilds, and reports whether it changed anything.
+// It never compares errors, which may be of an incomparable type.
+func withoutNames(err error, names []string) (changed bool, free error) {
 	switch e := err.(type) {
+	case nil:
+		return false, nil
 	case *fs.PathError:
-		return withoutNames(e.Err, names)
+		_, free = withoutNames(e.Err, names)
+		return true, free
 	case *os.LinkError:
-		return withoutNames(e.Err, names)
+		_, free = withoutNames(e.Err, names)
+		return true, free
 	case *os.SyscallError:
-		return withoutNames(e.Err, names)
+		_, free = withoutNames(e.Err, names)
+		return true, free
 	}
 	_, named := err.(interface{ Name() string })
 	kids := children(err)
 	rebuilt := make([]error, len(kids))
-	changed := named || textNames(err.Error(), names)
+	changed = named || textNames(err.Error(), names)
 	for i, c := range kids {
-		rebuilt[i] = withoutNames(c, names)
-		changed = changed || rebuilt[i] != c
+		var kid bool
+		kid, rebuilt[i] = withoutNames(c, names)
+		changed = changed || kid
 	}
 	if !changed {
-		return err
+		return false, err
 	}
-	return &namelessError{
+	return true, &namelessError{
 		text:  cutNames(err.Error(), names),
 		match: func(target error) bool { return errors.Is(err, target) },
 		errs:  rebuilt,

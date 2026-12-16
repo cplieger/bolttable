@@ -152,7 +152,7 @@ var refusals = []refusal{
 		releaseIfHeld(t, l)
 		return err
 	}},
-	{"LockPath in a missing directory", bolttable.FileLock, "", func(t *testing.T, path string) error {
+	{"LockPath in a missing directory", bolttable.FileLock, "app.db.lock", func(t *testing.T, path string) error {
 		l, err := bolttable.LockPath(t.Context(), filepath.Join(filepath.Dir(path), "missing", "app.db"))
 		releaseIfHeld(t, l)
 		return err
@@ -349,7 +349,7 @@ func assertRendersNoTenant(t *testing.T, err error) {
 	case *fs.PathError, *os.LinkError:
 		t.Errorf("%T in the tree, want the errno alone: %v", e, e)
 	case interface{ Name() string }:
-		free("Name()", e.Name())
+		t.Errorf("%T in the tree answers the name %q", e, e.Name())
 	}
 	if b, mErr := json.Marshal(err); mErr == nil {
 		free("json.Marshal", string(b))
@@ -501,8 +501,41 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TakeCopy whose pending file's commit runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC} }))
-		return takeCopyOf(t, path)
+		t.Cleanup(bolttable.SetCommitPending(func() error {
+			return fmt.Errorf("filesafe: sync: %w", &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC})
+		}))
+		err := takeCopyOf(t, path)
+		if !errors.Is(err, syscall.ENOSPC) {
+			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+		}
+		return err
+	}},
+	{"TakeCopy whose pending file's commit runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitPending(func() error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT} }))
+		err := takeCopyOf(t, path)
+		if !errors.Is(err, syscall.EDQUOT) {
+			t.Errorf("TakeCopy = %v, want EDQUOT", err)
+		}
+		return err
+	}},
+	{"Create whose birth commit fails", syscall.EIO, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.EIO} }))
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrCommit) {
+			t.Errorf("Create = %v, want ErrCommit", err)
+		}
+		return err
+	}},
+	{"TryLockPath of a held lock", bolttable.ErrLocked, func(t *testing.T, path string) error {
+		l, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Release() })
+		second, err := bolttable.TryLockPath(path)
+		releaseIfHeld(t, second)
+		return err
 	}},
 	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)

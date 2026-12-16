@@ -46,8 +46,10 @@ jobs:
       # time of one seed's record and one share of its replay.
       legs: '[["-controls-only"]]'
       sharded-legs: '[["-seed","1"],["-seed","2"]]'
-      shards: 3
-      # A hang detector, not a budget: a shard replays a third of its
+      # Six shards keep a hosted runner five times slower than usual inside
+      # the limit: one such runner timed a third of a seed's replay out.
+      shards: 6
+      # A hang detector, not a budget: a shard replays a sixth of its
       # seed's log entries, of up to 20,000, and each phase a release adds
       # lengthens it.
       timeout-minutes: 300

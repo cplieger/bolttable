@@ -1,13 +1,11 @@
 # Runs the crash-image suite (internal/crashload) as root on a hosted runner:
-# weekly, on pull requests into dev touching the core's sources, its key codec
-# (ordkey), the crash workload, its fault and no-sync switches or go.mod (an
-# engine bump), and by hand, so a branch whose pull request targets no
-# checked base can run it with `gh workflow run crash.yaml --ref <branch>`.
-# An edit to this file alone, such as a bump of the ci pin below, starts no
-# run: the weekly run and the next pull request touching the sources cover
-# it, and a change to the legs is dispatched by hand on its branch. A new
-# push to a pull request cancels the run on its previous head; a weekly or
-# dispatched run has a group of its own.
+# weekly, on pull requests into dev touching the core's sources, ordkey, the
+# crash workload, its fault and no-sync switches or go.mod, and by hand with
+# `gh workflow run crash.yaml --ref <branch>`. An edit to this file alone,
+# such as a bump of the ci pin below, starts no run: the weekly run and the
+# next pull request touching the sources cover it, and a change to the legs
+# is dispatched by hand on its branch. A new push to a pull request cancels
+# the run on its previous head; a weekly or dispatched run has its own group.
 name: Crash suite
 
 on:
@@ -49,7 +47,7 @@ jobs:
       # Six shards keep a hosted runner five times slower than usual inside
       # the limit: one such runner timed a third of a seed's replay out.
       shards: 6
-      # A hang detector, not a budget: a shard replays a sixth of its
-      # seed's log entries, of up to 20,000, and each phase a release adds
-      # lengthens it.
+      # A hang detector, not a budget: a shard applies its seed's whole log,
+      # of up to 20,000 entries, and checks about a sixth of its points; each
+      # phase a release adds lengthens it.
       timeout-minutes: 300

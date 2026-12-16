@@ -8,7 +8,7 @@ This build writes layout 3. An open of a file written by `v2.0.0-dev.1` or `v2.0
 
 ## Errors hold no file name
 
-Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`, and no filesafe error that answers a name through `Name()`. They keep the errno and the sentinels of bolttable, filesafe, `context` and `io/fs`. Another package's error is replaced by those parts, and its own text, which can name a file, is not kept: an error that keeps no part reads `cause withheld`. An error your own callback or `Faults` hook returns comes back as you built it.
+Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`, and no filesafe error that answers a name through `Name()`. They keep the errno and the sentinels of bolttable, filesafe, `context` and `io/fs`. Another package's error is replaced by those parts, and its own text, which can name a file, is not kept: a cause that keeps no part reads `cause withheld`. A `*FileError`'s own text names only its check and a fixed reason, so that cause shows through `FileError.Err`, not in the message. An error your own callback or `Faults` hook returns comes back as you built it.
 
 1. Replace `errors.As` with one of those types by `errors.Is`: `fs.ErrNotExist`, `fs.ErrPermission`, a `syscall.Errno` and filesafe's sentinels still match.
 2. To name the file in your own log line, read `FileError.Path()` for a file bolttable derived. For the data file, or an error that is not a `*FileError`, such as a failed `Update` or `Close`, use the path you passed to `Open` or `Create`.
@@ -21,7 +21,7 @@ A failure to grow the data file, which the engine reports with no errno, reads `
 
 ## `FileError.Path` is a method
 
-`FileError` has no `Path` field. Call `Path()`, which answers the refused file relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. It is empty for the data file and its directory, which the caller named. Join it to the directory you opened the store in if you need the full name.
+`FileError` has no `Path` field. Call `Path()`, which answers the refused file relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. It is empty for the data file and its directory, which the caller named. A lock taken in a missing directory, by `LockPath`, `TryLockPath` or `Open`, names the lock file, `x.db.lock`; `OpenReadOnly` takes no lock, so its `Path()` stays empty. Join it to the directory you opened the store in if you need the full name.
 
 A failed prune of a copy is now a `*FileError` whose check is `FilePrivateDir`, with `Path()` naming the copy.
 

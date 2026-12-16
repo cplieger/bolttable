@@ -46,7 +46,7 @@ func TestSupersededFormatRunsDecodePass(t *testing.T) {
 	if n := read(); n != 2 {
 		t.Errorf("an open over a d2 record read %d rows, want none", n-2)
 	}
-	refusedUnchanged(t, holding, base, wantContract(diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, holding, rowKey(1))))))
+	refusedUnchanged(t, holding, base, wantContract(diff("app", "app.t", notKept(fileFingerprint(t, holding, []byte("extra")), fileFingerprint(t, holding, rowKey(1))))))
 }
 
 func TestBlindSpotRollback(t *testing.T) {
@@ -68,7 +68,7 @@ func TestBlindSpotRollback(t *testing.T) {
 	// fingerprint.
 	refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 		t.Helper()
-		wantContractBy(t, err, "build-a", diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))))
+		wantContractErr(t, err, diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))))
 	})
 	restore()
 	withTable(t, path, r7, "build-r7", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, holdRow]) {
@@ -90,7 +90,7 @@ func TestBlindSpotRollback(t *testing.T) {
 		refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 			t.Helper()
 			d2 := finding(bolttable.FindingDescriptorFormat, "descriptor format d2")
-			wantContractBy(t, err, "build-r6", diff("app", "app.t", d2), diff("app", "app.u", d2))
+			wantContractErr(t, err, diff("app", "app.t", d2), diff("app", "app.u", d2))
 		})
 	})
 }

@@ -47,6 +47,7 @@ type FileError struct {
 	Err   error
 	Check FileCheck
 	path  string
+	step  string // the fixed name of the step that failed, or ""
 }
 
 // Path answers the file the refusal names when bolttable derived it, as a
@@ -55,9 +56,13 @@ type FileError struct {
 // which the caller named.
 func (e *FileError) Path() string { return e.path }
 
-// Error names the check and the cause's reason, never a path.
+// Error names the check, the step that failed where one is named, and
+// the cause's reason, never a path.
 func (e *FileError) Error() string {
 	msg := "bolttable: " + string(e.Check)
+	if e.step != "" {
+		msg += ": " + e.step
+	}
 	if r := reasonOf(e.Err); r != "" {
 		msg += ": " + r
 	}

@@ -3,7 +3,7 @@ package bolttable
 // AddSection answers the manifest b stored under key with a feature
 // section name added, holding one entry per scope.
 func AddSection(key string, b []byte, name string, scopes ...string) []byte {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		panic(err)
 	}
@@ -19,7 +19,7 @@ func AddSection(key string, b []byte, name string, scopes ...string) []byte {
 // SetDescriptorFormat answers the manifest b stored under key with table's
 // descriptor format byte set to format.
 func SetDescriptorFormat(key string, b []byte, table string, format byte) []byte {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		panic(err)
 	}
@@ -35,7 +35,7 @@ func SetDescriptorFormat(key string, b []byte, table string, format byte) []byte
 // SetDescriptorBytes answers the manifest b stored under key with table's
 // descriptor bytes replaced by desc.
 func SetDescriptorBytes(key string, b []byte, table string, desc []byte) []byte {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		panic(err)
 	}

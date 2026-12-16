@@ -413,7 +413,7 @@ func TestTxClear(t *testing.T) {
 				t.Fatalf("Open without app.u: %v", err)
 			}
 			t.Cleanup(func() { _ = db.Close(closeContext(t)) })
-			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "app.u", Why: "unknown"}})
+			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "[*]", Why: "unknown"}})
 		})
 	})
 	t.Run("a clean run", testTxClearCleanRun)

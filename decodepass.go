@@ -198,20 +198,21 @@ func (p *passTable) root() passPos {
 }
 
 // step answers the position of at's member name, or of its element when
-// elem is true. A name the stored descriptor lacks prints as its
-// fingerprint; a map key prints as "{}".
+// elem is true. A name prints quoted only as a member the build's
+// descriptor declares there, else as its fingerprint; a map key prints
+// as "{}".
 func (p *passTable) step(at passPos, name string, elem bool) passPos {
 	var n passPos
-	var seg byte
+	var seg, builtSeg byte
 	n.stored, seg, n.inStored = p.stored.child(at.stored, at.inStored, name, elem)
-	n.built, _, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
+	n.built, builtSeg, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
 	var printed string
 	switch {
 	case elem:
 		n.path, printed = at.path.Elem(), "[]"
 	case seg == segMap:
 		n.path, printed = at.path.MapValue(), "{}"
-	case n.inStored:
+	case n.inBuilt && builtSeg == segName:
 		n.path, printed = at.path.Member(name), strconv.Quote(name)
 	default:
 		n.path, printed = at.path.Member(name), p.fp([]byte(name))

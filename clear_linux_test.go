@@ -258,7 +258,7 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 			if errors.Is(err, bolttable.ErrUpgradePending) {
 				t.Errorf("Get = %v, want no ErrUpgradePending", err)
 			}
-			wantContractBy(t, err, "build-a", refusal.Differences...)
+			wantContractErr(t, err, refusal.Differences...)
 		})
 	})
 }
@@ -274,7 +274,7 @@ func TestClearNeedsBothSides(t *testing.T) {
 		})
 		before := rowsBytes(t, path, "app", "app.t")
 		refusesAt(func(path string) []bolttable.Difference {
-			return []bolttable.Difference{diff("app", "app.t", storedAsKept("a+j1"), notKept(`"extra"`, fileFingerprint(t, path, rowKey(1))))}
+			return []bolttable.Difference{diff("app", "app.t", storedAsKept("a+j1"), notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
 		})(t, path, items(true, jsonValue[row]()), "build-a")
 		if after := rowsBytes(t, path, "app", "app.t"); !slices.Equal(before, after) {
 			t.Errorf("the rows changed: %q, were %q", after, before)
@@ -285,7 +285,7 @@ func TestClearNeedsBothSides(t *testing.T) {
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"e"}`})
 		refusesAt(func(path string) []bolttable.Difference {
 			return []bolttable.Difference{diff("app", "app.t",
-				finding(bolttable.FindingClearBlocked, "declared kept"), notKept(`"extra"`, fileFingerprint(t, path, rowKey(1))))}
+				finding(bolttable.FindingClearBlocked, "declared kept"), notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
 		})(t, path, items(false, jsonValue[row]()), "build-b")
 	})
 }
@@ -303,7 +303,7 @@ func TestClearTriggers(t *testing.T) {
 	}{
 		{
 			name: "codec", stored: cl, build: revised(cl, "app.t", "b"), rows: n1, reason: bolttable.ClearCodec,
-			findings: []bolttable.Finding{finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")},
+			findings: []bolttable.Finding{finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")},
 		},
 		{
 			name: "descriptor format", stored: cl, build: cl, rows: n1, reason: bolttable.ClearDescriptorFormat,
@@ -319,7 +319,7 @@ func TestClearTriggers(t *testing.T) {
 		},
 		{
 			name: "constraint", stored: cl.declaring(uniqueByN("u1")), build: cl, rows: n1, reason: bolttable.ClearConstraint,
-			findings: []bolttable.Finding{finding(bolttable.FindingConstraint, "unique index by_n (revision u1)")},
+			findings: []bolttable.Finding{finding(bolttable.FindingConstraint, "unique index [*] (revision [*])")},
 		},
 		{
 			name: "descriptor", stored: valued(cl, jsonValue[moreMembers]()), build: cl,
@@ -328,8 +328,8 @@ func TestClearTriggers(t *testing.T) {
 		{
 			name: "codec and constraint", stored: cl.declaring(uniqueByN("u1")), build: revised(cl, "app.t", "b"), rows: n1, reason: bolttable.ClearCodec,
 			findings: []bolttable.Finding{
-				finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"),
-				finding(bolttable.FindingConstraint, "unique index by_n (revision u1)"),
+				finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"),
+				finding(bolttable.FindingConstraint, "unique index [*] (revision [*])"),
 			},
 		},
 	} {
@@ -341,7 +341,7 @@ func TestClearTriggers(t *testing.T) {
 			}
 			want := c.findings
 			if c.reason == bolttable.ClearDescriptor {
-				want = []bolttable.Finding{notKept(`"extra"`, fileFingerprint(t, path, rowKey(1)))}
+				want = []bolttable.Finding{notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1)))}
 			}
 			entries, _ := openPending(t, path, c.build, "build-b")
 			if len(entries) != 1 {
@@ -469,9 +469,9 @@ func TestClearClosureIsUnion(t *testing.T) {
 		}
 		path := createContract(t, stored.declaring(cascadeOwns("app.p", "app.t", "c1")))
 		putRows(t, path, "app.k", "app.p", map[uint64]string{1: `{"n":1}`})
-		owns := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
+		owns := finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")
 		refusedUnchanged(t, path, revised(stored, "app.t", "b"), wantContract(
-			diff("app", "app.t", blockedBy("app.p", "stored as kept"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"), owns),
+			diff("app", "app.t", blockedBy("app.p", "stored as kept"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"), owns),
 			diff("app.k", "app.p", owns),
 		))
 	})
@@ -535,24 +535,24 @@ func TestClearClosureMerged(t *testing.T) {
 	t.Run("one block stops both", func(t *testing.T) {
 		path := createContract(t, cl)
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.m") })
-		codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")
+		codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")
 		refusedUnchanged(t, path, build, wantContract(
 			diff("app", "app.a", blockedBy("app.m", "feature finding"), codec),
 			diff("app", "app.b", blockedBy("app.m", "feature finding"), codec),
-			diff("app", "app.m", finding(bolttable.FindingFeature, "section zz")),
+			diff("app", "app.m", finding(bolttable.FindingFeature, "section [*]")),
 		))
 	})
 }
 
 func TestClearBlockedByUnresolvedMember(t *testing.T) {
-	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")
+	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")
 	t.Run("a feature finding on a group member", func(t *testing.T) {
 		stored := grouped(grouped(clearable(), "app.t", "app.g"), "app.u", "app.g")
 		path := createContract(t, stored)
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.u") })
 		refusedUnchanged(t, path, revised(stored, "app.t", "b"), wantContract(
 			diff("app", "app.t", blockedBy("app.u", "feature finding"), codec),
-			diff("app", "app.u", finding(bolttable.FindingFeature, "section zz")),
+			diff("app", "app.u", finding(bolttable.FindingFeature, "section [*]")),
 		))
 	})
 	t.Run("an unknown table reached by a stored cascade", func(t *testing.T) {
@@ -560,7 +560,7 @@ func TestClearBlockedByUnresolvedMember(t *testing.T) {
 		path := createContract(t, stored)
 		build := revised(contract{namespaces: stored.namespaces, tables: stored.tables[:1]}, "app.t", "b")
 		refusedUnchanged(t, path, build, wantContract(
-			diff("app", "app.t", blockedBy("app.u", "unknown to this build"), codec, finding(bolttable.FindingConstraint, "cascade owns (revision c1)")),
+			diff("app", "app.t", blockedBy("[*]", "unknown to this build"), codec, finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")),
 		))
 	})
 }
@@ -606,7 +606,7 @@ func TestClearDoesNotDropStoredConstraint(t *testing.T) {
 		path := createContract(t, stored.declaring(cascadeOwns("app.p", "app.t", "c1")))
 		putRows(t, path, "app.k", "app.p", map[uint64]string{1: `{"n":1}`})
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-		owns := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
+		owns := finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")
 		refusedUnchanged(t, path, stored, wantContract(
 			diff("app", "app.t", blockedBy("app.p", "stored as kept"), owns),
 			diff("app.k", "app.p", owns),
@@ -805,7 +805,7 @@ func TestPromotionNeedsTwoReleases(t *testing.T) {
 		path := createContract(t, kept)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 		refusedUnchanged(t, path, revised(kept.kind("app", true), "app.t", "b"), wantContract(diff("app", "app.t",
-			storedAsKept("a+j1"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)"))))
+			storedAsKept("[*]"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"))))
 	})
 	t.Run("turned on alone, then a codec change", func(t *testing.T) {
 		path := createContract(t, kept)
@@ -823,7 +823,7 @@ func TestPromotionSkippedRelease(t *testing.T) {
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 		refusedUnchanged(t, path, n2, func(t *testing.T, err error) {
 			t.Helper()
-			wantContract(diff("app", "app.t", storedAsKept("a+j1"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")))(t, err)
+			wantContract(diff("app", "app.t", storedAsKept("[*]"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")))(t, err)
 			ce, _ := errors.AsType[*bolttable.ContractError](err)
 			var text string
 			for _, d := range ce.Differences {
@@ -833,7 +833,7 @@ func TestPromotionSkippedRelease(t *testing.T) {
 					}
 				}
 			}
-			for _, s := range []string{"open this file once with a release that declares the namespace clearable", "value codec bolttable.json (revision a+j1)", "then this release"} {
+			for _, s := range []string{"open this file once with a release that declares the namespace clearable", "value codec bolttable.json (revision [*])", "then this release"} {
 				if !strings.Contains(text, s) {
 					t.Errorf("the clear-blocked finding %q does not hold %q", text, s)
 				}

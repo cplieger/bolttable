@@ -48,10 +48,11 @@ var ErrClosed = errors.New("bolttable: closed")
     a storage fault.
 
 var ErrCommit = errors.New("bolttable: commit failed")
-    ErrCommit wraps a commit the engine failed before its meta write,
-    so nothing of the transaction is visible and the next commit may succeed;
-    a writable open whose meta pages could not be made durable; and any failure
-    of Create's first commit, which nothing reads yet. The cause keeps its
+    ErrCommit wraps a commit the engine failed before its meta write, so nothing
+    of the transaction is visible and the next commit may succeed; a writable
+    open whose meta pages could not be made durable; any failure of Create's
+    first commit, which nothing reads yet; and the rollback of a transaction
+    with no write that panicked, which fences the open. The cause keeps its
     errnos and the engine sentinels' texts, and no path; a memory fault reading
     a page also matches ErrInvalidFile. An open store's failed remap answers
     ErrCommitUnknown instead, and ErrCommit never matches it.
@@ -593,7 +594,8 @@ type ClearBlock struct {
 	// "unknown" (the file stores a table the build does not declare).
 	Why string
 }
-    ClearBlock names one member of a clear closure that cannot be cleared.
+    ClearBlock names one member of a clear closure that cannot be cleared,
+    each ID "[*]" where the build declares none.
 
 type ClearReason string
     ClearReason says why a table was cleared.
@@ -683,7 +685,6 @@ func (*ConflictError) Is(target error) bool
 
 type ContractError struct {
 	Differences []Difference // sorted by namespace ID, then table ID, so a namespace's own comes first
-	StoredBuild string       // the library bucket's build record
 	// Has unexported fields.
 }
     ContractError refuses an open whose build does not meet the stored contract
@@ -692,8 +693,8 @@ type ContractError struct {
 
 func (e *ContractError) Error() string
     Error names each table by its ID, and each namespace's own difference as
-    "namespace <ID>", with its reasons, then StoredBuild. It never formats the
-    cause, which a caller reads through errors.As.
+    "namespace <ID>", with its reasons. It never formats the cause, which a
+    caller reads through errors.As.
 
 func (*ContractError) Is(target error) bool
     Is reports whether target is ErrNewerBuild.
@@ -720,9 +721,10 @@ type CorruptError struct {
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
     that contradicts its rows. It matches ErrCorrupt. Its text and every field
-    but Subject carry no stored bytes beyond IDs, and a stored name outside
-    NewSchema's ID rules reads "[*]". Subject holds the row's prefix and stored
-    key and is never formatted. It does not wrap the codec's error.
+    but Subject carry no stored bytes: a location is the name of the build's
+    declaration there, or "[*]" where the build declares none. Subject holds
+    the row's prefix and stored key and is never formatted. It does not wrap the
+    codec's error.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.
@@ -944,6 +946,7 @@ const (
 type FileError struct {
 	Err   error
 	Check FileCheck
+
 	// Has unexported fields.
 }
     FileError reports a file or directory beside a store that bolttable refused
@@ -954,7 +957,8 @@ type FileError struct {
     names a path; Path names a file bolttable derived.
 
 func (e *FileError) Error() string
-    Error names the check and the cause's reason, never a path.
+    Error names the check, the step that failed where one is named, and the
+    cause's reason, never a path.
 
 func (*FileError) Is(target error) bool
     Is reports whether target is ErrFileRefused.
@@ -985,8 +989,10 @@ type Finding struct {
 	// for decode-pass findings; empty otherwise.
 	Keys []string
 }
-    Finding is one difference, with the declaration it names. It is built from
-    the stored descriptor's and the build's declarations only.
+    Finding is one difference, with the declaration it names. It is built
+    from the stored descriptor's and the build's declarations only,
+    and names a stored name or revision only as the build declares it there,
+    "[*]" otherwise.
 
 type FindingReason string
     FindingReason names one way the build fails the stored contract.
@@ -2049,13 +2055,13 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     AfterCommit registers fn to run once after the run's commit is durable,
-    after OnCommit received the run's change, in registration order.
-    A run of a transaction that wrote nothing still runs fn, in the same order,
-    with no change. fn never runs after a failed run, a discarded Batch run, or
-    a commit that failed or whose outcome is unknown. Its context is OnCommit's.
-    A nil fn, or one registered in Create's init (whose birth commit delivers
-    nothing), answers ErrMisuse, a fault; it answers ErrTxDone and the poisoning
-    fault as Mark does.
+    after OnCommit received the run's change, in registration order. A run of
+    a transaction that wrote nothing still runs fn, in the same order, with
+    no change, once its rollback returned. fn never runs after a failed run,
+    a discarded Batch run, or a commit that failed or whose outcome is unknown.
+    Its context is OnCommit's. A nil fn, or one registered in Create's init
+    (whose birth commit delivers nothing), answers ErrMisuse, a fault;
+    it answers ErrTxDone and the poisoning fault as Mark does.
 
 func (tx *Tx) Clear(tables ...TableRef) error
     Clear clears the named clearable tables, a quarantined one included, and

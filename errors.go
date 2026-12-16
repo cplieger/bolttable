@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/cplieger/go/slogx"
@@ -32,8 +33,9 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 
 // ErrCommit wraps a commit the engine failed before its meta write, so
 // nothing of the transaction is visible and the next commit may succeed;
-// a writable open whose meta pages could not be made durable; and any
-// failure of Create's first commit, which nothing reads yet. The cause
+// a writable open whose meta pages could not be made durable; any failure
+// of Create's first commit, which nothing reads yet; and the rollback of a
+// transaction with no write that panicked, which fences the open. The cause
 // keeps its errnos and the engine sentinels' texts, and no path; a memory
 // fault reading a page also matches ErrInvalidFile. An open store's failed
 // remap answers ErrCommitUnknown instead, and ErrCommit never matches it.
@@ -174,10 +176,10 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
 // structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes beyond IDs, and a stored
-// name outside NewSchema's ID rules reads "[*]". Subject holds the row's
-// prefix and stored key and is never formatted. It does not wrap the
-// codec's error.
+// every field but Subject carry no stored bytes: a location is the name of
+// the build's declaration there, or "[*]" where the build declares none.
+// Subject holds the row's prefix and stored key and is never formatted. It
+// does not wrap the codec's error.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
@@ -197,14 +199,71 @@ func (e *CorruptError) Error() string {
 // Is reports whether target is ErrCorrupt.
 func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
 
-// storedID answers a name read from the file as an error may carry it:
-// itself under NewSchema's ID rules, which leave no room for a path, a
-// space or a line break, and "[*]" otherwise.
-func storedID[S ~string | ~[]byte](name S) string {
-	if s := string(name); validID(s) {
-		return s
+// unnamed stands for a stored identity in a diagnostic (error text, an
+// exported error or Finding field, a log line) where the build declares
+// nothing it matches: a diagnostic names a stored identity only as the
+// caller's own declaration at that place. Comparisons keep the stored
+// bytes; the name is bound once, where the diagnostic is built.
+const unnamed = "[*]"
+
+// manifestFault is the CorruptManifest error of the stored namespace nsID
+// and, unless tableID is empty, its table tableID, each named as s
+// declares it there.
+func (s *Schema) manifestFault(nsID, tableID string) *CorruptError {
+	ce := &CorruptError{Namespace: unnamed, What: CorruptManifest}
+	if ns := s.namespaceOf(nsID); ns != nil {
+		ce.Namespace = ns.name
 	}
-	return "[*]"
+	if tableID != "" {
+		ce.Table = unnamed
+		if d := s.tableOf(nsID, tableID); d != nil {
+			ce.Table = d.name
+		}
+	}
+	return ce
+}
+
+// namespaceOf answers the namespace s declares under id, nil for none or
+// a nil s.
+func (s *Schema) namespaceOf(id string) *Namespace {
+	if s == nil {
+		return nil
+	}
+	i := slices.IndexFunc(s.namespaces, func(ns *Namespace) bool { return ns.id == id })
+	if i < 0 {
+		return nil
+	}
+	return s.namespaces[i]
+}
+
+// tableOf answers the table s declares under id in namespace ns, nil for
+// none or a nil s.
+func (s *Schema) tableOf(ns, id string) *tableDef {
+	if s == nil {
+		return nil
+	}
+	i := slices.IndexFunc(s.tables, func(d *tableDef) bool { return d.ns.id == ns && d.id == id })
+	if i < 0 {
+		return nil
+	}
+	return s.tables[i]
+}
+
+// namespaceID answers the stored namespace ID id as a diagnostic names it.
+func (s *Schema) namespaceID(id string) string {
+	if s.namespaceOf(id) == nil {
+		return unnamed
+	}
+	return id
+}
+
+// tableID answers the stored table ID id as a diagnostic names it: id when
+// s declares a table of that ID in any namespace.
+func (s *Schema) tableID(id string) string {
+	if s == nil || !slices.ContainsFunc(s.tables, func(d *tableDef) bool { return d.id == id }) {
+		return unnamed
+	}
+	return id
 }
 
 // CorruptWhat names the fault a *CorruptError found. Its only values are

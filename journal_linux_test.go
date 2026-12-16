@@ -363,8 +363,9 @@ func TestJournalKeepsFindings(t *testing.T) {
 		t.Fatalf("after a restart PendingResets = %+v, want one entry with one finding", entries)
 	}
 	f := entries[0].Findings[0]
-	if f.Reason != bolttable.FindingDescriptor || f.Declaration != `member "extra" (not kept)` || !slices.Equal(f.Keys, []string{key}) {
-		t.Errorf("the finding = %+v, want descriptor %q with key %s", f, `member "extra" (not kept)`, key)
+	want := notKept(fileFingerprint(t, path, []byte("extra")), key)
+	if f.Reason != want.Reason || f.Declaration != want.Declaration || !slices.Equal(f.Keys, want.Keys) {
+		t.Errorf("the finding = %+v, want %+v", f, want)
 	}
 	for _, kv := range journalBytes(t, path) {
 		if strings.Contains(kv, secret) {

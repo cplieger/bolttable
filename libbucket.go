@@ -66,13 +66,13 @@ var (
 )
 
 // storedManifests decodes every manifest the file stores, by namespace
-// ID.
-func storedManifests(tx *bbolt.Tx) ([]*manifest, error) {
+// ID, a fault named as s declares its place.
+func storedManifests(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	entries, err := manifestEntries(tx)
 	if err != nil {
 		return nil, err
 	}
-	return decodeManifests(entries)
+	return decodeManifests(s, entries)
 }
 
 // entry is one key and value read from a bucket, copied; value is nil for
@@ -99,13 +99,13 @@ func manifestEntries(tx *bbolt.Tx) ([]entry, error) {
 	return out, nil
 }
 
-func decodeManifests(entries []entry) ([]*manifest, error) {
+func decodeManifests(s *Schema, entries []entry) ([]*manifest, error) {
 	out := make([]*manifest, 0, len(entries))
 	for _, e := range entries {
 		if e.value == nil {
-			return nil, &CorruptError{Namespace: storedID(e.key), What: CorruptManifest}
+			return nil, s.manifestFault(string(e.key), "")
 		}
-		m, err := decodeManifest(string(e.key), e.value)
+		m, err := decodeManifest(s, string(e.key), e.value)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +125,7 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
-		return nil, fmt.Errorf("%w: the file's schema is %s, this build's %s", ErrFormat, storedID(name), s.name)
+		return nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
 	}
 	if a := lib.Get(attemptsKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
@@ -133,41 +133,42 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if _, err := checkedHead(tx); err != nil {
 		return nil, err
 	}
-	manifests, err := storedManifests(tx)
+	manifests, err := storedManifests(tx, s)
 	if err != nil {
 		return nil, err
 	}
 	recorded := map[string]*manifest{}
 	for _, m := range manifests {
 		recorded[m.namespace] = m
-		if cerr := crossCheck(tx.Bucket([]byte(m.namespace)), m); cerr != nil {
+		if cerr := crossCheck(tx.Bucket([]byte(m.namespace)), m, s); cerr != nil {
 			return nil, cerr
 		}
 	}
 	c := tx.Cursor()
 	for name, _ := c.First(); name != nil; name, _ = c.Next() {
 		if _, ok := recorded[string(name)]; !ok && !bytes.Equal(name, libraryBucket) {
-			return nil, &CorruptError{Namespace: storedID(name), What: CorruptManifest}
+			return nil, s.manifestFault(string(name), "")
 		}
 	}
 	return manifests, nil
 }
 
 // crossCheck requires ns, the namespace bucket of m, to hold a bucket for
-// each table m records and nothing else.
-func crossCheck(ns *bbolt.Bucket, m *manifest) error {
+// each table m records and nothing else, a fault named as s declares its
+// place.
+func crossCheck(ns *bbolt.Bucket, m *manifest, s *Schema) error {
 	if ns == nil {
-		return &CorruptError{Namespace: m.namespace, What: CorruptManifest}
+		return s.manifestFault(m.namespace, "")
 	}
 	for i := range m.tables {
 		if id := m.tables[i].id; ns.Bucket([]byte(id)) == nil {
-			return &CorruptError{Namespace: m.namespace, Table: id, What: CorruptManifest}
+			return s.manifestFault(m.namespace, id)
 		}
 	}
 	c := ns.Cursor()
 	for k, _ := c.First(); k != nil; k, _ = c.Next() {
 		if !slices.ContainsFunc(m.tables, func(t tableEntry) bool { return t.id == string(k) }) {
-			return &CorruptError{Namespace: m.namespace, Table: storedID(k), What: CorruptManifest}
+			return s.manifestFault(m.namespace, string(k))
 		}
 	}
 	return nil

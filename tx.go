@@ -71,14 +71,14 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 	if err != nil {
 		return nil, err
 	}
-	manifests, err := decodeManifests(entries)
+	manifests, err := decodeManifests(r.schema, entries)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DeclarationDigest, 0, len(manifests))
 	for _, m := range manifests {
 		b, end := m.encode()
-		out = append(out, DeclarationDigest{Namespace: m.namespace, Digest: sha256.Sum256(b[:end]), Declared: r.schema.declares(m.namespace)})
+		out = append(out, DeclarationDigest{Namespace: m.namespace, Digest: sha256.Sum256(b[:end]), Declared: r.schema.namespaceOf(m.namespace) != nil})
 	}
 	slices.SortFunc(out, func(a, b DeclarationDigest) int { return cmp.Compare(a.Namespace, b.Namespace) })
 	return out, nil
@@ -100,9 +100,4 @@ func guardRead[T any](read func() (T, error)) (T, error) {
 		return zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
 	}
 	return v, err
-}
-
-// declares reports whether s declares the namespace id.
-func (s *Schema) declares(id string) bool {
-	return slices.ContainsFunc(s.namespaces, func(ns *Namespace) bool { return ns.id == id })
 }

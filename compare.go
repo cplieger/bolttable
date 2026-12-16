@@ -128,7 +128,7 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 				return nil, nil, err
 			}
 		case ok:
-			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, st.m.namespace))
+			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, c.s.namespaceID(st.m.namespace)))
 		case c.ns[d.id] != nil:
 			c.find(d, FindingReserved, fmt.Sprintf("table ID %s (held by namespace %s)", d.id, d.id))
 		default:
@@ -199,12 +199,10 @@ func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tabl
 // scoped to the namespace.
 func (c *comparison) compareNamespace(ns *Namespace) {
 	if holder, ok := c.tables[ns.id]; ok {
-		c.findNamespace(ns, FindingReserved, fmt.Sprintf("namespace ID %s (held by table %s of namespace %s)", ns.id, ns.id, holder.m.namespace))
+		c.findNamespace(ns, FindingReserved, fmt.Sprintf("namespace ID %s (held by table %s of namespace %s)", ns.id, ns.id, c.s.namespaceID(holder.m.namespace)))
 	}
-	if m := c.ns[ns.id]; m != nil {
-		for _, s := range sectionsScoped(m, "") {
-			c.findNamespace(ns, FindingFeature, "section "+s)
-		}
+	if m := c.ns[ns.id]; m != nil && unknownSection(m, "") {
+		c.findNamespace(ns, FindingFeature, unknownSectionDeclaration)
 	}
 }
 
@@ -213,7 +211,7 @@ func (c *comparison) compareNamespace(ns *Namespace) {
 func (c *comparison) newTable(d *tableDef) {
 	for _, st := range c.tables {
 		if st.entry.prefix == d.prefix {
-			c.find(d, FindingReserved, fmt.Sprintf("prefix %d (held by table %s)", d.prefix, st.entry.id))
+			c.find(d, FindingReserved, fmt.Sprintf("prefix %d (held by table %s)", d.prefix, c.s.tableID(st.entry.id)))
 		}
 	}
 	if m := c.ns[d.ns.id]; m != nil {
@@ -253,25 +251,25 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 		switch {
 		case slices.Contains(built, id):
 		case id.kind != 'u':
-			c.block(d, stepRebuild, id.declaration())
+			c.block(d, stepRebuild, id.declaration(d))
 		case removes(d, RemoveIndex, id.name, id.revision):
-			c.block(d, stepRemoval, id.declaration())
+			c.block(d, stepRemoval, id.declaration(d))
 		default:
-			c.constraint(d, FindingConstraint, id.declaration())
+			c.constraint(d, FindingConstraint, id.declaration(d))
 		}
 	}
 	for _, id := range built {
 		switch {
 		case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
-			c.block(d, stepRebuild, id.declaration())
+			c.block(d, stepRebuild, id.declaration(d))
 		case id.kind != 'u':
 		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
 			c.constraint(d, FindingReserved, "unique index "+id.name+" (reserved under revision "+id.revision+")")
 		case slices.Contains(st.entry.derived, id):
 		case st.m.clearable && d.ns.clearable:
-			c.clearTrigger(d, Finding{Reason: FindingConstraint, Declaration: id.declaration()})
+			c.clearTrigger(d, Finding{Reason: FindingConstraint, Declaration: id.declaration(d)})
 		default:
-			c.block(d, stepUniqueBuild, id.declaration())
+			c.block(d, stepUniqueBuild, id.declaration(d))
 		}
 	}
 }
@@ -343,6 +341,14 @@ func (c *comparison) storedCascadeDiffers(id []byte, defs map[string]*tableDef) 
 		return
 	}
 	c.differing = append(c.differing, [2]string{parent, child})
+	var declared [][2]string
+	if d := defs[parent]; d != nil {
+		for _, cs := range d.cascades {
+			declared = append(declared, [2]string{cs.name, cs.revision})
+		}
+		declared = append(declared, d.removalsOf(RemoveCascade)...)
+	}
+	name, revision = bound(name, revision, declared)
 	for _, end := range []string{parent, child} {
 		if d := defs[end]; d != nil {
 			c.constraint(d, FindingConstraint, "cascade "+name+" (revision "+revision+")")
@@ -382,24 +388,25 @@ func holds(records [][]byte, rec []byte) bool {
 	return slices.ContainsFunc(records, func(r []byte) bool { return bytes.Equal(r, rec) })
 }
 
-// features refuses each unknown section of m with an entry scoped to d.
+// features refuses an unknown section of m with an entry scoped to d.
 func (c *comparison) features(d *tableDef, m *manifest) {
-	for _, s := range sectionsScoped(m, d.id) {
-		c.find(d, FindingFeature, "section "+s)
+	if unknownSection(m, d.id) {
+		c.find(d, FindingFeature, unknownSectionDeclaration)
 	}
 }
 
-// sectionsScoped answers the names of m's unknown sections holding an
+// unknownSectionDeclaration is a FindingFeature's declaration: a section
+// this build does not know is no declaration of the caller's, so its
+// name stays unnamed.
+const unknownSectionDeclaration = "section " + unnamed
+
+// unknownSection reports whether one of m's unknown sections holds an
 // entry scoped to scope.
-func sectionsScoped(m *manifest, scope string) []string {
-	var out []string
-	for _, s := range m.others {
+func unknownSection(m *manifest, scope string) bool {
+	return slices.ContainsFunc(m.others, func(s section) bool {
 		entries, _ := splitEntries(s.body)
-		if slices.ContainsFunc(entries, func(e scopedEntry) bool { return e.scope == scope }) {
-			out = append(out, s.name)
-		}
-	}
-	return out
+		return slices.ContainsFunc(entries, func(e scopedEntry) bool { return e.scope == scope })
+	})
 }
 
 // compareCodecs compares the codecs, then the descriptor format, kinds and
@@ -408,10 +415,10 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	e := st.entry
 	var codecs []string
 	if e.keyFormat != d.keyFormat || e.keyRevision != d.keyRevision {
-		codecs = append(codecs, codecDeclaration("key", e.keyFormat, e.keyRevision))
+		codecs = append(codecs, d.storedCodec("key", e.keyFormat, e.keyRevision))
 	}
 	if e.valueFormat != d.valueFormat || e.valueRevision != d.valueRevision {
-		codecs = append(codecs, codecDeclaration("value", e.valueFormat, e.valueRevision))
+		codecs = append(codecs, d.storedCodec("value", e.valueFormat, e.valueRevision))
 	}
 	if len(codecs) > 0 {
 		c.trigger(d, st.m, FindingCodec, codecs...)
@@ -424,7 +431,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	}
 	stored, ok := decodeD1(e.desc)
 	if !ok {
-		return &CorruptError{Namespace: st.m.namespace, Table: e.id, What: CorruptManifest}
+		return c.s.manifestFault(d.ns.id, d.id)
 	}
 	built, _ := decodeD1([]byte(d.desc.bytes))
 	if kinds := kindDifferences(stored, built); len(kinds) > 0 {
@@ -437,8 +444,32 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	return nil
 }
 
-func codecDeclaration(which, format, revision string) string {
+// storedCodec names d's stored key or value codec, which: its format and
+// revision as d declares them on that side, "[*]" where d declares
+// another.
+func (d *tableDef) storedCodec(which, format, revision string) string {
+	declared := [2]string{d.valueFormat, d.valueRevision}
+	if which == "key" {
+		declared = [2]string{d.keyFormat, d.keyRevision}
+	}
+	format, revision = bound(format, revision, [][2]string{declared})
 	return which + " codec " + format + " (revision " + revision + ")"
+}
+
+// bound names a stored name and revision as the declared pairs do: the
+// name when a pair has it, the revision when that pair has it too, each
+// "[*]" otherwise.
+func bound(name, revision string, declared [][2]string) (n, r string) {
+	n, r = unnamed, unnamed
+	for _, p := range declared {
+		if p[0] == name {
+			n = name
+			if p[1] == revision {
+				r = revision
+			}
+		}
+	}
+	return n, r
 }
 
 // trigger is a clear trigger: a candidate when the namespace is clearable
@@ -465,7 +496,7 @@ func (c *comparison) keptSide(d *tableDef) {
 	switch e := st.entry; {
 	case !st.m.clearable && d.ns.clearable:
 		c.find(d, FindingClearBlocked, "stored as kept: open this file once with a release that declares the namespace clearable with the stored codecs ("+
-			codecDeclaration("key", e.keyFormat, e.keyRevision)+", "+codecDeclaration("value", e.valueFormat, e.valueRevision)+"), then this release")
+			d.storedCodec("key", e.keyFormat, e.keyRevision)+", "+d.storedCodec("value", e.valueFormat, e.valueRevision)+"), then this release")
 	case st.m.clearable && !d.ns.clearable:
 		c.find(d, FindingClearBlocked, "declared kept")
 	}
@@ -615,7 +646,7 @@ func (c *comparison) refusal() error {
 // is none.
 func (c *comparison) contractError() *ContractError {
 	if len(c.diffs) > 0 {
-		ce := &ContractError{StoredBuild: string(c.tx.Bucket(libraryBucket).Get(buildKeyName))}
+		ce := &ContractError{}
 		for _, td := range c.diffs {
 			slices.SortFunc(td.Findings, func(a, b Finding) int {
 				return cmp.Or(cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Declaration, b.Declaration))

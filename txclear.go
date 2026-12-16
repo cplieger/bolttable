@@ -14,7 +14,8 @@ import (
 // rolled back, so nothing it wrote committed, the clear included.
 var ErrClearUnacknowledged = errors.New("bolttable: clear left entries unacknowledged")
 
-// ClearBlock names one member of a clear closure that cannot be cleared.
+// ClearBlock names one member of a clear closure that cannot be cleared,
+// each ID "[*]" where the build declares none.
 type ClearBlock struct {
 	Namespace string // namespace ID
 	Table     string // table ID
@@ -136,7 +137,7 @@ func (tx *Tx) clearDefs(tables []TableRef) ([]*tableDef, error) {
 // the build in the transaction's snapshot and answers the
 // plan that clears it, or the clean *ClearRefusedError naming its blocks.
 func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
-	stored, err := storedManifests(tx.phys.tx)
+	stored, err := storedManifests(tx.phys.tx, tx.read.schema)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +170,8 @@ func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	return c.plan(nil)
 }
 
-// txBlocks answers the blocks among members, sorted by namespace and
-// table ID.
+// txBlocks answers the blocks among members, sorted by their stored
+// namespace and table IDs, each then named as the build declares it.
 func (c *comparison) txBlocks(members []string, defs map[string]*tableDef) []ClearBlock {
 	var blocks []ClearBlock
 	for _, id := range members {
@@ -181,6 +182,9 @@ func (c *comparison) txBlocks(members []string, defs map[string]*tableDef) []Cle
 	slices.SortFunc(blocks, func(a, b ClearBlock) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 	})
+	for i := range blocks {
+		blocks[i].Namespace, blocks[i].Table = c.s.namespaceID(blocks[i].Namespace), c.s.tableID(blocks[i].Table)
+	}
 	return blocks
 }
 

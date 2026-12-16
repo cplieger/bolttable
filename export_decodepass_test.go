@@ -61,7 +61,7 @@ func SetDescriptorFormats(newest byte, superseded bool) (restore func()) {
 // DescriptorFormatOf answers the format byte the manifest b stored under
 // key records for table.
 func DescriptorFormatOf(key string, b []byte, table string) byte {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		panic(err)
 	}
@@ -76,7 +76,7 @@ func DescriptorFormatOf(key string, b []byte, table string) byte {
 // DescriptorBytesOf answers the descriptor bytes the manifest b stored
 // under key records for table.
 func DescriptorBytesOf(key string, b []byte, table string) []byte {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		panic(err)
 	}

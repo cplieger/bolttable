@@ -67,8 +67,10 @@ func blockedError(steps []blockedStep) error {
 	return fmt.Errorf("%w: %s lacks a step this open needs: %s", ErrUpgradeBlocked, linkedVersion(), strings.Join(parts, "; "))
 }
 
-// declaration names the index or counter id as a finding does.
-func (id derivedID) declaration() string {
+// declaration names the index or counter id, stored or declared, as a
+// finding on d does: its name and revision as d declares them, by a
+// structure or a Removal.
+func (id derivedID) declaration(d *tableDef) string {
 	kind := "counter"
 	switch id.kind {
 	case 'u':
@@ -76,5 +78,22 @@ func (id derivedID) declaration() string {
 	case 'i':
 		kind = "index"
 	}
-	return kind + " " + id.name + " (revision " + id.revision + ")"
+	declared := d.removalsOf(RemoveIndex)
+	for _, b := range d.derived() {
+		declared = append(declared, [2]string{b.name, b.revision})
+	}
+	name, revision := bound(id.name, id.revision, declared)
+	return kind + " " + name + " (revision " + revision + ")"
+}
+
+// removalsOf answers the name and revision of each of d's Removals of
+// kind.
+func (d *tableDef) removalsOf(kind RemovalKind) [][2]string {
+	var out [][2]string
+	for _, r := range d.removals {
+		if r.Kind == kind {
+			out = append(out, [2]string{r.Name, r.Revision})
+		}
+	}
+	return out
 }

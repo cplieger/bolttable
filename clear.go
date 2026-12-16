@@ -84,7 +84,7 @@ func (c *comparison) closures() {
 	for i, members := range merged {
 		for _, id := range slices.Sorted(slices.Values(members)) {
 			if why := c.blocks(id); why != "" {
-				blocks[i] = append(blocks[i], Finding{Reason: FindingClearBlocked, Declaration: "table " + id + ": " + why})
+				blocks[i] = append(blocks[i], Finding{Reason: FindingClearBlocked, Declaration: "table " + c.s.tableID(id) + ": " + why})
 			}
 		}
 	}

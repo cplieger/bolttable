@@ -246,12 +246,12 @@ func durableMeta(f *os.File, pages *checkedPages) error {
 
 // metaNotDurable is the durable-meta step's refusal of the open.
 func metaNotDurable(err error) error {
-	return &FileError{Check: FileData, Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
+	return &FileError{Check: FileData, step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
 }
 
 func (op *opening) startEngine(f *os.File) error {
+	op.file = nil // startEngine owns f on every exit
 	e, err := startEngine(f, false, op.logger)
-	op.file = nil
 	if err != nil {
 		return err
 	}
@@ -403,7 +403,7 @@ func (op *opening) planningRead() error {
 		return upgradeFailed(cpErr)
 	}
 	return readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
-		logPending(tx, op.logger)
+		logPending(tx, op.schema, op.logger)
 		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
 		return derr
 	})
@@ -484,7 +484,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 				refused, cerr = readOnlyRefusals(tx, s, manifests)
 			}
 			if cerr == nil {
-				logPending(tx, logger)
+				logPending(tx, s, logger)
 			}
 			return cerr
 		})

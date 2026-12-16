@@ -12,10 +12,10 @@ import (
 )
 
 // storedBytesCase is one arm of TestErrorsCarryNoStoredBytes: run drives a
-// producer over stored bytes, a key or a cause holding marker, logging
-// through logger, and answers the error the caller would get (nil for
-// none). A unit that adds a producer appends its arm from its own test
-// file's init function.
+// producer over stored bytes, a key, a stored name or a cause holding its
+// marker, logging through logger, and answers the error the caller would
+// get (nil for none). A unit that adds a producer appends its arm from
+// its own test file's init function.
 type storedBytesCase struct {
 	name string
 	run  func(t *testing.T, marker string, logger *slog.Logger) error
@@ -28,47 +28,55 @@ var causeFields = map[string]bool{
 	"CallbackError.Err": true, "PanicError.Value": true, "CorruptError.Subject": true,
 }
 
-const marker = "Mk7markerQ9"
+// The markers each arm runs with: one outside the declaration ID rules,
+// and tokenMarker, which passes them, so an arm that plants a name shows
+// the bound is the declaration, never the ID grammar.
+const (
+	marker      = "Mk7markerQ9"
+	tokenMarker = "tok_mk7markerq9"
+)
 
-// markerForms is the marker raw, in hex and in base64.
-func markerForms() []string {
-	b := []byte(marker)
+// markerForms is m raw, in hex and in base64.
+func markerForms(m string) []string {
+	b := []byte(m)
 	return []string{
-		marker, hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
+		m, hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
 		base64.StdEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
 		base64.URLEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b),
 	}
 }
 
 func TestErrorsCarryNoStoredBytes(t *testing.T) {
-	for _, c := range storedBytesCases {
-		t.Run(c.name, func(t *testing.T) {
-			rec, logger := newRecorder()
-			err := c.run(t, marker, logger)
-			var texts []string
-			if err != nil {
-				texts = append(texts, "Error() "+err.Error())
-				texts = append(texts, exportedTexts(err)...)
-			}
-			for _, r := range rec.all() {
-				texts = append(texts, "msg "+r.Message)
-				for k, v := range attrs(r) {
-					texts = append(texts, "attr "+k+" "+v.String())
+	for _, m := range []string{marker, tokenMarker} {
+		for _, c := range storedBytesCases {
+			t.Run(m+"/"+c.name, func(t *testing.T) {
+				rec, logger := newRecorder()
+				err := c.run(t, m, logger)
+				var texts []string
+				if err != nil {
+					texts = append(texts, "Error() "+err.Error())
+					texts = append(texts, exportedTexts(err)...)
 				}
-			}
-			for _, text := range texts {
-				for _, form := range markerForms() {
-					if strings.Contains(text, form) {
-						t.Errorf("%s holds the marker as %q", text, form)
+				for _, r := range rec.all() {
+					texts = append(texts, "msg "+r.Message)
+					for k, v := range attrs(r) {
+						texts = append(texts, "attr "+k+" "+v.String())
 					}
 				}
-			}
-		})
+				for _, text := range texts {
+					for _, form := range markerForms(m) {
+						if strings.Contains(text, form) {
+							t.Errorf("%s holds the marker as %q", text, form)
+						}
+					}
+				}
+			})
+		}
 	}
 }
 
-// exportedTexts answers every exported field of each error in err's chain,
-// outside the named cause fields, rendered with %v.
+// exportedTexts answers every string reached through the exported fields
+// of each error in err's chain, outside the named cause fields.
 func exportedTexts(err error) []string {
 	var out []string
 	seen := map[error]bool{}
@@ -88,7 +96,7 @@ func exportedTexts(err error) []string {
 				if !f.IsExported() || causeFields[v.Type().Name()+"."+f.Name] {
 					continue
 				}
-				out = append(out, v.Type().Name()+"."+f.Name+" "+reflectText(v.Field(i)))
+				out = stringsIn(v.Field(i), v.Type().Name()+"."+f.Name, out)
 			}
 		}
 		switch u := e.(type) {
@@ -104,9 +112,39 @@ func exportedTexts(err error) []string {
 	return out
 }
 
-func reflectText(v reflect.Value) string {
-	if !v.CanInterface() {
-		return ""
+// stringsIn appends every string v holds, through pointers, interfaces,
+// slices, arrays, maps and exported struct fields, each after its field
+// path, to out.
+func stringsIn(v reflect.Value, at string, out []string) []string {
+	switch v.Kind() {
+	case reflect.String:
+		return append(out, at+" "+v.String())
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return stringsIn(v.Elem(), at, out)
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			b := make([]byte, v.Len())
+			for i := range b {
+				b[i] = byte(v.Index(i).Uint())
+			}
+			return append(out, at+" "+string(b))
+		}
+		for i := range v.Len() {
+			out = stringsIn(v.Index(i), fmt.Sprintf("%s[%d]", at, i), out)
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			out = stringsIn(it.Value(), at+"[]", stringsIn(it.Key(), at+" key", out))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Type().Field(i); f.IsExported() {
+				out = stringsIn(v.Field(i), at+"."+f.Name, out)
+			}
+		}
+	default:
 	}
-	return fmt.Sprintf("%v", v.Interface())
+	return out
 }

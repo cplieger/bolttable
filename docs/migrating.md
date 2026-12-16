@@ -2,6 +2,18 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## Errors name a stored identity only as the build declares it
+
+An error or log line names a namespace, table, index, counter, cascade, clear group, feature section, codec format or revision read from the file only where this build declares that name at that place, and reads `[*]` elsewhere; a JSON member only the file holds reads as its fingerprint. This covers `*ContractError` findings, `*CorruptError`, `ErrUpgradeBlocked`, `*ClearRefusedError` blocks and the `bolttable.reset.pending` line. A stored cascade the build no longer declares reads `cascade [*] (revision [*])`, and one it declares under another revision `cascade owns (revision [*])`. Reads of stored data, such as `PendingResets` and `Declarations`, still answer the stored names.
+
+1. Match a finding by its `Reason`, not by the text of its `Declaration`.
+2. `ContractError.StoredBuild` is removed: the error no longer names the build that wrote the file. Take the build you ran before from your own release records.
+3. `AckClear` and `DeleteUnparsableRows` refuse a table the build does not declare without quoting the names you passed.
+
+## A no-write `Update` whose rollback panicked answers `ErrCommit`
+
+An `Update` that wrote nothing, whose rollback panicked, still answers the `*PanicError`, now under `ErrCommit`, with `WriteOutcome` `OutcomeWriteFault`; the open is fenced. `AfterCommit` of a no-write `Update` runs only once its rollback returned. Test for `ErrCommit` or the outcome if you handled that panic apart from failed commits.
+
 ## Files of an earlier layout are refused
 
 This build writes layout 3. An open of a file written by `v2.0.0-dev.1` or `v2.0.0-dev.2`, which hold layout 2, answers `ErrFormat`. Reseed the store: remove the data file with the app stopped, and let `Create` build a new one.
@@ -21,7 +33,7 @@ A failure to grow the data file, which the engine reports with no errno, reads `
 
 ## `FileError.Path` is a method
 
-`FileError` has no `Path` field. Call `Path()`, which answers the refused file relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. It is empty for the data file and its directory, which the caller named. A lock taken in a missing directory, by `LockPath`, `TryLockPath` or `Open`, names the lock file, `x.db.lock`; `OpenReadOnly` takes no lock, so its `Path()` stays empty. Join it to the directory you opened the store in if you need the full name.
+`FileError` has no `Path` field. Call `Path()`, which answers the refused file relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. It is empty for the data file and its directory, which the caller named. A lock taken in a missing directory, by `LockPath`, `TryLockPath` or `Open`, names the lock file, `x.db.lock`; `OpenReadOnly` takes no lease on that file, only a shared lock on the data file, so its `Path()` stays empty. Join it to the directory you opened the store in if you need the full name.
 
 A failed prune of a copy is now a `*FileError` whose check is `FilePrivateDir`, with `Path()` naming the copy.
 

@@ -79,11 +79,11 @@ func fileError(check FileCheck, path string, err error) *FileError {
 
 // free is err, an error of the operating system, filesafe or the engine,
 // projected so that no path is left in it (internal/pathfree): it keeps
-// the errnos, the library's own errors and the sentinels of filesafe, the
-// context and io/fs.
+// the errnos, the library's own errors and sentinels, and those of
+// filesafe, the context and io/fs.
 func free(err error) error { return pathfree.Free(err, freeSentinels) }
 
-// freeSentinels are the sentinels free keeps.
+// freeSentinels are the library's sentinels free keeps.
 var freeSentinels = []error{
 	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
@@ -91,15 +91,6 @@ var freeSentinels = []error{
 	ErrLocked, ErrInvalidFile, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
 	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
 	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, ownedfile.ErrRefused,
-	filesafe.ErrEmptyPath, filesafe.ErrUnsafePath, filesafe.ErrInvalidArgument,
-	filesafe.ErrFileTooLarge, filesafe.ErrSymlinkTarget, filesafe.ErrRaced,
-	filesafe.ErrNotRegular, filesafe.ErrNotDirectory, filesafe.ErrNotOwned,
-	filesafe.ErrModeTooOpen, filesafe.ErrLeaseHeld, filesafe.ErrModeNotStored,
-	filesafe.ErrParentNotSynced, filesafe.ErrAborted, filesafe.ErrFileBusy,
-	filesafe.ErrModeUnsupported,
-	context.Canceled, context.DeadlineExceeded, os.ErrDeadlineExceeded,
-	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,
-	errors.ErrUnsupported,
 }
 
 // reasons are fixed phrases for the verdicts an errno beside them would

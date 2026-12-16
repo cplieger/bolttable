@@ -5,12 +5,16 @@
 package pathfree
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // The projection's bounds, which a cyclic or shared tree reaches: past
@@ -28,8 +32,22 @@ var ErrWithheld = errors.New("cause withheld")
 // module's too.
 var module = "github.com/cplieger/bolttable/v2"
 
-// Free is err projected. A syscall.Errno, one of sentinels and an error of
-// a type this module defines are kept as themselves; an *fs.PathError,
+// common are the sentinels Free keeps for every caller: filesafe's, the
+// context's, io/fs's and errors.ErrUnsupported.
+var common = []error{
+	filesafe.ErrEmptyPath, filesafe.ErrUnsafePath, filesafe.ErrInvalidArgument,
+	filesafe.ErrFileTooLarge, filesafe.ErrSymlinkTarget, filesafe.ErrRaced,
+	filesafe.ErrNotRegular, filesafe.ErrNotDirectory, filesafe.ErrNotOwned,
+	filesafe.ErrModeTooOpen, filesafe.ErrLeaseHeld, filesafe.ErrModeNotStored,
+	filesafe.ErrParentNotSynced, filesafe.ErrAborted, filesafe.ErrFileBusy,
+	filesafe.ErrModeUnsupported,
+	context.Canceled, context.DeadlineExceeded, os.ErrDeadlineExceeded,
+	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,
+	errors.ErrUnsupported,
+}
+
+// Free is err projected. A syscall.Errno, one of common or of sentinels
+// and an error of a type this module defines are kept as themselves; an *fs.PathError,
 // *os.LinkError or *os.SyscallError stands for its cause. Any other error
 // stands for its parts: the sentinels its own Is matches, then its causes
 // projected. One part stands alone; several join under an error whose
@@ -38,7 +56,7 @@ func Free(err error, sentinels []error) error {
 	if err == nil {
 		return nil
 	}
-	p := projection{sentinels: sentinels, visits: maxVisits}
+	p := projection{sentinels: append(slices.Clone(common), sentinels...), visits: maxVisits}
 	return p.project(err, 0)
 }
 

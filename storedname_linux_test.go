@@ -16,9 +16,7 @@ import (
 )
 
 // The stored-name arms of TestErrorsCarryNoStoredBytes: each plants a
-// stored name holding the marker where a declaration's name goes, opens
-// the file both ways, and requires the writable open's answer to be the
-// class the arm names.
+// stored name holding the marker where a declaration's name goes.
 func init() {
 	for _, a := range storedNameArms {
 		storedBytesCases = append(storedBytesCases, storedBytesCase{"the stored name in " + a.name, a.run})

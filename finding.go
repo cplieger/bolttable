@@ -21,28 +21,33 @@ type finding struct {
 type pieceKind byte
 
 const (
-	pieceText      pieceKind = iota // fixed text or the build's own declaration
+	pieceText      pieceKind = iota // fixed text
+	pieceDeclared                   // the build's own declaration, printed; name and revision the identity it stands for
 	pieceNamespace                  // a stored namespace ID
 	pieceTable                      // a stored table ID of namespace ns
 	pieceDerived                    // an index or counter of table ns/table; side is its kind byte
-	pieceCascade                    // a cascade stored in namespace ns between ends
+	pieceCascade                    // a cascade stored in namespace ns; table is its whole stored identity
 	pieceCodec                      // the key (side 'k') or value codec of table ns/table
 	pieceSection                    // a feature section this build does not know
 	pieceMember                     // a decode-pass member: name is its typed path, revision its loss
 )
 
-// piece is one part of a finding's declaration.
 type piece struct {
 	ns, table      string
 	name, revision string
-	ends           [2]string
-	printed        string // pieceMember: the pass's binding of the path against the build's descriptor
+	printed        string // pieceDeclared and pieceMember only; never compared
 	kind           pieceKind
 	side           byte
 }
 
 func literal(s string) piece {
 	return piece{kind: pieceText, name: s}
+}
+
+// declaredPiece prints text, the build's own declaration of the identity
+// id at revision.
+func declaredPiece(text, id, revision string) piece {
+	return piece{kind: pieceDeclared, name: id, revision: revision, printed: text}
 }
 
 func namespacePiece(id string) piece {
@@ -72,7 +77,7 @@ func (d *tableDef) codecPiece(side byte, format, revision string) piece {
 // raw appends p's identity, every field but printed, to b.
 func (p *piece) raw(b []byte) []byte {
 	b = append(b, byte(p.kind), p.side)
-	for _, s := range []string{p.ns, p.table, p.name, p.revision, p.ends[0], p.ends[1]} {
+	for _, s := range []string{p.ns, p.table, p.name, p.revision} {
 		b = appendString(b, s)
 	}
 	return b
@@ -101,7 +106,6 @@ func appendFinding(fs []finding, f finding) []finding {
 	return append(fs, f)
 }
 
-// publish answers f as the Finding a caller reads.
 func (s *Schema) publish(f finding) Finding {
 	var b strings.Builder
 	for i := range f.decl {
@@ -118,15 +122,14 @@ func (s *Schema) publishAll(fs []finding) []Finding {
 	return out
 }
 
-// derivedWords names each index and counter kind.
 var derivedWords = map[byte]string{'c': "counter", 'i': "index", 'u': "unique index"}
 
-// render prints p, each stored identity as s declares it at p's place, and
-// unnamed where s declares nothing it matches there.
 func (s *Schema) render(p *piece) string {
 	switch p.kind {
 	case pieceText:
 		return p.name
+	case pieceDeclared:
+		return p.printed
 	case pieceMember:
 		return "member " + p.printed + " (" + p.revision + ")"
 	case pieceNamespace:

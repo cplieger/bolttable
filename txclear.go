@@ -204,10 +204,14 @@ func (c *comparison) txBlock(id string, d *tableDef) string {
 }
 
 // namespaceOf answers the namespace ID that stores table id, or that
-// declares it as d when the file does not store it.
+// declares it as d when the file does not store it; "" for neither, a
+// stored cascade's child the file lacks.
 func (c *comparison) namespaceOf(id string, d *tableDef) string {
 	if st, ok := c.tables[id]; ok {
 		return st.m.namespace
+	}
+	if d == nil {
+		return ""
 	}
 	return d.ns.id
 }

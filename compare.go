@@ -273,7 +273,7 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 			c.block(d, stepRebuild, new(d.derivedPiece(id)))
 		case id.kind != 'u':
 		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
-			c.constraint(d, FindingReserved, literal("unique index "+id.name+" (reserved under revision "+id.revision+")"))
+			c.constraint(d, FindingReserved, declaredPiece("unique index "+id.name+" (reserved under revision "+id.revision+")", id.name, id.revision))
 		case slices.Contains(st.entry.derived, id):
 		case st.m.clearable && d.ns.clearable:
 			c.clearTrigger(d, newFinding(FindingConstraint, d.derivedPiece(id)))
@@ -323,7 +323,7 @@ func (c *comparison) declaredCascades(stored map[string]bool) {
 // declaredCascade is declaredCascades' check of d's cascade cs.
 func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[string]bool) {
 	if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
-		decl := literal("cascade " + cs.name + " (reserved under revision " + cs.revision + ")")
+		decl := declaredPiece("cascade "+cs.name+" (reserved under revision "+cs.revision+")", string(cs.identity()), "")
 		if c.clearableBoth(cs.child) {
 			c.clearTrigger(cs.child, newFinding(FindingReserved, decl))
 		} else {
@@ -331,7 +331,7 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 		}
 	}
 	if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
-		c.clearTrigger(cs.child, newFinding(FindingConstraint, literal("cascade "+cs.name+" (revision "+cs.revision+")")))
+		c.clearTrigger(cs.child, newFinding(FindingConstraint, declaredPiece("cascade "+cs.name+" (revision "+cs.revision+")", string(cs.identity()), "")))
 	}
 }
 
@@ -345,12 +345,12 @@ func (c *comparison) storedCascadeDiffers(ns string, id []byte, defs map[string]
 	r.bytes()
 	r.byte1()
 	revision := r.str()
-	if defs[parent] != nil && removes(defs[parent], RemoveCascade, name, revision) {
+	if d := c.s.tableOf(ns, parent); d != nil && removes(d, RemoveCascade, name, revision) {
 		c.removed[string(id)] = true
 		return
 	}
 	c.differing = append(c.differing, [2]string{parent, child})
-	p := piece{kind: pieceCascade, ns: ns, name: name, revision: revision, ends: [2]string{parent, child}}
+	p := piece{kind: pieceCascade, ns: ns, table: string(id), name: name, revision: revision}
 	for _, end := range []string{parent, child} {
 		if d := defs[end]; d != nil {
 			c.constraint(d, FindingConstraint, p)
@@ -492,7 +492,7 @@ func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
 				if c.clearableBoth(d) {
 					decl += ": change the value revision of " + d.id + " in this release, or declare the member under a new path"
 				}
-				c.find(d, FindingReserved, literal(decl))
+				c.find(d, FindingReserved, declaredPiece(decl, dr.Path.segs, revision))
 			}
 		}
 	}
@@ -523,7 +523,7 @@ func kindDifferences(stored, built []member) []finding {
 				a.omitZero == omitIsZero || b.omitZero == omitIsZero
 		}
 		if differs {
-			out = append(out, newFinding(FindingMemberKind, literal("member "+cmp.Or(a.path.String(), "(root)"))))
+			out = append(out, newFinding(FindingMemberKind, declaredPiece("member "+cmp.Or(a.path.String(), "(root)"), a.path.segs, "")))
 		}
 	}
 	return out

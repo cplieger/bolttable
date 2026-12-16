@@ -25,12 +25,12 @@ func TestFindingsSortByTheStoredPath(t *testing.T) {
 	base := storedPair()
 	for _, reversed := range []bool{false, true} {
 		path := createContract(t, valued(base, jsonValue[twoPaths]()))
-		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"a":"x","n":1}`, 3: `{"b":"y","n":3}`})
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"b":"y","n":1}`, 3: `{"a":"x","n":3}`})
 		key := orderedKey(t, reversed)
 		writeEngine(t, path, func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte("fpkey"), key[:]) })
 		refusedUnchanged(t, path, base, wantContract(diff("app", "app.t",
-			notKept(fileFingerprint(t, path, []byte("a")), fileFingerprint(t, path, rowKey(1))),
-			notKept(fileFingerprint(t, path, []byte("b")), fileFingerprint(t, path, rowKey(3))))))
+			notKept(fileFingerprint(t, path, []byte("a")), fileFingerprint(t, path, rowKey(3))),
+			notKept(fileFingerprint(t, path, []byte("b")), fileFingerprint(t, path, rowKey(1))))))
 	}
 }
 

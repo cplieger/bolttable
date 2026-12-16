@@ -372,6 +372,7 @@ func TestPendingLogNamesOnlyDeclared(t *testing.T) {
 	path := createContract(t, clearable())
 	putJournalEntry(t, path, "app", "app.t", "later")
 	putJournalEntry(t, path, "app", "app.z", string(bolttable.ClearCodec))
+	putJournalEntry(t, path, "app.other", "app.t", string(bolttable.ClearCodec))
 	rec, logger := newRecorder()
 	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
 	if err != nil {
@@ -385,7 +386,8 @@ func TestPendingLogNamesOnlyDeclared(t *testing.T) {
 			got = append(got, [2]string{a["table_id"].String(), a["code"].String()})
 		}
 	}
-	if want := [][2]string{{"app.t", "[*]"}, {"[*]", string(bolttable.ClearCodec)}}; !slices.Equal(got, want) {
+	want := [][2]string{{"app.t", "[*]"}, {"[*]", string(bolttable.ClearCodec)}, {"[*]", string(bolttable.ClearCodec)}}
+	if !slices.Equal(got, want) {
 		t.Errorf("reset.pending lines = %v, want %v", got, want)
 	}
 }

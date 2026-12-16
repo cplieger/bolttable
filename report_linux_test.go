@@ -1,7 +1,6 @@
 package bolttable_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -13,8 +12,8 @@ func init() {
 
 // undeclaredSealedArm stores two Sealed tables, one holding a row, and
 // opens a build that declares neither, beside a declared Sealed table
-// holding a row: Report.UndeclaredSealed names the populated undeclared
-// one only, by qualified name.
+// holding a row: Report.UndeclaredSealed counts the populated undeclared
+// one only.
 func undeclaredSealedArm(t *testing.T) {
 	stored := contract{
 		namespaces: []cns{{id: "app"}},
@@ -35,7 +34,7 @@ func undeclaredSealedArm(t *testing.T) {
 	}
 	defer closeDB(t, db)
 	r, err := db.Report(t.Context())
-	if err != nil || !slices.Equal(r.UndeclaredSealed, []string{"app.u"}) {
-		t.Errorf("Report = %+v, %v; want UndeclaredSealed [app.u]", r, err)
+	if err != nil || r.UndeclaredSealed != 1 {
+		t.Errorf("Report = %+v, %v; want UndeclaredSealed 1", r, err)
 	}
 }

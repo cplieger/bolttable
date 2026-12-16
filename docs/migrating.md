@@ -2,6 +2,12 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## `Report.UndeclaredSealed` is a count
+
+`Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare and that hold a row. It no longer lists their names, which are read from the file, so no part of the report names a table the build does not declare.
+
+1. Test `Report.UndeclaredSealed` against zero where you tested the length of the list, and print the count where you printed the names.
+
 ## The private directory refuses access-control grants
 
 bolttable builds on filesafe v1.3.0-dev.7. A writable open refuses the private directory `.<name>.bolttable/`, its `work/` and its `copies/` with a `*FileError` whose check is `FilePrivateDir` when an access-control entry grants another user, a group or everyone any permission beyond read-attributes, read-named-attributes, read-ACL and synchronize, or when the filesystem's access-control list cannot be read, besides the mode checks it made before. `Copies` checks the private directory and its `copies/` the same way.

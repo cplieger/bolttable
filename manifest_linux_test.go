@@ -126,6 +126,17 @@ func layoutEarlierArm(t *testing.T) {
 	if got := storedLayout(t, path); got != served {
 		t.Errorf("the layout record holds %d, want %d", got, served)
 	}
+	// A file of layout 2, as the earlier development tags wrote, through
+	// this build as it is.
+	path = createAtLayout(t, 2)
+	opensAt(t, path, served, func(t *testing.T, err error) {
+		if !errors.Is(err, bolttable.ErrFormat) {
+			t.Errorf("err = %v, want ErrFormat", err)
+		}
+	})
+	if got := storedLayout(t, path); got != 2 {
+		t.Errorf("the layout record holds %d, want 2", got)
+	}
 }
 
 func storedLayout(t *testing.T, path string) uint32 {

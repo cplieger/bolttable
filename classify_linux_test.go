@@ -17,7 +17,6 @@ import (
 // namespace kind the case declares: a clear runs, and a step this tag
 // lacks refuses with ErrUpgradeBlocked.
 
-// outcome checks one open of path under c.
 type outcome func(t *testing.T, path string, c contract)
 
 // opens requires the open to succeed and record c's manifest, each table

@@ -6,7 +6,8 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 `Options` has no `Build` field, and the library no longer writes a build record into the file. An open leaves the record an earlier build wrote as it is and never reads it.
 
-1. Delete `Build` from every `bolttable.Options` you set, `bolttabletest`'s included. Keep the version you release in your own records.
+1. Delete `Build` from every `bolttable.Options` you set, `bolttabletest`'s included.
+2. Keep the version you release in your own records.
 
 ## `Report.UndeclaredSealed` is a count
 

@@ -795,12 +795,8 @@ func unionRecords(a, b [][]byte) [][]byte {
 // each commit point that commits.
 var commitPointStatsHook func(bbolt.TxStats)
 
-// commitPoint applies p in one library write transaction: the
-// cleared tables' moves into the retired area, the created namespaces'
-// and tables' buckets and the cleared tables' empty ones, the raised
-// generation, each changed manifest replaced whole, the clears' journal
-// entries and the one reserved mark. A plan that changes nothing writes
-// nothing.
+// commitPoint applies p in one library write transaction; a plan that
+// changes nothing writes nothing.
 func commitPoint(h *handle, p *plan) (err error) {
 	if p.empty() {
 		return nil

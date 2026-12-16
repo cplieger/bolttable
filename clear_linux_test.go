@@ -32,8 +32,7 @@ func blockedBy(id, why string) bolttable.Finding {
 // bytes.
 func tableHalf(g bolttable.Generation) uint64 { return binary.BigEndian.Uint64(g[16:]) }
 
-// openUnder opens path under c and answers the DB, closed when the test
-// ends, with c's row-valued tables by ID.
+// openUnder's DB closes when the test ends.
 func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, all := c.declare(t)
@@ -64,8 +63,8 @@ func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 	return entries
 }
 
-// openPending opens path under c, waits for the retired area's deletion,
-// closes the open and answers its pending entries and its epoch.
+// openPending reads once the open's retired deletion has finished, and
+// closes the open before it returns.
 func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntry, [16]byte) {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})

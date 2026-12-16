@@ -228,11 +228,10 @@ func TestOneReservationRefusesEveryFoldedMember(t *testing.T) {
 	})
 }
 
-// A library record this build does not know, such as the build record
-// earlier builds wrote or one a later build writes, is ignored and kept:
-// the open never refuses it, and its commit point leaves it as stored.
 func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	path := createContract(t, storedPair())
+	// "build" is the record earlier builds wrote; "zz-later" stands for a
+	// record of a later build.
 	records := map[string]string{"build": "build-a", "zz-later": "x"}
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		for k, v := range records {
@@ -242,9 +241,22 @@ func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 		}
 		return nil
 	})
+	kept := func(after string) {
+		t.Helper()
+		readEngine(t, path, func(tx *bbolt.Tx) error {
+			for k, want := range records {
+				if v := tx.Bucket(bolttable.LibraryBucket).Get([]byte(k)); string(v) != want {
+					t.Errorf("the %s record reads %q after the %s, want %s", k, v, after, want)
+				}
+			}
+			return nil
+		})
+	}
 	grown := storedPair()
 	grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})
 	opensUnder(t, path, grown)
+	wantManifestOf(t, path, grown, "app", map[string]uint64{"app.v": 2})
+	kept("commit point")
 	db, err := bolttable.OpenReadOnly(t.Context(), path, grown.schema(t), bolttable.ReadOptions{})
 	if err != nil {
 		t.Fatalf("OpenReadOnly = %v", err)
@@ -252,12 +264,5 @@ func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
-	readEngine(t, path, func(tx *bbolt.Tx) error {
-		for k, want := range records {
-			if v := tx.Bucket(bolttable.LibraryBucket).Get([]byte(k)); string(v) != want {
-				t.Errorf("the %s record reads %q after the opens, want %s", k, v, want)
-			}
-		}
-		return nil
-	})
+	kept("read-only open")
 }

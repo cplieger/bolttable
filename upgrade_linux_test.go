@@ -28,8 +28,7 @@ func manyRows(n int) map[uint64]string {
 	return rows
 }
 
-// openWith opens path under c with Name app and o's other fields, closed
-// when the test ends.
+// openWith sets o.Name to app; the DB closes when the test ends.
 func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolttable.DB, error) {
 	t.Helper()
 	o.Name = "app"
@@ -719,9 +718,9 @@ func threeTables(silent bool) contract {
 	return c.with("app.v", func(d *ctable) { d.o.Silent = silent })
 }
 
-// marksOver opens path under c and answers the log revisions the open
-// added and the head and lastmark it left.
-func marksOver(t *testing.T, path string, c contract) (added []uint64, head, lastMark uint64, entries map[uint64][]byte) {
+// marksOver opens path under c and answers the log revisions retained
+// after it, each one's entry, and the head and lastmark it left.
+func marksOver(t *testing.T, path string, c contract) (retained []uint64, head, lastMark uint64, entries map[uint64][]byte) {
 	t.Helper()
 	db, _ := openUnder(t, path, c)
 	head, lastMark, revs := logState(t, db)

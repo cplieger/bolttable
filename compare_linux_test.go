@@ -262,7 +262,7 @@ func storedPair() contract {
 	}
 }
 
-// createContract creates a store under c and answers its path, closed.
+// createContract's store is closed when it returns.
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -274,7 +274,7 @@ func createContract(t *testing.T, c contract) string {
 	return path
 }
 
-// openContract opens path under c and closes it.
+// openContract closes the DB before it returns.
 func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})

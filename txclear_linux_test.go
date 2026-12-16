@@ -249,9 +249,8 @@ func declareRows(t *testing.T, c contract) (*bolttable.Schema, map[string]*boltt
 	return s, rows
 }
 
-// txClearStoreOf creates a store under c whose every table holds rows 1
-// and 2 with n 1, and opens it under schema s and o, named app, closed
-// when the test ends.
+// txClearStoreOf's tables each hold rows 1 and 2; the DB closes when the
+// test ends.
 func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string) {
 	t.Helper()
 	path := createContract(t, c)

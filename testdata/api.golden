@@ -2362,12 +2362,11 @@ type Store struct {
     Store is a store the kit created under t.TempDir(), served by a Live.
 
 func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store
-    NewStore creates a store at a new path under t.TempDir() with s and o:
-    Create, closing the *DB it returns (no open of a Live creates a file),
-    then NewLive, then setup on that handle, then Live.Open, so the first open
-    already runs the app's hooks. It closes the current handle in t.Cleanup.
-    A failure, setup's included, fails the test. An empty o.Name is set to
-    "bolttabletest" (it is required); NewDB does the same.
+    NewStore creates a store under t.TempDir() with s and o, served by a Live:
+    setup runs on that Live before its first open, so the first open already
+    runs the app's hooks. The current handle closes in t.Cleanup. A failure,
+    setup's included, fails the test. An empty o.Name is set to "bolttabletest",
+    as NewDB does.
 
 func (st *Store) Crash(t testing.TB)
     Crash is a restart after a kill: Crash on the current handle, then a fresh

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -863,4 +864,145 @@ func TestSuiteLeavesNothingMapped(t *testing.T) {
 		}
 		nothingLeft(t, dir)
 	})
+}
+
+func TestShardsHoldEveryPointOnce(t *testing.T) {
+	for n := 1; n <= 4; n++ {
+		for p := range 23 {
+			held := 0
+			for i := 1; i <= n; i++ {
+				if (shard{i: i, n: n}).holds(p) {
+					held++
+				}
+			}
+			if held != 1 {
+				t.Errorf("point %d is in %d of %d shards, want 1", p, held, n)
+			}
+		}
+	}
+	for _, c := range []struct {
+		arg  string
+		want shard
+		ok   bool
+	}{
+		{"1/1", shard{1, 1}, true},
+		{"2/3", shard{2, 3}, true},
+		{"3/3", shard{3, 3}, true},
+		{"0/3", shard{}, false},
+		{"4/3", shard{}, false},
+		{"1/0", shard{}, false},
+		{"3", shard{}, false},
+		{"a/3", shard{}, false},
+		{"1/b", shard{}, false},
+		{"", shard{}, false},
+	} {
+		if got, ok := parseShard(c.arg); got != c.want || ok != c.ok {
+			t.Errorf("parseShard(%q) = %v, %v, want %v, %v", c.arg, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// recordSeed records seed 1's run of the workload asChild set into a
+// record directory under its own working directory and answers that
+// directory.
+func recordSeed(t *testing.T) string {
+	t.Helper()
+	work := privateDir(t)
+	dir := filepath.Join(work, "record")
+	var out bytes.Buffer
+	if rc := record(t.Context(), work, dir, 1, &out); rc != 0 {
+		t.Fatalf("record rc %d:\n%s", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "record seed=1 entries=5 points=6\n") || strings.Contains(out.String(), "point seed=") {
+		t.Errorf("record printed %q, want its point count and no point", out.String())
+	}
+	if entries, _ := os.ReadDir(work); len(entries) != 1 || entries[0].Name() != "record" {
+		t.Errorf("record left %v in its working directory, want only the record", entries)
+	}
+	return dir
+}
+
+func TestReplayShardsCheckEveryPointOfTheRecordOnce(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	dir := recordSeed(t)
+	pointLine := regexp.MustCompile(`(?m)^point seed=1 entry=(\d+)/5 `)
+	for n := 1; n <= 4; n++ {
+		seen := map[string]int{}
+		total := 0
+		for i := 1; i <= n; i++ {
+			var out bytes.Buffer
+			work := privateDir(t)
+			if rc := replayRecord(t.Context(), work, dir, 1, shard{i: i, n: n}, &out); rc != 0 {
+				t.Fatalf("shard %d/%d rc %d:\n%s", i, n, rc, out.String())
+			}
+			points := pointLine.FindAllStringSubmatch(out.String(), -1)
+			for _, m := range points {
+				seen[m[1]]++
+			}
+			if want := fmt.Sprintf("shard %d/%d seed=1 points=%d of 6\n", i, n, len(points)); !strings.Contains(out.String(), want) {
+				t.Errorf("shard %d/%d printed %q, want %q", i, n, out.String(), want)
+			}
+			total += len(points)
+			if entries, _ := os.ReadDir(work); len(entries) != 0 {
+				t.Errorf("shard %d/%d left %v in its working directory", i, n, entries)
+			}
+		}
+		for p := range 6 {
+			if got := seen[strconv.Itoa(p)]; got != 1 {
+				t.Errorf("%d shards checked point %d %d times, want once", n, p, got)
+			}
+		}
+		if total != 6 {
+			t.Errorf("%d shards checked %d points, want the record's 6", n, total)
+		}
+	}
+	if s := f.state(); len(s) != 0 {
+		t.Errorf("the fake still holds %v", s)
+	}
+}
+
+func TestReplayFailsTheShardHoldingAFailedPoint(t *testing.T) {
+	asChild(t, "open-1;start-0;ack-0")
+	withAllPhases(t)
+	newFakeHost(t)
+	dir := recordSeed(t)
+	// Only point 3's image ends with mark start-0; of three shards, the
+	// first holds it.
+	t.Setenv(failMarkEnv, "start-0")
+	for i := 1; i <= 3; i++ {
+		var out bytes.Buffer
+		rc := replayRecord(t.Context(), privateDir(t), dir, 1, shard{i: i, n: 3}, &out)
+		errs := errorLines(out.String())
+		switch {
+		case i == 1 && (rc != 1 || len(errs) != 1 || !strings.Contains(errs[0], `seed 1 entry 3/5 after mark "start-0": check failed`)):
+			t.Errorf("shard 1/3 = rc %d, %q, want 1 and the failure at entry 3", rc, errs)
+		case i != 1 && (rc != 0 || len(errs) != 0):
+			t.Errorf("shard %d/3 = rc %d, %q, want 0", i, rc, errs)
+		}
+	}
+}
+
+func TestRecordAndReplayVerbsRefuseBadCommandLines(t *testing.T) {
+	work := t.TempDir()
+	for _, args := range [][]string{
+		{"record", "-work", work, "-seed", "1"},
+		{"record", "-out", work, "-seed", "1"},
+		{"record", "-work", work, "-out", work},
+		{"record", "-work", work, "-out", work, "-seed", "3"},
+		{"record", "-work", work, "-out", work, "-seed", "1", "extra"},
+		{"replay", "-work", work, "-in", work, "-seed", "1"},
+		{"replay", "-work", work, "-in", work, "-shard", "0/3", "-seed", "1"},
+		{"replay", "-work", work, "-in", work, "-shard", "4/3", "-seed", "1"},
+		{"replay", "-work", work, "-shard", "1/3", "-seed", "1"},
+		{"replay", "-in", work, "-shard", "1/3", "-seed", "1"},
+		{"replay", "-work", work, "-in", work, "-shard", "1/3"},
+		{"replay", "-work", work, "-in", work, "-shard", "1/3", "-seed", "1", "-controls-only"},
+	} {
+		var stderr bytes.Buffer
+		if rc := realMain(args, nil, &bytes.Buffer{}, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("%q = %d, %q, want 2 with the usage", args, rc, stderr.String())
+		}
+	}
 }

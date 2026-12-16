@@ -66,7 +66,7 @@ It serves:
 - the change log's reads: `ReadTx.Since`, bounded by `Options.Retention`
 - space: `ReadTx.Space`, `DiskFree` and `FilesystemAt`
 - blob tables: the `Blobs` codec, indexes and counters on a blob's header, and deletes that read the header only
-- errors that name no file: a `*FileError` answers `Path()` relative to the data file's directory, and a `*PanicError` carries a `Trace`.
+- errors whose text names no store path: a `*FileError` answers `Path()` relative to the data file's directory, and a `*PanicError` carries the panic's `Trace`.
 
 Schema evolution, `Verify`, backups, compaction and the store commands are not served yet.
 

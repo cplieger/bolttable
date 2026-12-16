@@ -1718,11 +1718,10 @@ type Removed struct {
 
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	// UndeclaredSealed names, by qualified name, each table the file stores
-	// Sealed that the build does not declare and that holds a row;
-	// storecmd's rotate-key refuses while one stands.
-	UndeclaredSealed []string
-	Upgrade          UpgradeReport
+	Upgrade       UpgradeReport
+	// UndeclaredSealed counts the tables the file stores Sealed that the
+	// build does not declare and that hold a row.
+	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
 }

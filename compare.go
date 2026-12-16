@@ -86,19 +86,18 @@ type difference struct {
 
 // sealedTable is a stored Sealed table the build does not declare.
 type sealedTable struct {
-	ns, id, name string // its namespace ID, table ID and qualified name
+	ns, id string // its namespace ID and table ID
 }
 
 // undeclaredSealed answers the stored Sealed tables s does not declare
-// in their stored namespace, by qualified name.
+// in their stored namespace.
 func (c *comparison) undeclaredSealed() []sealedTable {
 	var out []sealedTable
 	for id, st := range c.tables {
 		if st.rec.sealed && c.decl[id] == nil {
-			out = append(out, sealedTable{ns: st.m.namespace, id: id, name: qualified(st.m.name, st.rec.name)})
+			out = append(out, sealedTable{ns: st.m.namespace, id: id})
 		}
 	}
-	slices.SortFunc(out, func(a, b sealedTable) int { return strings.Compare(a.name, b.name) })
 	return out
 }
 

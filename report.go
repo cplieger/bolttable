@@ -30,11 +30,10 @@ func (c OpenCause) String() string {
 // Report says what an open found and did.
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	// UndeclaredSealed names, by qualified name, each table the file stores
-	// Sealed that the build does not declare and that holds a row;
-	// storecmd's rotate-key refuses while one stands.
-	UndeclaredSealed []string
-	Upgrade          UpgradeReport
+	Upgrade       UpgradeReport
+	// UndeclaredSealed counts the tables the file stores Sealed that the
+	// build does not declare and that hold a row.
+	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
 }
@@ -104,7 +103,7 @@ func (db *DB) buildReport(tx *ReadTx) (Report, error) {
 	r := Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending}
 	for _, t := range db.sealed {
 		if rowsOf(tx.tx, t.ns, t.id) {
-			r.UndeclaredSealed = append(r.UndeclaredSealed, t.name)
+			r.UndeclaredSealed++
 		}
 	}
 	return r, nil

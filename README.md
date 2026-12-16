@@ -56,19 +56,19 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/bol
 
 ## Status
 
-`/v2` is in development: each development tag may change the API and the file format. `docs/migrating.md` lists what each change asks of an app.
+`/v2` is in development: each development tag may change the API and the file format. [docs/migrating.md](docs/migrating.md) lists what each change asks of an app.
 
-The write core and the files beside a store came first. That covers the declarations, the opens, the `Live` handle and `Update` and `Batch` through one writer. It also covers the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract.
+It serves:
 
-The tags since then add:
-
+- the declarations, the opens, the `Live` handle, and `Update` and `Batch` through one writer
+- the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract
 - clears: `Tx.Clear`, `TableGeneration`, the reset journal an app reads with `ReadTx.PendingResets` and acknowledges with `Tx.AckClear`, the copy an open takes before it deletes rows (`Options.Reset`), and the background deletion of a cleared table's old rows
 - the change log's reads: `ReadTx.Since`, bounded by `Options.Retention`
 - space: `ReadTx.Space`, `DiskFree` and `FilesystemAt`
 - blob tables: the `Blobs` codec, indexes and counters on a blob's header, and deletes that read the header only
-- errors that name no absolute path: a `*FileError` answers `Path()` relative to the data file's directory, and a `*PanicError` carries a `Trace`.
+- errors that name no file: a `*FileError` answers `Path()` relative to the data file's directory, and a `*PanicError` carries a `Trace`.
 
-Schema evolution, `Verify`, backups, compaction and the store commands arrive in later development tags.
+Schema evolution, `Verify`, backups, compaction and the store commands are not served yet.
 
 **Warning:** a development tag gives no migration or restore guarantee. This build writes layout 3 and refuses a file of an earlier layout, one written by `v2.0.0-dev.1` or `v2.0.0-dev.2` included, with `ErrFormat`. Build on a development tag only with a store your app can reseed, and reseed it when you upgrade.
 

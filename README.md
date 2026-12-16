@@ -56,11 +56,21 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/bol
 
 ## Status
 
-`v2.0.0-dev.1` is the first development tag of `/v2`. It carries the write core and the files beside a store. That covers the declarations, the opens, the `Live` handle and `Update` and `Batch` through one writer. It also covers the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract.
+`/v2` is in development: each development tag may change the API and the file format. `docs/migrating.md` lists what each change asks of an app.
 
-Schema evolution, the change feed's reads, `Verify`, backups, compaction and the store commands arrive in later development tags. The dev.1 API does not change after the tag, and later tags only add calls, fields and behaviour.
+The write core and the files beside a store came first. That covers the declarations, the opens, the `Live` handle and `Update` and `Batch` through one writer. It also covers the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract.
 
-**Warning:** dev.1 gives no migration or restore guarantee. The next development tag and every later one refuse a dev.1 file with `ErrFormat`. Build on dev.1 only with a store your app can reseed, and reseed it when you upgrade.
+The tags since then add:
+
+- clears: `Tx.Clear`, `TableGeneration`, the reset journal an app reads with `ReadTx.PendingResets` and acknowledges with `Tx.AckClear`, the copy an open takes before it deletes rows (`Options.Reset`), and the background deletion of a cleared table's old rows
+- the change log's reads: `ReadTx.Since`, bounded by `Options.Retention`
+- space: `ReadTx.Space`, `DiskFree` and `FilesystemAt`
+- blob tables: the `Blobs` codec, indexes and counters on a blob's header, and deletes that read the header only
+- errors that name no absolute path: a `*FileError` answers `Path()` relative to the data file's directory, and a `*PanicError` carries a `Trace`.
+
+Schema evolution, `Verify`, backups, compaction and the store commands arrive in later development tags.
+
+**Warning:** a development tag gives no migration or restore guarantee. This build writes layout 3 and refuses a file of an earlier layout, one written by `v2.0.0-dev.1` or `v2.0.0-dev.2` included, with `ErrFormat`. Build on a development tag only with a store your app can reseed, and reseed it when you upgrade.
 
 ## Files beside a store
 
@@ -75,6 +85,7 @@ An `Update` or `Batch` call that returned nil survives a process kill, and power
 - [Files beside a store](docs/files.md) lists the lock file, the private directory and the copies.
 - [Durability](docs/durability.md) states what an acknowledged commit survives.
 - [Writes and errors](docs/writes-and-errors.md) covers the write rules, the error catalogue and the nesting rules.
+- [Migrating](docs/migrating.md) lists what each change to the API or the file format asks of an app.
 - The app guides design an app's [store](docs/app-store.md), [settings](docs/settings.md), [change feed](docs/changefeed.md) and [job records](docs/jobs.md) on bolttable.
 
 ## Contributing

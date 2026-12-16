@@ -27,6 +27,8 @@ A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Cop
 
 `Open`, `Create`, `LockPath` and `TryLockPath` take an exclusive lease on the lock file. It excludes every other writable open and `LockPath` of the same path, in this process and in others. A read-only open takes no lease. It holds the data file's shared engine lock instead, so a writer that starts beside one answers `ErrLocked` at once.
 
+The lease checks the lock file's type and owner, not its mode. Another user who can open the lock file can hold the lease, and your opens then answer `ErrLocked`. Keep the store's directory closed to other users when nobody else may hold it.
+
 Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.
 
 While an install mark stands, every `Open` and `Create` of the path refuses with a `*FileError` whose check is `FileInstall`. The mark stays until the program that started the install finishes it with `ClearInstall`. A read-only open is not refused.

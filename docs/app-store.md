@@ -16,7 +16,7 @@ API: one [`NewLive`][NewLive] handle per file, opened with `Live.Open`, under on
 
 **Every store file MUST be created and kept as [security standard rule 7.11][std-secrets] requires, on every open of a file the app owns, staged files and copies included.** A creation mode covers only a new file, and a volume remounted with looser modes is found only by a check of each handle as it opens.
 
-API: [`Create`][Create] creates the data file mode 0600, and [`LockPath`][LockPath] creates `<path>.lock` mode 0600. Every open checks the data file on the handle it opened. It refuses a symlink, a file that is not regular, one another user owns or one whose group or other permission bits are set, with a [`*FileError`][FileError]. [`OpenReadOnly`][OpenReadOnly], which opens a copy, checks its file the same way. The lock file is refused under those same rules. The private directory, and its `work/` and `copies/` directories, are refused when one is a symlink, not a directory, owned by another user, or open to group or other.
+API: [`Create`][Create] creates the data file mode 0600, and [`LockPath`][LockPath] creates `<path>.lock` mode 0600. Every open checks the data file on the handle it opened. It refuses a symlink, a file that is not regular, one another user owns or one whose group or other permission bits are set, with a [`*FileError`][FileError]. [`OpenReadOnly`][OpenReadOnly], which opens a copy, checks its file the same way. The lock file is refused only as a symlink, a file that is not regular or one another user owns ([The lease](files.md#the-lease)). The private directory, and its `work/` and `copies/` directories, are refused when one is a symlink, not a directory, owned by another user, or open to group or other.
 
 ## One package writes the store
 

@@ -236,22 +236,8 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"mode 0644", func(t *testing.T, lock string) {
-			if err := os.WriteFile(lock, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(lock, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}},
 	} {
-		for _, e := range []struct {
-			name string
-			lock func(string) (*bolttable.Lock, error)
-		}{
-			{"TryLockPath", bolttable.TryLockPath},
-			{"LockPath", func(p string) (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), p) }},
-		} {
+		for _, e := range lockForms(t) {
 			t.Run(c.name+" "+e.name, func(t *testing.T) {
 				dir := t.TempDir()
 				path := filepath.Join(dir, "x.db")
@@ -273,6 +259,45 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 				sameTree(t, dir, before)
 			})
 		}
+	}
+}
+
+// A lock file others can read is leased as it is: only its type and owner
+// are checked.
+func TestLeaseTakesAWideLockFile(t *testing.T) {
+	for _, e := range lockForms(t) {
+		t.Run(e.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "x.db")
+			if err := os.WriteFile(path+".lock", nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path+".lock", 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, dir)
+			l, err := e.lock(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Release(); err != nil {
+				t.Fatal(err)
+			}
+			sameTree(t, dir, before)
+		})
+	}
+}
+
+type lockForm struct {
+	name string
+	lock func(string) (*bolttable.Lock, error)
+}
+
+func lockForms(t *testing.T) []lockForm {
+	t.Helper()
+	return []lockForm{
+		{"TryLockPath", bolttable.TryLockPath},
+		{"LockPath", func(p string) (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), p) }},
 	}
 }
 

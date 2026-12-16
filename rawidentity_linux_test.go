@@ -112,3 +112,28 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 		refusedUnchanged(t, path, storedPair().declaring(cascadeOwns("app.u", "app.t", "c1")), wantContract(diff("app", "app.t", owns), diff("app", "app.u", owns)))
 	})
 }
+
+// A library record this build does not know, such as one a later or an
+// earlier build wrote, is ignored and kept: the open never refuses it.
+func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
+	path := createContract(t, storedPair())
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket(bolttable.LibraryBucket).Put([]byte("zz-later"), []byte("x"))
+	})
+	grown := storedPair()
+	grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})
+	opensUnder(t, path, grown, "build-b")
+	db, err := bolttable.OpenReadOnly(t.Context(), path, grown.schema(t), bolttable.ReadOptions{})
+	if err != nil {
+		t.Fatalf("OpenReadOnly = %v", err)
+	}
+	if err := db.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		if v := tx.Bucket(bolttable.LibraryBucket).Get([]byte("zz-later")); string(v) != "x" {
+			t.Errorf("the unknown record reads %q after the opens, want x", v)
+		}
+		return nil
+	})
+}

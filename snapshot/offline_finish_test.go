@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -427,7 +428,7 @@ func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
 // failure before the marker is cleared leaves the marker and the staged
 // file standing, and the next OpenOffline finishes the install.
 func TestOpenOfflineRecoveryFailures(t *testing.T) {
-	injected := errors.New("injected")
+	var injected error = syscall.EIO
 	cases := []struct {
 		name string
 		call func(c OfflineConfig, a, p string) string

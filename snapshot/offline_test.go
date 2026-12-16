@@ -321,9 +321,10 @@ func walkErrors(err error, f func(error)) {
 	}
 }
 
-// TestOpenOfflineNamesNoPath pins that a file operation failing with an
-// error naming a path answers an error that names none and still matches
-// the errno.
+// TestOpenOfflineNamesNoPath pins that the parent setup failing with an
+// error naming a path, or a lease's file operation failing with the
+// core's path-free error, answers an error that names none and still
+// matches the errno.
 func TestOpenOfflineNamesNoPath(t *testing.T) {
 	for _, call := range []string{"makeParent", "installMark", "clearWork"} {
 		t.Run(call, func(t *testing.T) {
@@ -333,7 +334,10 @@ func TestOpenOfflineNamesNoPath(t *testing.T) {
 			if call == "makeParent" {
 				key += " " + filepath.Dir(c.Accounts.Path)
 			}
-			r.fail[key] = &fs.PathError{Op: "open", Path: filepath.Join(filepath.Dir(c.Accounts.Path), "x"), Err: syscall.EIO}
+			r.fail[key] = &bolttable.FileError{Check: bolttable.FileCleanup, Err: syscall.EIO}
+			if call == "makeParent" {
+				r.fail[key] = &fs.PathError{Op: "open", Path: filepath.Join(filepath.Dir(c.Accounts.Path), "x"), Err: syscall.EIO}
+			}
 			_, err := OpenOffline(t.Context(), c)
 			if errno, ok := errors.AsType[syscall.Errno](err); !ok || errno != syscall.EIO {
 				t.Fatalf("error %v: want errors.As to reach EIO", err)
@@ -341,6 +345,17 @@ func TestOpenOfflineNamesNoPath(t *testing.T) {
 			wantNoPath(t, err, c)
 		})
 	}
+	t.Run("makeParent naming its directory in its own text", func(t *testing.T) {
+		c := validConfig(t)
+		r := recordOps(t)
+		dir := filepath.Dir(c.Accounts.Path)
+		r.fail["makeParent "+dir] = fmt.Errorf("mkdir %s/./: %w", dir, syscall.EIO)
+		_, err := OpenOffline(t.Context(), c)
+		if !errors.Is(err, syscall.EIO) {
+			t.Fatalf("error %v: want EIO", err)
+		}
+		wantNoPath(t, err, c)
+	})
 	t.Run("Close", func(t *testing.T) {
 		c := validConfig(t)
 		o, err := OpenOffline(t.Context(), c)

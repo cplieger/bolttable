@@ -2821,14 +2821,15 @@ func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error)
     answering bolttable.ErrMisuse naming each refused field. It takes
     bolttable.TryLockPath on each part's live path in part order, making
     a missing parent at 0700, and opens the key file within keyFileWait;
-    a held lease answers bolttable.ErrLocked naming its path. Then it finishes
-    or abandons an interrupted install (Finished), answering ErrDamaged for a
-    damaged marker (naming both copies) or a staged entry that is no regular
-    file, and empties work/. An error frees all.
+    a held lease answers bolttable.ErrLocked naming its part or the key file.
+    Then it finishes or abandons an interrupted install (Finished), answering
+    ErrDamaged for a damaged marker (naming both copies) or a staged entry
+    that is no regular file, and empties work/. An error frees all. No error it
+    answers names a path.
 
 func (o *Offline) Close() error
     Close closes the key file and releases both leases. A second Close returns
-    nil.
+    nil. No error it answers names a path.
 
 func (o *Offline) Finished() (out Outcome, ok bool)
     Finished answers the Outcome of the interrupted install OpenOffline finished

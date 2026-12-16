@@ -135,10 +135,10 @@ func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
 	}
 	o := &Offline{sealed: c.Accounts.sealed() || c.Product.sealed()}
 	if err := o.hold(ctx, &c); err != nil {
-		return nil, pathfree.Free(errors.Join(err, o.Close()), "")
+		return nil, errors.Join(err, o.Close())
 	}
 	if err := o.recover(); err != nil {
-		return nil, pathfree.Free(errors.Join(err, o.Close()), "")
+		return nil, errors.Join(err, o.Close())
 	}
 	return o, nil
 }
@@ -192,7 +192,7 @@ func (o *Offline) Close() error {
 	var errs []error
 	if o.keyFile != nil {
 		if err := closeKeyFile(o.keyFile); err != nil {
-			errs = append(errs, fmt.Errorf("snapshot: close the key file: %w", err))
+			errs = append(errs, fmt.Errorf("snapshot: close the key file: %w", free(err)))
 		}
 	}
 	for _, p := range o.parts {
@@ -200,7 +200,24 @@ func (o *Offline) Close() error {
 			errs = append(errs, fmt.Errorf("snapshot: release %s: %w", p.part, err))
 		}
 	}
-	return pathfree.Free(errors.Join(errs...), "")
+	return errors.Join(errs...)
+}
+
+// free is err, an error of sealed, filesafe or the operating system,
+// projected so that no path is left in it (internal/pathfree): it keeps
+// the errnos, bolttable's errors and the sentinels of sealed, filesafe,
+// the context and io/fs.
+func free(err error) error { return pathfree.Free(err, sealedSentinels, nil) }
+
+// sealedSentinels are sealed's sentinels.
+var sealedSentinels = []error{
+	sealed.ErrNoKey, sealed.ErrInvalid, sealed.ErrExpired, sealed.ErrTooLarge,
+	sealed.ErrShortTTL, sealed.ErrLongTTL, sealed.ErrKeyExists, sealed.ErrKeyFileChanged,
+	sealed.ErrNotDurable, sealed.ErrKeyFileInUse, sealed.ErrKeyFileFormat,
+	sealed.ErrUnsafeKeyFile, sealed.ErrCopyMismatch, sealed.ErrMisuse, sealed.ErrUnopenable,
+	sealed.ErrRotationUnknown, sealed.ErrRetireUnfinished, sealed.ErrResealIncomplete,
+	sealed.ErrNoRotation, sealed.ErrRotationIncomplete, sealed.ErrRetireWait,
+	sealed.ErrValuesPending,
 }
 
 // hold takes each part's lease in part order, then the key file's.
@@ -208,7 +225,7 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	for _, part := range Parts() {
 		path := filepath.Clean(c.part(part).Path)
 		if err := ops.makeParent(filepath.Dir(path)); err != nil {
-			return fmt.Errorf("snapshot: lease %s: %w", part, err)
+			return fmt.Errorf("snapshot: lease %s: %w", part, free(err))
 		}
 		l, err := ops.tryLock(path)
 		if err != nil {
@@ -220,10 +237,10 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	defer cancel()
 	kf, err := sealed.OpenKeyFile(kctx, c.KeyFile, sealed.WithLongestTTL(c.LongestTTL))
 	if errors.Is(err, sealed.ErrKeyFileInUse) {
-		return fmt.Errorf("%w: %w", bolttable.ErrLocked, err)
+		return fmt.Errorf("%w: %w", bolttable.ErrLocked, free(err))
 	}
 	if err != nil {
-		return fmt.Errorf("snapshot: open the key file: %w", err)
+		return fmt.Errorf("snapshot: open the key file: %w", free(err))
 	}
 	o.keyFile = kf
 	return nil
@@ -496,7 +513,7 @@ func (o *Offline) finish(m *marker) error {
 	for _, p := range o.parts {
 		if slices.Contains(m.Remove, p.part) {
 			if err := ops.removeLive(p.path); err != nil {
-				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, err)
+				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, free(err))
 			}
 		}
 	}

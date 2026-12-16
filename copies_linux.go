@@ -190,7 +190,15 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 		if oerr != nil {
 			return oerr
 		}
+		// A goroutine that ends inside copyStore still closes the source.
+		closing := false
+		defer func() {
+			if !closing {
+				_ = e.Close()
+			}
+		}()
 		work, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
+		closing = true
 		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
 			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
 		}

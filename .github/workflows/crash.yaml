@@ -39,9 +39,9 @@ jobs:
       contents: read
     uses: cplieger/ci/.github/workflows/crash-suite.yaml@3e0ca4395adecbfae91b3e5b85dac39d7d1ce7fe # v3.67.0
     with:
-      # The red controls run as one job. Each seed is recorded once and its
-      # replay is split across parallel jobs, so the run takes about the
-      # time of one seed's record and one share of its replay.
+      # The red controls run as one job. Each seed is recorded once, and its
+      # crash points are split across parallel jobs that each apply the
+      # whole log, so the run takes about one seed's record and one shard.
       legs: '[["-controls-only"]]'
       sharded-legs: '[["-seed","1"],["-seed","2"]]'
       # Six shards keep a hosted runner five times slower than usual inside

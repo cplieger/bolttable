@@ -3,10 +3,14 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -286,7 +290,7 @@ func TestFenceErrorTypes(t *testing.T) {
 	f.armed.Store(true)
 	_ = db.Update(t.Context(), putRow(users, 1, 1))
 	fe := fenceOf(t, db)
-	contract := &bolttable.ContractError{StoredBuild: "old"}
+	contract := &bolttable.ContractError{}
 	for name, err := range map[string]error{"alone": fe, "joined": errors.Join(contract, fe)} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(err, bolttable.ErrWriteFenced) {
@@ -357,11 +361,48 @@ func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
 		return tx.AfterCommit(func(context.Context) { ran.Store(true) })
 	})
 	restore()
-	if _, ok := errors.AsType[*bolttable.PanicError](err); !ok {
-		t.Errorf("Update = %v, want the rollback's *PanicError", err)
+	if _, ok := errors.AsType[*bolttable.PanicError](err); !ok || !errors.Is(err, bolttable.ErrCommit) {
+		t.Errorf("Update = %v, want ErrCommit wrapping the rollback's *PanicError", err)
+	}
+	if got := bolttable.WriteOutcome(err); got != bolttable.OutcomeWriteFault {
+		t.Errorf("WriteOutcome = %v, want OutcomeWriteFault", got)
 	}
 	if ran.Load() {
 		t.Error("the AfterCommit callback ran after the rollback panicked")
+	}
+}
+
+// An engine panic's error Value is projected like the engine's errors:
+// its errno stays, its path does not, and the trace is kept.
+func TestEnginePanicHoldsNoPath(t *testing.T) {
+	planted := &fs.PathError{Op: "write", Path: "/srv/secret/x.db", Err: syscall.EIO}
+	for _, c := range []struct {
+		arm   func() (restore func())
+		name  string
+		write bool
+	}{
+		{func() func() { return bolttable.SetCommitHook(func(func() error) error { panic(planted) }) }, "the engine commit", true},
+		{func() func() { return bolttable.SetRollbackPanicWith(planted) }, "the engine rollback", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db, users := callbackStore(t, storeOptions())
+			restore := c.arm()
+			err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+				if c.write {
+					return users.Put(tx, 1, &row{N: 1})
+				}
+				return nil
+			})
+			restore()
+			pe, ok := errors.AsType[*bolttable.PanicError](err)
+			if !ok {
+				t.Fatalf("Update = %v, want the engine's *PanicError", err)
+			}
+			v, isErr := pe.Value.(error)
+			if !isErr || !errors.Is(v, syscall.EIO) || strings.Contains(fmt.Sprintf("%v %#v", v, v), "/srv") || pe.Trace == "" {
+				t.Errorf("Value = %#v, Trace %q; want EIO without the path, and a trace", pe.Value, pe.Trace)
+			}
+		})
 	}
 }
 

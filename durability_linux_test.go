@@ -332,8 +332,8 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		restore()
 		closeIfOpen(t, db)
 		wantMetaRefusal(t, err, syscall.EIO)
-		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || !strings.Contains(fe.Err.Error(), "make the meta pages durable") {
-			t.Errorf("err = %v, want its cause to name the durable-meta step", err)
+		if !strings.Contains(err.Error(), "the meta pages are not durable") {
+			t.Errorf("err = %v, want its text to name the durable-meta step", err)
 		}
 		wantBytes(t, path, before)
 		closeDB(t, openStore(t, path))

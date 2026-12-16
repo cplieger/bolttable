@@ -728,28 +728,55 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			t.Errorf("%d descriptors after the failed open", n)
 		}
 	})
-	t.Run("an engine open that ends its goroutine", func(t *testing.T) {
-		path := newStore(t)
-		s := storeSchema(t)
-		var ours int
-		t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
-		t.Cleanup(bolttable.SetEngineOpen(func(string, os.FileMode, *bbolt.Options) (*bbolt.DB, error) {
-			runtime.Goexit()
-			return nil, nil
-		}))
-		ended := make(chan struct{})
-		go func() {
-			defer close(ended)
+	for _, c := range []struct {
+		open     func(path string, s *bolttable.Schema, l *bolttable.Lock)
+		name     string
+		readOnly bool // the engine open that ends its goroutine
+		lock     bool
+	}{
+		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
 			_, _ = bolttable.Open(context.Background(), path, s, storeOptions())
-		}()
-		<-ended
-		if ours != 1 {
-			t.Errorf("the descriptor was closed %d times, want once", ours)
-		}
-		if n := descriptorsOn(t, path); n != 0 {
-			t.Errorf("%d descriptors after the open's goroutine ended", n)
-		}
-	})
+		}, "Open", false, false},
+		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
+			_, _ = bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+		}, "OpenReadOnly", true, false},
+		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+			_, _ = l.TakeCopy(context.Background(), gen)
+		}, "TakeCopy's read of the live file", true, true},
+		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+			_, _ = l.TakeCopy(context.Background(), gen)
+		}, "TakeCopy's write of the copy", false, true},
+	} {
+		t.Run("an engine open that ends its goroutine under "+c.name, func(t *testing.T) {
+			path := newStore(t)
+			s := storeSchema(t)
+			var l *bolttable.Lock
+			if c.lock {
+				l = holdLock(t, path)
+			}
+			var ours int
+			t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
+			t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+				if o.ReadOnly != c.readOnly {
+					return bbolt.Open(path, mode, o)
+				}
+				runtime.Goexit()
+				return nil, nil
+			}))
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				c.open(path, s, l)
+			}()
+			<-ended
+			if ours != 1 {
+				t.Errorf("the descriptor was closed %d times, want once", ours)
+			}
+			if n := descriptorsOn(t, path) + descriptorsUnder(t, workOf(path)) + descriptorsUnder(t, copiesOf(path)); n != 0 {
+				t.Errorf("%d descriptors after the open's goroutine ended", n)
+			}
+		})
+	}
 	t.Run("an engine open that asks for the file twice", func(t *testing.T) {
 		t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
 		path := newStore(t)

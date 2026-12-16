@@ -17,6 +17,17 @@ func SetRollbackPanicFirst() (restore func()) {
 	return func() { rollbackHook = prev }
 }
 
+// SetRollbackPanicWith makes every engine rollback of a write
+// transaction panic with v after it ran, until restore is called.
+func SetRollbackPanicWith(v any) (restore func()) {
+	prev := rollbackHook
+	rollbackHook = func(rollback func() error) error {
+		_ = rollback()
+		panic(v)
+	}
+	return func() { rollbackHook = prev }
+}
+
 // SetRollbackPanic makes every engine rollback of a write transaction
 // panic after it ran, until restore is called.
 func SetRollbackPanic() (restore func()) {

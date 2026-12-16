@@ -400,10 +400,11 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 	}
 }
 
-// startEngine opens the engine on f with the fixed options. A failed open
-// has closed f when the engine took it; a panic or memory fault while the
-// engine reads the file is ErrInvalidFile, f then closed here, since the
-// engine answered no handle.
+// startEngine opens the engine on f with the fixed options, and owns f
+// from the call on. A failed open has closed f when the engine took it; a
+// panic or memory fault while the engine reads the file is ErrInvalidFile,
+// f then closed here, since the engine answered no handle, and so is f
+// when the engine's open ends the goroutine.
 func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	o := engineOptions(f, readOnly, l)
 	if engineOptionsHook != nil {
@@ -412,7 +413,15 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var e *bbolt.DB
 	var err error
-	if pe := catch(func() { e, err = engineOpen(f.Name(), 0o600, o) }); pe != nil {
+	ended := false
+	defer func() {
+		if !ended {
+			closeDescriptor(f)
+		}
+	}()
+	pe := catch(func() { e, err = engineOpen(f.Name(), 0o600, o) })
+	ended = true
+	if pe != nil {
 		closeDescriptor(f)
 		return nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
 	}

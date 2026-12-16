@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1427,4 +1428,49 @@ func init() {
 		}
 		return err
 	}})
+}
+
+func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
+	failed := errors.New("the commit point's commit failed")
+	for _, c := range []struct {
+		name   string
+		commit func(func() error) error
+		is     []error
+		panics []any
+	}{
+		{"an error", func(func() error) error { return failed }, []error{bolttable.ErrUpgrade, bolttable.ErrCommit, failed}, []any{"engine rollback"}},
+		{"a panic", func(func() error) error { panic("engine commit") }, []error{bolttable.ErrUpgrade, bolttable.ErrCommit}, []any{"engine commit", "engine rollback"}},
+	} {
+		t.Run("a commit that answers "+c.name, func(t *testing.T) {
+			stored := clearable()
+			path := createContract(t, stored)
+			schema := revised(stored, "app.t", "b").schema(t)
+			restoreCommit := bolttable.SetCommitHook(c.commit)
+			restoreRollback := bolttable.SetRollbackPanicFirst()
+			restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+			t.Cleanup(restore)
+			done := make(chan error, 1)
+			go func() {
+				db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app", Build: "build-b"})
+				closeIfOpen(t, db)
+				done <- err
+			}()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("Open blocked closing an engine whose rollback panicked")
+			}
+			restore()
+			wantPanicked(t, "Open", err, c.is, c.panics)
+			if n := descriptorsUnder(t, filepath.Dir(path)); n != 0 {
+				t.Errorf("%d descriptors still open beside the store", n)
+			}
+			db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app", Build: "build-b"})
+			if err != nil {
+				t.Fatalf("the next Open, which needs the lease and the engine lock released: %v", err)
+			}
+			closeDB(t, db)
+		})
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -738,6 +739,54 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Errorf("TakeCopy = %v, want EIO naming no path, no *SpaceError", err)
 		}
 		wantEmptyWork(t, path)
+	})
+	t.Run("a copy commit whose rollback panics", func(t *testing.T) {
+		failed := errors.New("the copy's commit failed")
+		for _, c := range []struct {
+			name   string
+			commit func(int) error
+			is     []error
+			panics []any
+			errno  error // the *SpaceError's Err; nil for none
+		}{
+			{"an error", func(int) error { return failed }, []error{failed}, []any{"engine rollback"}, nil},
+			{"a panic", func(int) error { panic("copy commit") }, nil, []any{"copy commit", "engine rollback"}, nil},
+			{"ENOSPC", func(int) error { return syscall.ENOSPC }, []error{bolttable.ErrNoSpace}, []any{"engine rollback"}, syscall.ENOSPC},
+		} {
+			t.Run("a commit that answers "+c.name, func(t *testing.T) {
+				path := newStore(t)
+				l := holdLock(t, path)
+				restoreCommit := bolttable.SetCopyCommitHook(c.commit)
+				restoreRollback := bolttable.SetRollbackPanicFirst()
+				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+				t.Cleanup(restore)
+				done := make(chan error, 1)
+				go func() {
+					_, err := l.TakeCopy(t.Context(), gen)
+					done <- err
+				}()
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("TakeCopy blocked closing a copy engine whose rollback panicked")
+				}
+				restore()
+				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
+				var errno error
+				if se, ok := errors.AsType[*bolttable.SpaceError](err); ok {
+					errno = se.Err
+				}
+				if errno != c.errno { //nolint:errorlint // the errno itself, never a chain
+					t.Errorf("TakeCopy's *SpaceError holds %v, want %v", errno, c.errno)
+				}
+				wantEmptyWork(t, path)
+				if n := descriptorsUnder(t, workOf(path)); n != 0 {
+					t.Errorf("%d descriptors still open under work/", n)
+				}
+				takeCopy(t, l, gen)
+			})
+		}
 	})
 }
 

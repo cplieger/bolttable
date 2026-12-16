@@ -781,7 +781,7 @@ var commitPointStatsHook func(bbolt.TxStats)
 // generation, each changed manifest replaced whole, the build record, the
 // clears' journal entries and the one reserved mark. A plan that changes
 // nothing writes nothing.
-func commitPoint(h *handle, p *plan, build string) error {
+func commitPoint(h *handle, p *plan, build string) (err error) {
 	if p.empty() {
 		return nil
 	}
@@ -789,8 +789,11 @@ func commitPoint(h *handle, p *plan, build string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.write(ph, build); err != nil {
+	defer func() {
 		ph.rollback()
+		err = ph.answer(err)
+	}()
+	if err := p.write(ph, build); err != nil {
 		return err
 	}
 	ph.writes++

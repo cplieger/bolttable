@@ -166,11 +166,11 @@ func (db *DB) latch(cause error, code string, labels []string, delivered <-chan 
 	}
 }
 
-// rollbackPanicked fences the open after an engine rollback panicked,
-// under the writer: the engine's state is unknown, and its close would
-// never return.
+// rollbackPanicked abandons the engine and fences the open after an
+// engine rollback panicked, under the writer: the engine's state is
+// unknown.
 func (db *DB) rollbackPanicked(pe *PanicError) {
-	db.ws.abandoned.Store(true)
+	db.abandon(pe)
 	db.latch(pe, "rollback_panic", nil, db.writer.tail)
 }
 

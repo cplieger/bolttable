@@ -636,6 +636,43 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	})
 }
 
+func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	putRows(t, path, "app", "app.t", manyRows(20_000))
+	failed := errors.New("the deletion's transaction failed")
+	var once sync.Once
+	restoreRollback := func() {}
+	restoreFault := bolttable.SetRetiredTxFault(func() error {
+		once.Do(func() { restoreRollback = bolttable.SetRollbackPanicFirst() })
+		return failed
+	})
+	restore := sync.OnceFunc(func() { restoreFault(); restoreRollback() })
+	t.Cleanup(restore)
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	werr := bolttable.WaitRetiredDeletion(ctx, db)
+	if !errors.Is(werr, bolttable.ErrWriteFenced) {
+		t.Fatalf("the deletion whose rollback panicked answered %v, want the fence", werr)
+	}
+	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
+	}
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	restore()
+	reopened, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	if err != nil {
+		t.Fatalf("an open after the fenced Close = %v, want the lease and the engine lock released", err)
+	}
+	closeDB(t, reopened)
+}
+
 func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)

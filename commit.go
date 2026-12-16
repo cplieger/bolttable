@@ -17,7 +17,8 @@ import (
 type physical struct {
 	tx       *bbolt.Tx
 	last     *lastStamp
-	panicked func(*PanicError) // fences the open when the engine's rollback panics; nil outside a DB
+	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
+	rolled   error             // that panic: an open answers it, a DB's fence carries it
 	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
 	runs     []*Tx             // the runs that succeeded in this transaction, in join order
 	head     head              // the head as the last run reserved it, read once
@@ -40,9 +41,16 @@ var (
 	rollbackHook func(rollback func() error) error
 )
 
+// errAbandoned is the begin refused on an abandoned engine, whose writer
+// lock a panicked rollback still holds.
+var errAbandoned = errors.New("the engine's rollback panicked")
+
 // beginWrite begins an engine write transaction; the caller holds the
 // writer.
 func (h *handle) beginWrite() (*physical, error) {
+	if h.ws.abandoned.Load() {
+		return nil, h.beginFailure("begin a write transaction", errAbandoned)
+	}
 	tx, err := h.begin(true)
 	if err != nil {
 		return nil, h.beginFailure("begin a write transaction", err)
@@ -50,8 +58,12 @@ func (h *handle) beginWrite() (*physical, error) {
 	if txIDHook != nil {
 		txIDHook(tx.ID())
 	}
-	return &physical{tx: tx, keep: h.keep}, nil
+	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
 }
+
+// abandon marks h's engine abandoned after its rollback panicked: the
+// engine's close would wait forever on the writer lock the panic left held.
+func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
 
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
@@ -95,15 +107,25 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 }
 
 // rollback rolls the engine transaction back once; a panic in the
-// engine's rollback goes to p.panicked.
+// engine's rollback goes to p.panicked and stays in p.rolled.
 func (p *physical) rollback() {
 	if p.ended {
 		return
 	}
 	p.ended = true
-	if pe := rollbackEngine(p.tx); pe != nil && p.panicked != nil {
+	if pe := rollbackEngine(p.tx); pe != nil {
+		p.rolled = pe
 		p.panicked(pe)
 	}
+}
+
+// answer is err, a failure of p's open, joined with the engine rollback's
+// panic if there was one.
+func (p *physical) answer(err error) error {
+	if p.rolled != nil {
+		return errors.Join(err, p.rolled)
+	}
+	return err
 }
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
@@ -174,10 +196,17 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine calls the engine's Commit, recovering a panic inside it:
-// a memory fault reading a page answers ErrInvalidFile, any other panic
-// its *PanicError.
-func commitEngine(tx *bbolt.Tx) (err error) {
+// commitEngine commits tx, through commitHook when a test set one.
+func commitEngine(tx *bbolt.Tx) error {
+	if commitHook != nil {
+		return guardCommit(func() error { return commitHook(tx.Commit) })
+	}
+	return guardCommit(tx.Commit)
+}
+
+// guardCommit runs commit, recovering a panic inside it: a memory fault
+// reading a page answers ErrInvalidFile, any other panic its *PanicError.
+func guardCommit(commit func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if v := recover(); v != nil {
@@ -188,10 +217,7 @@ func commitEngine(tx *bbolt.Tx) (err error) {
 			err = recoveredPanic(v)
 		}
 	}()
-	if commitHook != nil {
-		return commitHook(tx.Commit)
-	}
-	return tx.Commit()
+	return commit()
 }
 
 // commitFailure wraps cause under the commit sentinel s. An engine error

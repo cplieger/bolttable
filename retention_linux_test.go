@@ -417,3 +417,27 @@ func TestLogStartIsStored(t *testing.T) {
 		wantPage(t, "Since(0) after the reopen", since(t, db, 0, 10), []uint64{1, 2, 3}, false)
 	})
 }
+
+func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
+	path, s, users := liveStore(t)
+	db := openRetention(t, path, s, 5)
+	commitRows(t, db, users, 6)
+	closeDB(t, db)
+	restoreCommit := bolttable.SetCommitHook(func(func() error) error { return errors.New("the trim's commit failed") })
+	restoreRollback := bolttable.SetRollbackPanicFirst()
+	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+	t.Cleanup(restore)
+	db = openRetention(t, path, s, 2)
+	if err := bolttable.WaitLogTrim(db); err == nil {
+		t.Fatal("the trim whose rollback panicked finished, want it stopped")
+	}
+	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
+	}
+	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 9, 1)))
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	restore()
+	closeDB(t, openRetention(t, path, s, 2))
+}

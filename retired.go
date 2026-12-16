@@ -308,7 +308,7 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if serr := db.maintenanceStop(); serr != nil {
 		return nil, 0, false, serr
 	}
-	p, err := db.handle.beginWrite()
+	p, err := db.beginWrite()
 	if err != nil {
 		return nil, 0, false, err
 	}

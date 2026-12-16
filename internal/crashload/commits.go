@@ -25,11 +25,11 @@ func opContext(parent context.Context, i uint64) context.Context {
 // errCommitFault is the workload's Faults.Commit failure.
 var errCommitFault = errors.New("crashload: a simulated commit failure")
 
-// options are every open's options: the store's name and build, one copy
-// kept for the clear phase, and the faults that mark each physical commit
-// and fail or fence the operations failOp and fenceOp name.
+// options are every open's options: the store's name, one copy kept for
+// the clear phase, and the faults that mark each physical commit and fail
+// or fence the operations failOp and fenceOp name.
 func (w *workload) options() bolttable.Options {
-	o := bolttable.Options{Name: "crash", Build: "crashload", Reset: bolttable.ResetPolicy{Keep: 1}}
+	o := bolttable.Options{Name: "crash", Reset: bolttable.ResetPolicy{Keep: 1}}
 	return bolttabletest.WithFaults(o, bolttabletest.Faults{
 		Commit: func(ctx context.Context) error {
 			if i, ok := ctx.Value(opKey{}).(uint64); ok && i == w.failOp {

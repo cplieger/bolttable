@@ -17,15 +17,15 @@ import (
 // namespace kind the case declares: a clear runs, and a step this tag
 // lacks refuses with ErrUpgradeBlocked.
 
-// outcome checks one open of path under c, which runs with Build build.
-type outcome func(t *testing.T, path string, c contract, build string)
+// outcome checks one open of path under c.
+type outcome func(t *testing.T, path string, c contract)
 
 // opens requires the open to succeed and record c's manifest, each table
 // at generation 1 unless generations names it.
 func opens(generations map[string]uint64) outcome {
-	return func(t *testing.T, path string, c contract, build string) {
+	return func(t *testing.T, path string, c contract) {
 		t.Helper()
-		opensUnder(t, path, c, build)
+		opensUnder(t, path, c)
 		for _, ns := range c.namespaces {
 			wantManifestOf(t, path, c, ns.id, generations)
 		}
@@ -33,18 +33,18 @@ func opens(generations map[string]uint64) outcome {
 }
 
 // opensUnchanged requires the open to succeed and write nothing.
-func opensUnchanged(t *testing.T, path string, c contract, build string) {
+func opensUnchanged(t *testing.T, path string, c contract) {
 	t.Helper()
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	opensUnder(t, path, c, build)
+	opensUnder(t, path, c)
 	sameTree(t, dir, before)
 }
 
 // refuses requires the open to answer what check accepts with the
 // directory byte-identical.
 func refuses(check func(t *testing.T, err error)) outcome {
-	return func(t *testing.T, path string, c contract, _ string) {
+	return func(t *testing.T, path string, c contract) {
 		t.Helper()
 		refusedUnchanged(t, path, c, check)
 	}
@@ -58,13 +58,13 @@ func refusesWith(tables ...bolttable.Difference) outcome {
 // refusesAt is refusesWith over the differences tables answers for the
 // file at path.
 func refusesAt(tables func(path string) []bolttable.Difference) outcome {
-	return func(t *testing.T, path string, c contract, build string) {
+	return func(t *testing.T, path string, c contract) {
 		t.Helper()
 		want := tables(path)
 		refuses(func(t *testing.T, err error) {
 			t.Helper()
 			wantContractErr(t, err, want...)
-		})(t, path, c, build)
+		})(t, path, c)
 	}
 }
 
@@ -267,8 +267,8 @@ func TestClassificationTable(t *testing.T) {
 			if c.before != nil {
 				c.before(t, path)
 			}
-			c.forward(t, path, c.build, "build-b")
-			c.reverse(t, path, c.stored, "build-c")
+			c.forward(t, path, c.build)
+			c.reverse(t, path, c.stored)
 		})
 	}
 }

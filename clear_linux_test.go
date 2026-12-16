@@ -32,14 +32,14 @@ func blockedBy(id, why string) bolttable.Finding {
 // bytes.
 func tableHalf(g bolttable.Generation) uint64 { return binary.BigEndian.Uint64(g[16:]) }
 
-// openUnder opens path under c with Build build and answers the DB, closed
-// when the test ends, with c's row-valued tables by ID.
-func openUnder(t *testing.T, path string, c contract, build string) (*bolttable.DB, map[string]*bolttable.Table[uint64, row]) {
+// openUnder opens path under c and answers the DB, closed when the test
+// ends, with c's row-valued tables by ID.
+func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, all := c.declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: build})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if err != nil {
-		t.Fatalf("Open under %s: %v", build, err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
 	rows := map[string]*bolttable.Table[uint64, row]{}
@@ -64,14 +64,13 @@ func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 	return entries
 }
 
-// openPending opens path under c with Build build, waits for the retired
-// area's deletion, closes the open and answers its pending entries and its
-// epoch.
-func openPending(t *testing.T, path string, c contract, build string) ([]bolttable.JournalEntry, [16]byte) {
+// openPending opens path under c, waits for the retired area's deletion,
+// closes the open and answers its pending entries and its epoch.
+func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntry, [16]byte) {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app", Build: build})
+	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
 	if err != nil {
-		t.Fatalf("Open under %s: %v", build, err)
+		t.Fatalf("Open: %v", err)
 	}
 	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
 		t.Fatalf("the retired area's deletion: %v", err)
@@ -100,9 +99,9 @@ func newestClear(entries []bolttable.JournalEntry) map[string]bolttable.JournalE
 // clears requires the open to succeed with a clear of exactly the tables
 // want names, each with its reason, every one of them left with no row.
 func clears(want map[string]bolttable.ClearReason) outcome {
-	return func(t *testing.T, path string, c contract, build string) {
+	return func(t *testing.T, path string, c contract) {
 		t.Helper()
-		entries, _ := openPending(t, path, c, build)
+		entries, _ := openPending(t, path, c)
 		got := newestClear(entries)
 		if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want))) {
 			t.Fatalf("the newest clear wrote entries for %v, want %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
@@ -232,7 +231,7 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 		build := revised(stored, "app.t", "b")
 		dir := filepath.Dir(path)
 		before := snapshot(t, dir)
-		refusal, ok := errors.AsType[*bolttable.ContractError](openContract(t, path, build, "build-b"))
+		refusal, ok := errors.AsType[*bolttable.ContractError](openContract(t, path, build))
 		sameTree(t, dir, before)
 		if !ok {
 			t.Fatal("the writable open did not refuse with a *ContractError")
@@ -268,13 +267,13 @@ func TestClearNeedsBothSides(t *testing.T) {
 	}
 	t.Run("stored as kept", func(t *testing.T) {
 		path := createContract(t, items(true, jsonValue[row]()))
-		withTable(t, path, items(false, jsonValue[moreMembers]()), "build-b", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, moreMembers]) {
+		withTable(t, path, items(false, jsonValue[moreMembers]()), "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, moreMembers]) {
 			putIn(t, db, tb, 1, &moreMembers{N: 1, Extra: "e"})
 		})
 		before := rowsBytes(t, path, "app", "app.t")
 		refusesAt(func(path string) []bolttable.Difference {
 			return []bolttable.Difference{diff("app", "app.t", storedAsKept(), notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
-		})(t, path, items(true, jsonValue[row]()), "build-a")
+		})(t, path, items(true, jsonValue[row]()))
 		if after := rowsBytes(t, path, "app", "app.t"); !slices.Equal(before, after) {
 			t.Errorf("the rows changed: %q, were %q", after, before)
 		}
@@ -285,7 +284,7 @@ func TestClearNeedsBothSides(t *testing.T) {
 		refusesAt(func(path string) []bolttable.Difference {
 			return []bolttable.Difference{diff("app", "app.t",
 				finding(bolttable.FindingClearBlocked, "declared kept"), notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
-		})(t, path, items(false, jsonValue[row]()), "build-b")
+		})(t, path, items(false, jsonValue[row]()))
 	})
 }
 
@@ -342,7 +341,7 @@ func TestClearTriggers(t *testing.T) {
 			if c.reason == bolttable.ClearDescriptor {
 				want = []bolttable.Finding{notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1)))}
 			}
-			entries, _ := openPending(t, path, c.build, "build-b")
+			entries, _ := openPending(t, path, c.build)
 			if len(entries) != 1 {
 				t.Fatalf("PendingResets = %+v, want one entry", entries)
 			}
@@ -373,7 +372,7 @@ func TestClearGeneration(t *testing.T) {
 	for i, rev := range []string{"b", "c"} {
 		want := uint64(i + 2)
 		build := revised(cl, "app.t", rev)
-		entries, epoch := openPending(t, path, build, "build-b")
+		entries, epoch := openPending(t, path, build)
 		got := newestClear(entries)
 		for _, id := range []string{"app.t", "app.u"} {
 			e, ok := got[id]
@@ -390,12 +389,12 @@ func TestClearGeneration(t *testing.T) {
 			t.Errorf("after clear %d the generation record is %d, want %d", i+1, g, want)
 		}
 		wantManifestOf(t, path, build, "app", map[string]uint64{"app.t": want, "app.u": want})
-		db, tables := openUnder(t, path, build, "build-b")
+		db, tables := openUnder(t, path, build)
 		wantTableGenerations(t, db, tables, map[string]uint64{"app.t": want, "app.u": want, "app.v": 1})
 		closeDB(t, db)
 	}
 	build := revised(cl, "app.t", "c")
-	db, tables := openUnder(t, path, build, "build-b")
+	db, tables := openUnder(t, path, build)
 	if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
 		t.Fatalf("the Tx.Clear: %v", err)
 	}
@@ -445,7 +444,7 @@ func TestClearClosureIsUnion(t *testing.T) {
 		for _, id := range []string{"app.t", "app.v", "app.w"} {
 			putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
 		}
-		entries, _ := openPending(t, path, build, "build-b")
+		entries, _ := openPending(t, path, build)
 		got := newestClear(entries)
 		for id, want := range map[string]bolttable.ClearReason{"app.t": bolttable.ClearCodec, "app.v": bolttable.ClearGrouped, "app.w": bolttable.ClearGrouped} {
 			if got[id].Reason != want {
@@ -501,7 +500,7 @@ func TestClearClosureMerged(t *testing.T) {
 		for _, id := range []string{"app.a", "app.b", "app.m"} {
 			putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
 		}
-		entries, _ := openPending(t, path, build, "build-b")
+		entries, _ := openPending(t, path, build)
 		got := newestClear(entries)
 		if got["app.a"].Reason != bolttable.ClearCodec || got["app.b"].Reason != bolttable.ClearCodec ||
 			got["app.m"].Reason != bolttable.ClearCascade || got["app.m"].Cause != "app.a" {
@@ -523,7 +522,7 @@ func TestClearClosureMerged(t *testing.T) {
 		for _, id := range []string{"app.a", "app.b", "app.m", "app.n"} {
 			putRows(t, path, "app", id, map[uint64]string{1: `{"n":1}`})
 		}
-		entries, _ := openPending(t, path, revised(revised(cl, "app.a", "b"), "app.b", "b"), "build-b")
+		entries, _ := openPending(t, path, revised(revised(cl, "app.a", "b"), "app.b", "b"))
 		got := newestClear(entries)
 		for id, want := range map[string]string{"app.m": "app.a", "app.n": "app.b"} {
 			if got[id].Reason != bolttable.ClearCascade || got[id].Cause != want {
@@ -571,16 +570,16 @@ func TestClearDoesNotDropStoredConstraint(t *testing.T) {
 	t.Run("forward", func(t *testing.T) {
 		path := createContract(t, a)
 		putRows(t, path, "app", "app.t", rows)
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, b, "build-b")
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, b)
 		wantManifestOf(t, path, b, "app", map[string]uint64{"app.t": 2})
 	})
 	t.Run("rollback", func(t *testing.T) {
 		path := createContract(t, a)
 		putRows(t, path, "app", "app.t", rows)
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, b, "build-b")
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, a, "build-a")
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, b)
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, a)
 		wantManifestOf(t, path, a, "app", map[string]uint64{"app.t": 3})
-		db, tables := openUnder(t, path, a, "build-a")
+		db, tables := openUnder(t, path, a)
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tables["app.t"].Put(tx, 1, &row{N: 5}) }); err != nil {
 			t.Fatalf("the first Put: %v", err)
 		}
@@ -592,9 +591,9 @@ func TestClearDoesNotDropStoredConstraint(t *testing.T) {
 	t.Run("residual", func(t *testing.T) {
 		path := createContract(t, a)
 		putRows(t, path, "app", "app.t", rows)
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, cl, "build-b")
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, cl)
 		wantManifestOf(t, path, cl, "app", map[string]uint64{"app.t": 2})
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, a, "build-a")
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, a)
 		wantManifestOf(t, path, a, "app", map[string]uint64{"app.t": 3})
 	})
 	t.Run("kept-endpoint", func(t *testing.T) {
@@ -626,10 +625,10 @@ func TestClearKeepsReservations(t *testing.T) {
 		clear func(t *testing.T, path string, next contract)
 	}{
 		{"at open", revised(cl, "app.t", "b"), func(t *testing.T, path string, next contract) {
-			clearsOne("app.t", bolttable.ClearCodec)(t, path, next, "build-c")
+			clearsOne("app.t", bolttable.ClearCodec)(t, path, next)
 		}},
 		{"through Tx.Clear", cl, func(t *testing.T, path string, next contract) {
-			db, tables := openUnder(t, path, next, "build-c")
+			db, tables := openUnder(t, path, next)
 			if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
 				t.Fatalf("the Tx.Clear: %v", err)
 			}
@@ -642,7 +641,7 @@ func TestClearKeepsReservations(t *testing.T) {
 			c.clear(t, path, c.next)
 			wantManifestOf(t, path, removing(c.next), "app", map[string]uint64{"app.t": 2})
 			a := c.next.declaring(uniqueByN("u1"))
-			clearsOne("app.t", bolttable.ClearConstraint)(t, path, a, "build-a")
+			clearsOne("app.t", bolttable.ClearConstraint)(t, path, a)
 			wantManifestOf(t, path, a, "app", map[string]uint64{"app.t": 3})
 		})
 	}
@@ -678,12 +677,12 @@ func TestClearKeepsSequence(t *testing.T) {
 	build := revised(cl, "app.t", "b")
 	t.Run("at open", func(t *testing.T) {
 		path := issueIDsTo91(t, cl)
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, build, "build-b")
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, build)
 		wantNextIDAbove91(t, path, build)
 	})
 	t.Run("through Tx.Clear", func(t *testing.T) {
 		path := issueIDsTo91(t, cl)
-		db, tables := openUnder(t, path, cl, "build-a")
+		db, tables := openUnder(t, path, cl)
 		if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
 			t.Fatalf("the Tx.Clear: %v", err)
 		}
@@ -698,7 +697,7 @@ func TestClearKeepsSequence(t *testing.T) {
 func issueIDsTo91(t *testing.T, cl contract) string {
 	t.Helper()
 	path := createContract(t, cl)
-	db, tables := openUnder(t, path, cl, "build-a")
+	db, tables := openUnder(t, path, cl)
 	tb := tables["app.t"]
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		for range 3 {
@@ -729,7 +728,7 @@ func issueIDsTo91(t *testing.T, cl contract) string {
 // above 91.
 func wantNextIDAbove91(t *testing.T, path string, build contract) {
 	t.Helper()
-	db, tables := openUnder(t, path, build, "build-b")
+	db, tables := openUnder(t, path, build)
 	var next uint64
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		var err error
@@ -760,12 +759,12 @@ func TestClearNeverReadsRows(t *testing.T) {
 	putRows(t, path, "app", "app.t", map[uint64]string{1: "not json", 2: "\x00\xff", 3: `{"n":`})
 	reads := countPassRows(t)
 	calls = 0
-	clearsOne("app.t", bolttable.ClearCodec)(t, path, counting(revised(cl, "app.t", "b")), "build-b")
+	clearsOne("app.t", bolttable.ClearCodec)(t, path, counting(revised(cl, "app.t", "b")))
 	if reads() != 0 || calls != 0 {
 		t.Errorf("the clear at open read %d rows and called the index function %d times, want none", reads(), calls)
 	}
 	putRows(t, path, "app", "app.t", map[uint64]string{1: "not json", 2: "\x00\xff", 3: `{"n":`})
-	db, tables := openUnder(t, path, counting(revised(cl, "app.t", "b")), "build-b")
+	db, tables := openUnder(t, path, counting(revised(cl, "app.t", "b")))
 	before, calls := reads(), 0
 	if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
 		t.Fatalf("the Tx.Clear: %v", err)
@@ -784,7 +783,7 @@ func TestClearIsOneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore := bolttable.SetCommitHook(func(func() error) error { return errors.New("the clear's commit fails") })
-	err = openContract(t, path, revised(cl, "app.t", "b"), "build-b")
+	err = openContract(t, path, revised(cl, "app.t", "b"))
 	restore()
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 		t.Fatalf("Open = %v, want ErrCommit", err)
@@ -792,7 +791,7 @@ func TestClearIsOneTransaction(t *testing.T) {
 	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
 		t.Errorf("the data file changed (%v)", err)
 	}
-	db, _ := openUnder(t, path, cl, "build-a")
+	db, _ := openUnder(t, path, cl)
 	if entries := pendingOf(t, db); len(entries) != 0 {
 		t.Errorf("PendingResets = %+v, want none", entries)
 	}
@@ -809,8 +808,8 @@ func TestPromotionNeedsTwoReleases(t *testing.T) {
 	t.Run("turned on alone, then a codec change", func(t *testing.T) {
 		path := createContract(t, kept)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-		opens(nil)(t, path, kept.kind("app", true), "build-b")
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(kept.kind("app", true), "app.t", "b"), "build-c")
+		opens(nil)(t, path, kept.kind("app", true))
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(kept.kind("app", true), "app.t", "b"))
 	})
 }
 
@@ -842,8 +841,8 @@ func TestPromotionSkippedRelease(t *testing.T) {
 	t.Run("N to N+1 to N+2", func(t *testing.T) {
 		path := createContract(t, n)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-		opens(nil)(t, path, n1, "build-n1")
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, n2, "build-n2")
+		opens(nil)(t, path, n1)
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, n2)
 	})
 }
 
@@ -865,7 +864,7 @@ func TestSealRefusesClearFields(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := bolttable.Open(t.Context(), path, build(t), bolttable.Options{Name: "app", Build: "build-a"})
+			_, err := bolttable.Open(t.Context(), path, build(t), bolttable.Options{Name: "app"})
 			if !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("Open = %v, want ErrMisuse", err)
 			}
@@ -883,7 +882,7 @@ func TestConstraintAddedToClearableTable(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", rows)
 		build := cl.declaring(uniqueByN("u1"))
-		clearsOne("app.t", bolttable.ClearConstraint)(t, path, build, "build-b")
+		clearsOne("app.t", bolttable.ClearConstraint)(t, path, build)
 		wantManifestOf(t, path, build, "app", map[string]uint64{"app.t": 2})
 	})
 	for name, parentNS := range map[string]cns{"a cascade from a clearable parent": {id: "app.p", clearable: true}, "a cascade from a kept parent": {id: "app.p"}} {
@@ -897,7 +896,7 @@ func TestConstraintAddedToClearableTable(t *testing.T) {
 			putRows(t, path, "app", "app.t", rows)
 			before := rowsBytes(t, path, "app.p", "app.p.v")
 			build := stored.declaring(cascadeOwns("app.p.v", "app.t", "c1"))
-			clearsOne("app.t", bolttable.ClearConstraint)(t, path, build, "build-b")
+			clearsOne("app.t", bolttable.ClearConstraint)(t, path, build)
 			if after := rowsBytes(t, path, "app.p", "app.p.v"); !slices.Equal(before, after) {
 				t.Errorf("the parent's rows changed: %q, were %q", after, before)
 			}
@@ -908,14 +907,14 @@ func TestConstraintAddedToClearableTable(t *testing.T) {
 	t.Run("a fresh file and a created table", func(t *testing.T) {
 		build := cl.declaring(uniqueByN("u1"))
 		path := createContract(t, build)
-		if entries, _ := openPending(t, path, build, "build-a"); len(entries) != 0 {
+		if entries, _ := openPending(t, path, build); len(entries) != 0 {
 			t.Errorf("a fresh file holds entries %+v", entries)
 		}
 		created := clearable()
 		created.tables = []ctable{{ns: "app", id: "app.u", prefix: 2, rev: "a"}}
 		path = createContract(t, created)
 		withT := clearable().declaring(uniqueByN("u1"))
-		if entries, _ := openPending(t, path, withT, "build-b"); len(entries) != 0 {
+		if entries, _ := openPending(t, path, withT); len(entries) != 0 {
 			t.Errorf("creating app.t with its index wrote entries %+v", entries)
 		}
 		wantManifestOf(t, path, withT, "app", map[string]uint64{"app.t": 2})

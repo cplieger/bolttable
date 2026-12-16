@@ -10,8 +10,7 @@ import (
 	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
-// kitName is the Build and Name the kit sets where Options leaves them
-// empty.
+// kitName is the Name the kit sets where Options leaves it empty.
 const kitName = "bolttabletest"
 
 // crashWait is how long Crash waits for the calls in flight.
@@ -32,9 +31,8 @@ type Store struct {
 // Create, closing the *DB it returns (no open of a Live creates a file),
 // then NewLive, then setup on that handle, then Live.Open, so the first
 // open already runs the app's hooks. It closes the current handle in
-// t.Cleanup. A failure, setup's included, fails the test. An empty o.Build
-// or o.Name is set to "bolttabletest" (both are required); NewDB does the
-// same.
+// t.Cleanup. A failure, setup's included, fails the test. An empty o.Name
+// is set to "bolttabletest" (it is required); NewDB does the same.
 func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store { //nolint:gocritic // hugeParam: Options by value is the exported signature
 	t.Helper()
 	o = kitOptions(o)
@@ -154,11 +152,8 @@ func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H) {
 	}
 }
 
-// kitOptions is o with the kit's Build and Name where o leaves them empty.
+// kitOptions is o with the kit's Name where o leaves it empty.
 func kitOptions(o bolttable.Options) bolttable.Options { //nolint:gocritic // hugeParam: Options by value, as the exported calls take it
-	if o.Build == "" {
-		o.Build = kitName
-	}
 	if o.Name == "" {
 		o.Name = kitName
 	}

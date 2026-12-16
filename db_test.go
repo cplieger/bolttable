@@ -74,7 +74,7 @@ func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) 
 }
 
 // storeOptions is a valid Options for the open tests.
-func storeOptions() bolttable.Options { return bolttable.Options{Name: "app", Build: "test-1"} }
+func storeOptions() bolttable.Options { return bolttable.Options{Name: "app"} }
 
 // closeContext is a context with the deadline Close requires.
 func closeContext(t testing.TB) context.Context {

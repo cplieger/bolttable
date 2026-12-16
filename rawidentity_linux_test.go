@@ -51,7 +51,7 @@ func TestDistinctFindingsOfOneText(t *testing.T) {
 	})
 	t.Run("two undeclared cascades a clear journals", func(t *testing.T) {
 		path := createContract(t, clearable().declaring(twoCascades))
-		entries, _ := openPending(t, path, clearable(), "build-b")
+		entries, _ := openPending(t, path, clearable())
 		if len(entries) != 2 {
 			t.Fatalf("PendingResets = %+v, want app.t and app.u", entries)
 		}
@@ -228,16 +228,23 @@ func TestOneReservationRefusesEveryFoldedMember(t *testing.T) {
 	})
 }
 
-// A library record this build does not know, such as one a later or an
-// earlier build wrote, is ignored and kept: the open never refuses it.
+// A library record this build does not know, such as the build record
+// earlier builds wrote or one a later build writes, is ignored and kept:
+// the open never refuses it, and its commit point leaves it as stored.
 func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	path := createContract(t, storedPair())
+	records := map[string]string{"build": "build-a", "zz-later": "x"}
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
-		return tx.Bucket(bolttable.LibraryBucket).Put([]byte("zz-later"), []byte("x"))
+		for k, v := range records {
+			if err := tx.Bucket(bolttable.LibraryBucket).Put([]byte(k), []byte(v)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	grown := storedPair()
 	grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})
-	opensUnder(t, path, grown, "build-b")
+	opensUnder(t, path, grown)
 	db, err := bolttable.OpenReadOnly(t.Context(), path, grown.schema(t), bolttable.ReadOptions{})
 	if err != nil {
 		t.Fatalf("OpenReadOnly = %v", err)
@@ -246,8 +253,10 @@ func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	readEngine(t, path, func(tx *bbolt.Tx) error {
-		if v := tx.Bucket(bolttable.LibraryBucket).Get([]byte("zz-later")); string(v) != "x" {
-			t.Errorf("the unknown record reads %q after the opens, want x", v)
+		for k, want := range records {
+			if v := tx.Bucket(bolttable.LibraryBucket).Get([]byte(k)); string(v) != want {
+				t.Errorf("the %s record reads %q after the opens, want %s", k, v, want)
+			}
 		}
 		return nil
 	})

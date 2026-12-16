@@ -35,14 +35,14 @@ func TestSupersededFormatRunsDecodePass(t *testing.T) {
 	putRows(t, holding, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"e"}`})
 	withFormats(t, true)
 	read := countPassRows(t)
-	opensUnder(t, path, base, "build-b")
+	opensUnder(t, path, base)
 	if n := read(); n != 2 {
 		t.Errorf("the pass read %d rows over a superseded record, want 2", n)
 	}
 	if f := storedFormat(t, path, "app", "app.t"); f != 2 {
 		t.Errorf("the clean pass recorded format d%d, want d2", f)
 	}
-	opensUnder(t, path, base, "build-c")
+	opensUnder(t, path, base)
 	if n := read(); n != 2 {
 		t.Errorf("an open over a d2 record read %d rows, want none", n-2)
 	}
@@ -61,7 +61,7 @@ func TestBlindSpotRollback(t *testing.T) {
 		return bolttable.SetDescriptorBytes("app", b, "app.t", bolttable.DescriptorBytesOf("app", blind, "app.t"))
 	})
 	// R6 on a d1-only library compares equal and writes nothing.
-	opensUnchanged(t, path, base, "build-r6-old")
+	opensUnchanged(t, path, base)
 	restore := bolttable.SetDescriptorFormats(2, true)
 	t.Cleanup(restore)
 	// The stored record lacks hold, so its finding prints the name's
@@ -71,7 +71,7 @@ func TestBlindSpotRollback(t *testing.T) {
 		wantContractErr(t, err, diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))))
 	})
 	restore()
-	withTable(t, path, r7, "build-r7", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, holdRow]) {
+	withTable(t, path, r7, "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, holdRow]) {
 		view(t, db, func(r *bolttable.ReadTx) {
 			if v, ok, err := tb.Get(r, 1); err != nil || !ok || v.Hold != "h" {
 				t.Errorf("Get(1) = %+v, %v, %v, want hold intact", v, ok, err)
@@ -85,7 +85,7 @@ func TestBlindSpotRollback(t *testing.T) {
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 		restore := bolttable.SetDescriptorFormats(2, true)
 		t.Cleanup(restore)
-		opensUnder(t, path, base, "build-r6")
+		opensUnder(t, path, base)
 		restore()
 		refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 			t.Helper()
@@ -131,12 +131,12 @@ func TestLibraryUpdateAloneChangesNoDescriptor(t *testing.T) {
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 	withFormats(t, false)
 	read := countPassRows(t)
-	opensUnchanged(t, path, base, "build-b")
+	opensUnchanged(t, path, base)
 	if n := read(); n != 0 {
 		t.Errorf("the open read %d rows, want none", n)
 	}
 	build := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})}
-	opensUnder(t, path, build, "build-c")
+	opensUnder(t, path, build)
 	if f := storedFormat(t, path, "app", "app.v"); f != 2 {
 		t.Errorf("the created table is recorded in d%d, want d2", f)
 	}
@@ -158,11 +158,11 @@ func TestDecodePassNilCollectionsPass(t *testing.T) {
 	base := storedPair()
 	c := valued(base, jsonValue[nilMembers]())
 	path := createContract(t, c)
-	withTable(t, path, c, "build-a", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, nilMembers]) {
+	withTable(t, path, c, "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, nilMembers]) {
 		putIn(t, db, tb, 1, &nilMembers{})
 	})
 	withFormats(t, true)
-	opensUnder(t, path, c, "build-b")
+	opensUnder(t, path, c)
 	if f := storedFormat(t, path, "app", "app.t"); f != 2 {
 		t.Errorf("the clean pass recorded format d%d, want d2", f)
 	}

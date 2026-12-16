@@ -252,7 +252,6 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 		edit  func(*bolttable.Options)
 		field string
 	}{
-		{"empty Build", func(o *bolttable.Options) { o.Build = "" }, "Build"},
 		{"empty Name", func(o *bolttable.Options) { o.Name = "" }, "Name"},
 		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
 		{"negative Retention", func(o *bolttable.Options) { o.Retention = -1 }, "Retention"},
@@ -314,26 +313,12 @@ func TestOptionsAreCopiedOnAccept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.Name, o.Build = "changed", "changed"
+	o.Name = "changed"
 	closeDB(t, db)
 	err = db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
 	if ce, ok := errors.AsType[*bolttable.ClosedError](err); !ok || ce.Store != "app" {
 		t.Errorf("View after Close: %v, want a *ClosedError naming the store as opened", err)
 	}
-	if got := storedBuild(t, path); got != "test-1" {
-		t.Errorf("the build record holds %q, want the Build Create was given", got)
-	}
-}
-
-// storedBuild reads the build record of the closed store at path.
-func storedBuild(t *testing.T, path string) string {
-	t.Helper()
-	var build string
-	readEngine(t, path, func(tx *bbolt.Tx) error {
-		build = string(tx.Bucket(bolttable.LibraryBucket).Get([]byte("build")))
-		return nil
-	})
-	return build
 }
 
 // readEngine reads the closed store at path through the engine directly.

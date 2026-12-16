@@ -2,6 +2,12 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## `Options.Build` is removed
+
+`Options` has no `Build` field, and the library no longer writes a build record into the file. An open leaves the record an earlier build wrote as it is and never reads it.
+
+1. Delete `Build` from every `bolttable.Options` you set, `bolttabletest`'s included. Keep the version you release in your own records.
+
 ## `Report.UndeclaredSealed` is a count
 
 `Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare, whether or not they hold rows. It no longer lists their names.

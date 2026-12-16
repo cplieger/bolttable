@@ -64,17 +64,17 @@ func (b ownerBuild) schema(t *testing.T) (*bolttable.Schema, *bolttable.Table[[]
 	return s, nil
 }
 
-func (b ownerBuild) open(t *testing.T, path, build string) (*bolttable.DB, error) {
+func (b ownerBuild) open(t *testing.T, path string) (*bolttable.DB, error) {
 	t.Helper()
 	s, _ := b.schema(t)
-	return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: build})
+	return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 }
 
-func (b ownerBuild) opens(t *testing.T, path, build string) {
+func (b ownerBuild) opens(t *testing.T, path string) {
 	t.Helper()
-	db, err := b.open(t, path, build)
+	db, err := b.open(t, path)
 	if err != nil {
-		t.Fatalf("Open under build %s: %v", build, err)
+		t.Fatalf("Open: %v", err)
 	}
 	closeDB(t, db)
 }
@@ -83,7 +83,7 @@ func (b ownerBuild) create(t *testing.T) string {
 	t.Helper()
 	s, _ := b.schema(t)
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-a"}, nil)
+	db, err := bolttable.Create(t.Context(), path, s, bolttable.Options{Name: "app"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
 	t.Helper()
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	db, err := b.open(t, path, "build-c")
+	db, err := b.open(t, path)
 	if db != nil {
 		closeDB(t, db)
 	}
@@ -127,10 +127,10 @@ func TestOwnerKindSwitchRefusesOpen(t *testing.T) {
 	switched := ownerBuild{child: true, owner: 'k', revision: "a"}
 	switched.refusesOn(t, path, "app.owners", "app.kids")
 	tombstoned := ownerBuild{child: true, owner: 'k', revision: "b", removals: []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "a"}}}
-	tombstoned.opens(t, path, "build-b")
+	tombstoned.opens(t, path)
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	tombstoned.opens(t, path, "build-c")
+	tombstoned.opens(t, path)
 	sameTree(t, dir, before)
 	(ownerBuild{child: true, owner: 'r', revision: "a"}).refusesOn(t, path, "app.owners", "app.kids")
 }
@@ -145,7 +145,7 @@ func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 	path := a.create(t)
 	b := ownerBuild{child: true, blobs: true, revision: "a"}
 	s, blobs := b.schema(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b"})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}

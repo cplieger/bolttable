@@ -226,7 +226,7 @@ func TestDecodePassFindsUnknownMember(t *testing.T) {
 		dropping := build.with("app.t", func(d *ctable) {
 			d.drops = []bolttable.Dropped{{Path: bolttable.Member("meta").Member("hold"), Revision: "a+j1"}}
 		})
-		opensUnder(t, path, dropping, "build-b")
+		opensUnder(t, path, dropping)
 		wantManifestOf(t, path, dropping, "app", nil)
 	})
 	t.Run("a member the stored descriptor does not define", func(t *testing.T) {
@@ -252,7 +252,7 @@ func TestDecodePassFieldNoRowSetIsFree(t *testing.T) {
 	before := namespaceBytes(t, path, "app")
 	build := valued(base, jsonValue[metaX]())
 	read := countPassRows(t)
-	opensUnder(t, path, build, "build-b")
+	opensUnder(t, path, build)
 	if n := read(); n != 2 {
 		t.Errorf("the pass read %d rows, want 2", n)
 	}
@@ -322,7 +322,7 @@ func TestDecodePassRoundTrip(t *testing.T) {
 			want := c.want(path, fileFingerprint(t, path, rowKey(1)))
 			build := valued(base, c.build)
 			if want == nil {
-				opensUnder(t, path, build, "build-b")
+				opensUnder(t, path, build)
 				wantManifestOf(t, path, build, "app", nil)
 				return
 			}
@@ -331,7 +331,7 @@ func TestDecodePassRoundTrip(t *testing.T) {
 	}
 	t.Run("a member moved to its case twin", func(t *testing.T) {
 		path := createContract(t, valued(base, jsonValue[caseTwinA]()))
-		withTable(t, path, valued(base, jsonValue[caseTwinA]()), "build-a", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, caseTwinA]) {
+		withTable(t, path, valued(base, jsonValue[caseTwinA]()), "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, caseTwinA]) {
 			putIn(t, db, tb, 1, &caseTwinA{Foo2: "private"})
 		})
 		key := fileFingerprint(t, path, rowKey(1))
@@ -339,17 +339,17 @@ func TestDecodePassRoundTrip(t *testing.T) {
 		cl := base.kind("app", true)
 		path = createContract(t, valued(cl, jsonValue[caseTwinA]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"foo":"private"}`})
-		clearsOne("app.t", bolttable.ClearDescriptor)(t, path, valued(cl, jsonValue[caseTwinB]()), "build-b")
+		clearsOne("app.t", bolttable.ClearDescriptor)(t, path, valued(cl, jsonValue[caseTwinB]()))
 	})
 	t.Run("two map keys that differ only in case", func(t *testing.T) {
 		cl := base.kind("app", true)
 		path := createContract(t, valued(cl, jsonValue[labelsRow]()))
-		withTable(t, path, valued(cl, jsonValue[labelsRow]()), "build-a", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, labelsRow]) {
+		withTable(t, path, valued(cl, jsonValue[labelsRow]()), "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, labelsRow]) {
 			putIn(t, db, tb, 1, &labelsRow{Labels: map[string]int{"A": 1, "a": 2}})
 		})
 		before := namespaceBytes(t, path, "app")
 		build := valued(cl, jsonValue[labelsPlus]())
-		opensUnder(t, path, build, "build-b")
+		opensUnder(t, path, build)
 		wantManifestOf(t, path, build, "app", nil)
 		if after := namespaceBytes(t, path, "app"); !slices.Equal(before[1:], after[1:]) {
 			t.Errorf("the open changed the rows: %q, were %q", after[1:], before[1:])
@@ -363,7 +363,7 @@ func TestDecodePassSkipsDamagedRows(t *testing.T) {
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"meta":{"x":1}}`, 2: `{"meta":`, 3: `{"meta":{"x":3}} {}`, 4: `{"meta":{"x":4}}`})
 	build := valued(base, jsonValue[metaX]())
 	var damaged []bolttable.DamagedRows
-	withTable(t, path, build, "build-b", "app.t", func(db *bolttable.DB, _ *bolttable.Table[uint64, metaX]) {
+	withTable(t, path, build, "app.t", func(db *bolttable.DB, _ *bolttable.Table[uint64, metaX]) {
 		damaged = db.UpgradeReport().Damaged
 		r, err := db.Report(t.Context())
 		if err != nil || !reflect.DeepEqual(r.Upgrade.Damaged, damaged) {
@@ -374,7 +374,7 @@ func TestDecodePassSkipsDamagedRows(t *testing.T) {
 		t.Fatalf("the open report's damaged rows = %+v, want rows 2 and 3 of app.t", damaged)
 	}
 	wantManifestOf(t, path, build, "app", nil)
-	withTable(t, path, build, "build-c", "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, metaX]) {
+	withTable(t, path, build, "app.t", func(db *bolttable.DB, tb *bolttable.Table[uint64, metaX]) {
 		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tb.Put(tx, 2, &metaX{}) })
 		if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRowValue {
 			t.Errorf("Put over the damaged row: %v, want a *CorruptError CorruptRowValue", err)
@@ -432,7 +432,7 @@ func TestDecodePassBelowOpaqueAndAny(t *testing.T) {
 		1: `{"raw":{"n":1,"n":2,"m":[1.0,{"k":"v"}]},"any":{"a":{"b":[1.0,2e1,null]},"c":"d"},"leaf":"x"}`,
 	})
 	build := valued(base, jsonValue[opaqueMembersPlus]())
-	opensUnder(t, path, build, "build-b")
+	opensUnder(t, path, build)
 	wantManifestOf(t, path, build, "app", nil)
 }
 
@@ -443,10 +443,10 @@ func TestMemberReservationAuthorisesResidue(t *testing.T) {
 	b := base.with("app.t", func(d *ctable) {
 		d.drops = []bolttable.Dropped{{Path: bolttable.Member("Hold"), Revision: "a+j1"}}
 	})
-	opensUnder(t, path, b, "build-b")
+	opensUnder(t, path, b)
 	before := namespaceBytes(t, path, "app")
 	c := valued(base, jsonValue[moreMembers]())
-	opensUnder(t, path, c, "build-c")
+	opensUnder(t, path, c)
 	if after := namespaceBytes(t, path, "app"); !slices.Equal(before[1:], after[1:]) {
 		t.Errorf("C's open changed the rows: %q, were %q", after[1:], before[1:])
 	}
@@ -484,7 +484,7 @@ func TestDecodePassClearableTableIsCleared(t *testing.T) {
 	path := createContract(t, valued(cl, jsonValue[holdRow]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"hold":"h","n":1}`})
 	want := notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))
-	entries, _ := openPending(t, path, cl, "build-b")
+	entries, _ := openPending(t, path, cl)
 	if len(entries) != 1 || entries[0].Table != "app.t" || entries[0].Reason != bolttable.ClearDescriptor {
 		t.Fatalf("PendingResets = %+v, want one descriptor entry for app.t", entries)
 	}
@@ -502,7 +502,7 @@ func TestHotfixRewriteRefused(t *testing.T) {
 	}
 	v21, v22 := work(jsonValue[taskTitle]()), work(jsonValue[taskExempt]())
 	path := createContract(t, v21)
-	withTable(t, path, v22, "v2.2", "work.tasks", func(db *bolttable.DB, tb *bolttable.Table[uint64, taskExempt]) {
+	withTable(t, path, v22, "work.tasks", func(db *bolttable.DB, tb *bolttable.Table[uint64, taskExempt]) {
 		putIn(t, db, tb, 1, &taskExempt{Title: "a", Exempt: true})
 		putIn(t, db, tb, 2, &taskExempt{Title: "b"})
 	})
@@ -510,7 +510,7 @@ func TestHotfixRewriteRefused(t *testing.T) {
 		t.Helper()
 		wantContractErr(t, err, diff("work", "work.tasks", notKept(fileFingerprint(t, path, []byte("exempt")), fileFingerprint(t, path, rowKey(1)), fileFingerprint(t, path, rowKey(2)))))
 	})
-	withTable(t, path, v22, "v2.2", "work.tasks", func(db *bolttable.DB, tb *bolttable.Table[uint64, taskExempt]) {
+	withTable(t, path, v22, "work.tasks", func(db *bolttable.DB, tb *bolttable.Table[uint64, taskExempt]) {
 		view(t, db, func(r *bolttable.ReadTx) {
 			if v, ok, err := tb.Get(r, 1); err != nil || !ok || !v.Exempt {
 				t.Errorf("Get(1) = %+v, %v, %v, want Exempt intact", v, ok, err)
@@ -527,7 +527,7 @@ func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`, 2: `{"n":2}`})
 	added := valued(base, jsonValue[moreMembers]())
 	read := countPassRows(t)
-	opensUnder(t, path, added, "build-b")
+	opensUnder(t, path, added)
 	if n := read(); n != 2 {
 		t.Errorf("the forward pass read %d rows, want 2", n)
 	}
@@ -538,11 +538,11 @@ func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 		t.Errorf("the passes read %d rows, want 5", n)
 	}
 	putRows(t, path, "app", "app.t", map[uint64]string{3: `{"n":3}`})
-	opensUnder(t, path, base, "build-c")
+	opensUnder(t, path, base)
 	wantManifestOf(t, path, base, "app", nil)
 	// An equal descriptor in a format the build does not mark superseded
 	// runs no pass.
-	opensUnder(t, path, base, "build-d")
+	opensUnder(t, path, base)
 	if n := read(); n != 8 {
 		t.Errorf("the passes read %d rows, want 8: an open over an equal descriptor read rows", n)
 	}
@@ -564,7 +564,7 @@ func TestDroppedBindsExactMember(t *testing.T) {
 		})
 	}
 	refusedUnchanged(t, path, dropping("hold"), wantContract(diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("Hold")), key))))
-	opensUnder(t, path, dropping("hold", "Hold"), "build-b")
+	opensUnder(t, path, dropping("hold", "Hold"))
 }
 
 type bothHolds struct {
@@ -608,16 +608,16 @@ func FuzzDecodePass(f *testing.F) {
 
 // withTable opens path under c with build and calls fn with the table of
 // ID id, its values V.
-func withTable[V any](t *testing.T, path string, c contract, build, id string, fn func(db *bolttable.DB, tb *bolttable.Table[uint64, V])) {
+func withTable[V any](t *testing.T, path string, c contract, id string, fn func(db *bolttable.DB, tb *bolttable.Table[uint64, V])) {
 	t.Helper()
 	s, tables := c.declare(t)
 	tb, ok := tables[id].(*bolttable.Table[uint64, V])
 	if !ok {
 		t.Fatalf("table %q holds %T", id, tables[id])
 	}
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: build})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if err != nil {
-		t.Fatalf("Open under %s: %v", build, err)
+		t.Fatalf("Open: %v", err)
 	}
 	defer closeDB(t, db)
 	fn(db, tb)
@@ -636,7 +636,7 @@ func init() {
 		base := storedPair()
 		path := createContract(t, valued(base, jsonValue[labelsRow]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"labels":{"` + marker + `":1},"` + marker + `":"` + marker + `"}`})
-		db, err := bolttable.Open(t.Context(), path, valued(base, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+		db, err := bolttable.Open(t.Context(), path, valued(base, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Logger: logger})
 		if db != nil {
 			closeDB(t, db)
 		}

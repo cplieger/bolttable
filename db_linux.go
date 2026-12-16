@@ -391,7 +391,7 @@ func (op *opening) planningRead() error {
 	}
 	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
 	h.ws, h.file = op.ws, op.ef
-	cpErr := commitPoint(&h, p, op.opts.Build)
+	cpErr := commitPoint(&h, p)
 	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
 		// unwind would drop the close's error.
 		if cerr := h.closeEngine(); cerr != nil {

@@ -29,7 +29,7 @@ ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
 users := bolttable.Must(bolttable.DefineTable(ns, 'u', "users", bolttable.Uint64Key{},
     bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.users"}))
 
-db, err := bolttable.Create(ctx, path, s, bolttable.Options{Name: "app", Build: version}, nil)
+db, err := bolttable.Create(ctx, path, s, bolttable.Options{Name: "app"}, nil)
 if err != nil {
     return err
 }

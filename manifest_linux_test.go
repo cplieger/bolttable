@@ -168,12 +168,14 @@ func TestManifestRecordsEveryIdentity(t *testing.T) {
 		}{
 			{"layout", []byte{0, 0, 0, 3}},
 			{"schema", []byte("app")},
-			{"build", []byte("test-1")},
 			{"generation", binary.BigEndian.AppendUint64(nil, 1)},
 		} {
 			if got := lib.Get([]byte(c.key)); !bytes.Equal(got, c.want) {
 				t.Errorf("library record %s holds %q, want %q", c.key, got, c.want)
 			}
+		}
+		if v := lib.Get([]byte("build")); v != nil {
+			t.Errorf("Create wrote a build record %q", v)
 		}
 		if k := lib.Get(bolttable.FingerprintKeyName); len(k) != 32 {
 			t.Errorf("the fingerprint key holds %d bytes, want 32", len(k))

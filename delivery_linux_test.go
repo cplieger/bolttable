@@ -119,12 +119,12 @@ func TestRunTimeMarksAreDelivered(t *testing.T) {
 func TestOpenTimeMarksAreNotDelivered(t *testing.T) {
 	path := createContract(t, clearable())
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	db, _ := openUnder(t, path, clearable(), "build-a")
+	db, _ := openUnder(t, path, clearable())
 	head0, _, _ := logState(t, db)
 	closeDB(t, db)
 	var seen changes
 	s, all := revised(revised(clearable(), "app.t", "b"), "app.u", "b").declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", OnCommit: seen.onCommit})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", OnCommit: seen.onCommit})
 	if err != nil {
 		t.Fatalf("the clearing open: %v", err)
 	}
@@ -157,7 +157,7 @@ func unknownClear(t *testing.T) (l *bolttable.Live, s *bolttable.Schema, image s
 	}
 	var f metaFault
 	var seen changes
-	o := bolttabletest.WithFaults(bolttable.Options{Name: "app", Build: "build-a", OnCommit: seen.onCommit}, f.faults())
+	o := bolttabletest.WithFaults(bolttable.Options{Name: "app", OnCommit: seen.onCommit}, f.faults())
 	l = newLive(t, path, s, o)
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestUnknownClearIsAGap(t *testing.T) {
 	t.Run("the commit was lost", func(t *testing.T) {
 		_, s, image, head0, epoch, got := unknownClear(t)
 		wantGap(t, got, head0, epoch)
-		db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app", Build: "build-a"})
+		db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
 		if err != nil {
 			t.Fatalf("Open of the image before the commit: %v", err)
 		}
@@ -255,7 +255,7 @@ func testClearMarkEpoch(t *testing.T) {
 		putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`})
 	}
 	var seen changes
-	l := newLive(t, path, s, bolttable.Options{Name: "app", Build: "build-a", OnCommit: seen.onCommit})
+	l := newLive(t, path, s, bolttable.Options{Name: "app", OnCommit: seen.onCommit})
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}

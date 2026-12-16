@@ -129,7 +129,7 @@ type openLoggers struct{ writable, readOnly *slog.Logger }
 func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable, all error) {
 	t.Helper()
 	s, tables := c.declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: logs.writable})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logs.writable})
 	if db != nil {
 		closeDB(t, db)
 	}
@@ -343,7 +343,7 @@ var storedNameArms = []storedBytesCase{
 		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a", o: bolttable.TableOptions{ClearGroup: "app.g"}})
 		path := storedNamesFile(t, stored, [2]string{holder, name})
 		s, tables := declareRows(t, grouped(clearable(), "app.t", "app.g"))
-		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logger})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +490,7 @@ var storedNameArms = []storedBytesCase{
 	{"a caller's AckClear and DeleteUnparsableRows", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, _ := planted(m, "app.", 0)
 		path := createContract(t, clearable())
-		db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-a", Logger: logger})
+		db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Logger: logger})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -505,7 +505,7 @@ var storedNameArms = []storedBytesCase{
 			t.Fatal(err)
 		}
 		defer func() { _ = l.Release() }()
-		_, del := bolttable.DeleteUnparsableRows(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-a", Logger: logger, Lock: l}, name)
+		_, del := bolttable.DeleteUnparsableRows(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Logger: logger, Lock: l}, name)
 		if !errors.Is(ack, bolttable.ErrMisuse) || !strings.Contains(ack.Error(), "a table the build does not declare") {
 			t.Errorf("AckClear = %v, want its ErrMisuse for an undeclared table", ack)
 		}

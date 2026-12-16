@@ -798,10 +798,10 @@ var commitPointStatsHook func(bbolt.TxStats)
 // commitPoint applies p in one library write transaction: the
 // cleared tables' moves into the retired area, the created namespaces'
 // and tables' buckets and the cleared tables' empty ones, the raised
-// generation, each changed manifest replaced whole, the build record, the
-// clears' journal entries and the one reserved mark. A plan that changes
-// nothing writes nothing.
-func commitPoint(h *handle, p *plan, build string) (err error) {
+// generation, each changed manifest replaced whole, the clears' journal
+// entries and the one reserved mark. A plan that changes nothing writes
+// nothing.
+func commitPoint(h *handle, p *plan) (err error) {
 	if p.empty() {
 		return nil
 	}
@@ -813,7 +813,7 @@ func commitPoint(h *handle, p *plan, build string) (err error) {
 		ph.rollback()
 		err = ph.answer(err)
 	}()
-	if err := p.write(ph, build); err != nil {
+	if err := p.write(ph); err != nil {
 		return err
 	}
 	ph.writes++
@@ -826,7 +826,7 @@ func commitPoint(h *handle, p *plan, build string) (err error) {
 	return nil
 }
 
-func (p *plan) write(ph *physical, build string) error {
+func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
@@ -846,7 +846,7 @@ func (p *plan) write(ph *physical, build string) error {
 		return err
 	}
 	lib := tx.Bucket(libraryBucket)
-	if err := p.writeRecords(lib, build); err != nil {
+	if err := p.writeContract(lib); err != nil {
 		return err
 	}
 	p.at = time.Now()
@@ -855,18 +855,6 @@ func (p *plan) write(ph *physical, build string) error {
 	}
 	if p.marks() {
 		return ph.logMark()
-	}
-	return nil
-}
-
-// writeRecords writes p's library records into lib: the raised
-// generation, each changed manifest and the build record.
-func (p *plan) writeRecords(lib *bbolt.Bucket, build string) error {
-	if err := p.writeContract(lib); err != nil {
-		return err
-	}
-	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
-		return engineFault("write the build record", err)
 	}
 	return nil
 }

@@ -262,12 +262,11 @@ func storedPair() contract {
 	}
 }
 
-// createContract creates a store under c with Build "build-a" and answers
-// its path, closed.
+// createContract creates a store under c and answers its path, closed.
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app", Build: "build-a"}, nil)
+	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,10 +274,10 @@ func createContract(t *testing.T, c contract) string {
 	return path
 }
 
-// openContract opens path under c with Build build and closes it.
-func openContract(t *testing.T, path string, c contract, build string) error {
+// openContract opens path under c and closes it.
+func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app", Build: build})
+	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
 	if db != nil {
 		closeDB(t, db)
 	}
@@ -286,10 +285,10 @@ func openContract(t *testing.T, path string, c contract, build string) error {
 }
 
 // opensUnder requires the open of path under c to succeed.
-func opensUnder(t *testing.T, path string, c contract, build string) {
+func opensUnder(t *testing.T, path string, c contract) {
 	t.Helper()
-	if err := openContract(t, path, c, build); err != nil {
-		t.Fatalf("Open under build %s: %v", build, err)
+	if err := openContract(t, path, c); err != nil {
+		t.Fatalf("Open: %v", err)
 	}
 }
 
@@ -299,7 +298,7 @@ func refusedUnchanged(t *testing.T, path string, c contract, check func(t *testi
 	t.Helper()
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	check(t, openContract(t, path, c, "build-b"))
+	check(t, openContract(t, path, c))
 	sameTree(t, dir, before)
 }
 
@@ -687,7 +686,7 @@ func TestCodecChangeOnKeptTableRefuses(t *testing.T) {
 	t.Run("clearable on both sides", func(t *testing.T) {
 		path := createContract(t, base.kind("app", true))
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, changed(base.kind("app", true)), "build-b")
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, changed(base.kind("app", true)))
 	})
 	t.Run("clearable in the build only", func(t *testing.T) {
 		path := createContract(t, base)
@@ -727,7 +726,7 @@ func TestRawAndAnyAreDistinctKinds(t *testing.T) {
 		wantContract(diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "v"`))))
 	clearable := base.kind("app", true)
 	path = createContract(t, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[rawRow]() }))
-	clearsOne("app.t", bolttable.ClearMemberKind)(t, path, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[anyValue]() }), "build-b")
+	clearsOne("app.t", bolttable.ClearMemberKind)(t, path, clearable.with("app.t", func(d *ctable) { d.value = jsonValue[anyValue]() }))
 }
 
 func TestEmissionPolicyRollback(t *testing.T) {
@@ -760,11 +759,8 @@ func TestEmissionPolicyRollback(t *testing.T) {
 			path := createContract(t, base.with("app.t", func(d *ctable) { d.value = c.stored }))
 			putStoredRow(t, path, "app", "app.t", `{"n":1}`)
 			build := base.with("app.t", func(d *ctable) { d.value = c.build })
-			opensUnder(t, path, build, "build-b")
+			opensUnder(t, path, build)
 			wantManifestOf(t, path, build, "app", nil)
-			if got := storedBuild(t, path); got != "build-b" {
-				t.Errorf("the build record holds %q, want build-b", got)
-			}
 		})
 	}
 }
@@ -783,9 +779,9 @@ func TestSilentComparedAtEveryOpen(t *testing.T) {
 	if !slices.Equal(digests(silent), digests(base)) {
 		t.Error("Silent changed the declaration digest")
 	}
-	opensUnder(t, path, base, "build-b")
+	opensUnder(t, path, base)
 	wantManifestOf(t, path, base, "app", nil)
-	opensUnder(t, path, silent, "build-c")
+	opensUnder(t, path, silent)
 	wantManifestOf(t, path, silent, "app", nil)
 }
 
@@ -862,7 +858,7 @@ func TestUnknownTableKept(t *testing.T) {
 	rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.u") })
 	before := namespaceBytes(t, path, "app")
 	build := contract{namespaces: stored.namespaces, tables: []ctable{{ns: "app", id: "app.t", name: "renamed", prefix: 1, rev: "a"}}}
-	opensUnder(t, path, build, "build-b")
+	opensUnder(t, path, build)
 	after := namespaceBytes(t, path, "app")
 	if !slices.Equal(before[1:], after[1:]) {
 		t.Errorf("namespace app's buckets changed: %q, were %q", after[1:], before[1:])
@@ -914,7 +910,7 @@ func TestCreationAtExhaustedGenerationRefuses(t *testing.T) {
 			t.Errorf("err = %v, want ErrSequenceExhausted", err)
 		}
 	})
-	opensUnder(t, path, stored, "build-b")
+	opensUnder(t, path, stored)
 }
 
 func TestUnknownFeatureRefusesOpen(t *testing.T) {
@@ -959,8 +955,8 @@ func TestUnknownDescriptorFormatRefuses(t *testing.T) {
 		path := createContract(t, c)
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorFormat("app", b, "app.t", 9) })
 		if clearable {
-			clearsOne("app.t", bolttable.ClearDescriptorFormat)(t, path, c, "build-b")
-			db, tables := openUnder(t, path, c, "build-b")
+			clearsOne("app.t", bolttable.ClearDescriptorFormat)(t, path, c)
+			db, tables := openUnder(t, path, c)
 			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tables["app.u"].Put(tx, 1, &row{N: 1}) }); err != nil {
 				t.Errorf("a write to app.u after the clear: %v", err)
 			}
@@ -1017,7 +1013,7 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		path := createContract(t, base)
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
 		build := base.declaring(cascade("app.t", "app.u", "c1"))
-		opensUnder(t, path, build, "build-b")
+		opensUnder(t, path, build)
 		wantManifestOf(t, path, build, "app", nil)
 	})
 	t.Run("a created table gets its index", func(t *testing.T) {
@@ -1031,7 +1027,7 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 			}
 		})
 		s, tables := build.declare(t)
-		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b"})
+		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -1153,12 +1149,12 @@ func TestReservationRefusesOlderBuild(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, base)
 			removing := base.with("app.t", func(d *ctable) { d.removals = []bolttable.Removal{c.removal} })
-			opensUnder(t, path, removing, "build-b")
+			opensUnder(t, path, removing)
 			refusedUnchanged(t, path, base.declaring(c.declare), func(t *testing.T, err error) {
 				t.Helper()
 				wantContractErr(t, err, diff("app", "app.t", c.want))
 			})
-			opensUnder(t, path, removing, "build-c")
+			opensUnder(t, path, removing)
 		})
 	}
 }
@@ -1175,11 +1171,11 @@ func TestCascadeRemovedWithTombstone(t *testing.T) {
 	removing := base.with("app.t", func(d *ctable) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"}}
 	})
-	opensUnder(t, path, removing, "build-b")
+	opensUnder(t, path, removing)
 	wantManifestOf(t, path, removing, "app", nil)
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	opensUnder(t, path, removing, "build-c")
+	opensUnder(t, path, removing)
 	sameTree(t, dir, before)
 }
 
@@ -1194,7 +1190,7 @@ func TestCascadeReservationFollowsParent(t *testing.T) {
 	removing := base.with("app.t", func(d *ctable) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "c1"}}
 	})
-	opensUnder(t, path, removing, "build-b")
+	opensUnder(t, path, removing)
 	renamed := base.with("app.t", func(d *ctable) { d.name = "parent" })
 	refusedUnchanged(t, path, renamed.declaring(owns), func(t *testing.T, err error) {
 		t.Helper()
@@ -1215,13 +1211,13 @@ func TestReservationRefusesOlderBuildMember(t *testing.T) {
 	b := base.with("app.t", func(d *ctable) {
 		d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}}
 	})
-	opensUnder(t, path, b, "build-b")
+	opensUnder(t, path, b)
 	wantManifestOf(t, path, b, "app", nil)
 	refusedUnchanged(t, path, a, func(t *testing.T, err error) {
 		t.Helper()
 		wantContractErr(t, err, diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`)))
 	})
-	opensUnder(t, path, b, "build-c")
+	opensUnder(t, path, b)
 }
 
 // A drop nested under a member a later build drops too: both are
@@ -1233,11 +1229,11 @@ func TestNestedDropUnderDroppedParent(t *testing.T) {
 	putStoredRow(t, path, "app", "app.t", `{"old":{"token":"s","x":1},"n":1}`)
 	token := bolttable.Dropped{Path: bolttable.Member("old").Member("token"), Revision: "a+j1"}
 	b := valued(base, jsonValue[oldX]()).with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{token} })
-	opensUnder(t, path, b, "build-b")
+	opensUnder(t, path, b)
 	c := base.with("app.t", func(d *ctable) {
 		d.drops = []bolttable.Dropped{token, {Path: bolttable.Member("old"), Revision: "a+j1"}}
 	})
-	opensUnder(t, path, c, "build-c")
+	opensUnder(t, path, c)
 	wantManifestOf(t, path, c, "app", nil)
 	if got, fresh := manifestOnFile(t, path, "app"), manifestOnFile(t, createContract(t, c), "app"); string(got) != string(fresh) {
 		t.Errorf("the upgraded manifest %x differs from the fresh %x", got, fresh)
@@ -1261,11 +1257,11 @@ func TestNewCascadeRecordedAtCommitPoint(t *testing.T) {
 			build := c.build.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 				declareCascade(t, tables[c.parent], tables[c.child], "owns", "c1")
 			})
-			opensUnder(t, path, build, "build-b")
+			opensUnder(t, path, build)
 			wantManifestOf(t, path, build, "app", c.generations)
 			dir := filepath.Dir(path)
 			before := snapshot(t, dir)
-			opensUnder(t, path, build, "build-c")
+			opensUnder(t, path, build)
 			sameTree(t, dir, before)
 		})
 	}
@@ -1276,7 +1272,7 @@ func TestNewCascadeRecordedAtCommitPoint(t *testing.T) {
 			declareCascade(t, tables["app.u"], tables["app.x"], "owns", "c1")
 		})
 	path := createContract(t, stored)
-	opensUnder(t, path, contract{namespaces: base.namespaces, tables: []ctable{{ns: "app", id: "app.t", name: "renamed", prefix: 1, rev: "a"}}}, "build-b")
+	opensUnder(t, path, contract{namespaces: base.namespaces, tables: []ctable{{ns: "app", id: "app.t", name: "renamed", prefix: 1, rev: "a"}}})
 	renamed := stored.with("app.t", func(d *ctable) { d.name = "renamed" })
 	wantManifestOf(t, path, renamed, "app", nil)
 }
@@ -1287,17 +1283,14 @@ func TestSatisfiedRemovalIsNoOp(t *testing.T) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveExpiry, Name: "ttl", Revision: "a"}}
 	})
 	path := createContract(t, base)
-	opensUnder(t, path, removing, "build-b")
+	opensUnder(t, path, removing)
 	wantManifestOf(t, path, removing, "app", nil)
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	opensUnder(t, path, removing, "build-c")
+	opensUnder(t, path, removing)
 	later := removing.with("app.u", func(d *ctable) { d.name = "users" })
 	sameTree(t, dir, before)
-	if got := storedBuild(t, path); got != "build-b" {
-		t.Errorf("the build record holds %q, want build-b", got)
-	}
-	opensUnder(t, path, later, "build-d")
+	opensUnder(t, path, later)
 	wantManifestOf(t, path, later, "app", nil)
 }
 
@@ -1313,7 +1306,7 @@ func TestReservedMemberFoldsNames(t *testing.T) {
 func TestSealedDropOverEmptyTableRecorded(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, base.with("app.t", func(d *ctable) { d.o.Sealed = true }))
-	opensUnder(t, path, base, "build-b")
+	opensUnder(t, path, base)
 	wantManifestOf(t, path, base, "app", nil)
 }
 
@@ -1327,10 +1320,10 @@ func TestReservationsOnFreshFile(t *testing.T) {
 		wantContract(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))))
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	opensUnder(t, path, b, "build-b")
+	opensUnder(t, path, b)
 	sameTree(t, dir, before)
 	// A build that stops declaring the drop keeps the stored reservation.
-	opensUnder(t, path, base, "build-c")
+	opensUnder(t, path, base)
 	refusedUnchanged(t, path, base.with("app.t", func(d *ctable) { d.value = jsonValue[holdRow]() }),
 		wantContract(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))))
 }
@@ -1343,7 +1336,7 @@ func TestTombstoneDigestsMatchFreshAndUpgraded(t *testing.T) {
 	})
 	fresh := createContract(t, c)
 	upgraded := createContract(t, base)
-	opensUnder(t, upgraded, c, "build-c")
+	opensUnder(t, upgraded, c)
 	if a, b := manifestOnFile(t, fresh, "app"), manifestOnFile(t, upgraded, "app"); string(a) != string(b) {
 		t.Errorf("the upgraded manifest %x differs from the fresh %x", b, a)
 	}
@@ -1368,7 +1361,7 @@ func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 			total = declareCounter(t, created, "rows", "c1")
 		},
 	}
-	opensUnder(t, path, build, "build-b")
+	opensUnder(t, path, build)
 	wantManifestOf(t, path, build, "app", map[string]uint64{"app.v": 2})
 	wantManifestOf(t, path, build, "app.n", map[string]uint64{"app.n.w": 2})
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -1387,14 +1380,11 @@ func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 		}
 		return nil
 	})
-	if got := storedBuild(t, path); got != "build-b" {
-		t.Errorf("the build record holds %q, want build-b", got)
-	}
-	opensUnder(t, path, build, "build-c")
-	if got := storedBuild(t, path); got != "build-b" {
-		t.Errorf("an open that changed nothing wrote build %q", got)
-	}
-	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Build: "build-c"})
+	dir := filepath.Dir(path)
+	before := snapshot(t, dir)
+	opensUnder(t, path, build)
+	sameTree(t, dir, before)
+	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1421,7 +1411,7 @@ func init() {
 		path := createContract(t, base)
 		putStoredRow(t, path, "app", "app.t", `{"n":1,"`+marker+`":"`+marker+`"}`)
 		build := base.with("app.t", func(d *ctable) { d.rev = "b" })
-		db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+		db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Logger: logger})
 		if db != nil {
 			closeDB(t, db)
 		}
@@ -1453,7 +1443,7 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 			t.Cleanup(restore)
 			done := make(chan error, 1)
 			go func() {
-				db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app", Build: "build-b"})
+				db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app"})
 				closeIfOpen(t, db)
 				done <- err
 			}()
@@ -1468,7 +1458,7 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 			if n := descriptorsUnder(t, filepath.Dir(path)); n != 0 {
 				t.Errorf("%d descriptors still open beside the store", n)
 			}
-			db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app", Build: "build-b"})
+			db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app"})
 			if err != nil {
 				t.Fatalf("the next Open, which needs the lease and the engine lock released: %v", err)
 			}

@@ -21,7 +21,7 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{})
+	return openStore(ctx, path, s, &o, &birth{schema: s, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{})
 }
 
 // birth is a new store's birth transaction: the library bucket and the
@@ -32,8 +32,7 @@ type birth struct {
 	init   func(*Tx) error
 	before beforeCommitFunc
 	data   *dataFile // the work/ file the birth writes
-	build  string
-	keep   uint64 // Options.retention, which the logged birth trims by
+	keep   uint64    // Options.retention, which the logged birth trims by
 }
 
 // write runs the birth of the store at path in tx, which the caller
@@ -90,14 +89,13 @@ func (b *birth) records(tx *bbolt.Tx) error {
 	return nil
 }
 
-// libraryRecords writes the layout, the schema name, the build and the
-// file-wide generation counter, written at 1, the generation of every
-// table the birth creates, so no stored table has generation zero.
+// libraryRecords writes the layout, the schema name and the file-wide
+// generation counter, written at 1, the generation of every table the
+// birth creates, so no stored table has generation zero.
 func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	for _, r := range []struct{ key, value []byte }{
 		{layoutKeyName, binary.BigEndian.AppendUint32(nil, servedLayout)},
 		{schemaKeyName, []byte(b.schema.name)},
-		{buildKeyName, []byte(b.build)},
 		{generationKeyName, binary.BigEndian.AppendUint64(nil, 1)},
 	} {
 		if err := lib.Put(r.key, r.value); err != nil {

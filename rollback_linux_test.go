@@ -99,9 +99,9 @@ func TestRollbackSequences(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.opens[0].build)
 			written := map[string]map[uint64]string{}
-			for i, o := range c.opens {
+			for _, o := range c.opens {
 				if o.outcome != nil {
-					o.outcome(t, path, o.build, "build-"+string(rune('a'+i)))
+					o.outcome(t, path, o.build)
 				}
 				for id, rows := range o.rows {
 					putRows(t, path, "app", id, rows)

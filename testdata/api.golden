@@ -1444,10 +1444,6 @@ type Options struct {
 	// required.
 	Name string
 
-	// Build is the app's version string, recorded in the file by Create;
-	// required.
-	Build string
-
 	// Reset configures the copies an open takes before it deletes or
 	// rewrites rows.
 	Reset ResetPolicy
@@ -1463,9 +1459,9 @@ type Options struct {
 	Retention int
 	// Has unexported fields.
 }
-    Options configures Open and Create. Every zero value but Build's and Name's
-    works and means the default its field names. Open and Create copy every
-    value they keep, so a caller may change or reuse o afterwards.
+    Options configures Open and Create. Every zero value but Name's works and
+    means the default its field names. Open and Create copy every value they
+    keep, so a caller may change or reuse o afterwards.
 
 type OrderedKeyOptions struct {
 	// Format is the app's stable name for the layout, in reverse-DNS form
@@ -2370,8 +2366,8 @@ func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func
     Create, closing the *DB it returns (no open of a Live creates a file),
     then NewLive, then setup on that handle, then Live.Open, so the first open
     already runs the app's hooks. It closes the current handle in t.Cleanup.
-    A failure, setup's included, fails the test. An empty o.Build or o.Name is
-    set to "bolttabletest" (both are required); NewDB does the same.
+    A failure, setup's included, fails the test. An empty o.Name is set to
+    "bolttabletest" (it is required); NewDB does the same.
 
 func (st *Store) Crash(t testing.TB)
     Crash is a restart after a kill: Crash on the current handle, then a fresh

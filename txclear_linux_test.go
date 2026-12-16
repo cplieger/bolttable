@@ -250,15 +250,15 @@ func declareRows(t *testing.T, c contract) (*bolttable.Schema, map[string]*boltt
 }
 
 // txClearStoreOf creates a store under c whose every table holds rows 1
-// and 2 with n 1, and opens it under schema s and o, named app with Build
-// build-a, closed when the test ends.
+// and 2 with n 1, and opens it under schema s and o, named app, closed
+// when the test ends.
 func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string) {
 	t.Helper()
 	path := createContract(t, c)
 	for _, d := range c.tables {
 		putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`, 2: `{"n":1}`})
 	}
-	o.Name, o.Build = "app", "build-a"
+	o.Name = "app"
 	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -407,7 +407,7 @@ func TestTxClear(t *testing.T) {
 				putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`, 2: `{"n":1}`})
 			}
 			s, tables := declareRows(t, txClearContract(h))
-			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-a"})
+			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 			if err != nil {
 				t.Fatalf("Open without app.u: %v", err)
 			}
@@ -462,7 +462,7 @@ func TestTxClear(t *testing.T) {
 			}
 			build := revised(c, "app.w", "b")
 			s, tables := declareRows(t, build)
-			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b"})
+			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -709,7 +709,7 @@ func testTxClearCommitUnknown(t *testing.T) {
 		putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`})
 	}
 	var f metaFault
-	l := newLive(t, path, s, bolttabletest.WithFaults(bolttable.Options{Name: "app", Build: "build-a"}, f.faults()))
+	l := newLive(t, path, s, bolttabletest.WithFaults(bolttable.Options{Name: "app"}, f.faults()))
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func testTxClearCommitUnknown(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app", Build: "build-a"})
+	db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatalf("Open of the image before the commit: %v", err)
 	}
@@ -771,7 +771,7 @@ func TestTxClearContexts(t *testing.T) {
 		for _, d := range c.tables {
 			putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`})
 		}
-		l := newLive(t, path, s, bolttable.Options{Name: "app", Build: "build-a"})
+		l := newLive(t, path, s, bolttable.Options{Name: "app"})
 		if err := l.OnOpen(func(ctx context.Context, db *bolttable.DB, _ bolttable.Report) error {
 			return db.Update(ctx, func(tx *bolttable.Tx) error {
 				if err := bind(tx, time.Now()); err != nil {

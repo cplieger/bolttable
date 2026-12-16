@@ -28,11 +28,11 @@ func manyRows(n int) map[uint64]string {
 	return rows
 }
 
-// openWith opens path under c with Build build and o's other fields,
-// closed when the test ends.
-func openWith(t *testing.T, path string, c contract, build string, o bolttable.Options) (*bolttable.DB, error) {
+// openWith opens path under c with Name app and o's other fields, closed
+// when the test ends.
+func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolttable.DB, error) {
 	t.Helper()
-	o.Name, o.Build = "app", build
+	o.Name = "app"
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), o)
 	if db != nil {
 		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
@@ -103,7 +103,7 @@ func copyNumbers(t *testing.T, path string) []int {
 func clearWith(t *testing.T, path string, cl contract, rev string, keep int) bolttable.UpgradeReport {
 	t.Helper()
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`, 2: `{"n":2}`})
-	db, err := openWith(t, path, revised(cl, "app.t", rev), "build-"+rev, bolttable.Options{Reset: bolttable.ResetPolicy{Keep: keep}})
+	db, err := openWith(t, path, revised(cl, "app.t", rev), bolttable.Options{Reset: bolttable.ResetPolicy{Keep: keep}})
 	if err != nil {
 		t.Fatalf("the clear under revision %s: %v", rev, err)
 	}
@@ -117,7 +117,7 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 		cl := clearable()
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-		db, err := openWith(t, path, cl.with("app.t", func(d *ctable) { d.name = "renamed" }), "build-b", bolttable.Options{})
+		db, err := openWith(t, path, cl.with("app.t", func(d *ctable) { d.name = "renamed" }), bolttable.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		_, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+		_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 		restore()
 		var fe *bolttable.FileError
 		if !errors.As(err, &fe) || !errors.Is(err, fs.ErrExist) {
@@ -226,7 +226,7 @@ func TestPreflightRefuses(t *testing.T) {
 	putRows(t, path, "app", "app.t", manyRows(100))
 	before := rowsBytes(t, path, "app", "app.t")
 	restore := bolttable.SetFreeSpace(func(string) (int64, error) { return 1, nil })
-	_, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	restore()
 	var se *bolttable.SpaceError
 	if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrNoSpace) || !errors.As(err, &se) {
@@ -241,7 +241,7 @@ func TestPreflightRefuses(t *testing.T) {
 	if lib := libraryKeys(t, path, "attempt", "staging", "journal"); lib["attempt"] || lib["staging"] || lib["journal"] {
 		t.Errorf("the refused open left %v in the library bucket", lib)
 	}
-	clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"), "build-b")
+	clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"))
 }
 
 func TestUpgradeCopyUnderDeadline(t *testing.T) {
@@ -250,7 +250,7 @@ func TestUpgradeCopyUnderDeadline(t *testing.T) {
 	putRows(t, path, "app", "app.t", manyRows(50_000))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	db, err := bolttable.Open(ctx, path, revised(cl, "app.t", "b").schema(t), bolttable.Options{Name: "app", Build: "build-b"})
+	db, err := bolttable.Open(ctx, path, revised(cl, "app.t", "b").schema(t), bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatalf("the clear over 50,000 rows under a 30 s deadline: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestMoveBucketDropsEarlierWrites(t *testing.T) {
 		})
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 		build := revised(cl, "app.t", "b")
-		entries, _ := openPending(t, path, build, "build-b")
+		entries, _ := openPending(t, path, build)
 		if len(entries) != 1 || entries[0].Table != "app.t" {
 			t.Fatalf("PendingResets = %+v, want app.t's entry", entries)
 		}
@@ -389,7 +389,7 @@ func TestMoveBucketDropsEarlierWrites(t *testing.T) {
 			}
 			return nil
 		})
-		opensUnder(t, path, build, "build-c")
+		opensUnder(t, path, build)
 	})
 }
 
@@ -401,7 +401,7 @@ func TestCommitPointScalesWithBuckets(t *testing.T) {
 		var stats []bbolt.TxStats
 		restore := bolttable.SetCommitPointStatsHook(func(s bbolt.TxStats) { stats = append(stats, s) })
 		defer restore()
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"), "build-b")
+		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"))
 		if len(stats) != 1 {
 			t.Fatalf("%d commit points recorded, want 1", len(stats))
 		}
@@ -453,7 +453,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	rec.hold.Store(true)
 	restore := bolttable.SetRetiredTxHook(rec.record)
 	t.Cleanup(restore)
-	db, tables := openUnder(t, path, build, "build-b")
+	db, tables := openUnder(t, path, build)
 	var wait time.Duration
 	done := make(chan error, 1)
 	go func() {
@@ -495,7 +495,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		rec.hold.Store(true)
 		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
 		f := &metaFault{}
-		db, err := openWith(t, path, build, "build-b", bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
+		db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -515,7 +515,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		}
 		restore := bolttable.SetRetiredTxHook(nil)
 		defer restore()
-		db, _ = openUnder(t, path, build, "build-b")
+		db, _ = openUnder(t, path, build)
 		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
 			t.Fatal(err)
 		}
@@ -538,7 +538,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			}
 			rec.record(keys, held)
 		}))
-		db, err := openWith(t, path, build, "build-b", bolttable.Options{})
+		db, err := openWith(t, path, build, bolttable.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -568,7 +568,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			once.Do(func() { close(failed) })
 			return errors.New("no space left on device")
 		}))
-		db, err := openWith(t, path, build, "build-b", bolttable.Options{})
+		db, err := openWith(t, path, build, bolttable.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -598,7 +598,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 				<-proceed
 			}
 		}))
-		db, err := openWith(t, path, build, "build-b", bolttable.Options{})
+		db, err := openWith(t, path, build, bolttable.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -649,7 +649,7 @@ func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
 	})
 	restore := sync.OnceFunc(func() { restoreFault(); restoreRollback() })
 	t.Cleanup(restore)
-	db, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
 		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
 	}
 	restore()
-	reopened, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	reopened, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	if err != nil {
 		t.Fatalf("an open after the fenced Close = %v, want the lease and the engine lock released", err)
 	}
@@ -682,7 +682,7 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	rec.hold.Store(true)
 	restore := bolttable.SetRetiredTxHook(rec.record)
 	f := &metaFault{}
-	db, err := openWith(t, path, build, "build-b", bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
+	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,8 +694,8 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	if left, _ := retiredKeys(t, path); left == 0 {
 		t.Fatal("the fence left no retired key")
 	}
-	pending := len(func() []bolttable.JournalEntry { e, _ := openPending(t, path, build, "build-b"); return e }())
-	db, _ = openUnder(t, path, build, "build-b")
+	pending := len(func() []bolttable.JournalEntry { e, _ := openPending(t, path, build); return e }())
+	db, _ = openUnder(t, path, build)
 	if r := db.UpgradeReport(); r.Attempt != 0 || r.Copy != "" || len(r.Cleared) != 0 {
 		t.Errorf("the quiet open's UpgradeReport = %+v, want it to change nothing", r)
 	}
@@ -719,11 +719,11 @@ func threeTables(silent bool) contract {
 	return c.with("app.v", func(d *ctable) { d.o.Silent = silent })
 }
 
-// marksOver opens path under c with Build build and answers the log
-// revisions the open added and the head and lastmark it left.
-func marksOver(t *testing.T, path string, c contract, build string) (added []uint64, head, lastMark uint64, entries map[uint64][]byte) {
+// marksOver opens path under c and answers the log revisions the open
+// added and the head and lastmark it left.
+func marksOver(t *testing.T, path string, c contract) (added []uint64, head, lastMark uint64, entries map[uint64][]byte) {
 	t.Helper()
-	db, _ := openUnder(t, path, c, build)
+	db, _ := openUnder(t, path, c)
 	head, lastMark, revs := logState(t, db)
 	entries = map[uint64][]byte{}
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -742,7 +742,7 @@ const markKind byte = 1
 func TestCommitPointOneMark(t *testing.T) {
 	stored := threeTables(true)
 	path := createContract(t, stored)
-	db, tables := openUnder(t, path, stored, "build-a")
+	db, tables := openUnder(t, path, stored)
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		for _, id := range []string{"app.t", "app.u", "app.v"} {
 			if err := tables[id].Put(tx, 1, &row{N: 1}); err != nil {
@@ -756,14 +756,14 @@ func TestCommitPointOneMark(t *testing.T) {
 	head0, _, revs0 := logState(t, db)
 	closeDB(t, db)
 	build := revised(revised(threeTables(false), "app.t", "b"), "app.u", "b")
-	revs, head, lastMark, entries := marksOver(t, path, build, "build-b")
+	revs, head, lastMark, entries := marksOver(t, path, build)
 	if head != head0+1 || lastMark != head || len(revs) != len(revs0)+1 {
 		t.Fatalf("the open moved the head from %d to %d with lastmark %d and %d entries added, want one mark at %d", head0, head, lastMark, len(revs)-len(revs0), head0+1)
 	}
 	if e := entries[head]; len(e) == 0 || e[0] != markKind {
 		t.Errorf("the entry at %d is %x, want a kind-1 reserved mark", head, e)
 	}
-	db, _ = openUnder(t, path, build, "build-b")
+	db, _ = openUnder(t, path, build)
 	wantFull(t, "Since from below the mark", since(t, db, head0, 10))
 	wantFull(t, "Since from below the mark, the mark beyond the first page", since(t, db, head0-1, 1))
 	wantPage(t, "Since from the mark", since(t, db, head, 10), []uint64{}, false)
@@ -783,10 +783,10 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := createContract(t, tc.stored)
 			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-			db, _ := openUnder(t, path, tc.stored, "build-a")
+			db, _ := openUnder(t, path, tc.stored)
 			head0, mark0, _ := logState(t, db)
 			closeDB(t, db)
-			_, head, lastMark, entries := marksOver(t, path, tc.build, "build-b")
+			_, head, lastMark, entries := marksOver(t, path, tc.build)
 			if tc.marks == 0 {
 				if head != head0 || lastMark != mark0 {
 					t.Errorf("the head moved from (%d, %d) to (%d, %d), want no entry", head0, mark0, head, lastMark)
@@ -804,7 +804,7 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 	t.Run("an Update that calls Tx.Clear, then writes a row", func(t *testing.T) {
 		path := createContract(t, clearable())
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-		db, tables := openUnder(t, path, clearable(), "build-a")
+		db, tables := openUnder(t, path, clearable())
 		head0, _, _ := logState(t, db)
 		if err := clearIn(t, db, tables["app.t"], func(tx *bolttable.Tx) error {
 			if err := ackAll(tx); err != nil {
@@ -835,13 +835,13 @@ func TestUpgradeReport(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	db, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	if err != nil {
 		t.Fatalf("the clear: %v", err)
 	}
 	report, pending := db.UpgradeReport(), pendingOf(t, db)
 	closeDB(t, db)
-	db, _ = openUnder(t, path, revised(cl, "app.t", "b"), "build-b")
+	db, _ = openUnder(t, path, revised(cl, "app.t", "b"))
 	quiet := db.UpgradeReport()
 	closeDB(t, db)
 	copies, err := bolttable.Copies(path)

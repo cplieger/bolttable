@@ -115,7 +115,7 @@ func TestCrashKeepsLastCommit(t *testing.T) {
 			t.Errorf("View after Crash answered %v, want ErrClosed", err)
 		}
 		wantLeaseFree(t, path)
-		next, err := bolttable.Open(deadline(t), path, s, bolttable.Options{Name: "t", Build: "1"})
+		next, err := bolttable.Open(deadline(t), path, s, bolttable.Options{Name: "t"})
 		if err != nil {
 			t.Fatalf("the next open: %v", err)
 		}
@@ -199,7 +199,7 @@ func TestCrashKeepsLastCommit(t *testing.T) {
 			t.Error("the delivery not yet started ran")
 		}
 		wantLeaseFree(t, path)
-		next, err := bolttable.Open(deadline(t), path, s, bolttable.Options{Name: "t", Build: "1"})
+		next, err := bolttable.Open(deadline(t), path, s, bolttable.Options{Name: "t"})
 		if err != nil {
 			t.Fatalf("the next open: %v", err)
 		}
@@ -370,8 +370,8 @@ func TestNewDBCreatesWritableStore(t *testing.T) {
 	if got := st.Live.Name(); got != "bolttabletest" {
 		t.Errorf("the Store's Live.Name is %q, want bolttabletest", got)
 	}
-	if st.Options.Name != "bolttabletest" || st.Options.Build != "bolttabletest" {
-		t.Errorf("the Store's Options hold Name %q and Build %q, want bolttabletest for both", st.Options.Name, st.Options.Build)
+	if st.Options.Name != "bolttabletest" {
+		t.Errorf("the Store's Options hold Name %q, want bolttabletest", st.Options.Name)
 	}
 	if st.Schema != s2 || st.Live.Path() != st.Path {
 		t.Error("the Store does not hold its schema and path")

@@ -59,7 +59,6 @@ const libraryName = "bolttable"
 
 var (
 	schemaKeyName     = []byte("schema")
-	buildKeyName      = []byte("build")
 	generationKeyName = []byte("generation")
 	manifestBucket    = []byte("manifest")
 	rowsBucket        = []byte("r")

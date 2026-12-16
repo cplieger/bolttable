@@ -174,6 +174,16 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 			}
 		}
 	})
+	t.Run("pruning leaves an install's copy", func(t *testing.T) {
+		cl := clearable()
+		path := createContract(t, cl)
+		plant(t, copiesOf(path), "old-1-"+gen)
+		clearWith(t, path, cl, "b", 0)
+		copies, err := bolttable.Copies(path)
+		if err != nil || len(copies) != 2 || copies[0].N != 2 || copies[0].Generation != "" || copies[1].N != 1 || copies[1].Generation != gen {
+			t.Errorf("Copies = %+v (%v), want the open's old-2 and the install's old-1-%s", copies, err, gen)
+		}
+	})
 	t.Run("a file planted at the copy's name refuses the open", func(t *testing.T) {
 		cl := clearable()
 		path := createContract(t, cl)

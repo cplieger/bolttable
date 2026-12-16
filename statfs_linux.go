@@ -14,7 +14,7 @@ import (
 var freeSpace = func(dir string) (int64, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
-		return 0, fmt.Errorf("bolttable: read the free space of %s: %w", dir, err)
+		return 0, fmt.Errorf("bolttable: read the free space: %w", err)
 	}
 	return availableBytes(&st), nil
 }
@@ -60,7 +60,7 @@ var filesystemTypes = map[uint32]struct {
 func readFilesystem(d *os.File) (Filesystem, error) {
 	var st unix.Statfs_t
 	if err := fstatfs(int(d.Fd()), &st); err != nil {
-		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem of %s: %w", d.Name(), err)
+		return Filesystem{}, fmt.Errorf("bolttable: read the filesystem: %w", err)
 	}
 	fs := Filesystem{Free: availableBytes(&st), Type: unmappedFilesystem}
 	if t, ok := filesystemTypes[uint32(st.Type)]; ok { //nolint:gosec // the type is a 32-bit magic number

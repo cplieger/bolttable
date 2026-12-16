@@ -32,10 +32,10 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 
 // ErrCommit wraps a failure of the engine to begin or commit a write
 // transaction before its meta write. Nothing of the transaction is
-// visible, and the next commit may succeed. A failed page write keeps
-// its *os.PathError and a failed page sync its syscall.Errno; a failure
-// to grow the file carries the engine's text only, with no errno. A
-// memory fault reading a page during the commit also matches
+// visible, and the next commit may succeed. A failed page write or page
+// sync keeps its syscall.Errno alone; a failure to grow the file carries
+// the engine's text only, with no errno. No path is in the text or the
+// chain. A memory fault reading a page during the commit also matches
 // ErrInvalidFile. A failed remap answers ErrCommitUnknown instead, and
 // ErrCommit never matches ErrCommitUnknown.
 var ErrCommit = errors.New("bolttable: commit failed")

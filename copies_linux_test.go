@@ -656,8 +656,8 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if !errors.As(err, &se) || !errors.Is(err, bolttable.ErrNoSpace) {
 			t.Fatalf("TakeCopy with 1 byte free = %v, want a *SpaceError", err)
 		}
-		if se.Op != "install" || se.Free != 1 || se.Need <= 1 || se.Dir != workOf(path) || se.Err != nil {
-			t.Errorf("SpaceError %+v, want Op install, Free 1, Dir work/, no Err", se)
+		if se.Op != "install" || se.Free != 1 || se.Need <= 1 || se.Err != nil {
+			t.Errorf("SpaceError %+v, want Op install, Free 1, no Err", se)
 		}
 		if !slices.Equal(dirs, []string{workOf(path)}) {
 			t.Errorf("free space read for %v, want work/ once", dirs)
@@ -728,14 +728,14 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Errorf("copies/ holds %v", n)
 		}
 	})
-	t.Run("another write failure names the temporary", func(t *testing.T) {
+	t.Run("another write failure names no path", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO }))
 		_, err := l.TakeCopy(t.Context(), gen)
 		var se *bolttable.SpaceError
-		if !errors.Is(err, syscall.EIO) || errors.As(err, &se) || !strings.Contains(fmt.Sprint(err), workOf(path)) {
-			t.Errorf("TakeCopy = %v, want EIO naming the temporary in work/, no *SpaceError", err)
+		if !errors.Is(err, syscall.EIO) || errors.As(err, &se) || strings.Contains(fmt.Sprint(err), filepath.Dir(path)) {
+			t.Errorf("TakeCopy = %v, want EIO naming no path, no *SpaceError", err)
 		}
 		wantEmptyWork(t, path)
 	})

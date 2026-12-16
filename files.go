@@ -28,7 +28,7 @@ type FileCheck string
 // The checks a *FileError names.
 const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, too open, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open; or a copy that pruning could not remove
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
@@ -95,12 +95,17 @@ func reduceOSError(err error) error {
 	}
 }
 
-// engineCause is the engine's error err with no path left in it. The
-// engine names its file by the descriptor's absolute name and wraps an
-// operating system error under its own text, so an err whose chain holds
-// one answers that error reduced, the errno alone; any other engine error
-// carries no path and is err itself.
-func engineCause(err error) error {
+// pathFree is err with no path left in it, for an error of the engine or
+// of filesafe, whose wrappers name a file by its absolute name. An err
+// whose chain holds an *fs.PathError, *os.LinkError or *os.SyscallError
+// answers that error reduced, the errno alone. An err whose text alone
+// names file, the absolute name the engine opened, answers that text
+// with the name cut out: the engine formats a failure to grow or sync its
+// file as text, with no error left to unwrap. Any other err is err.
+func pathFree(err error, file string) error {
+	if err == nil {
+		return nil
+	}
 	if e, ok := errors.AsType[*fs.PathError](err); ok {
 		return reduceOSError(e)
 	}
@@ -109,6 +114,9 @@ func engineCause(err error) error {
 	}
 	if e, ok := errors.AsType[*os.SyscallError](err); ok {
 		return reduceOSError(e)
+	}
+	if file != "" && strings.Contains(err.Error(), file) {
+		return errors.New(strings.ReplaceAll(strings.ReplaceAll(err.Error(), " "+file, ""), file, ""))
 	}
 	return err
 }

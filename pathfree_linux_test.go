@@ -230,6 +230,17 @@ var refusals = []refusal{
 		}
 		return underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("r")) })
 	}},
+	{"PruneCopies of a copy that is a directory", bolttable.FilePrivateDir, private + "/copies/old-1", func(t *testing.T, path string) error {
+		createAt(t, path)
+		copies := filepath.Join(privateOf(path), "copies")
+		if err := os.MkdirAll(filepath.Join(copies, "old-1", "held"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(copies, "old-2"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return underLock(t, path, func(l *bolttable.Lock) error { return l.PruneCopies(1) })
+	}},
 	{"Open whose clean-up fails", bolttable.FileCleanup, private + "/work/left", func(t *testing.T, path string) error {
 		createAt(t, path)
 		if err := os.WriteFile(filepath.Join(privateOf(path), "work", "left"), nil, 0o600); err != nil {
@@ -306,8 +317,9 @@ func assertRendersNoTenant(t *testing.T, err error) {
 }
 
 // failure is one error a caller can meet that names no file of its own:
-// a check of the data file's pages or the engine's open, driven on a store
-// at <tmp>/s3cr3t-tenant/app.db.
+// a check of the data file's pages, the engine's open, commit or close, a
+// copy, or a free-space or filesystem read, driven on a store at
+// <tmp>/s3cr3t-tenant/app.db.
 type failure struct {
 	name  string
 	want  error
@@ -343,9 +355,35 @@ func failEngineOpen(t *testing.T, what func(path string) error) {
 	}))
 }
 
-// engineFailures is every failure of the data file's checks and the engine's
-// open, each with the error it matches.
-var engineFailures = []failure{
+// updateFailing answers an Update of a store created at path whose engine
+// commit answers cause, checking that it matches ErrCommit.
+func updateFailing(t *testing.T, path string, cause error) error {
+	t.Helper()
+	createAt(t, path)
+	db := openStore(t, path)
+	t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return cause }))
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+	if !errors.Is(err, bolttable.ErrCommit) {
+		t.Errorf("Update = %v, want ErrCommit", err)
+	}
+	return err
+}
+
+// takeCopyOf answers a TakeCopy of a store created at path.
+func takeCopyOf(t *testing.T, path string) error {
+	t.Helper()
+	createAt(t, path)
+	return underLock(t, path, func(l *bolttable.Lock) error {
+		_, err := l.TakeCopy(t.Context(), gen)
+		return err
+	})
+}
+
+// pathFreeFailures is every failure that names no file of the caller's own, each
+// with the error it matches. The engine's errors are shaped as bbolt
+// v1.5.1 builds them: an *fs.PathError naming the absolute file it
+// opened, wrapped or formatted as text.
+var pathFreeFailures = []failure{
 	{"Open of a file whose meta pages are not the engine's", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
 		createAt(t, path)
 		if err := os.WriteFile(path, make([]byte, 2*craftPageSize), 0o600); err != nil {
@@ -378,14 +416,88 @@ var engineFailures = []failure{
 		})
 		return openTenant(t, path)
 	}},
+	{"an Update whose page write fails", syscall.EIO, func(t *testing.T, path string) error {
+		return updateFailing(t, path, &fs.PathError{Op: "write", Path: path, Err: syscall.EIO})
+	}},
+	{"an Update whose file cannot grow", bolttable.ErrCommit, func(t *testing.T, path string) error {
+		return updateFailing(t, path, fmt.Errorf("file resize error: %s", &fs.PathError{Op: "truncate", Path: path, Err: syscall.EFBIG}))
+	}},
+	{"a Close whose engine close fails", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
+			_ = closeEngine()
+			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
+		}))
+		err = db.Close(closeContext(t))
+		if !errors.Is(err, bolttable.ErrCloseFailed) {
+			t.Errorf("Close = %v, want ErrCloseFailed", err)
+		}
+		return err
+	}},
+	{"TakeCopy whose copy write fails", syscall.EIO, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.EIO} }))
+		return takeCopyOf(t, path)
+	}},
+	{"TakeCopy whose copy write runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.ENOSPC} }))
+		err := takeCopyOf(t, path)
+		if !errors.Is(err, syscall.ENOSPC) {
+			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+		}
+		return err
+	}},
+	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
+		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
+			_ = closeEngine()
+			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
+		}))
+		return underLock(t, path, func(l *bolttable.Lock) error {
+			_, err := l.TakeCopy(t.Context(), gen)
+			return err
+		})
+	}},
+	{"DiskFree of a store whose directory moved", syscall.ENOENT, func(t *testing.T, path string) error {
+		createAt(t, path)
+		db := openStore(t, path)
+		dir := filepath.Dir(path)
+		if err := os.Rename(dir, filepath.Join(filepath.Dir(dir), "moved")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := db.DiskFree()
+		return err
+	}},
+	{"FilesystemAt of a regular file", bolttable.ErrMisuse, func(t *testing.T, path string) error {
+		createAt(t, path)
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		_, err = bolttable.FilesystemAt(f)
+		return err
+	}},
+	{"FilesystemAt of a closed directory", fs.ErrClosed, func(t *testing.T, path string) error {
+		d, err := os.Open(filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = d.Close()
+		_, err = bolttable.FilesystemAt(d)
+		return err
+	}},
 }
 
-// TestFailuresNameNoPath drives every failure of the data file's checks
-// and the engine's open under a directory named like a secret: each
-// matches its error, and no rendering of it, nor of any error errors.As
-// reaches below it, carries the caller's directory.
+// TestFailuresNameNoPath drives every failure that names no file of the
+// caller's own under a directory named like a secret: each matches its
+// error, and no rendering of it, nor of any error errors.As reaches below
+// it, carries the caller's directory.
 func TestFailuresNameNoPath(t *testing.T) {
-	for _, f := range engineFailures {
+	for _, f := range pathFreeFailures {
 		t.Run(f.name, func(t *testing.T) {
 			err := f.drive(t, tenantStore(t))
 			if !errors.Is(err, f.want) {

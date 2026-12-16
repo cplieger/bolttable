@@ -148,6 +148,26 @@ func TestCreateInit(t *testing.T) {
 		}
 		closeDB(t, db)
 	})
+	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		failed := errors.New("the birth commit failed")
+		restoreCommit := bolttable.SetCommitHook(func(func() error) error { return failed })
+		restoreRollback := bolttable.SetRollbackPanic()
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		restoreRollback()
+		restoreCommit()
+		closeIfOpen(t, db)
+		var pe *bolttable.PanicError
+		if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, failed) || !errors.As(err, &pe) {
+			t.Fatalf("Create = %v, want ErrCommit joined with the rollback's *PanicError", err)
+		}
+		wantNoDataFile(t, path)
+		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatalf("the next Create, which needs the lease and the engine's descriptor released: %v", err)
+		}
+		closeDB(t, db)
+	})
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s := storeSchema(t)

@@ -333,32 +333,35 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 }
 
 // birth runs the birth transaction, one engine commit before any writer
-// exists.
-func (op *opening) birth(b *birth) error {
+// exists. A transaction it does not commit rolls back; a panic in that
+// rollback abandons the engine, whose close would wait on its own writer
+// lock, and joins the answer.
+func (op *opening) birth(b *birth) (err error) {
 	tx, err := op.engine.Begin(true)
 	if err != nil {
 		return engineFault("begin the birth transaction", err)
 	}
 	committed := false
 	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+		if committed {
+			return
+		}
+		if pe := rollbackEngine(tx); pe != nil {
+			op.ws.abandoned.Store(true)
+			err = errors.Join(err, pe)
 		}
 	}()
-	if err := b.write(op.ctx, op.abs, tx); err != nil {
-		return err
+	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
+		return werr
 	}
-	// The deferred Rollback ends a transaction whose Commit failed; after
-	// the engine's own failure it answers ErrTxClosed, ignored.
-	if err := commitEngine(tx); err != nil {
-		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, pathFree(err, op.engine.Path()))
+	if cerr := commitEngine(tx); cerr != nil {
+		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, pathFree(cerr, op.engine.Path()))
 	}
 	committed = true
 	return nil
 }
 
-// planningRead is the open's planning step as far as this tag runs it: the
-// library bucket, the stamp record, every manifest and the comparison in
+// planningRead is the open's planning step: the library bucket, the stamp record, every manifest and the comparison in
 // one read transaction, then the commit point. A commit point classed
 // unknown fences the open before it admits a call, so the open closes as
 // a fenced close and answers that error, joined with ErrCloseFailed when

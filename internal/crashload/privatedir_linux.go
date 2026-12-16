@@ -20,14 +20,14 @@ var errMoved = errors.New("the directory moved while it was opened")
 
 // openPrivate makes dir if it is missing and opens its resolved name as a
 // directory, never following a symlink at the last component, so a FIFO
-// swapped in fails the open instead of blocking it. /proc/self/fd names the
-// descriptor, not the path, so the root reopened through it holds the
-// directory opened, and its kernel name must be the resolved one, which
-// refuses an ancestor swapped meanwhile. It answers the root, checked
-// private, and the resolved name: the kernel reports loop backing files
-// and mount points resolved, so the run's names are too.
+// swapped in fails the open instead of blocking it. It refuses an opened
+// directory whose kernel name differs from the resolved name. The root is
+// reopened through /proc/self/fd,
+// which names the descriptor, not the path. It answers the root, checked
+// private, and the resolved name, the form the kernel reports loop backing
+// files and mount points in.
 func openPrivate(dir string) (*os.Root, string, error) {
-	abs, err := filepath.Abs(dir)
+	abs, err := absName(dir)
 	if err == nil {
 		err = os.MkdirAll(abs, 0o700) //nolint:gosec // a directory the operator named
 	}

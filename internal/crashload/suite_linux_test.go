@@ -1072,7 +1072,7 @@ func TestWriteRecordJoinsAFailedRemoval(t *testing.T) {
 func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		dir     string // under the test's private directory
+		dir     string
 		prepare func(t *testing.T, base, dir string) (swap func() error)
 		want    error
 	}{
@@ -1112,13 +1112,53 @@ func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 					t.Errorf("openPrivate = %v, want %v", err, c.want)
 				}
 			case <-time.After(10 * time.Second):
-				// A reader blocked on a FIFO returns once a writer opens it.
+				// A reader blocked on a FIFO, or one reaching it later, opens
+				// while a writer holds it open.
 				if f, err := os.OpenFile(dir, os.O_RDWR, 0); err == nil {
+					select {
+					case <-done:
+					case <-time.After(10 * time.Second):
+					}
 					_ = f.Close()
 				}
 				t.Fatal("openPrivate blocked on the replacement")
 			}
 		})
+	}
+}
+
+func TestRecordDirNameRules(t *testing.T) {
+	base := privateDir(t)
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "gone", "record"), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		dir  string
+		want error
+	}{
+		{"a dangling symlink", link, errDangling},
+		{"a name under a dangling symlink", filepath.Join(link, "sub"), errDangling},
+	} {
+		if _, err := resolveExisting(c.dir); !errors.Is(err, c.want) {
+			t.Errorf("resolveExisting of %s = %v, want %v", c.name, err, c.want)
+		}
+	}
+	real, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveExisting(filepath.Join(base, "new", "record")); err != nil || got != filepath.Join(real, "new", "record") {
+		t.Errorf("resolveExisting of a missing name = %q, %v; want it joined to its resolved ancestor", got, err)
+	}
+	for _, dir := range []string{"link/../record", "/a/link/../record", ".."} {
+		if _, err := absName(dir); !errors.Is(err, errDotDot) {
+			t.Errorf("absName(%q) = %v, want %v", dir, err, errDotDot)
+		}
+	}
+	if got, err := absName("/a/b..c/record"); err != nil || got != "/a/b..c/record" {
+		t.Errorf("absName of a name holding .. inside a component = %q, %v", got, err)
 	}
 }
 
@@ -1149,6 +1189,7 @@ func TestRecordRefusesADirectoryInUse(t *testing.T) {
 			}
 			return filepath.Join(link, "mnt", "record")
 		}},
+		{"a name with a .. component", func(work string) string { return work + "/mnt/../record" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work := privateDir(t)
@@ -1157,6 +1198,11 @@ func TestRecordRefusesADirectoryInUse(t *testing.T) {
 			rc := record(t.Context(), work, dir, 1, &out)
 			if errs := errorLines(out.String()); rc != 1 || len(errs) != 1 || !strings.Contains(errs[0], "the record directory") {
 				t.Errorf("record into %s = rc %d, %q, want 1 and the record directory refused", c.name, rc, errs)
+			}
+			out.Reset()
+			rc = replayRecord(t.Context(), work, dir+"/../record", 1, shard{i: 1, n: 1}, &out)
+			if errs := errorLines(out.String()); rc != 1 || len(errs) != 1 || !strings.Contains(errs[0], errDotDot.Error()) {
+				t.Errorf("replay from %s/../record = rc %d, %q, want 1 and the name refused", c.name, rc, errs)
 			}
 			if slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "mkfs") }) {
 				t.Errorf("record into %s ran the workload", c.name)

@@ -165,13 +165,33 @@ func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
 // a seed's points can be checked in parallel; it answers 0 when every
 // step passed.
 func record(ctx context.Context, work, dir string, seed int64, out io.Writer) int {
-	return runIn(ctx, work, out, func(s *suiteRun) { s.recordDir = dir; s.record(seed) })
+	return runIn(ctx, work, out, func(s *suiteRun) {
+		if s.setRecordDir(dir) {
+			s.record(seed)
+		}
+	})
 }
 
 // replayRecord checks the points sh holds of the record in dir, which
 // record wrote for seed, in work; it answers 0 when every one passed.
 func replayRecord(ctx context.Context, work, dir string, seed int64, sh shard, out io.Writer) int {
-	return runIn(ctx, work, out, func(s *suiteRun) { s.recordDir = dir; s.replayRecord(seed, sh) })
+	return runIn(ctx, work, out, func(s *suiteRun) {
+		if s.setRecordDir(dir) {
+			s.replayRecord(seed, sh)
+		}
+	})
+}
+
+// setRecordDir sets the record directory to dir made absolute, reporting
+// whether absName took it.
+func (s *suiteRun) setRecordDir(dir string) bool {
+	abs, err := absName(dir)
+	if err != nil {
+		s.fail("the record directory: %v", err)
+		return false
+	}
+	s.recordDir = abs
+	return true
 }
 
 // runIn runs fn on a suite run in work, after the host's and the phase
@@ -355,7 +375,6 @@ func (s *suiteRun) record(seed int64) {
 
 // openRecordDir opens the record directory as openPrivate does and
 // refuses one that is the mount point or under it, or that holds anything.
-// The record is written through the directory opened.
 func (s *suiteRun) openRecordDir() (*os.Root, error) {
 	mnt := filepath.Join(s.work, "mnt")
 	under := func(dir string) error {
@@ -364,12 +383,9 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 		}
 		return nil
 	}
-	// Checked as the name resolves before openPrivate makes anything, and
-	// again on the name of the directory opened.
-	dir, err := filepath.Abs(s.recordDir)
-	if err == nil {
-		dir, err = resolveExisting(dir)
-	}
+	// Checked before openPrivate makes a directory, which could land under
+	// the mount point, and again on the directory opened.
+	dir, err := resolveExisting(s.recordDir)
 	if err == nil {
 		err = under(dir)
 	}
@@ -403,8 +419,25 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 	return root, nil
 }
 
+var (
+	errDotDot   = errors.New("a directory name with a .. component")
+	errDangling = errors.New("a dangling symlink")
+)
+
+// absName is dir made absolute. It refuses a ".." component: filepath.Abs
+// folds it before the symlink ahead of it resolves, where the kernel
+// resolves the symlink first.
+func absName(dir string) (string, error) {
+	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+		return "", fmt.Errorf("%s: %w", dir, errDotDot)
+	}
+	return filepath.Abs(dir)
+}
+
 // resolveExisting resolves the symlinks of p's longest existing ancestor
-// and joins the rest of p to it.
+// and joins the rest of p to it. Only a name absent from its directory is
+// missing: a dangling symlink is refused, since a directory made through
+// it lands where the link points.
 func resolveExisting(p string) (string, error) {
 	var rest []string
 	for {
@@ -413,7 +446,11 @@ func resolveExisting(p string) (string, error) {
 			return filepath.Join(append([]string{r}, rest...)...), nil
 		}
 		parent := filepath.Dir(p)
-		if !errors.Is(err, os.ErrNotExist) || parent == p {
+		_, lerr := os.Lstat(p)
+		if lerr == nil && errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%s: %w", p, errDangling)
+		}
+		if !errors.Is(lerr, os.ErrNotExist) || parent == p {
 			return "", err
 		}
 		rest = append([]string{filepath.Base(p)}, rest...)
@@ -425,9 +462,8 @@ func resolveExisting(p string) (string, error) {
 var recordRemove = (*os.Root).Remove
 
 // writeRecord writes the baseline image, the log device and the marks
-// into rec. Each file is created exclusive, so a run that lost the race to
-// a name fails there and removes only the files it created, and the other
-// run's record stays whole; a removal that failed joins the answer.
+// into rec. Each file is created exclusive and a failed write removes only
+// the files it created, so another run's record stays whole.
 func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
 	var created []string
 	create := func(name string) (*os.File, error) {

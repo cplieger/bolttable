@@ -15,7 +15,7 @@ import (
 // copy is discarded). It matches ErrNoSpace. Its text names Op, Need and
 // Free only, never Err.
 type SpaceError struct {
-	Err  error  // the write's ENOSPC or EDQUOT errno; nil for a check's refusal
+	Err  error  // the write's error, projected, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
 	Op   string // "install" ((*Lock).TakeCopy)
 	Need int64  // bytes the operation needs
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write

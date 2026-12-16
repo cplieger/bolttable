@@ -390,7 +390,7 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 		OpenFile: func(string, int, os.FileMode) (*os.File, error) {
 			if handed.Swap(true) {
 				eventEngineFileReopened.log(l)
-				return nil, fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
+				return nil, errFileAskedAgain
 			}
 			if descriptorHook != nil {
 				descriptorHook("handed", f)
@@ -436,6 +436,10 @@ func engineOpenError(err error) error {
 	}
 	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
 }
+
+// errFileAskedAgain refuses the engine's second OpenFile call; the
+// projection keeps it by identity, so its words come back whole.
+var errFileAskedAgain = fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
 
 // engineSentinels are the engine's sentinels.
 var engineSentinels = []error{

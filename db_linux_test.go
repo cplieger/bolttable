@@ -727,6 +727,24 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			t.Errorf("%d descriptors after the failed open", n)
 		}
 	})
+	t.Run("an engine open that asks for the file twice", func(t *testing.T) {
+		t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+		path := newStore(t)
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			_, err = o.OpenFile(path, os.O_RDWR, mode)
+			return nil, err
+		}))
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrInternal) || !strings.Contains(err.Error(), "asked for its file a second time") {
+			t.Errorf("err = %v, want ErrInternal naming the second ask", err)
+		}
+	})
 }
 
 func TestOpenReadOnlyCreatesNothing(t *testing.T) {

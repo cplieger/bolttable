@@ -90,7 +90,8 @@ var freeSentinels = []error{
 	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
 	ErrLocked, ErrInvalidFile, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
 	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
-	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, ownedfile.ErrRefused,
+	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, errFileAskedAgain,
+	ownedfile.ErrRefused,
 }
 
 // reasons are fixed phrases for the verdicts an errno beside them would

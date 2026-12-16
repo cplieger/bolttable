@@ -229,8 +229,11 @@ func TestFilesystemAtReadsFilesystem(t *testing.T) {
 	t.Run("the call's error", func(t *testing.T) {
 		dir := t.TempDir()
 		d := openDir(t, dir)
-		t.Cleanup(bolttable.SetFstatfs(func(int, *unix.Statfs_t) error { return unix.EIO }))
-		if _, err := bolttable.FilesystemAt(d); !errors.Is(err, unix.EIO) || strings.Contains(err.Error(), dir) {
+		t.Cleanup(bolttable.SetFstatfs(func(int, *unix.Statfs_t) error {
+			return &os.PathError{Op: "fstatfs", Path: dir, Err: unix.EIO}
+		}))
+		_, err := bolttable.FilesystemAt(d)
+		if _, ok := errors.AsType[*os.PathError](err); ok || !errors.Is(err, unix.EIO) || strings.Contains(err.Error(), dir) {
 			t.Errorf("FilesystemAt with a failing fstatfs = %v, want EIO wrapped without %s", err, dir)
 		}
 	})

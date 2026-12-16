@@ -71,21 +71,22 @@ type projection struct {
 }
 
 // project is err at depth projected. Every node it looks at spends a
-// visit, one past maxDepth included; a panic in a foreign method, a nil
-// receiver's among them, withholds that node.
+// visit, one past maxDepth included. A nil value of any type, and a node
+// whose foreign method panics, are withheld.
 func (p *projection) project(err error, depth int) (q error) {
 	if p.visits <= 0 {
 		return ErrWithheld
 	}
 	p.visits--
-	if depth >= maxDepth {
+	if depth >= maxDepth || isNil(err) {
 		return ErrWithheld
 	}
-	defer func() {
-		if recover() != nil {
-			q = ErrWithheld
-		}
-	}()
+	q = ErrWithheld // stands when node panics, panic(nil) included
+	defer func() { _ = recover() }()
+	return p.node(err, depth)
+}
+
+func (p *projection) node(err error, depth int) error {
 	switch e := err.(type) {
 	case syscall.Errno:
 		return e
@@ -124,10 +125,12 @@ func (p *projection) cause(err error, depth int) error {
 func (p *projection) parts(err error, depth int) joined {
 	parts := p.matched(err)
 	for _, c := range children(err) {
-		if p.visits <= 0 {
+		switch {
+		case p.visits <= 0:
 			return parts.add(ErrWithheld)
-		}
-		if c != nil {
+		case c == nil:
+			p.visits--
+		default:
 			parts = parts.add(p.project(c, depth+1))
 		}
 	}
@@ -153,6 +156,16 @@ func (p *projection) matched(err error) joined {
 		}
 	}
 	return parts
+}
+
+// isNil reports whether err holds a nil of a kind that has one, whose
+// methods may use it.
+func isNil(err error) bool {
+	switch v := reflect.ValueOf(err); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		return v.IsNil()
+	}
+	return false
 }
 
 // owned reports whether err's type is one this module defines.

@@ -748,6 +748,8 @@ func TestTakeCopyGeneration(t *testing.T) {
 		var se *bolttable.SpaceError
 		if !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrInvalidMapping) {
 			t.Errorf("TakeCopy = %v, want a *SpaceError over ErrInternal and ENOSPC, the engine's sentinel as text", err)
+		} else if !strings.Contains(se.Err.Error(), bolterrors.ErrInvalidMapping.Error()) {
+			t.Errorf("the *SpaceError's Err = %v, want the engine sentinel's words", se.Err)
 		}
 		wantEmptyWork(t, path)
 	})

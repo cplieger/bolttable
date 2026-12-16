@@ -30,14 +30,12 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 // another file inside a read", "write on another file out of path order").
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
-// ErrCommit wraps a failure of the engine to begin or commit a write
-// transaction before its meta write. Nothing of the transaction is
-// visible, and the next commit may succeed. A failed page write or page
-// sync keeps its syscall.Errno alone, and an engine sentinel its text
-// only; any other engine failure, such as one to grow the file, reads
-// "cause withheld". No path is in the text or the chain. A memory fault
-// reading a page during the commit also matches ErrInvalidFile. A failed
-// remap answers ErrCommitUnknown instead, and ErrCommit never matches
+// ErrCommit wraps a commit the engine failed before its meta write, so
+// nothing of the transaction is visible and the next commit may succeed,
+// and a writable open whose meta pages could not be made durable. The
+// cause keeps its errnos and the engine sentinels' texts, and no path; a
+// memory fault reading a page also matches ErrInvalidFile. A failed remap
+// answers ErrCommitUnknown instead, and ErrCommit never matches
 // ErrCommitUnknown.
 var ErrCommit = errors.New("bolttable: commit failed")
 

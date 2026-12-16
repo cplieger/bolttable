@@ -1,3 +1,7 @@
+// panic(nil) recovers as nil under this setting, which the projection
+// must still withhold.
+//
+//go:debug panicnil=1
 package pathfree
 
 import (
@@ -68,6 +72,12 @@ func (unwrapPanics) Error() string    { return "unwrap " + secret }
 func (unwrapPanics) Unwrap() error    { panic("unwrap " + secret) }
 func (isPanics) Error() string        { return "is " + secret }
 func (isPanics) Is(target error) bool { panic("is " + secret) }
+
+// unwrapPanicsNil calls panic(nil) in its Unwrap.
+type unwrapPanicsNil struct{}
+
+func (unwrapPanicsNil) Error() string { return "unwrap nil " + secret }
+func (unwrapPanicsNil) Unwrap() error { panic(nil) }
 
 // nilFunc is a nilable error whose Unwrap calls its nil receiver.
 type nilFunc func() error
@@ -151,6 +161,7 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 		{"a read cut short", fmt.Errorf("read %s: %w", secret, io.ErrUnexpectedEOF), io.ErrUnexpectedEOF.Error(), []error{io.ErrUnexpectedEOF}},
 		{"an Unwrap that panics", errors.Join(syscall.EIO, unwrapPanics{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
 		{"an Is that panics", errors.Join(isPanics{}, syscall.EIO), "cause withheld: " + syscall.EIO.Error(), []error{syscall.EIO, ErrWithheld}},
+		{"an Unwrap that panics with nil", errors.Join(syscall.EIO, unwrapPanicsNil{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
 		{"a nil func", fmt.Errorf("w: %w", nilFunc(nil)), "cause withheld", []error{ErrWithheld}},
 		{"a value that cannot be compared", boxed{v: []int{1}}, "cause withheld", []error{ErrWithheld}},
 	} {
@@ -188,6 +199,9 @@ func TestFreeKeepsTheModulesOwnErrors(t *testing.T) {
 	if !errors.As(Free(fmt.Errorf("at %s: %w", secret, syscall.ENOSPC), nil, nil), &errno) || errno != syscall.ENOSPC {
 		t.Errorf("errors.As reaches errno %v, want ENOSPC", errno)
 	}
+	if got := Free(fmt.Errorf("w: %w", (*ownError)(nil)), nil, nil); got != ErrWithheld {
+		t.Errorf("Free of a nil error of the module's own = %#v, want ErrWithheld", got)
+	}
 	twice := Free(Free(errors.Join(syscall.EIO, syscall.EBADF), nil, nil), nil, nil)
 	if twice.Error() != syscall.EIO.Error()+": "+syscall.EBADF.Error() {
 		t.Errorf("Free of a projection = %q, want the projection unchanged", twice.Error())
@@ -213,19 +227,25 @@ func TestSameComparesOnlyComparableValues(t *testing.T) {
 
 func TestFreeCountsEveryNodeItLooksAt(t *testing.T) {
 	foreign(t)
-	var err error = make(incomparable, 4*maxVisits)
-	for i := range err.(incomparable) {
-		err.(incomparable)[i] = syscall.EIO
+	deep := make(incomparable, 4*maxVisits)
+	for i := range deep {
+		deep[i] = syscall.EIO
 	}
-	for range maxDepth - 1 {
-		err = fmt.Errorf("w: %w", err)
+	var past error = deep
+	for range maxDepth - 2 {
+		past = fmt.Errorf("w: %w", past)
 	}
-	p := projection{visits: maxVisits}
-	if got := p.project(err, 0); got != ErrWithheld {
-		t.Errorf("project of a join past maxDepth = %v, want ErrWithheld", got)
-	}
-	if p.visits != 0 {
-		t.Errorf("project left %d visits, want the children past maxDepth to spend them all", p.visits)
+	nils := make(incomparable, 2*maxVisits)
+	for name, err := range map[string]error{
+		"children past maxDepth": errors.Join(past, syscall.ENOSPC),
+		"nil children":           errors.Join(nils, syscall.ENOSPC),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Free(err, nil, nil)
+			if errors.Is(got, syscall.ENOSPC) || !errors.Is(got, ErrWithheld) {
+				t.Errorf("Free = %v, want the visits spent before the ENOSPC sibling", got)
+			}
+		})
 	}
 }
 

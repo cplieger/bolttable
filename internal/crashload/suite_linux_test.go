@@ -1010,26 +1010,72 @@ func TestWriteRecordLeavesAnotherRunsFilesWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir := privateDir(t)
-	// Another run won the race to the log's name after this one's check.
-	theirs := []byte("another run's log")
-	if err := os.WriteFile(filepath.Join(dir, recordLog), theirs, 0o600); err != nil {
-		t.Fatal(err)
+	// Another run won the race to one of the record's names after this
+	// one's check.
+	for _, name := range []string{recordLog, recordMarks} {
+		t.Run(name, func(t *testing.T) {
+			dir := privateDir(t)
+			theirs := []byte("another run's " + name)
+			if err := os.WriteFile(filepath.Join(dir, name), theirs, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rec.Close() }()
+			if err := writeRecord(rec, baseline, logFile, []string{"open-1"}); !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("writeRecord = %v, want fs.ErrExist at %s", err, name)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !bytes.Equal(got, theirs) {
+				t.Errorf("the other run's %s reads %q, %v, want it whole", name, got, err)
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+				t.Errorf("the record directory holds %v, want only the other run's %s", entries, name)
+			}
+		})
 	}
-	rec, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rec.Close() }()
-	if err := writeRecord(rec, baseline, logFile, []string{"open-1"}); !errors.Is(err, fs.ErrExist) {
-		t.Fatalf("writeRecord = %v, want fs.ErrExist at the log", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(dir, recordLog)); err != nil || !bytes.Equal(got, theirs) {
-		t.Errorf("the other run's log reads %q, %v, want it whole", got, err)
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Errorf("the record directory holds %v, want only the other run's log", entries)
+}
+
+// TestOpenPrivateRefusesAReplacedDirectory replaces the directory between
+// its resolve and its open: the open fails at once and opens nothing.
+func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		replace func(dir string) error
+		want    error
+	}{
+		{"a FIFO", func(dir string) error { return syscall.Mkfifo(dir, 0o600) }, syscall.ENOTDIR},
+		{"a symlink to another private directory", func(dir string) error { return os.Symlink(privateDir(t), dir) }, syscall.ENOTDIR},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(privateDir(t), "record")
+			pinHook = func() {
+				if err := os.Remove(dir); err != nil {
+					t.Errorf("remove %s: %v", dir, err)
+				}
+				if err := c.replace(dir); err != nil {
+					t.Errorf("replace %s: %v", dir, err)
+				}
+			}
+			t.Cleanup(func() { pinHook = nil })
+			done := make(chan error, 1)
+			go func() {
+				root, _, err := openPrivate(dir)
+				if root != nil {
+					_ = root.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, c.want) {
+					t.Errorf("openPrivate = %v, want %v", err, c.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("openPrivate blocked on the replacement")
+			}
+		})
 	}
 }
 

@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/cplieger/go/filesafe"
 )
 
 // The device and the run: the data device holds the filesystem the workload
@@ -187,11 +185,12 @@ func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)
 		}
 		return 1
 	}
-	abs, err := ensurePrivate(work)
+	root, abs, err := openPrivate(work)
 	if err != nil {
 		s.fail("the working directory: %v", err)
 		return 1
 	}
+	_ = root.Close()
 	s.work, s.prefix = abs, prefixOf(abs)
 	for _, n := range coverageNotices {
 		fmt.Fprintf(out, "::notice title=crashload suite::%s\n", n)
@@ -210,25 +209,6 @@ func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)
 		return 1
 	}
 	return 0
-}
-
-// ensurePrivate makes dir if it is missing, proves it a directory only the
-// effective user can enter, and answers its resolved name. The kernel
-// reports loop backing files and mount points resolved, so the run's
-// paths are too; root then writes only inside a directory no other user
-// can change.
-func ensurePrivate(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err == nil {
-		err = os.MkdirAll(abs, 0o700) //nolint:gosec // a directory the operator named
-	}
-	if err == nil {
-		abs, err = filepath.EvalSymlinks(abs)
-	}
-	if err == nil {
-		err = filesafe.CheckPrivateDir(abs)
-	}
-	return abs, err
 }
 
 func (s *suiteRun) fail(format string, args ...any) {
@@ -373,10 +353,10 @@ func (s *suiteRun) record(seed int64) {
 	}
 }
 
-// openRecordDir makes the record directory private, refuses one that is
-// the mount point or under it, or that holds anything, and opens it. The
-// check runs on the opened directory, so the record is written through the
-// directory it proved, whoever can change the path to it.
+// openRecordDir opens the record directory as openPrivate does and
+// refuses one that is the mount point or under it, or that holds anything.
+// Every check runs on the directory opened, and the record is written
+// through it, whoever can change the path to it.
 func (s *suiteRun) openRecordDir() (*os.Root, error) {
 	mnt := filepath.Join(s.work, "mnt")
 	under := func(dir string) error {
@@ -385,25 +365,19 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 		}
 		return nil
 	}
-	// Checked before ensurePrivate makes it, and again once resolved.
+	// Checked before openPrivate makes it, and again once resolved.
 	dir, err := filepath.Abs(s.recordDir)
 	if err == nil {
 		err = under(dir)
 	}
-	if err == nil {
-		dir, err = ensurePrivate(dir)
-	}
-	if err == nil {
-		err = under(dir)
-	}
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(dir)
+	root, dir, err := openPrivate(dir)
 	if err != nil {
 		return nil, err
 	}
-	err = filesafe.CheckPrivateDirInRoot(root, ".")
+	err = under(dir)
 	var f *os.File
 	if err == nil {
 		f, err = root.Open(".")
@@ -428,7 +402,8 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 
 // writeRecord writes the baseline image, the log device and the marks
 // into rec as new files; a failure removes the files it created and no
-// other, so a record another run wrote there stays whole.
+// other, so a record another run wrote there stays whole, and answers a
+// removal that failed joined with it.
 func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
 	var created []string
 	create := func(name string) (*os.File, error) {
@@ -441,13 +416,14 @@ func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
 	err := writeRecordFiles(create, baseline, logFile, marks)
 	if err != nil {
 		for _, name := range created {
-			_ = rec.Remove(name)
+			if rerr := rec.Remove(name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				err = errors.Join(err, rerr)
+			}
 		}
 	}
 	return err
 }
 
-// writeRecordFiles creates the record's three files through create.
 func writeRecordFiles(create func(name string) (*os.File, error), baseline, logFile string, marks []string) error {
 	for _, f := range []struct{ name, src string }{{recordBaseline, baseline}, {recordLog, logFile}} {
 		out, err := create(f.name)

@@ -23,6 +23,12 @@ const copyCommitBytes = 16 << 20
 // n-th commit of a copy's engine, from 1.
 var copyCommitHook func(n int) error
 
+// commitPending commits a copy's pending file; a test replaces it.
+var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
+	_, err := pf.Commit(ctx)
+	return err
+}
+
 // The library bucket's keys of an upgrade or a clear in progress, which
 // no copy holds.
 var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
@@ -52,25 +58,32 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string
 		return "", &SpaceError{Op: op, Need: need, Free: free}
 	}
 	name := freshWorkName(kind)
+	// The pending file's create, the engine's writes and the commit's
+	// syncs can each meet a full filesystem.
+	failed := func(step string, err error) error {
+		err = spaceError(err, "")
+		se, ok := errors.AsType[*SpaceError](err)
+		if !ok {
+			return fmt.Errorf("bolttable: %s the copy: %w", step, err)
+		}
+		se.Op, se.Need = op, need
+		if se.Free, err = freeSpace(work.Name()); err != nil {
+			se.Free = 0
+		}
+		return se
+	}
 	pf, err := filesafe.NewPendingFileInRoot(ctx, work.Root, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
 	if err != nil {
-		return "", fmt.Errorf("bolttable: create the copy: %w", pathFree(err, ""))
+		return "", failed("create", err)
 	}
 	defer func() { _ = pf.Cleanup() }()
 	err = writeCopy(ctx, read, pf.File, lg)
 	_ = read.Rollback()
 	if err != nil {
-		if se, ok := errors.AsType[*SpaceError](err); ok {
-			se.Op, se.Need = op, need
-			if se.Free, err = freeSpace(work.Name()); err != nil {
-				se.Free = 0
-			}
-			return "", se
-		}
-		return "", fmt.Errorf("bolttable: write the copy: %w", err)
+		return "", failed("write", err)
 	}
-	if _, err := pf.Commit(ctx); err != nil {
-		return "", fmt.Errorf("bolttable: commit the copy: %w", pathFree(err, ""))
+	if err := commitPending(ctx, pf); err != nil {
+		return "", failed("commit", err)
 	}
 	return name, nil
 }
@@ -124,9 +137,12 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 
 // spaceError answers err, an error of the engine on file, with no path
 // left in it: a *SpaceError when it is ENOSPC or EDQUOT, else err; the
-// caller fills in the rest of the *SpaceError.
+// caller fills in the rest of the *SpaceError. A *SpaceError stays itself.
 func spaceError(err error, file string) error {
 	err = pathFree(err, file)
+	if _, ok := err.(*SpaceError); ok {
+		return err
+	}
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 		return &SpaceError{Err: err}
 	}

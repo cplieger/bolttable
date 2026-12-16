@@ -246,7 +246,7 @@ func durableMeta(f *os.File, pages *checkedPages) error {
 
 // metaNotDurable is the durable-meta step's refusal of the open.
 func metaNotDurable(err error) error {
-	return fileError(FileData, "", fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, reduceOSError(err)))
+	return fileError(FileData, "", fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, pathFree(err, "")))
 }
 
 func (op *opening) startEngine(f *os.File) error {
@@ -350,7 +350,7 @@ func (op *opening) birth(b *birth) error {
 	}
 	committed = true
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: the birth commit: %v", ErrCommit, pathFree(err, op.engine.Path()))
+		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, pathFree(err, op.engine.Path()))
 	}
 	return nil
 }

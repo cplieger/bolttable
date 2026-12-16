@@ -43,7 +43,7 @@ func (r *ReadTx) Space() (Space, error) {
 	defer r.state.exit()
 	fi, err := r.data.f.Stat()
 	if err != nil {
-		return Space{}, fmt.Errorf("bolttable: measure the data file: %w", reduceOSError(err))
+		return Space{}, fmt.Errorf("bolttable: measure the data file: %w", pathFree(err, ""))
 	}
 	// DB.Stats copies under the engine's statistics mutex alone, which a
 	// closing transaction holds only to store its counts.

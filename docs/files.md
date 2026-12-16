@@ -33,7 +33,7 @@ While an install mark stands, every `Open` and `Create` of the path refuses with
 
 ## Errors about these files
 
-A `*FileError` names the file it refused through `Path()`, relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. `Path()` is empty for the data file and its directory, which the caller named. Neither its text nor the errors below it hold an absolute path: an operating system error is reduced to its errno, so `errors.Is` still matches `fs.ErrNotExist` and the errno. The same holds for a failed commit, close, copy or space reading.
+A `*FileError` names the file it refused through `Path()`, relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. `Path()` is empty for the data file and its directory, which the caller named. Neither its text nor the errors below it hold a file name: an operating system error is reduced to its errno, and an error that named a file, filesafe's among them, is replaced by one with the same text less the name, so `errors.Is` still matches `fs.ErrNotExist`, the errno and filesafe's sentinels. The same holds for a failed commit, close, copy or space reading.
 
 ## What is outside the contract
 

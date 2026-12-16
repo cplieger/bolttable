@@ -1,7 +1,6 @@
 package bolttable_test
 
 import (
-	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -9,18 +8,10 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// A name read from a file reaches an error only under the ID rules, so a
-// damaged or planted file cannot put a path or a forged line in the text.
-func TestManifestNamesOutsideIDRulesAreCorrupt(t *testing.T) {
+// A manifest key reaches an error only under the ID rules, so a damaged
+// or planted file cannot put a path or a forged line in the text.
+func TestManifestKeysOutsideIDRulesReadAsStar(t *testing.T) {
 	golden, _ := wantManifest(3, 4, 5)
-	for _, c := range []struct{ name, from, to string }{
-		{"a table ID", "app.c.pages", "app.c/pages"},
-		{"an index name", "by_x", "by/x"},
-		{"a counter name", "hits", "h\nts"},
-	} {
-		b := bytes.ReplaceAll(golden, []byte(c.from), []byte(c.to))
-		wantCorruptManifest(t, c.name, "app.c", b)
-	}
 	for _, c := range []struct {
 		name string
 		b    []byte

@@ -190,9 +190,10 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 		if oerr != nil {
 			return oerr
 		}
-		work, cerr := copyStore(ctx, e, p.work.Root, "copy", "install", lg)
+		work, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
+		file := e.Path() // the engine forgets it as it closes
 		if xerr := engineClose(e.Close); cerr == nil && xerr != nil {
-			cerr = fmt.Errorf("%w: %s: %w", ErrCloseFailed, l.path, xerr)
+			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, pathFree(xerr, file))
 		}
 		if cerr != nil {
 			return cerr
@@ -232,7 +233,7 @@ var upgradeCopyHook func(name string)
 // copy is published as the next copies/old-<n>, and copies/ is pruned to
 // keep. It answers the published copy's path.
 func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (string, error) {
-	work, err := copyStore(ctx, e, p.work.Root, "copy", "upgrade", lg)
+	work, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
 	if err != nil {
 		return "", err
 	}
@@ -304,7 +305,7 @@ func prune(copies dirRoot, keep int) error {
 			continue
 		}
 		if err := filesafe.RemoveFileInRoot(copies.Root, c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("bolttable: prune the copy %s: %w", joinRoot(copies.Root, c.name), err)
+			return fileError(FilePrivateDir, copies.path(c.name), err)
 		}
 	}
 	return nil

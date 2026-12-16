@@ -13,11 +13,10 @@ import (
 // refused it before it wrote anything (Err nil), or a copy whose write ran
 // out of space after the check passed (Err the write's error; the pending
 // copy is discarded). It matches ErrNoSpace. Its text names Op, Need and
-// Free only, never Dir or Err, so it carries no host path.
+// Free only, never Err.
 type SpaceError struct {
-	Err  error  // the write's ENOSPC or EDQUOT error; nil for a check's refusal
+	Err  error  // the write's ENOSPC or EDQUOT errno; nil for a check's refusal
 	Op   string // "install" ((*Lock).TakeCopy)
-	Dir  string // the directory whose filesystem was checked
 	Need int64  // bytes the operation needs
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }

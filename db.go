@@ -310,12 +310,13 @@ func (h *handle) closeEngine() error {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
 	}
+	file := h.engine.Path() // the engine forgets it as it closes
 	err := engineClose(h.engine.Close)
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
+		return fmt.Errorf("%w: %w", ErrCloseFailed, pathFree(err, file))
 	}
 	return nil
 }
@@ -417,15 +418,15 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err er
 	}()
 	e, err = engineOpen(f.Name(), 0o600, o)
 	if err != nil {
-		return nil, engineOpenError(err)
+		return nil, engineOpenError(err, f.Name())
 	}
 	return e, nil
 }
 
-// engineOpenError translates the engine's open error at the boundary: a
-// meta the engine rejects is an invalid file, any other engine error a
-// defect; an OS error stays in the chain as its errno alone.
-func engineOpenError(err error) error {
+// engineOpenError translates the engine's open error on file at the
+// boundary: a meta the engine rejects is an invalid file, any other engine
+// error a defect; an OS error stays in the chain as its errno alone.
+func engineOpenError(err error, file string) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
 		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
@@ -433,7 +434,7 @@ func engineOpenError(err error) error {
 	case isEngineError(err):
 		return engineFault("open the engine", err)
 	}
-	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
+	return fmt.Errorf("bolttable: open the engine: %w", pathFree(err, file))
 }
 
 // isEngineError reports whether err matches a sentinel of the engine.

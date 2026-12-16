@@ -152,6 +152,7 @@ func (h *handle) commit(p *physical, library bool) error {
 		err = errAfterMetaFault
 	} else {
 		p.rollback()
+		cause = pathFree(cause, h.engine.Path())
 		if h.metaCheck(attempted) == commitKnown {
 			err = commitFailure(ErrCommit, cause, true)
 		} else {

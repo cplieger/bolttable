@@ -333,9 +333,8 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 }
 
 // birth runs the birth transaction, one engine commit before any writer
-// exists. A transaction it does not commit rolls back; a panic in that
-// rollback abandons the engine, whose close would wait on its own writer
-// lock, and joins the answer.
+// exists. A panic in its rollback abandons the engine: the engine's close
+// would wait on the writer lock the panic left held.
 func (op *opening) birth(b *birth) (err error) {
 	tx, err := op.engine.Begin(true)
 	if err != nil {
@@ -361,11 +360,11 @@ func (op *opening) birth(b *birth) (err error) {
 	return nil
 }
 
-// planningRead is the open's planning step: the library bucket, the stamp record, every manifest and the comparison in
-// one read transaction, then the commit point. A commit point classed
-// unknown fences the open before it admits a call, so the open closes as
-// a fenced close and answers that error, joined with ErrCloseFailed when
-// the engine's close failed.
+// planningRead is the open's planning step: the library bucket, the stamp
+// record, every manifest and the comparison in one read transaction, then
+// the commit point. A commit point classed unknown closes the engine here,
+// before the open admits a call, and joins the close's error, which unwind
+// would drop.
 func (op *opening) planningRead() error {
 	var p *plan
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {

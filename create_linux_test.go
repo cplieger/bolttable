@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -149,24 +150,63 @@ func TestCreateInit(t *testing.T) {
 		closeDB(t, db)
 	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "x.db")
-		failed := errors.New("the birth commit failed")
-		restoreCommit := bolttable.SetCommitHook(func(func() error) error { return failed })
-		restoreRollback := bolttable.SetRollbackPanic()
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		restoreRollback()
-		restoreCommit()
-		closeIfOpen(t, db)
-		var pe *bolttable.PanicError
-		if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, failed) || !errors.As(err, &pe) {
-			t.Fatalf("Create = %v, want ErrCommit joined with the rollback's *PanicError", err)
+		for _, c := range []struct {
+			name   string
+			commit func(func() error) error
+			panics int
+		}{
+			{"an error", func(func() error) error { return errors.New("the birth commit failed") }, 1},
+			{"a panic", func(func() error) error { panic("engine commit") }, 2},
+		} {
+			t.Run("a commit that answers "+c.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "x.db")
+				s := storeSchema(t)
+				var engineFile *os.File
+				t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
+					if event == "handed" {
+						engineFile = f
+					}
+				}))
+				restoreCommit := bolttable.SetCommitHook(c.commit)
+				restoreRollback := bolttable.SetRollbackPanicFirst()
+				type created struct {
+					db  *bolttable.DB
+					err error
+				}
+				done := make(chan created, 1)
+				go func() {
+					db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+					done <- created{db, err}
+				}()
+				var got created
+				select {
+				case got = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("Create blocked closing an engine whose rollback panicked")
+				}
+				restoreRollback()
+				restoreCommit()
+				closeIfOpen(t, got.db)
+				var panics []any
+				eachInTree(got.err, func(e error) {
+					if pe, ok := e.(*bolttable.PanicError); ok {
+						panics = append(panics, pe.Value)
+					}
+				})
+				if !errors.Is(got.err, bolttable.ErrCommit) || len(panics) != c.panics {
+					t.Fatalf("Create = %v with panics %v, want ErrCommit and %d *PanicError", got.err, panics, c.panics)
+				}
+				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
+					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
+				}
+				wantNoDataFile(t, path)
+				db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+				if err != nil {
+					t.Fatalf("the next Create, which needs the lease released: %v", err)
+				}
+				closeDB(t, db)
+			})
 		}
-		wantNoDataFile(t, path)
-		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("the next Create, which needs the lease and the engine's descriptor released: %v", err)
-		}
-		closeDB(t, db)
 	})
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")

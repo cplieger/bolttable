@@ -448,7 +448,7 @@ func TestWalkAcceptsEngineFiles(t *testing.T) {
 }
 
 func TestLayoutReadThroughCheckedPages(t *testing.T) {
-	layout := []byte{0, 0, 0, 2}
+	layout := []byte{0, 0, 0, 3}
 	for _, c := range []struct {
 		name  string
 		fill  func(tx *bbolt.Tx) error

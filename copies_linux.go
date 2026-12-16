@@ -40,14 +40,14 @@ func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 	}
 	err = fn(p, lg)
 	if cerr := p.close(); err == nil && cerr != nil {
-		err = &FileError{Path: p.root.Name(), Check: FilePrivateDir, Err: cerr}
+		err = fileError(FilePrivateDir, p.root.rel, cerr)
 	}
 	return err
 }
 
 func (l *Lock) workFile(kind string) (name string, err error) {
 	err = l.private(func(p *privateDir, _ *slog.Logger) error {
-		name = joinRoot(p.work, freshWorkName(kind))
+		name = joinRoot(p.work.Root, freshWorkName(kind))
 		return nil
 	})
 	return name, err
@@ -63,13 +63,13 @@ func (l *Lock) install(base string) error {
 		}
 		fi, err := p.work.Lstat(base)
 		if err != nil {
-			return &FileError{Path: joinRoot(p.work, base), Check: FileReplace, Err: err}
+			return fileError(FileReplace, p.work.path(base), err)
 		}
 		if !fi.Mode().IsRegular() {
 			return fmt.Errorf("%w: Install's name is no regular file in work/", ErrMisuse)
 		}
 		from := filepath.Join(privateDirName(filepath.Base(l.path)), workDir, base)
-		return publishReplace(l.anchor, from, filepath.Base(l.path), p.work, lg)
+		return publishReplace(dataDir(l.anchor), from, filepath.Base(l.path), p.work, lg)
 	})
 }
 
@@ -77,11 +77,11 @@ func (l *Lock) markInstall(record []byte) error {
 	return l.private(func(p *privateDir, lg *slog.Logger) error {
 		if _, err := p.root.Lstat(installMark); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
-				return &FileError{Path: joinRoot(p.root, installMark), Check: FilePrivateDir, Err: err}
+				return fileError(FilePrivateDir, p.root.path(installMark), err)
 			}
 			return fmt.Errorf("%w: an install mark already stands", ErrMisuse)
 		}
-		if err := syncDir(p.work, ".", lg); err != nil {
+		if err := syncDir(p.work, lg); err != nil {
 			return err
 		}
 		name := freshWorkName("mark")
@@ -95,11 +95,11 @@ func (l *Lock) markInstall(record []byte) error {
 
 // writeWorkFile writes b to the new owner-only file name in work and
 // syncs it.
-func writeWorkFile(work *os.Root, name string, b []byte) error {
-	path := joinRoot(work, name)
+func writeWorkFile(work dirRoot, name string, b []byte) error {
+	path := work.path(name)
 	f, err := work.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return &FileError{Path: path, Check: FilePrivateDir, Err: err}
+		return fileError(FilePrivateDir, path, err)
 	}
 	_, err = filesafe.EnforceMode(f, 0o600)
 	if err == nil {
@@ -112,29 +112,29 @@ func writeWorkFile(work *os.Root, name string, b []byte) error {
 		err = cerr
 	}
 	if err != nil {
-		return &FileError{Path: path, Check: FilePrivateDir, Err: err}
+		return fileError(FilePrivateDir, path, err)
 	}
 	return nil
 }
 
 func (l *Lock) installMark() (record []byte, ok bool, err error) {
 	err = l.private(func(p *privateDir, _ *slog.Logger) error {
-		path := joinRoot(p.root, installMark)
-		f, oerr := ownedfile.Open(p.root, installMark, os.O_RDONLY)
+		path := p.root.path(installMark)
+		f, oerr := ownedfile.Open(p.root.Root, installMark, os.O_RDONLY)
 		if errors.Is(oerr, fs.ErrNotExist) {
 			return nil
 		}
 		if oerr != nil {
-			return &FileError{Path: path, Check: FileInstall, Err: oerr}
+			return fileError(FileInstall, path, oerr)
 		}
 		defer func() { _ = f.Close() }()
 		var rerr error
 		record, rerr = io.ReadAll(io.LimitReader(f, maxMarkRecord+1))
 		switch {
 		case rerr != nil:
-			return &FileError{Path: path, Check: FileInstall, Err: rerr}
+			return fileError(FileInstall, path, rerr)
 		case len(record) > maxMarkRecord:
-			return &FileError{Path: path, Check: FileInstall, Err: errors.New("the record is over 4 KiB")}
+			return fileError(FileInstall, path, errMarkTooLarge)
 		}
 		ok = true
 		return nil
@@ -147,19 +147,19 @@ func (l *Lock) installMark() (record []byte, ok bool, err error) {
 
 func (l *Lock) clearInstall() error {
 	return l.private(func(p *privateDir, lg *slog.Logger) error {
-		path := joinRoot(p.root, installMark)
+		path := p.root.path(installMark)
 		if _, err := p.root.Lstat(installMark); errors.Is(err, fs.ErrNotExist) {
 			return nil
 		} else if err != nil {
-			return &FileError{Path: path, Check: FileInstall, Err: err}
+			return fileError(FileInstall, path, err)
 		}
-		if err := syncDir(l.anchor, ".", lg); err != nil {
+		if err := syncDir(dataDir(l.anchor), lg); err != nil {
 			return err
 		}
 		if err := p.root.Remove(installMark); err != nil {
-			return &FileError{Path: path, Check: FileInstall, Err: err}
+			return fileError(FileInstall, path, err)
 		}
-		return syncDir(p.root, ".", lg)
+		return syncDir(p.root, lg)
 	})
 }
 
@@ -170,15 +170,15 @@ func (l *Lock) clearWork() error {
 // markStands refuses a writable open while the install mark
 // (Lock.MarkInstall) stands.
 func (p *privateDir) markStands() error {
-	path := joinRoot(p.root, installMark)
+	path := p.root.path(installMark)
 	_, err := p.root.Lstat(installMark)
 	switch {
 	case err == nil:
-		return &FileError{Path: path, Check: FileInstall}
+		return fileError(FileInstall, path, nil)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	}
-	return &FileError{Path: path, Check: FilePrivateDir, Err: err}
+	return fileError(FilePrivateDir, path, err)
 }
 
 func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err error) {
@@ -190,9 +190,17 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 		if oerr != nil {
 			return oerr
 		}
+		// A goroutine that ends inside copyStore still closes the source.
+		closing := false
+		defer func() {
+			if !closing {
+				_ = e.Close()
+			}
+		}()
 		work, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
-		if xerr := engineClose(e.Close); cerr == nil && xerr != nil {
-			cerr = fmt.Errorf("%w: %s: %w", ErrCloseFailed, l.path, xerr)
+		closing = true
+		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
+			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
 		}
 		if cerr != nil {
 			return cerr
@@ -218,9 +226,9 @@ func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy,
 	}
 	fi, err := p.copies.Lstat(name)
 	if err != nil {
-		return Copy{}, &FileError{Path: joinRoot(p.copies, name), Check: FilePrivateDir, Err: err}
+		return Copy{}, fileError(FilePrivateDir, p.copies.path(name), err)
 	}
-	return Copy{Path: joinRoot(p.copies, name), N: n, Generation: generation, Taken: fi.ModTime().UTC()}, nil
+	return Copy{Path: joinRoot(p.copies.Root, name), N: n, Generation: generation, Taken: fi.ModTime().UTC()}, nil
 }
 
 // upgradeCopyHook, when set by a test, runs with the path an open's copy
@@ -242,7 +250,7 @@ func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog
 	}
 	name := fmt.Sprintf("old-%d", n)
 	if upgradeCopyHook != nil {
-		upgradeCopyHook(joinRoot(p.copies, name))
+		upgradeCopyHook(joinRoot(p.copies.Root, name))
 	}
 	if err := publishNew(p.root, filepath.Join(workDir, work), filepath.Join(copiesDir, name), p.copies, p.work, lg); err != nil {
 		return "", err
@@ -250,12 +258,12 @@ func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog
 	if err := prune(p.copies, keep); err != nil {
 		return "", err
 	}
-	return joinRoot(p.copies, name), nil
+	return joinRoot(p.copies.Root, name), nil
 }
 
 // nextCopyNumber is 1 plus the highest number among copies' names, 1 when
 // there is none: one sequence across both copy kinds.
-func nextCopyNumber(copies *os.Root) (int, error) {
+func nextCopyNumber(copies dirRoot) (int, error) {
 	names, err := copyNames(copies)
 	if err != nil || len(names) == 0 {
 		return 1, err
@@ -272,11 +280,11 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 	if err != nil {
 		return nil, err
 	}
-	if err := checkReadOnly(ctx, f, path); err != nil {
+	if err := checkReadOnly(ctx, f); err != nil {
 		closeDescriptor(f)
 		return nil, err
 	}
-	return startEngine(f, path, true, lg)
+	return startEngine(f, true, lg)
 }
 
 func (l *Lock) pruneCopies(keep int) error {
@@ -284,7 +292,7 @@ func (l *Lock) pruneCopies(keep int) error {
 }
 
 // prune removes every copy of copies below its keep highest numbers.
-func prune(copies *os.Root, keep int) error {
+func prune(copies dirRoot, keep int) error {
 	names, err := copyNames(copies)
 	if err != nil {
 		return err
@@ -303,8 +311,8 @@ func prune(copies *os.Root, keep int) error {
 		if c.N >= lowest {
 			continue
 		}
-		if err := filesafe.RemoveFileInRoot(copies, c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("bolttable: prune the copy %s: %w", joinRoot(copies, c.name), err)
+		if err := filesafe.RemoveFileInRoot(copies.Root, c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fileError(FilePrivateDir, copies.path(c.name), err)
 		}
 	}
 	return nil
@@ -318,10 +326,10 @@ type copyName struct {
 
 // copyNames lists the names of dir that parse exactly as copies', highest
 // number first.
-func copyNames(dir *os.Root) ([]copyName, error) {
-	entries, err := readDir(dir)
+func copyNames(dir dirRoot) ([]copyName, error) {
+	entries, err := readDir(dir.Root)
 	if err != nil {
-		return nil, &FileError{Path: dir.Name(), Check: FilePrivateDir, Err: err}
+		return nil, fileError(FilePrivateDir, dir.rel, err)
 	}
 	var out []copyName
 	for _, e := range entries {
@@ -343,11 +351,11 @@ func listCopies(livePath string) ([]Copy, error) {
 	}
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, &FileError{Path: abs, Check: FileData, Err: err}
+		return nil, fileError(FileData, "", err)
 	}
 	defer func() { _ = anchor.Close() }()
-	copies, err := existingRoot(anchor, privateDirName(filepath.Base(abs)), copiesDir)
-	if err != nil || copies == nil {
+	copies, err := existingRoot(dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
+	if err != nil || copies.Root == nil {
 		return nil, err
 	}
 	defer func() { _ = copies.Close() }()
@@ -362,33 +370,32 @@ func listCopies(livePath string) ([]Copy, error) {
 			continue
 		}
 		if err != nil {
-			return nil, &FileError{Path: joinRoot(copies, c.name), Check: FilePrivateDir, Err: err}
+			return nil, fileError(FilePrivateDir, copies.path(c.name), err)
 		}
-		out = append(out, Copy{Path: joinRoot(copies, c.name), N: c.N, Generation: c.generation, Taken: fi.ModTime().UTC()})
+		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Generation: c.generation, Taken: fi.ModTime().UTC()})
 	}
 	return out, nil
 }
 
 // existingRoot opens the chain of directories names below parent, each
 // proven owner-only and no symlink, creating none; a missing one answers
-// a nil root.
-func existingRoot(parent *os.Root, names ...string) (*os.Root, error) {
+// a zero dirRoot.
+func existingRoot(parent dirRoot, names ...string) (dirRoot, error) {
 	root := parent
 	for _, name := range names {
-		path := joinRoot(root, name)
-		err := filesafe.CheckPrivateDirInRoot(root, name)
-		var next *os.Root
+		err := filesafe.CheckPrivateDirInRoot(root.Root, name)
+		var next dirRoot
 		if err == nil {
-			next, err = root.OpenRoot(name)
+			next, err = root.openRoot(name)
 		}
-		if root != parent {
+		if root.Root != parent.Root {
 			_ = root.Close()
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return dirRoot{}, nil
 		}
 		if err != nil {
-			return nil, &FileError{Path: path, Check: FilePrivateDir, Err: err}
+			return dirRoot{}, fileError(FilePrivateDir, root.path(name), err)
 		}
 		root = next
 	}

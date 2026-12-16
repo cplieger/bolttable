@@ -6,8 +6,8 @@ import (
 	"slices"
 )
 
-// clearOrder is the clear triggers' order: a candidate's journal reason
-// is the first of its triggers' reasons here.
+// clearOrder orders a candidate's findings, then compareFindings; the
+// first finding gives the journal reason.
 var clearOrder = []FindingReason{FindingCodec, FindingDescriptorFormat, FindingMemberKind, FindingConstraint, FindingReserved, FindingDescriptor}
 
 // clearReasons maps a trigger's finding reason to its journal reason; a
@@ -25,12 +25,12 @@ var blockingReasons = []FindingReason{FindingFeature, FindingReserved, FindingCa
 // clear triggers' findings.
 type clearCandidate struct {
 	d        *tableDef
-	findings []Finding
+	findings []finding
 }
 
 // reason is the candidate's journal reason.
 func (cc *clearCandidate) reason() ClearReason {
-	return clearReasons[cc.findings[0].Reason]
+	return clearReasons[cc.findings[0].reason]
 }
 
 // clearedTable is a table the commit point clears, with its journal
@@ -44,17 +44,15 @@ type clearedTable struct {
 
 // clearTrigger records f as a clear trigger of d, which is stored and
 // clearable on both sides.
-func (c *comparison) clearTrigger(d *tableDef, f Finding) {
+func (c *comparison) clearTrigger(d *tableDef, f finding) {
 	cc := c.candidates[d.id]
 	if cc == nil {
 		cc = &clearCandidate{d: d}
 		c.candidates[d.id] = cc
 	}
-	if !slices.ContainsFunc(cc.findings, func(g Finding) bool { return g.Reason == f.Reason && g.Declaration == f.Declaration }) {
-		cc.findings = append(cc.findings, f)
-	}
-	slices.SortStableFunc(cc.findings, func(a, b Finding) int {
-		return cmp.Compare(slices.Index(clearOrder, a.Reason), slices.Index(clearOrder, b.Reason))
+	cc.findings = appendFinding(cc.findings, f)
+	slices.SortFunc(cc.findings, func(a, b finding) int {
+		return cmp.Or(cmp.Compare(slices.Index(clearOrder, a.reason), slices.Index(clearOrder, b.reason)), compareFindings(a, b))
 	})
 }
 
@@ -80,11 +78,11 @@ func (c *comparison) closures() {
 		}
 		merged = append(merged, cl)
 	}
-	blocks := make([][]Finding, len(merged))
+	blocks := make([][]finding, len(merged))
 	for i, members := range merged {
 		for _, id := range slices.Sorted(slices.Values(members)) {
 			if why := c.blocks(id); why != "" {
-				blocks[i] = append(blocks[i], Finding{Reason: FindingClearBlocked, Declaration: "table " + id + ": " + why})
+				blocks[i] = append(blocks[i], newFinding(FindingClearBlocked, literal("table "), tablePiece(c.namespaceOf(id), id), literal(": "+why)))
 			}
 		}
 	}
@@ -99,12 +97,11 @@ func (c *comparison) closures() {
 }
 
 // closure answers the members of candidate id's clear closure, id first:
-// stored and declared tables by ID.
+// stored and declared tables by ID, each declared as decl resolves it.
 func (c *comparison) closure(id string) []string {
-	defs := c.declaredByID()
 	members := []string{id}
 	for i := 0; i < len(members); i++ {
-		for _, t := range c.links(members[i], defs) {
+		for _, t := range c.links(members[i]) {
 			if !slices.Contains(members, t) {
 				members = append(members, t)
 			}
@@ -117,13 +114,8 @@ func (c *comparison) closure(id string) []string {
 // its declared and stored cascades' children, both ends of each differing
 // stored cascade it is an end of, and the tables sharing a ClearGroup
 // with it.
-func (c *comparison) links(m string, defs map[string]*tableDef) []string {
-	var out []string
-	if d := defs[m]; d != nil {
-		for _, cs := range d.cascades {
-			out = append(out, cs.child.id)
-		}
-	}
+func (c *comparison) links(m string) []string {
+	out := c.declaredChildren(m)
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
 		for _, cid := range c.ns[ns].cascades {
 			if parent, child := cascadeEnds(cid); parent == m {
@@ -136,15 +128,31 @@ func (c *comparison) links(m string, defs map[string]*tableDef) []string {
 			out = append(out, e[0], e[1])
 		}
 	}
-	return append(out, c.groupMates(m, defs)...)
+	return append(out, c.groupMates(m)...)
+}
+
+// A declared child whose ID the file stores in another namespace adds no
+// edge: the stored table is not that child.
+func (c *comparison) declaredChildren(m string) []string {
+	d := c.decl[m]
+	if d == nil {
+		return nil
+	}
+	var out []string
+	for _, cs := range d.cascades {
+		if c.decl[cs.child.id] == cs.child {
+			out = append(out, cs.child.id)
+		}
+	}
+	return out
 }
 
 // groupMates answers the tables, m included, sharing a ClearGroup with m.
-func (c *comparison) groupMates(m string, defs map[string]*tableDef) []string {
+func (c *comparison) groupMates(m string) []string {
 	var out []string
-	groups := c.groupsOf(m, defs)
-	for _, t := range c.tableIDs(defs) {
-		if slices.ContainsFunc(c.groupsOf(t, defs), func(g string) bool { return slices.Contains(groups, g) }) {
+	groups := c.groupsOf(m)
+	for _, t := range c.tableIDs() {
+		if slices.ContainsFunc(c.groupsOf(t), func(g string) bool { return slices.Contains(groups, g) }) {
 			out = append(out, t)
 		}
 	}
@@ -159,19 +167,11 @@ func cascadeEnds(id []byte) (parent, child string) {
 	return r.str(), r.str()
 }
 
-func (c *comparison) declaredByID() map[string]*tableDef {
-	defs := map[string]*tableDef{}
-	for _, d := range c.s.tables {
-		defs[d.id] = d
-	}
-	return defs
-}
-
 // tableIDs answers every stored and declared table ID, sorted.
-func (c *comparison) tableIDs(defs map[string]*tableDef) []string {
-	ids := slices.Collect(maps.Keys(defs))
-	for id := range c.tables {
-		if defs[id] == nil {
+func (c *comparison) tableIDs() []string {
+	ids := slices.Collect(maps.Keys(c.tables))
+	for id := range c.decl {
+		if _, ok := c.tables[id]; !ok {
 			ids = append(ids, id)
 		}
 	}
@@ -181,12 +181,12 @@ func (c *comparison) tableIDs(defs map[string]*tableDef) []string {
 
 // groupsOf answers the ClearGroup names table id is stored with and
 // declared with.
-func (c *comparison) groupsOf(id string, defs map[string]*tableDef) []string {
+func (c *comparison) groupsOf(id string) []string {
 	var out []string
 	if st, ok := c.tables[id]; ok && st.entry.clearGroup != "" {
 		out = append(out, st.entry.clearGroup)
 	}
-	if d := defs[id]; d != nil && d.clearGroup != "" {
+	if d := c.decl[id]; d != nil && d.clearGroup != "" {
 		out = append(out, d.clearGroup)
 	}
 	return out
@@ -197,7 +197,7 @@ func (c *comparison) groupsOf(id string, defs map[string]*tableDef) []string {
 // finding a clear does not resolve on the table or its namespace.
 func (c *comparison) blocks(id string) string {
 	st, stored := c.tables[id]
-	d := c.declaredByID()[id]
+	d := c.decl[id]
 	switch {
 	case stored && !st.m.clearable:
 		return "stored as kept"
@@ -209,7 +209,7 @@ func (c *comparison) blocks(id string) string {
 	for _, key := range [][2]string{{d.ns.id, ""}, {d.ns.id, d.id}} {
 		if td := c.diffs[key]; td != nil {
 			for _, r := range blockingReasons {
-				if slices.ContainsFunc(td.Findings, func(f Finding) bool { return f.Reason == r }) {
+				if slices.ContainsFunc(td.findings, func(f finding) bool { return f.reason == r }) {
 					return string(r) + " finding"
 				}
 			}
@@ -220,7 +220,7 @@ func (c *comparison) blocks(id string) string {
 
 // refuseClosure gives each candidate among members its triggers as
 // kept-table findings and every block.
-func (c *comparison) refuseClosure(members []string, blocks []Finding) {
+func (c *comparison) refuseClosure(members []string, blocks []finding) {
 	for _, id := range members {
 		cc := c.candidates[id]
 		if cc == nil {
@@ -238,23 +238,22 @@ func (c *comparison) refuseClosure(members []string, blocks []Finding) {
 // clear resolves on them: a sealed finding, a step the tag lacks and the
 // decode pass's damaged rows, since their rows go.
 func (c *comparison) clearClosure(members []string) {
-	defs := c.declaredByID()
 	cause := c.causes(slices.DeleteFunc(slices.Sorted(slices.Values(members)), func(id string) bool { return c.candidates[id] == nil }))
 	for _, id := range members {
 		if _, stored := c.tables[id]; !stored {
 			continue
 		}
-		ct := clearedTable{d: defs[id]}
+		ct := clearedTable{d: c.decl[id]}
 		if cc := c.candidates[id]; cc != nil {
-			ct.reason, ct.findings = cc.reason(), cc.findings
+			ct.reason, ct.findings = cc.reason(), c.s.publishAll(cc.findings)
 		} else {
 			ct.reason, ct.cause = c.reachedBy(id, members), cause[id]
 		}
 		c.cleared = append(c.cleared, ct)
 		key := [2]string{ct.d.ns.id, id}
 		if td := c.diffs[key]; td != nil {
-			td.Findings = slices.DeleteFunc(td.Findings, func(f Finding) bool { return f.Reason == FindingSealed })
-			if len(td.Findings) == 0 {
+			td.findings = slices.DeleteFunc(td.findings, func(f finding) bool { return f.reason == FindingSealed })
+			if len(td.findings) == 0 {
 				delete(c.diffs, key)
 			}
 		}
@@ -281,8 +280,8 @@ func (c *comparison) causes(starts []string) map[string]string {
 // ClearCascade when a cascade from another member reaches it, else
 // ClearGrouped.
 func (c *comparison) reachedBy(id string, members []string) ClearReason {
-	for _, d := range c.s.tables {
-		if slices.Contains(members, d.id) && slices.ContainsFunc(d.cascades, func(cs *cascadeDef) bool { return cs.child.id == id }) {
+	for _, m := range members {
+		if slices.Contains(c.declaredChildren(m), id) {
 			return ClearCascade
 		}
 	}

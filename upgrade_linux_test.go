@@ -174,6 +174,21 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 			}
 		}
 	})
+	t.Run("pruning counts both kinds of copy", func(t *testing.T) {
+		cl := clearable()
+		path := createContract(t, cl)
+		plant(t, copiesOf(path), "old-1")
+		plant(t, copiesOf(path), "old-2-"+gen)
+		clearWith(t, path, cl, "b", 2)
+		copies, err := bolttable.Copies(path)
+		var got []string
+		for _, c := range copies {
+			got = append(got, filepath.Base(c.Path))
+		}
+		if want := []string{"old-3", "old-2-" + gen}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("Copies = %v (%v), want %v: Keep 2 keeps the two highest numbers of either kind", got, err, want)
+		}
+	})
 	t.Run("a file planted at the copy's name refuses the open", func(t *testing.T) {
 		cl := clearable()
 		path := createContract(t, cl)
@@ -309,8 +324,8 @@ func TestMoveBucketRules(t *testing.T) {
 		if _, err := lib.Bucket([]byte("from")).CreateBucket([]byte("nested")); err != nil {
 			return err
 		}
-		if err := bolttable.MoveBucket(tx, [][]byte{[]byte("from")}, [][]byte{[]byte("to")}, []byte("nested")); !errors.Is(err, berrors.ErrBucketExists) {
-			t.Errorf("a move onto an occupied name = %v, want ErrBucketExists", err)
+		if err := bolttable.MoveBucket(tx, [][]byte{[]byte("from")}, [][]byte{[]byte("to")}, []byte("nested")); !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, berrors.ErrBucketExists) {
+			t.Errorf("a move onto an occupied name = %v, want ErrInternal with no engine error in its chain", err)
 		}
 		return nil
 	})
@@ -619,6 +634,43 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			t.Errorf("after the resumed deletion: %d retired keys, buckets %v, want none", n, b)
 		}
 	})
+}
+
+func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	putRows(t, path, "app", "app.t", manyRows(20_000))
+	failed := errors.New("the deletion's transaction failed")
+	var once sync.Once
+	restoreRollback := func() {}
+	restoreFault := bolttable.SetRetiredTxFault(func() error {
+		once.Do(func() { restoreRollback = bolttable.SetRollbackPanicFirst() })
+		return failed
+	})
+	restore := sync.OnceFunc(func() { restoreFault(); restoreRollback() })
+	t.Cleanup(restore)
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	werr := bolttable.WaitRetiredDeletion(ctx, db)
+	if !errors.Is(werr, bolttable.ErrWriteFenced) {
+		t.Fatalf("the deletion whose rollback panicked answered %v, want the fence", werr)
+	}
+	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
+	}
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	restore()
+	reopened, err := openWith(t, path, revised(cl, "app.t", "b"), "build-b", bolttable.Options{})
+	if err != nil {
+		t.Fatalf("an open after the fenced Close = %v, want the lease and the engine lock released", err)
+	}
+	closeDB(t, reopened)
 }
 
 func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {

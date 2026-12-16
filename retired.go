@@ -58,7 +58,7 @@ func retiredParent(lib *bbolt.Bucket, attempt uint64, ns string) (*bbolt.Bucket,
 // only afterwards, through to.
 func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 	if err := from.MoveBucket(name, to); err != nil {
-		return fmt.Errorf("%w: move bucket %q: %w", ErrInternal, name, err)
+		return engineFault(fmt.Sprintf("move bucket %q", name), err)
 	}
 	return nil
 }
@@ -308,7 +308,7 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if serr := db.maintenanceStop(); serr != nil {
 		return nil, 0, false, serr
 	}
-	p, err := db.handle.beginWrite()
+	p, err := db.beginWrite()
 	if err != nil {
 		return nil, 0, false, err
 	}

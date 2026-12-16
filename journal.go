@@ -36,6 +36,11 @@ const (
 	ClearLeftOut          ClearReason = "left-out"          // its namespace was left out of the copy the file was restored from (CopyOptions.LeaveOut); At is the copy's Taken
 )
 
+var journalReasons = []ClearReason{
+	ClearCodec, ClearDescriptorFormat, ClearMemberKind, ClearDescriptor, ClearCascade,
+	ClearGrouped, ClearConstraint, ClearRequested, ClearLeftOut,
+}
+
 // JournalEntry is one table clear the app has not acknowledged.
 type JournalEntry struct {
 	// At is the clear's time: the clearing transaction's bound Op.Now for
@@ -48,14 +53,14 @@ type JournalEntry struct {
 	// Cause is the table ID whose own reason started the clear, for
 	// ClearCascade and ClearGrouped; empty otherwise.
 	Cause string
-	// Findings are the typed findings that made the table a clear
-	// candidate, every trigger's (codec, descriptor-format, member-kind,
-	// constraint or descriptor), with the finding of its own conversion
-	// that did not run. Each holds its Declaration, the path or selector it
-	// names, in SchemaGolden's form, printed from descriptor segments only,
-	// and up to 8 keyed fingerprints in Keys. A callback finding holds no
-	// error text. Empty for ClearRequested, ClearCascade, ClearGrouped and
-	// ClearLeftOut.
+	// Findings are the clear triggers that made the table a clear
+	// candidate, in the order codec, descriptor-format, member-kind,
+	// constraint, reserved, descriptor, then by what each names, compared
+	// before a name reads [*]; the first gives Reason, ClearConstraint for
+	// a reserved one.
+	// Each holds its Declaration in SchemaGolden's form, as the clearing
+	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
+	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The
@@ -193,8 +198,8 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 		switch {
 		case generation == Generation{}:
 			return refused(fmt.Errorf("%w: AckClear of the zero Generation", ErrMisuse))
-		case !tx.read.schema.declaresTable(namespaceID, tableID):
-			return refused(fmt.Errorf("%w: AckClear of table %q of namespace %q, which the build does not declare", ErrMisuse, tableID, namespaceID))
+		case tx.read.schema.tableOf(namespaceID, tableID) == nil:
+			return refused(fmt.Errorf("%w: AckClear of a table the build does not declare", ErrMisuse))
 		case [16]byte(generation[:16]) != tx.read.epoch:
 			return refused(fmt.Errorf("%w: AckClear of a Generation another open read", ErrMisuse))
 		}
@@ -211,21 +216,25 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 	})
 }
 
-// declaresTable reports whether s declares table id of namespace ns.
-func (s *Schema) declaresTable(ns, id string) bool {
-	return slices.ContainsFunc(s.tables, func(d *tableDef) bool { return d.ns.id == ns && d.id == id })
-}
-
 // logPending logs each pending entry of tx's journal once, as the open's
-// bolttable.reset.pending line. A damaged journal logs nothing here: the
-// app's PendingResets answers its *CorruptError.
-func logPending(tx *bbolt.Tx, l *slog.Logger) {
+// bolttable.reset.pending line, its table and reason named as s and this
+// package declare them. A damaged journal logs nothing here: the app's
+// PendingResets answers its *CorruptError.
+func logPending(tx *bbolt.Tx, s *Schema, l *slog.Logger) {
 	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, [16]byte{}) })
 	if err != nil {
 		return
 	}
 	for i := range entries {
-		eventResetPending.log(l, entries[i].Table, string(entries[i].Reason))
+		e := &entries[i]
+		table, reason := unnamed, unnamed
+		if s.tableOf(e.Namespace, e.Table) != nil {
+			table = e.Table
+		}
+		if slices.Contains(journalReasons, e.Reason) {
+			reason = string(e.Reason)
+		}
+		eventResetPending.log(l, table, reason)
 	}
 }
 

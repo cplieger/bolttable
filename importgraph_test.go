@@ -23,6 +23,7 @@ const (
 	modulePath = "github.com/cplieger/bolttable/v2"
 	firstParty = "github.com/cplieger/go/"
 	filesafe   = firstParty + "filesafe"
+	slogx      = firstParty + "slogx"
 	httpwire   = firstParty + "httpwire"
 	sse        = firstParty + "sse/v3"
 	xsysUnix   = "golang.org/x/sys/unix"
@@ -36,22 +37,23 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile"},
+	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
 	"./ordkey":             nil,
 	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
 	"./internal/crashload": {".", "./bolttabletest", "./internal/nosync"},
 	"./internal/seam":      nil,
 	"./internal/nosync":    nil,
 	"./internal/ownedfile": nil,
+	"./internal/pathfree":  nil,
 }
 
 // coreLinks are the module's packages a program importing just the core may
 // link (rule 1).
-var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile"}
+var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"}
 
 // coreModules are the modules besides this one a program importing just the
 // core may link (rule 1).
-var coreModules = []string{engine, "golang.org/x/sys", filesafe}
+var coreModules = []string{engine, "golang.org/x/sys", filesafe, slogx}
 
 // coveredModules are the module path roots no build list of the module may
 // hold, of any major (rule 9).
@@ -89,7 +91,7 @@ func checkImports(t testing.TB) {
 // packages and its build list.
 func importRules(packages, modules []string) []importrules.Rule {
 	const (
-		rule1 = "rule 1: the core links only the six packages, the three modules and no HTTP stack"
+		rule1 = "rule 1: the core links only coreLinks' packages, coreModules' modules and no HTTP stack"
 		rule9 = "rule 9: the module requires no covered module"
 	)
 	rules := []importrules.Rule{

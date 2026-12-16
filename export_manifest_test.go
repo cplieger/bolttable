@@ -15,7 +15,7 @@ func EncodeManifest(s *Schema, id string, generations map[string]uint64) []byte 
 // ReencodeManifest decodes a stored manifest under key and encodes what it
 // read.
 func ReencodeManifest(key string, b []byte) ([]byte, error) {
-	m, err := decodeManifest(key, b)
+	m, err := decodeManifest(nil, key, b)
 	if err != nil {
 		return nil, err
 	}

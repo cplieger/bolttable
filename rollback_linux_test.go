@@ -43,7 +43,7 @@ func TestRollbackSequences(t *testing.T) {
 			{build: base},
 			{build: holding, outcome: opens(nil), rows: held},
 			{build: base, outcome: refusesAt(func(path string) []bolttable.Difference {
-				return []bolttable.Difference{diff("app", "app.t", notKept(`"hold"`, fileFingerprint(t, path, rowKey(1))))}
+				return []bolttable.Difference{diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1))))}
 			})},
 		}},
 		{"an older build declares a table the newer lacks", [3]rollbackOpen{
@@ -54,11 +54,11 @@ func TestRollbackSequences(t *testing.T) {
 		{"a hotfix's table at the prefix main declares next", [3]rollbackOpen{
 			{build: base},
 			{build: withTableAt(base, "app.h", 3), outcome: opens(map[string]uint64{"app.h": 2}), rows: map[string]map[uint64]string{"app.h": {1: `{"n":1}`}}},
-			{build: withTableAt(base, "app.m", 3), outcome: refusesWith(diff("app", "app.m", finding(bolttable.FindingReserved, "prefix 3 (held by table app.h)")))},
+			{build: withTableAt(base, "app.m", 3), outcome: refusesWith(diff("app", "app.m", finding(bolttable.FindingReserved, "prefix 3 (held by table [*])")))},
 		}},
 		{"a hotfix lacks a canary's unique index", [3]rollbackOpen{
 			{build: unique, rows: n1},
-			{build: base, outcome: refusesWith(diff("app", "app.t", finding(bolttable.FindingConstraint, "unique index by_n (revision u1)")))},
+			{build: base, outcome: refusesWith(diff("app", "app.t", finding(bolttable.FindingConstraint, "unique index [*] (revision [*])")))},
 			{build: unique, outcome: opensUnchanged},
 		}},
 		{"a unique index removed by its tombstone, then restored", [3]rollbackOpen{
@@ -81,8 +81,8 @@ func TestRollbackSequences(t *testing.T) {
 			{build: holding, outcome: opens(nil), rows: held},
 			{build: base.kind("app", true), outcome: refusesAt(func(path string) []bolttable.Difference {
 				return []bolttable.Difference{diff("app", "app.t",
-					storedAsKept("a+j1"),
-					notKept(`"hold"`, fileFingerprint(t, path, rowKey(1))))}
+					storedAsKept(),
+					notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1))))}
 			})},
 		}},
 		{"a structure declared at another revision", [3]rollbackOpen{

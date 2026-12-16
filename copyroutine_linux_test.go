@@ -332,8 +332,8 @@ func TestInlineRowsCheckedBeforeCopy(t *testing.T) {
 		db := openStore(t, path)
 		closeDB(t, db)
 		l := holdLock(t, path)
-		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("TakeCopy = %v, want ErrInvalidFile", err)
+		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "key order") {
+			t.Errorf("TakeCopy = %v, want ErrInvalidFile naming the key order", err)
 		}
 		if n := names(t, copiesOf(path)); len(n) != 0 {
 			t.Errorf("copies/ holds %v", n)

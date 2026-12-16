@@ -143,7 +143,7 @@ func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options
 	}
 	d := s.tableNamed(table)
 	if d == nil {
-		return 0, fmt.Errorf("%w: DeleteUnparsableRows of table %q, which the schema does not declare", ErrMisuse, table)
+		return 0, fmt.Errorf("%w: DeleteUnparsableRows of a table the schema does not declare", ErrMisuse)
 	}
 	db, err := Open(ctx, path, s, o)
 	if err != nil {

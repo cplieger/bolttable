@@ -42,15 +42,11 @@ func opensUnchanged(t *testing.T, path string, c contract, build string) {
 }
 
 // refuses requires the open to answer what check accepts with the
-// directory byte-identical; the stored build is whatever last wrote.
-func refuses(check func(t *testing.T, storedBuild string, err error)) outcome {
+// directory byte-identical.
+func refuses(check func(t *testing.T, err error)) outcome {
 	return func(t *testing.T, path string, c contract, _ string) {
 		t.Helper()
-		storedBy := storedBuild(t, path)
-		refusedUnchanged(t, path, c, func(t *testing.T, err error) {
-			t.Helper()
-			check(t, storedBy, err)
-		})
+		refusedUnchanged(t, path, c, check)
 	}
 }
 
@@ -65,19 +61,16 @@ func refusesAt(tables func(path string) []bolttable.Difference) outcome {
 	return func(t *testing.T, path string, c contract, build string) {
 		t.Helper()
 		want := tables(path)
-		refuses(func(t *testing.T, storedBuild string, err error) {
+		refuses(func(t *testing.T, err error) {
 			t.Helper()
-			wantContractBy(t, err, storedBuild, want...)
+			wantContractErr(t, err, want...)
 		})(t, path, c, build)
 	}
 }
 
 // blocked is refuses over the dev tag's refusal of step on table.
 func blocked(step, table, declaration string) outcome {
-	return refuses(func(t *testing.T, _ string, err error) {
-		t.Helper()
-		wantBlockedFor(step, table, declaration)(t, err)
-	})
+	return refuses(wantBlockedFor(step, table, declaration))
 }
 
 type classification struct {
@@ -109,12 +102,12 @@ func TestClassificationTable(t *testing.T) {
 		return c.with("app.t", func(d *ctable) { d.removals = []bolttable.Removal{{Kind: kind, Name: name, Revision: revision}} })
 	}
 	revised := func(c contract) contract { return c.with("app.t", func(d *ctable) { d.rev = "b" }) }
-	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")
-	ownsDiff := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
-	uniqueDiff := finding(bolttable.FindingConstraint, "unique index by_n (revision u1)")
+	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")
+	ownsDiff := finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")
+	uniqueDiff := finding(bolttable.FindingConstraint, "unique index [*] (revision [*])")
 	reservedUnique := finding(bolttable.FindingReserved, "unique index by_n (reserved under revision u1)")
 	reservedOwns := finding(bolttable.FindingReserved, "cascade owns (reserved under revision c1)")
-	held := finding(bolttable.FindingReserved, "prefix 2 (held by table app.u)")
+	held := finding(bolttable.FindingReserved, "prefix 2 (held by table [*])")
 	n1 := map[string]string{"app.t": `{"n":1}`}
 	var cases []classification
 	for _, k := range []struct {
@@ -161,8 +154,8 @@ func TestClassificationTable(t *testing.T) {
 				before: func(t *testing.T, path string) {
 					rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.t") })
 				},
-				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))),
-				reverse: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))),
+				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section [*]"))),
+				reverse: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section [*]"))),
 			},
 			{
 				name: "a value codec revision", stored: c, build: revised(c), rows: n1,
@@ -192,7 +185,7 @@ func TestClassificationTable(t *testing.T) {
 				name: "a member removed that a row holds", stored: valued(c, jsonValue[moreMembers]()), build: c,
 				rows: map[string]string{"app.t": `{"n":1,"extra":"e"}`},
 				forward: pick(refusesAt(func(path string) []bolttable.Difference {
-					return []bolttable.Difference{diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(1))))}
+					return []bolttable.Difference{diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
 				}), clearsOne("app.t", bolttable.ClearDescriptor)),
 				reverse: pick(opensUnchanged, opens(map[string]uint64{"app.t": 2})),
 			},

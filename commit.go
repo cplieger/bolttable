@@ -17,7 +17,8 @@ import (
 type physical struct {
 	tx       *bbolt.Tx
 	last     *lastStamp
-	panicked func(*PanicError) // fences the open when the engine's rollback panics; nil outside a DB
+	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
+	rolled   error             // that panic: an open answers it, a DB's fence carries it
 	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
 	runs     []*Tx             // the runs that succeeded in this transaction, in join order
 	head     head              // the head as the last run reserved it, read once
@@ -40,9 +41,16 @@ var (
 	rollbackHook func(rollback func() error) error
 )
 
+// errAbandoned is the begin refused on an abandoned engine, whose writer
+// lock a panicked rollback still holds.
+var errAbandoned = errors.New("the engine's rollback panicked")
+
 // beginWrite begins an engine write transaction; the caller holds the
 // writer.
 func (h *handle) beginWrite() (*physical, error) {
+	if h.ws.abandoned.Load() {
+		return nil, h.beginFailure("begin a write transaction", errAbandoned)
+	}
 	tx, err := h.begin(true)
 	if err != nil {
 		return nil, h.beginFailure("begin a write transaction", err)
@@ -50,8 +58,12 @@ func (h *handle) beginWrite() (*physical, error) {
 	if txIDHook != nil {
 		txIDHook(tx.ID())
 	}
-	return &physical{tx: tx, keep: h.keep}, nil
+	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
 }
+
+// abandon marks h's engine abandoned after its rollback panicked: the
+// engine's close would wait forever on the writer lock the panic left held.
+func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
 
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
@@ -95,30 +107,48 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 }
 
 // rollback rolls the engine transaction back once; a panic in the
-// engine's rollback goes to p.panicked.
+// engine's rollback goes to p.panicked and stays in p.rolled.
 func (p *physical) rollback() {
 	if p.ended {
 		return
 	}
 	p.ended = true
-	if pe := rollbackEngine(p.tx); pe != nil && p.panicked != nil {
+	if pe := rollbackEngine(p.tx); pe != nil {
+		p.rolled = pe
 		p.panicked(pe)
 	}
 }
 
+// answer is err, a failure of p's open, joined with the engine rollback's
+// panic if there was one.
+func (p *physical) answer(err error) error {
+	if p.rolled != nil {
+		return errors.Join(err, p.rolled)
+	}
+	return err
+}
+
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
-func rollbackEngine(tx *bbolt.Tx) (pe *PanicError) {
-	defer func() {
-		if v := recover(); v != nil {
-			pe = recoveredPanic(v)
+func rollbackEngine(tx *bbolt.Tx) *PanicError {
+	return enginePanic(catch(func() {
+		if rollbackHook != nil {
+			_ = rollbackHook(tx.Rollback)
+			return
 		}
-	}()
-	if rollbackHook != nil {
-		_ = rollbackHook(tx.Rollback)
+		_ = tx.Rollback()
+	}))
+}
+
+// enginePanic is pe, a panic the engine raised, with an error Value
+// projected by free, so it holds no path; the trace stays.
+func enginePanic(pe *PanicError) *PanicError {
+	if pe == nil {
 		return nil
 	}
-	_ = tx.Rollback()
-	return nil
+	if err, ok := pe.Value.(error); ok {
+		pe.Value = free(err)
+	}
+	return pe
 }
 
 // errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
@@ -129,10 +159,14 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 // recorded in the open's write health with the attempt the faults see. A
 // transaction with no engine write rolls back, records nothing and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
-// pages even when nothing changed (tx.go, commitFreelist).
+// pages even when nothing changed (tx.go, commitFreelist); a panic in that
+// rollback answers ErrCommit wrapping its *PanicError.
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
+		if p.rolled != nil {
+			return fmt.Errorf("%w: the rollback of a transaction with no write: %w", ErrCommit, p.rolled)
+		}
 		return nil
 	}
 	ws := h.ws
@@ -173,32 +207,35 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine calls the engine's Commit, recovering a panic inside it:
-// a memory fault reading a page answers ErrInvalidFile, any other panic
-// its *PanicError.
-func commitEngine(tx *bbolt.Tx) (err error) {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	defer func() {
-		if v := recover(); v != nil {
-			if isFault(v) {
-				err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
-				return
-			}
-			err = recoveredPanic(v)
-		}
-	}()
+// commitEngine commits tx, through commitHook when a test set one.
+func commitEngine(tx *bbolt.Tx) error {
 	if commitHook != nil {
-		return commitHook(tx.Commit)
+		return guardCommit(func() error { return commitHook(tx.Commit) })
 	}
-	return tx.Commit()
+	return guardCommit(tx.Commit)
 }
 
-// commitFailure wraps cause under the commit sentinel s. An engine error
-// is kept as text only; an ErrInvalidFile cause stays in the chain only
-// under a known failure, so an unknown outcome wraps exactly one commit
-// sentinel and classes unwritable.
+// guardCommit runs commit, recovering a panic inside it: a memory fault
+// reading a page answers ErrInvalidFile, any other panic its *PanicError,
+// and a returned error its engineCause.
+func guardCommit(commit func() error) error {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	var err error
+	if pe := catch(func() { err = commit() }); pe != nil {
+		if isFault(pe.Value) {
+			return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+		}
+		return enginePanic(pe)
+	}
+	return engineCause(err)
+}
+
+// commitFailure wraps cause, guardCommit's answer, under the commit
+// sentinel s. An ErrInvalidFile cause stays in the chain only under a
+// known failure, so an unknown outcome wraps exactly one commit sentinel
+// and classes unwritable.
 func commitFailure(s, cause error, known bool) error {
-	if isEngineError(cause) || (!known && errors.Is(cause, ErrInvalidFile)) {
+	if !known && errors.Is(cause, ErrInvalidFile) {
 		return fmt.Errorf("%w: %v", s, cause)
 	}
 	return fmt.Errorf("%w: %w", s, cause)

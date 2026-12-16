@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -115,8 +117,8 @@ func TestCreateInit(t *testing.T) {
 			t.Fatalf("Create = %v, want a *CallbackError of kind create", err)
 		}
 		pe, ok := errors.AsType[*bolttable.PanicError](err)
-		if !ok || pe.Value != "boom" || len(pe.Stack) == 0 {
-			t.Fatalf("Create = %v, want a *PanicError holding the value and a stack", err)
+		if !ok || pe.Value != "boom" || pe.Trace == "" {
+			t.Fatalf("Create = %v, want a *PanicError holding the value and a trace", err)
 		}
 		if first, _, _ := strings.Cut(pe.Trace, "\n"); !strings.Contains(first, "TestCreateInit") || strings.HasPrefix(first, "runtime.") {
 			t.Errorf("Trace's first frame is %q, want the init function", first)
@@ -147,6 +149,60 @@ func TestCreateInit(t *testing.T) {
 			t.Fatalf("the next Create: %v", err)
 		}
 		closeDB(t, db)
+	})
+	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
+		var failed error = syscall.EIO
+		for _, c := range []struct {
+			name   string
+			commit func(func() error) error
+			is     []error
+			panics []any
+		}{
+			{"an error", func(func() error) error { return failed }, []error{bolttable.ErrCommit, failed}, []any{"engine rollback"}},
+			{"a panic", func(func() error) error { panic("engine commit") }, []error{bolttable.ErrCommit}, []any{"engine commit", "engine rollback"}},
+		} {
+			t.Run("a commit that answers "+c.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "x.db")
+				s := storeSchema(t)
+				var engineFile *os.File
+				t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
+					if event == "handed" {
+						engineFile = f
+					}
+				}))
+				restoreCommit := bolttable.SetCommitHook(c.commit)
+				restoreRollback := bolttable.SetRollbackPanicFirst()
+				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+				t.Cleanup(restore)
+				type created struct {
+					db  *bolttable.DB
+					err error
+				}
+				done := make(chan created, 1)
+				go func() {
+					db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+					done <- created{db, err}
+				}()
+				var got created
+				select {
+				case got = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("Create blocked closing an engine whose rollback panicked")
+				}
+				restore()
+				closeIfOpen(t, got.db)
+				wantPanicked(t, "Create", got.err, c.is, c.panics)
+				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
+					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
+				}
+				wantNoDataFile(t, path)
+				db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+				if err != nil {
+					t.Fatalf("the next Create, which needs the lease released: %v", err)
+				}
+				closeDB(t, db)
+			})
+		}
 	})
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
@@ -298,7 +354,7 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 		}
 		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, path)
+		fileErr(t, err, bolttable.FileData, "")
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("Create = %v, want fs.ErrExist", err)
 		}
@@ -333,7 +389,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x.db")
 		s := recordSyncs(t)
-		cause := errors.New("sync failed")
+		var cause error = syscall.EIO
 		restore := bolttable.SetPublishHook(func(to string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -342,7 +398,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileSync, dir)
+		fileErr(t, err, bolttable.FileSync, "")
 		if !errors.Is(err, cause) {
 			t.Errorf("err = %v, want the sync's cause", err)
 		}
@@ -363,4 +419,24 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 			t.Errorf("syncs %v, want the parent", s.synced())
 		}
 	})
+}
+
+// wantPanicked requires err to match every error in is and to hold the
+// *bolttable.PanicError values panics, in tree order.
+func wantPanicked(t *testing.T, call string, err error, is []error, panics []any) {
+	t.Helper()
+	var got []any
+	eachInTree(err, func(e error) {
+		if pe, ok := e.(*bolttable.PanicError); ok {
+			got = append(got, pe.Value)
+		}
+	})
+	if !slices.Equal(got, panics) {
+		t.Errorf("%s = %v with panics %v, want %v", call, err, got, panics)
+	}
+	for _, want := range is {
+		if !errors.Is(err, want) {
+			t.Errorf("%s = %v, want it to match %v", call, err, want)
+		}
+	}
 }

@@ -14,7 +14,8 @@ import (
 // rolled back, so nothing it wrote committed, the clear included.
 var ErrClearUnacknowledged = errors.New("bolttable: clear left entries unacknowledged")
 
-// ClearBlock names one member of a clear closure that cannot be cleared.
+// ClearBlock names one member of a clear closure that cannot be cleared,
+// each ID "[*]" where the build declares none.
 type ClearBlock struct {
 	Namespace string // namespace ID
 	Table     string // table ID
@@ -27,7 +28,7 @@ type ClearBlock struct {
 // its closure. errors.Is(err, ErrNewerBuild) holds: every block is a
 // contract a newer or other build stored.
 type ClearRefusedError struct {
-	Blocks []ClearBlock // sorted by namespace and table ID
+	Blocks []ClearBlock // sorted by namespace ID, then table ID, compared before a name reads [*]
 }
 
 // Error names each block's table, namespace and reason.
@@ -136,13 +137,12 @@ func (tx *Tx) clearDefs(tables []TableRef) ([]*tableDef, error) {
 // the build in the transaction's snapshot and answers the
 // plan that clears it, or the clean *ClearRefusedError naming its blocks.
 func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
-	stored, err := storedManifests(tx.phys.tx)
+	stored, err := storedManifests(tx.phys.tx, tx.read.schema)
 	if err != nil {
 		return nil, err
 	}
 	c := newComparison(tx.phys.tx, tx.read.schema, stored)
 	c.undeclaredCascades()
-	defs := c.declaredByID()
 	var members []string
 	cause := map[string]string{} // each member's first named table whose closure reaches it
 	for _, d := range named {
@@ -152,15 +152,15 @@ func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 			}
 		}
 	}
-	if blocks := c.txBlocks(members, defs); len(blocks) > 0 {
+	if blocks := c.txBlocks(members); len(blocks) > 0 {
 		return nil, refused(&ClearRefusedError{Blocks: blocks})
 	}
 	for _, id := range members {
 		if _, ok := c.tables[id]; !ok {
 			continue
 		}
-		ct := clearedTable{d: defs[id], reason: ClearRequested}
-		if !slices.ContainsFunc(named, func(d *tableDef) bool { return d.id == id }) {
+		ct := clearedTable{d: c.decl[id], reason: ClearRequested}
+		if !slices.Contains(named, ct.d) {
 			ct.reason, ct.cause = c.reachedBy(id, members), cause[id]
 		}
 		c.cleared = append(c.cleared, ct)
@@ -169,27 +169,30 @@ func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	return c.plan(nil)
 }
 
-// txBlocks answers the blocks among members, sorted by namespace and
-// table ID.
-func (c *comparison) txBlocks(members []string, defs map[string]*tableDef) []ClearBlock {
+// txBlocks answers the blocks among members. It sorts before rendering
+// because different IDs can both render as [*].
+func (c *comparison) txBlocks(members []string) []ClearBlock {
 	var blocks []ClearBlock
 	for _, id := range members {
-		if why := c.txBlock(id, defs[id]); why != "" {
-			blocks = append(blocks, ClearBlock{Namespace: c.namespaceOf(id, defs[id]), Table: id, Why: why})
+		if why := c.txBlock(id); why != "" {
+			blocks = append(blocks, ClearBlock{Namespace: c.namespaceOf(id), Table: id, Why: why})
 		}
 	}
 	slices.SortFunc(blocks, func(a, b ClearBlock) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 	})
+	for i, b := range blocks {
+		blocks[i].Namespace, blocks[i].Table = c.s.render(new(namespacePiece(b.Namespace))), c.s.render(new(tablePiece(b.Namespace, b.Table)))
+	}
 	return blocks
 }
 
-// txBlock answers why closure member id, declared as d (nil when the
-// build does not declare it), blocks a Tx.Clear, or "" when it does not.
-// The open records the build's kind, so a table the build declares kept
-// is one the file stores as kept.
-func (c *comparison) txBlock(id string, d *tableDef) string {
+// txBlock answers why closure member id blocks a Tx.Clear, or "" when it
+// does not. The open records the build's kind, so a table the build
+// declares kept is one the file stores as kept.
+func (c *comparison) txBlock(id string) string {
 	st, stored := c.tables[id]
+	d := c.decl[id]
 	switch {
 	case stored && !st.m.clearable, d != nil && !d.ns.clearable:
 		return "stored-kept"
@@ -200,26 +203,25 @@ func (c *comparison) txBlock(id string, d *tableDef) string {
 }
 
 // namespaceOf answers the namespace ID that stores table id, or that
-// declares it as d when the file does not store it.
-func (c *comparison) namespaceOf(id string, d *tableDef) string {
+// declares it when the file does not store it; "" for neither, a stored
+// cascade's child the file lacks.
+func (c *comparison) namespaceOf(id string) string {
 	if st, ok := c.tables[id]; ok {
 		return st.m.namespace
 	}
-	return d.ns.id
+	if d := c.decl[id]; d != nil {
+		return d.ns.id
+	}
+	return ""
 }
 
 // undeclaredCascades records both ends of each stored cascade the build
-// does not declare at its identity, which a clear of either end reaches.
+// does not declare at its place, which a clear of either end reaches.
 func (c *comparison) undeclaredCascades() {
-	declared := map[string]bool{}
-	for _, d := range c.s.tables {
-		for _, cs := range d.cascades {
-			declared[string(cs.identity())] = true
-		}
-	}
+	declared := c.declaredCascadeKeys()
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
 		for _, id := range c.ns[ns].cascades {
-			if !declared[string(id)] {
+			if !declared[cascadeKey(ns, id)] {
 				parent, child := cascadeEnds(id)
 				c.differing = append(c.differing, [2]string{parent, child})
 			}

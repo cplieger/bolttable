@@ -118,15 +118,13 @@ var keyFileWait = 2 * time.Second
 // closeKeyFile closes the key file Close holds; tests replace it.
 var closeKeyFile = (*sealed.KeyFile).Close
 
-// OpenOffline checks c as New checks Config.Offline, Producer apart,
-// answering bolttable.ErrMisuse naming each refused field. It takes
-// bolttable.TryLockPath on each part's live path in part order, making a
-// missing parent at 0700, and opens the key file within keyFileWait; a
-// held lease answers bolttable.ErrLocked naming its part or the key file.
-// Then it finishes or abandons an interrupted install (Finished),
-// answering ErrDamaged for a damaged marker (naming both copies) or a
-// staged entry that is no regular file, and empties work/. An error frees
-// all. No error it answers names a path.
+// OpenOffline checks c, answering bolttable.ErrMisuse naming each refused
+// field, takes bolttable.TryLockPath on each part's live path in part
+// order, making a missing parent at 0700, and opens the key file; a held
+// lease answers bolttable.ErrLocked naming its part or the key file. Then
+// it finishes or abandons an interrupted install (Finished), answering
+// ErrDamaged for a damaged marker or a staged entry that is no regular
+// file, and empties work/. An error frees all. No error names a path.
 //
 //nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
@@ -192,7 +190,7 @@ func (o *Offline) Close() error {
 	var errs []error
 	if o.keyFile != nil {
 		if err := closeKeyFile(o.keyFile); err != nil {
-			errs = append(errs, fmt.Errorf("snapshot: close the key file: %w", free(err)))
+			errs = append(errs, fmt.Errorf("snapshot: close the key file: %w", sealedfree.Free(err)))
 		}
 	}
 	for _, p := range o.parts {
@@ -203,16 +201,12 @@ func (o *Offline) Close() error {
 	return errors.Join(errs...)
 }
 
-// free is err, an error of sealed, filesafe or the operating system,
-// projected so that no path is left in it (internal/sealedfree).
-func free(err error) error { return sealedfree.Free(err) }
-
 // hold takes each part's lease in part order, then the key file's.
 func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	for _, part := range Parts() {
 		path := filepath.Clean(c.part(part).Path)
 		if err := ops.makeParent(filepath.Dir(path)); err != nil {
-			return fmt.Errorf("snapshot: lease %s: %w", part, free(err))
+			return fmt.Errorf("snapshot: lease %s: %w", part, sealedfree.Free(err))
 		}
 		l, err := ops.tryLock(path)
 		if err != nil {
@@ -224,10 +218,10 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	defer cancel()
 	kf, err := sealed.OpenKeyFile(kctx, c.KeyFile, sealed.WithLongestTTL(c.LongestTTL))
 	if errors.Is(err, sealed.ErrKeyFileInUse) {
-		return fmt.Errorf("%w: %w", bolttable.ErrLocked, free(err))
+		return fmt.Errorf("%w: %w", bolttable.ErrLocked, sealedfree.Free(err))
 	}
 	if err != nil {
-		return fmt.Errorf("snapshot: open the key file: %w", free(err))
+		return fmt.Errorf("snapshot: open the key file: %w", sealedfree.Free(err))
 	}
 	o.keyFile = kf
 	return nil
@@ -500,7 +494,7 @@ func (o *Offline) finish(m *marker) error {
 	for _, p := range o.parts {
 		if slices.Contains(m.Remove, p.part) {
 			if err := ops.removeLive(p.path); err != nil {
-				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, free(err))
+				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, sealedfree.Free(err))
 			}
 		}
 	}

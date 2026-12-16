@@ -2574,7 +2574,9 @@ sentinels.
 FUNCTIONS
 
 func Free(err error) error
-    Free is err projected by pathfree.Free, keeping sealed's sentinels.
+    Free is err projected by pathfree.Free with sealed's sentinels kept:
+    the answer names no path, and errors.Is still matches each errno, sealed
+    sentinel and sentinel pathfree keeps that err matched.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam
@@ -2830,15 +2832,13 @@ type Offline struct {
     the key file. Its methods are not for concurrent use.
 
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error)
-    OpenOffline checks c as New checks Config.Offline, Producer apart,
-    answering bolttable.ErrMisuse naming each refused field. It takes
-    bolttable.TryLockPath on each part's live path in part order, making
-    a missing parent at 0700, and opens the key file within keyFileWait;
-    a held lease answers bolttable.ErrLocked naming its part or the key file.
-    Then it finishes or abandons an interrupted install (Finished), answering
-    ErrDamaged for a damaged marker (naming both copies) or a staged entry
-    that is no regular file, and empties work/. An error frees all. No error it
-    answers names a path.
+    OpenOffline checks c, answering bolttable.ErrMisuse naming each refused
+    field, takes bolttable.TryLockPath on each part's live path in part order,
+    making a missing parent at 0700, and opens the key file; a held lease
+    answers bolttable.ErrLocked naming its part or the key file. Then it
+    finishes or abandons an interrupted install (Finished), answering ErrDamaged
+    for a damaged marker or a staged entry that is no regular file, and empties
+    work/. An error frees all. No error names a path.
 
 func (o *Offline) Close() error
     Close closes the key file and releases both leases. A second Close returns

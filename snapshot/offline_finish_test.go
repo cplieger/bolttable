@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -424,11 +425,11 @@ func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
 }
 
 // TestOpenOfflineRecoveryFailures fails each file operation of a recovery
-// in turn: OpenOffline answers the failure with every lease released, a
-// failure before the marker is cleared leaves the marker and the staged
-// file standing, and the next OpenOffline finishes the install.
+// in turn: OpenOffline answers the failure, naming no path, with every
+// lease released, a failure before the marker is cleared leaves the
+// marker and the staged file standing, and the next OpenOffline finishes
+// the install.
 func TestOpenOfflineRecoveryFailures(t *testing.T) {
-	var injected error = syscall.EIO
 	cases := []struct {
 		name string
 		call func(c OfflineConfig, a, p string) string
@@ -437,12 +438,15 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 		staged Part
 		// reset plants a reset that stages accounts and removes product.
 		reset, beforeClear bool
+		// foreign marks an operating system call, whose failure is
+		// injected naming the file it acts on.
+		foreign bool
 	}{
-		{"accounts' install", func(_ OfflineConfig, a, _ string) string { return "install " + a }, PartAccounts, false, true},
-		{"product's install", func(_ OfflineConfig, _, p string) string { return "install " + p }, PartProduct, false, true},
-		{"product's removal", func(c OfflineConfig, _, _ string) string { return "removeLive " + c.Product.Path }, "", true, true},
-		{"the first marker clear", func(OfflineConfig, string, string) string { return "clearInstall" }, "", false, true},
-		{"emptying work", func(OfflineConfig, string, string) string { return "clearWork" }, "", false, false},
+		{"accounts' install", func(_ OfflineConfig, a, _ string) string { return "install " + a }, PartAccounts, false, true, false},
+		{"product's install", func(_ OfflineConfig, _, p string) string { return "install " + p }, PartProduct, false, true, false},
+		{"product's removal", func(c OfflineConfig, _, _ string) string { return "removeLive " + c.Product.Path }, "", true, true, true},
+		{"the first marker clear", func(OfflineConfig, string, string) string { return "clearInstall" }, "", false, true, false},
+		{"emptying work", func(OfflineConfig, string, string) string { return "clearWork" }, "", false, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -459,12 +463,17 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 			} else {
 				plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
 			}
+			var injected error = syscall.EIO
+			if tc.foreign {
+				injected = &fs.PathError{Op: "remove", Path: c.Product.Path, Err: syscall.EIO}
+			}
 			rec := recordOps(t)
 			rec.fail[tc.call(c, a, p)] = injected
 			o, err := OpenOffline(t.Context(), c)
-			if !errors.Is(err, injected) || o != nil {
-				t.Fatalf("OpenOffline = %v, %v, want a nil Offline and the injected error", o, err)
+			if !errors.Is(err, syscall.EIO) || o != nil {
+				t.Fatalf("OpenOffline = %v, %v, want a nil Offline and the injected errno", o, err)
 			}
+			wantNoPath(t, err, c)
 			for _, path := range []string{c.Accounts.Path, c.Product.Path} {
 				if holdsLease(t, path) {
 					t.Errorf("%s: lease still held after the failure", path)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/sealed/v2"
 )
 
@@ -262,13 +263,33 @@ func TestOpenOfflineLeases(t *testing.T) {
 		t.Cleanup(func() { _ = holder.Close() })
 		start := time.Now()
 		_, err = OpenOffline(t.Context(), c)
-		if !errors.Is(err, bolttable.ErrLocked) {
-			t.Fatalf("error %v: want ErrLocked", err)
+		for _, want := range []error{bolttable.ErrLocked, sealed.ErrKeyFileInUse, filesafe.ErrLeaseHeld} {
+			if !errors.Is(err, want) {
+				t.Errorf("error %v: want %v", err, want)
+			}
 		}
 		wantNoPath(t, err, c)
-		if waited := time.Since(start); waited > keyFileWait+time.Second {
+		if waited := time.Since(start); waited < keyFileWait || waited > keyFileWait+time.Second {
 			t.Errorf("waited %v for a held key file, want about %v", waited, keyFileWait)
 		}
+		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
+			if holdsLease(t, p) {
+				t.Errorf("%s: lease still held after the refusal", p)
+			}
+		}
+	})
+
+	t.Run("an unsafe key file refuses naming no path", func(t *testing.T) {
+		c := validConfig(t)
+		createKey(t, c.KeyFile)
+		if err := os.Chmod(c.KeyFile, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := OpenOffline(t.Context(), c)
+		if !errors.Is(err, sealed.ErrUnsafeKeyFile) || errors.Is(err, bolttable.ErrLocked) {
+			t.Fatalf("error %v: want ErrUnsafeKeyFile and not ErrLocked", err)
+		}
+		wantNoPath(t, err, c)
 		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
 			if holdsLease(t, p) {
 				t.Errorf("%s: lease still held after the refusal", p)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -998,6 +999,37 @@ func TestReplayFailsTheShardHoldingAFailedPoint(t *testing.T) {
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the fake still holds %v", s)
+	}
+}
+
+func TestWriteRecordLeavesAnotherRunsFilesWhole(t *testing.T) {
+	src := t.TempDir()
+	baseline, logFile := filepath.Join(src, "baseline"), filepath.Join(src, "log")
+	for _, f := range []string{baseline, logFile} {
+		if err := os.WriteFile(f, []byte("this run's "+filepath.Base(f)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := privateDir(t)
+	// Another run won the race to the log's name after this one's check.
+	theirs := []byte("another run's log")
+	if err := os.WriteFile(filepath.Join(dir, recordLog), theirs, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rec.Close() }()
+	if err := writeRecord(rec, baseline, logFile, []string{"open-1"}); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("writeRecord = %v, want fs.ErrExist at the log", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, recordLog)); err != nil || !bytes.Equal(got, theirs) {
+		t.Errorf("the other run's log reads %q, %v, want it whole", got, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("the record directory holds %v, want only the other run's log", entries)
 	}
 }
 

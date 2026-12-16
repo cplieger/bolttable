@@ -63,13 +63,14 @@ func (id derivedID) encode(table string) []byte {
 }
 
 // readDerived reads one identity of table's entry, refusing a kind this
-// build does not know and another table's identity.
+// build does not know, another table's identity and a name outside the
+// ID rules.
 func readDerived(b []byte, table string) (derivedID, bool) {
 	r := byteReader{b: b}
 	id := derivedID{kind: r.byte1()}
 	owner := r.str()
 	id.name, id.revision = r.str(), r.str()
-	return id, r.end() && owner == table && (id.kind == 'c' || id.kind == 'i' || id.kind == 'u')
+	return id, r.end() && owner == table && validID(id.name) && (id.kind == 'c' || id.kind == 'i' || id.kind == 'u')
 }
 
 // tableRecord is a table's fields outside the digest.
@@ -173,15 +174,16 @@ func (m *manifest) coreBody() []byte {
 
 // decodeManifest reads the manifest stored under key. A header this build
 // does not know answers ErrFormat; any other value that does not split by
-// the encoding's rules, or names another namespace, answers a
+// the encoding's rules, names another namespace, or holds a namespace,
+// table or derived structure name outside NewSchema's ID rules, answers a
 // *CorruptError CorruptManifest naming key.
 func decodeManifest(key string, b []byte) (*manifest, error) {
-	corrupt := &CorruptError{Namespace: key, What: CorruptManifest}
+	corrupt := &CorruptError{Namespace: storedID(key), What: CorruptManifest}
 	if len(b) < len(manifestHeader) {
 		return nil, corrupt
 	}
 	if string(b[:len(manifestHeader)]) != manifestHeader {
-		return nil, fmt.Errorf("%w: namespace %q: manifest header %q", ErrFormat, key, b[:len(manifestHeader)])
+		return nil, fmt.Errorf("%w: namespace %s: a manifest header this build does not know", ErrFormat, storedID(key))
 	}
 	r := byteReader{b: b[len(manifestHeader):]}
 	m := &manifest{namespace: r.str()}
@@ -193,7 +195,7 @@ func decodeManifest(key string, b []byte) (*manifest, error) {
 	for range r.count() {
 		m.records = append(m.records, tableRecord{id: r.str(), silent: r.flag(), sealed: r.flag(), generation: r.uint64BE(), name: r.str()})
 	}
-	if !r.end() || !core || m.namespace != key || !m.recordsMatch() {
+	if !r.end() || !core || m.namespace != key || !validID(key) || !m.recordsMatch() {
 		return nil, corrupt
 	}
 	return m, nil
@@ -294,7 +296,7 @@ func readTableEntry(e scopedEntry) (tableEntry, bool) {
 	t.reservations, ok = readReservations(&r, false)
 	t.descFormat = r.byte1()
 	t.desc = r.bytes()
-	if !ok || !r.end() || len(prefix) != 1 || t.id != e.scope {
+	if !ok || !r.end() || len(prefix) != 1 || t.id != e.scope || !validID(t.id) {
 		return t, false
 	}
 	t.prefix = prefix[0]

@@ -174,7 +174,8 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
 // structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes; Subject holds the row's
+// every field but Subject carry no stored bytes beyond IDs, and a stored
+// name outside NewSchema's ID rules reads "[*]". Subject holds the row's
 // prefix and stored key and is never formatted. It does not wrap the
 // codec's error.
 //
@@ -195,6 +196,16 @@ func (e *CorruptError) Error() string {
 
 // Is reports whether target is ErrCorrupt.
 func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
+
+// storedID answers a name read from the file as an error may carry it:
+// itself under NewSchema's ID rules, which leave no room for a path, a
+// space or a line break, and "[*]" otherwise.
+func storedID[S ~string | ~[]byte](name S) string {
+	if s := string(name); validID(s) {
+		return s
+	}
+	return "[*]"
+}
 
 // CorruptWhat names the fault a *CorruptError found. Its only values are
 // the Corrupt constants of this package; an app may switch on them.

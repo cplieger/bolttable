@@ -32,15 +32,15 @@ type foreignNamed struct {
 	err  error
 }
 
-func (e *foreignNamed) Error() string        { return "open " + e.path + ": failed" }
-func (e *foreignNamed) Is(target error) bool { return target == errKept }
-func (e *foreignNamed) Unwrap() error        { return e.err }
+func (e *foreignNamed) Error() string      { return "open " + e.path + ": failed" }
+func (*foreignNamed) Is(target error) bool { return target == errKept }
+func (e *foreignNamed) Unwrap() error      { return e.err }
 
 // formatted renders its path through every fmt verb and offers a
 // *fs.PathError to errors.As.
 type formatted struct{ path string }
 
-func (e formatted) Error() string                 { return "formatted" }
+func (formatted) Error() string                   { return "formatted" }
 func (e formatted) Format(f fmt.State, verb rune) { fmt.Fprintf(f, "formatted %s", e.path) }
 func (e formatted) As(target any) bool {
 	if p, ok := target.(**fs.PathError); ok {
@@ -53,13 +53,13 @@ func (e formatted) As(target any) bool {
 // cyclic unwraps to itself.
 type cyclic struct{}
 
-func (c *cyclic) Error() string { return "cyclic " + secret }
+func (*cyclic) Error() string   { return "cyclic " + secret }
 func (c *cyclic) Unwrap() error { return c }
 
 // incomparable is an error of an incomparable type.
 type incomparable []error
 
-func (e incomparable) Error() string   { return "incomparable " + secret }
+func (incomparable) Error() string     { return "incomparable " + secret }
 func (e incomparable) Unwrap() []error { return e }
 
 // unwrapPanics panics in its Unwrap, isPanics in its Is.
@@ -225,7 +225,7 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 // ownError is an error type of this module, kept whole.
 type ownError struct{ err error }
 
-func (e *ownError) Error() string { return "owned" }
+func (*ownError) Error() string   { return "owned" }
 func (e *ownError) Unwrap() error { return e.err }
 
 func TestFreeKeepsTheModulesOwnErrors(t *testing.T) {

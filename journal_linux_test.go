@@ -282,7 +282,7 @@ func TestPendingEntryNeverLost(t *testing.T) {
 		t.Errorf("app.u's entry is gone: %+v", left)
 	}
 	t.Run("Tx.Clear", func(t *testing.T) {
-		db, tables, _, _ := newTxClearStore(t, bolttable.Options{})
+		db, tables, _ := newTxClearStore(t, bolttable.Options{})
 		reconcile := func(tx *bolttable.Tx) error { return tables["app.k1"].Put(tx, 1, &row{N: 0}) }
 		if err := clearIn(t, db, tables["app.t"], reconcile); !errors.Is(err, bolttable.ErrClearUnacknowledged) {
 			t.Fatalf("an Update that clears and acknowledges nothing = %v, want ErrClearUnacknowledged", err)

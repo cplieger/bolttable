@@ -349,6 +349,22 @@ func TestFenceIdentity(t *testing.T) {
 	}
 }
 
+func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
+	db, _ := callbackStore(t, storeOptions())
+	var ran atomic.Bool
+	restore := bolttable.SetRollbackPanic()
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		return tx.AfterCommit(func(context.Context) { ran.Store(true) })
+	})
+	restore()
+	if _, ok := errors.AsType[*bolttable.PanicError](err); !ok {
+		t.Errorf("Update = %v, want the rollback's *PanicError", err)
+	}
+	if ran.Load() {
+		t.Error("the AfterCommit callback ran after the rollback panicked")
+	}
+}
+
 func TestFenceFromRollbackPanic(t *testing.T) {
 	db, users, path := callbackStoreAt(t, storeOptions())
 	appErr := errors.New("app")

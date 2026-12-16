@@ -11,11 +11,13 @@ import (
 
 // TestGuardsAnswerPanicNil runs each recover guard over a call that panics
 // with nil under GODEBUG=panicnil=1, where recover answers nil as it does
-// for no panic: each must answer its failure, never its zero result.
+// for no panic: each must answer its failure or pass the panic on, never
+// answer its zero result.
 func TestGuardsAnswerPanicNil(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
 	tb := &tableDef{ns: &Namespace{name: "ns"}, name: "t"}
 	fp := func() string { return "k" }
+	errPanicked := errors.New("the panic went on")
 	for _, c := range []struct {
 		name string
 		run  func(t *testing.T) error
@@ -26,7 +28,18 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 			_, err := guardRead(func() (int, error) { panic(nil) })
 			return err
 		}, ErrInvalidFile},
-		{"mutation", func(*testing.T) error { return guardMutation(func() error { panic(nil) }) }, nil},
+		{"mutation, whose panic goes on", func(*testing.T) (err error) {
+			returned := false
+			defer func() {
+				if !returned {
+					_ = recover()
+					err = errPanicked
+				}
+			}()
+			err = guardMutation(func() error { panic(nil) })
+			returned = true
+			return err
+		}, errPanicked},
 		{"rollback", func(*testing.T) error {
 			prev := rollbackHook
 			rollbackHook = func(func() error) error { panic(nil) }

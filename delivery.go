@@ -150,22 +150,16 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 
 // invoke runs one callback, answering its recovered panic; a Goexit
 // records its report in d before the goroutine ends.
-func (d *delivery) invoke(c callback) (pe *PanicError) {
+func (d *delivery) invoke(c callback) *PanicError {
 	returned := false
 	defer func() {
-		if returned {
-			return
+		if !returned {
+			d.goexit = recoveredPanic(Goexit{})
 		}
-		if v := recover(); v != nil {
-			pe = recoveredPanic(v)
-			return
-		}
-		// A Goexit reads d.goexit; panic(nil) under GODEBUG=panicnil=1, pe.
-		pe, d.goexit = recoveredPanic(nil), recoveredPanic(Goexit{})
 	}()
-	c.fn(c.ctx)
+	pe := catch(func() { c.fn(c.ctx) })
 	returned = true
-	return nil
+	return pe
 }
 
 // callbackReport is a CallbackPanic with the delivery context it is
@@ -186,16 +180,13 @@ func (db *DB) report(r *callbackReport) {
 	}
 	returned := false
 	defer func() {
-		if returned {
-			return
+		if !returned {
+			eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, recoveredPanic(Goexit{}).Trace)
 		}
-		v := recover()
-		if v == nil {
-			v = Goexit{}
-		}
-		pe := recoveredPanic(v)
-		eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, pe.Trace)
 	}()
-	db.hooks.onPanic(r.ctx, r.p)
+	pe := catch(func() { db.hooks.onPanic(r.ctx, r.p) })
 	returned = true
+	if pe != nil {
+		eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, pe.Trace)
+	}
 }

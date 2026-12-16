@@ -404,22 +404,18 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 // has closed f when the engine took it; a panic or memory fault while the
 // engine reads the file is ErrInvalidFile, f then closed here, since the
 // engine answered no handle.
-func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err error) {
+func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	o := engineOptions(f, readOnly, l)
 	if engineOptionsHook != nil {
 		engineOptionsHook(*o)
 	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	returned := false
-	defer func() {
-		if !returned {
-			_ = recover()
-			closeDescriptor(f)
-			e, err = nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
-		}
-	}()
-	e, err = engineOpen(f.Name(), 0o600, o)
-	returned = true
+	var e *bbolt.DB
+	var err error
+	if pe := catch(func() { e, err = engineOpen(f.Name(), 0o600, o) }); pe != nil {
+		closeDescriptor(f)
+		return nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
+	}
 	if err != nil {
 		return nil, engineOpenError(err)
 	}
@@ -428,7 +424,7 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (e *bbolt.DB, err er
 
 // engineOpenError translates the engine's open error at the boundary: a
 // meta the engine rejects is an invalid file, any other engine error a
-// defect; an OS error stays in the chain as its errno alone.
+// defect; an OS error stays in the chain as engineCause projects it.
 func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),

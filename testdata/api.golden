@@ -2480,11 +2480,11 @@ func Free(err error, keep, asText []error) error
     Free is err projected. A syscall.Errno, one of common or keep and an error
     of a type this module defines are kept as themselves; one of asText as an
     error of its text alone, outside any chain. An *fs.PathError, *os.LinkError
-    or *os.SyscallError stands for its cause; any other error for its parts,
-    the sentinels its own Is matches then its causes projected: one stands
-    alone, several join with ": ", none is ErrWithheld, as are a typed nil and a
-    foreign Is or Unwrap that panics. A nil cause is no part but spends a visit;
-    a nil err is nil.
+    or *os.SyscallError stands for its cause; any other error for its parts, the
+    sentinels its own Is matches then its causes projected: one stands alone,
+    several join with ": ", none is ErrWithheld, as is a typed nil or a node
+    whose foreign Is or Unwrap panics. A nil cause adds no part but spends a
+    visit; a nil err is nil.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

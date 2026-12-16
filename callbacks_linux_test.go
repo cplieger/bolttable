@@ -255,6 +255,28 @@ func TestCallbackPanicIsIsolated(t *testing.T) {
 	})
 }
 
+func TestAfterCommitGoexitWhoseDeferPanicsIsReported(t *testing.T) {
+	rec, logger := newRecorder()
+	o := storeOptions()
+	o.Logger = logger
+	db, users := callbackStore(t, o)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := users.Put(tx, 1, &row{N: 1}); err != nil {
+				return err
+			}
+			return tx.AfterCommit(func(context.Context) {
+				defer func() { panic("deferred") }()
+				runtime.Goexit()
+			})
+		})
+	}()
+	<-ended
+	eventually(t, "the callback's report", func() bool { return len(panicked(rec)) == 1 })
+}
+
 func TestPanicInOnCallbackPanicIsLogged(t *testing.T) {
 	rec, logger := newRecorder()
 	o := storeOptions()

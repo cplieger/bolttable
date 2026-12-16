@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -725,6 +726,28 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		}
 		if n := descriptorsOn(t, path); n != 0 {
 			t.Errorf("%d descriptors after the failed open", n)
+		}
+	})
+	t.Run("an engine open that ends its goroutine", func(t *testing.T) {
+		path := newStore(t)
+		s := storeSchema(t)
+		var ours int
+		t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
+		t.Cleanup(bolttable.SetEngineOpen(func(string, os.FileMode, *bbolt.Options) (*bbolt.DB, error) {
+			runtime.Goexit()
+			return nil, nil
+		}))
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			_, _ = bolttable.Open(context.Background(), path, s, storeOptions())
+		}()
+		<-ended
+		if ours != 1 {
+			t.Errorf("the descriptor was closed %d times, want once", ours)
+		}
+		if n := descriptorsOn(t, path); n != 0 {
+			t.Errorf("%d descriptors after the open's goroutine ended", n)
 		}
 	})
 	t.Run("an engine open that asks for the file twice", func(t *testing.T) {

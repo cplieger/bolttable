@@ -55,8 +55,8 @@ var common = []error{
 // *os.LinkError or *os.SyscallError stands for its cause; any other error
 // for its parts, the sentinels its own Is matches then its causes
 // projected: one stands alone, several join with ": ", none is ErrWithheld,
-// as are a typed nil and a foreign Is or Unwrap that panics. A nil cause
-// is no part but spends a visit; a nil err is nil.
+// as is a typed nil or a node whose foreign Is or Unwrap panics. A nil
+// cause adds no part but spends a visit; a nil err is nil.
 func Free(err error, keep, asText []error) error {
 	if err == nil {
 		return nil
@@ -100,11 +100,11 @@ func (p *projection) node(err error, depth int) error {
 	if i := slices.IndexFunc(p.asText, same(err)); i >= 0 {
 		return text(p.asText[i].Error())
 	}
-	parts := p.parts(err, depth)
-	switch len(parts) {
-	case 0:
+	parts, ok := p.parts(err, depth)
+	switch {
+	case !ok || len(parts) == 0:
 		return ErrWithheld
-	case 1:
+	case len(parts) == 1:
 		return parts[0]
 	}
 	return parts
@@ -112,48 +112,57 @@ func (p *projection) node(err error, depth int) error {
 
 func (p *projection) cause(err error, depth int) error {
 	if err == nil {
+		p.visits--
 		return ErrWithheld
 	}
 	return p.project(err, depth+1)
 }
 
-// parts are the sentinels err's own Is matches, then its causes projected.
-func (p *projection) parts(err error, depth int) joined {
-	parts := p.matched(err)
+// parts are the sentinels err's own Is matches, then its causes projected
+// while visits last, ErrWithheld standing for the rest; ok is false when
+// a foreign Is or Unwrap of err panicked.
+func (p *projection) parts(err error, depth int) (joined, bool) {
+	parts, ok := p.matched(err)
+	if !ok {
+		return nil, false
+	}
 	causes, ok := children(err)
 	if !ok {
-		return parts.add(ErrWithheld)
+		return nil, false
 	}
 	for _, c := range causes {
-		if c == nil {
+		switch {
+		case p.visits <= 0:
+			return parts.add(ErrWithheld), true
+		case c == nil:
 			p.visits--
-			continue
+		default:
+			parts = parts.add(p.project(c, depth+1))
 		}
-		parts = parts.add(p.project(c, depth+1))
 	}
-	return parts
+	return parts, true
 }
 
 // matched are the sentinels err's own Is matches: keep's as themselves,
-// asText's as their text.
-func (p *projection) matched(err error) joined {
+// asText's as their text; ok is false when Is panicked.
+func (p *projection) matched(err error) (joined, bool) {
 	m, ok := err.(interface{ Is(error) bool })
 	if !ok {
-		return nil
+		return nil, true
 	}
 	var parts joined
 	for i, s := range slices.Concat(p.keep, p.asText) {
 		hit, ok := call(func() bool { return m.Is(s) })
 		switch {
 		case !ok:
-			return parts.add(ErrWithheld)
+			return nil, false
 		case hit && i < len(p.keep):
 			parts = parts.add(s)
 		case hit:
 			parts = parts.add(text(s.Error()))
 		}
 	}
-	return parts
+	return parts, true
 }
 
 // isNil reports whether err is a typed nil.

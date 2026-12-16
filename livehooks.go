@@ -41,12 +41,7 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	if len(l.hooks) == 0 {
 		return nil
 	}
-	closed := false
 	fail := func(err error) error {
-		if closed {
-			return err
-		}
-		closed = true
 		if cerr := db.closeEngineOnce(); cerr != nil {
 			return errors.Join(err, cerr)
 		}
@@ -66,25 +61,21 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 }
 
 // runHook runs hook i, answering its *CallbackError.
-func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i int, fail func(error) error) (err error) {
+func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i int, fail func(error) error) error {
 	name := "hook " + strconv.Itoa(i)
 	returned := false
 	defer func() {
-		if returned {
-			return
+		if !returned {
+			l.failed(fail(&CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(Goexit{})}))
 		}
-		if v := recover(); v != nil {
-			err = &CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(v)}
-			return
-		}
-		// A Goexit ends the goroutine here; panic(nil) under
-		// GODEBUG=panicnil=1 returns err.
-		l.failed(fail(&CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(Goexit{})}))
-		err = &CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(nil)}
 	}()
-	err = fn(ctx, db, *r)
+	var err error
+	pe := catch(func() { err = fn(ctx, db, *r) })
 	returned = true
-	if err != nil {
+	switch {
+	case pe != nil:
+		return &CallbackError{Kind: CallbackOpen, Name: name, Err: pe}
+	case err != nil:
 		return &CallbackError{Kind: CallbackOpen, Name: name, Err: err}
 	}
 	return nil

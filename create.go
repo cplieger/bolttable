@@ -167,15 +167,11 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 
 // runInit runs Create's init; a panic answers a *CallbackError of kind
 // CallbackCreate.
-func runInit(init func(*Tx) error, tx *Tx) (err error) {
-	returned := false
-	defer func() {
-		if !returned {
-			err = &CallbackError{Kind: CallbackCreate, Err: recoveredPanic(recover())}
-		}
-	}()
-	err = init(tx)
-	returned = true
+func runInit(init func(*Tx) error, tx *Tx) error {
+	var err error
+	if pe := catch(func() { err = init(tx) }); pe != nil {
+		return &CallbackError{Kind: CallbackCreate, Err: pe}
+	}
 	return err
 }
 

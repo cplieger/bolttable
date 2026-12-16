@@ -75,6 +75,25 @@ func (isPanics) Is(target error) bool { panic("is " + secret) }
 
 type unwrapPanicsNil struct{}
 
+// matchThenPanics matches errKept, then panics in its Is on errText, or in
+// its Unwrap when unwrap is set.
+type matchThenPanics struct{ unwrap bool }
+
+func (matchThenPanics) Error() string { return "match then panic " + secret }
+func (e matchThenPanics) Is(target error) bool {
+	if target == errText && !e.unwrap {
+		panic("is " + secret)
+	}
+	return target == errKept
+}
+
+func (e matchThenPanics) Unwrap() error {
+	if e.unwrap {
+		panic("unwrap " + secret)
+	}
+	return syscall.EIO
+}
+
 func (unwrapPanicsNil) Error() string { return "unwrap nil " + secret }
 func (unwrapPanicsNil) Unwrap() error { panic(nil) }
 
@@ -174,6 +193,8 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 		{"an Unwrap that panics", errors.Join(syscall.EIO, unwrapPanics{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
 		{"an Is that panics", errors.Join(isPanics{}, syscall.EIO), "cause withheld: " + syscall.EIO.Error(), []error{syscall.EIO, ErrWithheld}},
 		{"an Unwrap that panics with nil", errors.Join(syscall.EIO, unwrapPanicsNil{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
+		{"an Is that panics after a match", matchThenPanics{}, "cause withheld", []error{ErrWithheld}},
+		{"an Unwrap that panics after a match", matchThenPanics{unwrap: true}, "cause withheld", []error{ErrWithheld}},
 		{"a nil map", fmt.Errorf("w: %w", nilMap(nil)), "cause withheld", []error{ErrWithheld}},
 		{"a nil slice", fmt.Errorf("w: %w", nilSlice(nil)), "cause withheld", []error{ErrWithheld}},
 		{"a nil func", fmt.Errorf("w: %w", nilFunc(nil)), "cause withheld", []error{ErrWithheld}},
@@ -266,11 +287,12 @@ func TestFreeCountsEveryNodeItLooksAt(t *testing.T) {
 }
 
 // TestFreeLimitsAreExact checks each bound from both sides: the root and
-// one node per nil cause spend the visits, and a cause at depth maxDepth
-// is the first past the depth bound.
+// one node per nil cause spend the visits, an OS wrapper's cause spends
+// one more, and a cause at depth maxDepth is the first past the depth
+// bound.
 func TestFreeLimitsAreExact(t *testing.T) {
 	foreign(t)
-	nilsThen := func(n int) error {
+	nilsThen := func(n int) incomparable {
 		return append(make(incomparable, n), syscall.ENOSPC)
 	}
 	wrapped := func(n int) error {
@@ -288,6 +310,7 @@ func TestFreeLimitsAreExact(t *testing.T) {
 	}{
 		{"the last visit", nilsThen(maxVisits - 2), syscall.ENOSPC, true},
 		{"one visit past", nilsThen(maxVisits - 1), syscall.ENOSPC, false},
+		{"a wrapper's cause past the last visit", append(make(incomparable, maxVisits-2), &fs.PathError{Op: "read", Path: secret, Err: syscall.EIO}), syscall.EIO, false},
 		{"the deepest cause", wrapped(maxDepth - 1), syscall.EIO, true},
 		{"one level past", wrapped(maxDepth), syscall.EIO, false},
 	} {
@@ -298,6 +321,12 @@ func TestFreeLimitsAreExact(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a nil cause past the last visit", func(t *testing.T) {
+		got := Free(append(nilsThen(maxVisits-2), nil), nil, nil)
+		if !errors.Is(got, syscall.ENOSPC) || !errors.Is(got, ErrWithheld) {
+			t.Errorf("Free = %v, want ENOSPC kept and ErrWithheld past the visits", got)
+		}
+	})
 }
 
 func TestFreeIsBounded(t *testing.T) {

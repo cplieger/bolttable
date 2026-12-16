@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,6 +48,31 @@ func TestBatchMemberPanickingNilStoresNothing(t *testing.T) {
 	}
 }
 
+func TestBatchMemberPanickingNilOnceIsLoggedOnce(t *testing.T) {
+	t.Setenv("GODEBUG", "panicnil=1")
+	db, rec := loggedStore(t)
+	if err := db.Batch(t.Context(), panicNilOnce()); err != nil {
+		t.Fatalf("Batch = %v, want its solo run to succeed", err)
+	}
+	if !stored(t, db, "p") {
+		t.Error("the solo run's write is not stored")
+	}
+	wantOnePanicLine(t, rec, "panicNilOnce.func1")
+}
+
+// panicNilOnce is a member that panics with nil on its first run and
+// stores "p" on the next.
+func panicNilOnce() func(*bolttable.Tx) error {
+	ran := false
+	return func(tx *bolttable.Tx) error {
+		if !ran {
+			ran = true
+			panic(nil)
+		}
+		return put(tx, "p")
+	}
+}
+
 func TestAfterCommitPanickingNilIsReported(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
 	var got panics
@@ -72,10 +98,17 @@ func TestOnOpenHookPanickingNilClosesHandle(t *testing.T) {
 	path, s, _ := liveStore(t)
 	l := newLive(t, path, s, storeOptions())
 	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error { panic(nil) })
+	t.Cleanup(bolttable.SetEngineClose(func(close func() error) error {
+		_ = close()
+		return syscall.EIO
+	}))
 	err := l.Open(t.Context())
 	ce, ok := errors.AsType[*bolttable.CallbackError](err)
 	if !ok || ce.Kind != bolttable.CallbackOpen {
 		t.Fatalf("Open = %v, want a *CallbackError of kind open", err)
+	}
+	if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(l.Err(), bolttable.ErrCloseFailed) {
+		t.Errorf("Open = %v and Err() = %v, want both to keep the engine close's failure", err, l.Err())
 	}
 	if pe, ok := errors.AsType[*bolttable.PanicError](err); !ok || pe.Value != nil {
 		t.Errorf("Open = %v, want a *PanicError whose value is nil", err)

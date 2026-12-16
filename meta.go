@@ -34,17 +34,18 @@ func classifyMeta(served, attempted int) commitOutcome {
 	return commitUnknown
 }
 
-func (h *handle) servedID() (id int, ok bool) {
+func (h *handle) servedID() (int, bool) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	defer func() {
-		if recover() != nil {
-			id, ok = 0, false
+	id, ok := 0, false
+	if pe := catch(func() {
+		tx, err := h.begin(false)
+		if err != nil {
+			return
 		}
-	}()
-	tx, err := h.begin(false)
-	if err != nil {
+		defer func() { _ = tx.Rollback() }()
+		id, ok = tx.ID(), true
+	}); pe != nil {
 		return 0, false
 	}
-	defer func() { _ = tx.Rollback() }()
-	return tx.ID(), true
+	return id, ok
 }

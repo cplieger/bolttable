@@ -297,6 +297,22 @@ func recoveredPanic(v any) *PanicError {
 	return &PanicError{Value: v, Trace: slogx.Frames(3)}
 }
 
+// catch runs f and answers the panic that ended it, or nil when f
+// returned. It tells the two apart by f's return, not by recover, which
+// answers nil for panic(nil) under GODEBUG=panicnil=1. A runtime.Goexit in
+// f still ends the goroutine, so a caller handles one in its own defer.
+func catch(f func()) (pe *PanicError) {
+	returned := false
+	defer func() {
+		if !returned {
+			pe = recoveredPanic(recover())
+		}
+	}()
+	f()
+	returned = true
+	return nil
+}
+
 // Goexit is the Value of the *PanicError the library answers when a
 // function it called ended its goroutine through runtime.Goexit, which
 // recover cannot see. Compare with pe.Value == bolttable.Goexit{}.

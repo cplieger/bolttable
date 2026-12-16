@@ -64,24 +64,15 @@ func (tx *Tx) mutate(do func() error) error {
 // guardMutation answers ErrInvalidFile for a memory fault in do, which
 // reads the file's pages through the engine; any other panic is not the
 // file's and goes on to the caller.
-func guardMutation(do func() error) (err error) {
+func guardMutation(do func() error) error {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	returned := false
-	defer func() {
-		if returned {
-			return
+	var err error
+	if pe := catch(func() { err = do() }); pe != nil {
+		if !isFault(pe.Value) {
+			panic(pe.Value)
 		}
-		switch p := recover(); {
-		case isFault(p):
-			err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
-		case p != nil:
-			panic(p)
-		default:
-			err = recoveredPanic(nil)
-		}
-	}()
-	err = do()
-	returned = true
+		return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+	}
 	return err
 }
 

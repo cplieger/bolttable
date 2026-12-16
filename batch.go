@@ -337,26 +337,21 @@ func (r *runner) goexit(pe *PanicError) {
 // reports whether it failed. A panic is a failure, logged once since the
 // member's solo run may succeed and hide it, and repeated by that run in
 // its caller's goroutine; a Goexit passes on to the runner's clean-up.
-func (r *runner) runMember(m *batchCall) (failed bool) {
+func (r *runner) runMember(m *batchCall) bool {
 	t := r.db.newRun(m.ctx, r.phys, true)
 	defer t.read.end()
-	returned := false
-	defer func() {
-		if returned {
-			return
+	var err error
+	if pe := catch(func() {
+		err = m.fn(t)
+		t.read.end()
+		if err == nil && t.fault == nil && m.ctx.Err() == nil {
+			err = r.db.finishRun(m.ctx, t)
 		}
-		if v := recover(); v != nil {
-			eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), recoveredPanic(v).Trace)
-		}
-		failed = true
-	}()
-	err := m.fn(t)
-	t.read.end()
-	if err == nil && t.fault == nil && m.ctx.Err() == nil {
-		err = r.db.finishRun(m.ctx, t)
+		err = t.answer(err)
+	}); pe != nil {
+		eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), pe.Trace)
+		return true
 	}
-	err = t.answer(err)
-	returned = true
 	m.poisoned, m.runErr = t.fault != nil, err
 	if err == nil {
 		r.phys.runs = append(r.phys.runs, t)

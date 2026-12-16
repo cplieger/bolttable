@@ -129,22 +129,14 @@ func (p *physical) answer(err error) error {
 }
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
-// Each guard of this module tells a finished call by a flag, since
-// recover answers nil for panic(nil) under GODEBUG=panicnil=1.
-func rollbackEngine(tx *bbolt.Tx) (pe *PanicError) {
-	returned := false
-	defer func() {
-		if !returned {
-			pe = recoveredPanic(recover())
+func rollbackEngine(tx *bbolt.Tx) *PanicError {
+	return catch(func() {
+		if rollbackHook != nil {
+			_ = rollbackHook(tx.Rollback)
+			return
 		}
-	}()
-	if rollbackHook != nil {
-		_ = rollbackHook(tx.Rollback)
-	} else {
 		_ = tx.Rollback()
-	}
-	returned = true
-	return nil
+	})
 }
 
 // errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
@@ -159,7 +151,7 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
-		return nil
+		return p.answer(nil)
 	}
 	ws := h.ws
 	a := ws.attempt(p.runs, library)
@@ -210,21 +202,15 @@ func commitEngine(tx *bbolt.Tx) error {
 // guardCommit runs commit, recovering a panic inside it: a memory fault
 // reading a page answers ErrInvalidFile, any other panic its *PanicError,
 // and a returned error its engineCause.
-func guardCommit(commit func() error) (err error) {
+func guardCommit(commit func() error) error {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	returned := false
-	defer func() {
-		if returned {
-			return
+	var err error
+	if pe := catch(func() { err = commit() }); pe != nil {
+		if isFault(pe.Value) {
+			return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
 		}
-		if v := recover(); isFault(v) {
-			err = fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
-		} else {
-			err = recoveredPanic(v)
-		}
-	}()
-	err = commit()
-	returned = true
+		return pe
+	}
 	return engineCause(err)
 }
 

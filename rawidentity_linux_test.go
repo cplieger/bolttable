@@ -121,10 +121,8 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 			diff("app.sub", "app.x", finding(bolttable.FindingReserved, "table ID app.x (held by namespace app)")),
 		))
 	})
-	// The file stores app.u in app; the build declares it in app.sub, the
-	// child of a cascade from app.t. Only the ID's move is a finding: the
-	// stored app.u is no cascade child, and app.t's clear, when it has
-	// one, does not reach it.
+	// Only the ID's move is a finding: the stored app.u is no child of
+	// the declared cascade, so app.t's clear does not reach it.
 	for _, changed := range []bool{false, true} {
 		t.Run("a cascade child the build declares in another namespace, app.t changed "+strconv.FormatBool(changed), func(t *testing.T) {
 			path := createContract(t, clearable())
@@ -143,11 +141,9 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 		owns := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
 		refusedUnchanged(t, path, storedPair().declaring(cascadeOwns("app.u", "app.t", "c1")), wantContract(diff("app", "app.t", owns), diff("app", "app.u", owns)))
 	})
-	// The file stores the cascade owns from app.t to app.u in app; the
-	// build moves app.t to app.sub with the same cascade bytes and changes
-	// app.u. The stored cascade is not the declared one: it still reaches
-	// the stored app.t, unknown to this build, so app.u's clear blocks and
-	// a read-only open refuses app.u instead of answering it pending.
+	// The stored cascade is not the declared one, though its bytes are the
+	// same: it still reaches the stored app.t, unknown to this build, so
+	// app.u's clear blocks.
 	t.Run("a cascade parent the build declares in another namespace", func(t *testing.T) {
 		path := createContract(t, clearable().declaring(cascadeOwns("app.t", "app.u", "c1")))
 		build := contract{
@@ -167,6 +163,22 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 			wantContractErr(t, err, want...)
 		})
 	})
+	t.Run("a stored cascade's child the build declares in another namespace", func(t *testing.T) {
+		path := createContract(t, storedPair().declaring(cascadeOwns("app.t", "app.u", "c1")))
+		build := contract{
+			namespaces: []cns{{id: "app"}, {id: "app.sub"}},
+			tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app.sub", id: "app.u", prefix: 2, rev: "a"}},
+		}.declaring(cascadeOwns("app.t", "app.u", "c1"))
+		want := []bolttable.Difference{
+			diff("app", "app.t", finding(bolttable.FindingConstraint, "cascade owns (revision c1)")),
+			diff("app.sub", "app.u", finding(bolttable.FindingReserved, "table ID app.u (held by namespace app)")),
+		}
+		refusedUnchanged(t, path, build, wantContract(want...))
+		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			_, _, err := tables["app.t"].Get(r, 1)
+			wantContractErr(t, err, want...)
+		})
+	})
 }
 
 // A table ID the file stores twice is a damaged manifest: under a
@@ -177,12 +189,12 @@ func TestTableIDStoredTwiceIsCorrupt(t *testing.T) {
 		namespaces: []cns{{id: "app"}, {id: "app.s"}},
 		tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app", id: "app.u", prefix: 2, rev: "a"}, {ns: "app.s", id: "app.v", prefix: 3, rev: "a"}},
 	}
-	for _, tc := range []struct{ from, to, at string }{
-		{"app.v", "app.t", "app.s"}, // app.s stores app.t, which app stores
-		{"app.v", "app.s", "app.s"}, // app.s stores a table under its own ID
-		{"app.t", "app.s", "app"},   // app stores a table under the later namespace's ID
+	for _, tc := range []struct{ name, from, to, at string }{
+		{"a table of two namespaces", "app.v", "app.t", "app.s"},
+		{"a table under its own namespace's ID", "app.v", "app.s", "app.s"},
+		{"a table under a later namespace's ID", "app.t", "app.s", "app"},
 	} {
-		t.Run(tc.from+" as "+tc.to, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			path := storedNamesFile(t, c, [2]string{tc.from, tc.to})
 			refusedUnchanged(t, path, c, func(t *testing.T, err error) { wantCorruptAt(t, err, tc.at, "[*]") })
 			r, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})

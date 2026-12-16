@@ -16,8 +16,6 @@ type finding struct {
 	keys   []string
 }
 
-// pieceKind is what a piece names. render names a stored identity only
-// where the build declares it at that place.
 type pieceKind byte
 
 const (
@@ -44,7 +42,6 @@ func literal(s string) piece {
 	return piece{kind: pieceText, name: s}
 }
 
-// declaredPiece is a pieceDeclared printing text.
 func declaredPiece(text, id, revision string) piece {
 	return piece{kind: pieceDeclared, name: id, revision: revision, printed: text}
 }
@@ -123,6 +120,8 @@ func (s *Schema) publishAll(fs []finding) []Finding {
 
 var derivedWords = map[byte]string{'c': "counter", 'i': "index", 'u': "unique index"}
 
+// render prints p, naming a stored identity only where the build declares
+// it at that place.
 func (s *Schema) render(p *piece) string {
 	switch p.kind {
 	case pieceText:

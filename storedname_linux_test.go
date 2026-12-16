@@ -121,19 +121,21 @@ func (tr bucketTree) put(b *bbolt.Bucket, swap func([]byte) []byte) error {
 // answers the writable open's answer and every answer joined.
 func openBoth(t *testing.T, path string, c contract, logger *slog.Logger) (writable, all error) {
 	t.Helper()
-	return openEach(t, path, c, logger, logger)
+	return openEach(t, path, c, openLoggers{writable: logger, readOnly: logger})
 }
 
-// openEach is openBoth with the writable open logging through wl and the
-// read-only open through rl.
-func openEach(t *testing.T, path string, c contract, wl, rl *slog.Logger) (writable, all error) {
+// openLoggers are the loggers of openEach's two opens.
+type openLoggers struct{ writable, readOnly *slog.Logger }
+
+// openEach is openBoth with a logger for each open.
+func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable, all error) {
 	t.Helper()
 	s, tables := c.declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: wl})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: logs.writable})
 	if db != nil {
 		closeDB(t, db)
 	}
-	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: rl})
+	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logs.readOnly})
 	var reads error
 	if r != nil {
 		reads = r.View(t.Context(), func(rt *bolttable.ReadTx) error {
@@ -197,16 +199,15 @@ func wantPendingLines(t *testing.T, rec *recorder, want ...[2]string) {
 	}
 }
 
-// opensLogPending opens path under c writable and read-only, opens times,
-// and requires each open to succeed and to log exactly the pending lines
-// want; it answers every answer joined.
+// opensLogPending runs openEach opens times; each open must succeed and
+// log exactly want.
 func opensLogPending(t *testing.T, path string, c contract, logger *slog.Logger, opens int, want ...[2]string) error {
 	t.Helper()
 	var errs []error
 	for range opens {
 		wrec, wl := teeRecorder(logger)
 		rrec, rl := teeRecorder(logger)
-		_, all := openEach(t, path, c, wl, rl)
+		_, all := openEach(t, path, c, openLoggers{writable: wl, readOnly: rl})
 		if all != nil {
 			t.Errorf("the opens = %v, want each to succeed", all)
 		}

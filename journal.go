@@ -55,8 +55,9 @@ type JournalEntry struct {
 	Cause string
 	// Findings are the clear triggers that made the table a clear
 	// candidate, in the order codec, descriptor-format, member-kind,
-	// constraint, reserved, descriptor, then by the stored identity each
-	// names; the first gives Reason, ClearConstraint for a reserved one.
+	// constraint, reserved, descriptor, then by what each names, compared
+	// before a name reads [*]; the first gives Reason, ClearConstraint for
+	// a reserved one.
 	// Each holds its Declaration in SchemaGolden's form, as the clearing
 	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
 	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.

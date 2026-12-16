@@ -225,12 +225,13 @@ func testBlobRescanKeepsReference(t *testing.T) {
 			if err := bind(tx, blobBase); err != nil {
 				return err
 			}
-			for _, p := range order {
-				i := slices.Index(paths, p)
-				if err := items.Put(tx, p, &row{N: i}); err != nil {
+			// An item holds its place in this scan; its blob holds its own
+			// content, the same in every scan.
+			for at, p := range order {
+				if err := items.Put(tx, p, &row{N: at}); err != nil {
 					return err
 				}
-				if err := blobs.Put(tx, p, &bolttable.Blob{Base: blobBase, Data: payload(uint64(i), 64)}); err != nil {
+				if err := blobs.Put(tx, p, &bolttable.Blob{Base: blobBase, Data: payload(uint64(slices.Index(paths, p)), 64)}); err != nil {
 					return err
 				}
 			}
@@ -240,14 +241,15 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	if err := scanItems(paths); err != nil {
 		t.Fatalf("the first scan: %v", err)
 	}
-	if err := update(t, db, func(tx *bolttable.Tx) error { return refs.Put(tx, "pinned", &itemRef{Item: "docs/b.txt"}) }); err != nil {
+	if err := update(t, db, func(tx *bolttable.Tx) error { return refs.Put(tx, "pinned", &itemRef{Item: "docs/a.txt"}) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(t, db, func(tx *bolttable.Tx) error {
 		if err := bind(tx, blobBase); err != nil {
 			return err
 		}
-		if err := tx.Clear(items, blobs); err != nil {
+		// The items alone: their blobs go through the cascade.
+		if err := tx.Clear(items); err != nil {
 			return err
 		}
 		return ackAll(tx)
@@ -255,11 +257,13 @@ func testBlobRescanKeepsReference(t *testing.T) {
 		t.Fatalf("the clear: %v", err)
 	}
 	view(t, db, func(r *bolttable.ReadTx) {
-		if _, found, err := items.Get(r, "docs/b.txt"); err != nil || found {
-			t.Errorf("the item after the clear = %v, %v, want gone", found, err)
-		}
-		if _, found, err := blobs.Get(r, "docs/b.txt"); err != nil || found {
-			t.Errorf("the blob after the clear = %v, %v, want gone", found, err)
+		for _, p := range paths {
+			if _, found, err := items.Get(r, p); err != nil || found {
+				t.Errorf("item %s after the clear = %v, %v, want gone", p, found, err)
+			}
+			if _, found, err := blobs.Get(r, p); err != nil || found {
+				t.Errorf("blob %s after the clear = %v, %v, want gone through the cascade", p, found, err)
+			}
 		}
 	})
 	reversed := slices.Clone(paths)
@@ -269,17 +273,18 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	}
 	view(t, db, func(r *bolttable.ReadTx) {
 		ref, found, err := refs.Get(r, "pinned")
-		if err != nil || !found {
-			t.Fatalf("the durable reference = %v, %v, want it kept through the clear", found, err)
+		if err != nil || !found || ref.Item != "docs/a.txt" {
+			t.Fatalf("the durable reference = %+v, %v, %v, want docs/a.txt kept through the clear", ref, found, err)
 		}
+		// docs/a.txt was first and is now last: the key still finds it.
 		it, found, err := items.Get(r, ref.Item)
-		if err != nil || !found || it.N != 1 {
-			t.Errorf("the referenced item = %+v, %v, %v, want docs/b.txt's", it, found, err)
+		if err != nil || !found || it.N != 2 {
+			t.Errorf("the referenced item = %+v, %v, %v, want docs/a.txt at its new place 2", it, found, err)
 		}
 		b, found, err := blobs.Get(r, ref.Item)
 		if err != nil || !found {
 			t.Fatalf("the referenced item's blob = %v, %v", found, err)
 		}
-		wantBlob(t, "the referenced item's blob", b, blobBase, payload(1, 64))
+		wantBlob(t, "the referenced item's blob", b, blobBase, payload(0, 64))
 	})
 }

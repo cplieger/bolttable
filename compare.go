@@ -296,7 +296,6 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	}
 }
 
-// cascades compares the declared cascades with the stored ones.
 func (c *comparison) cascades() {
 	declared := c.declaredCascadeKeys()
 	stored := map[string]bool{}
@@ -311,10 +310,8 @@ func (c *comparison) cascades() {
 	c.declaredCascades(stored)
 }
 
-// declaredCascadeKeys answers the cascadeKey of each declared cascade
-// whose parent and child both resolve to their declarations through decl:
-// each declared where the file stores it, or not stored. A stored cascade
-// whose key is missing is not declared at its place.
+// Cascade keys omit the child's namespace. Both ends must resolve through
+// decl for equal bytes to match a stored edge.
 func (c *comparison) declaredCascadeKeys() map[string]bool {
 	out := map[string]bool{}
 	for _, d := range c.s.tables {
@@ -360,11 +357,10 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 	}
 }
 
-// storedCascadeDiffers checks the cascade id stored in namespace ns, which
-// the build does not declare at its place: removed at the commit point
-// when a tombstone on its parent applies, else a constraint difference at
-// its parent's declaration in ns and at its child's through decl, and a
-// differing edge for the clear closures.
+// storedCascadeDiffers takes the cascade id of namespace ns that the build
+// does not declare at its place: a constraint at each end the build
+// declares, and a differing edge for the clear closures. A parent Removal
+// that applies drops both, removing the cascade at the commit point.
 func (c *comparison) storedCascadeDiffers(ns string, id []byte) {
 	r := byteReader{b: id}
 	name, parent, child := r.str(), r.str(), r.str()

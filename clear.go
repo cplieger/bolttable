@@ -6,9 +6,8 @@ import (
 	"slices"
 )
 
-// clearOrder is the clear triggers' order: a candidate's findings sort
-// by it, then by the stored identity each names, and its journal reason
-// is its first finding's.
+// clearOrder orders a candidate's findings, then compareFindings; the
+// first finding gives the journal reason.
 var clearOrder = []FindingReason{FindingCodec, FindingDescriptorFormat, FindingMemberKind, FindingConstraint, FindingReserved, FindingDescriptor}
 
 // clearReasons maps a trigger's finding reason to its journal reason; a
@@ -132,9 +131,8 @@ func (c *comparison) links(m string) []string {
 	return append(out, c.groupMates(m)...)
 }
 
-// declaredChildren answers the children of table m's declared cascades.
-// A child whose ID the file stores in another namespace contributes no
-// declared edge: the stored table is not that child.
+// A declared child whose ID the file stores in another namespace adds no
+// edge: the stored table is not that child.
 func (c *comparison) declaredChildren(m string) []string {
 	d := c.decl[m]
 	if d == nil {

@@ -120,8 +120,8 @@ func (s *Schema) publishAll(fs []finding) []Finding {
 
 var derivedWords = map[byte]string{'c': "counter", 'i': "index", 'u': "unique index"}
 
-// render prints p, naming a stored identity only where the build declares
-// it at that place.
+// render names a stored identity only where the build declares it at
+// that place.
 func (s *Schema) render(p *piece) string {
 	switch p.kind {
 	case pieceText:

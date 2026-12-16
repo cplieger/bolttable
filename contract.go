@@ -46,7 +46,7 @@ type Difference struct {
 	Namespace string    // namespace ID
 	Table     string    // table ID; empty for the namespace's own difference
 	Name      string    // the table's name in this build; empty for the namespace's own difference
-	Findings  []Finding // at least one, sorted by Reason, then by the stored identity each names
+	Findings  []Finding // at least one, sorted by Reason, then by what each names, compared before a name reads [*]
 }
 
 // ContractError refuses an open whose build does not meet the stored

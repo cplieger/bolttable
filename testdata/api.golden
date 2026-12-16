@@ -614,7 +614,7 @@ const (
     The reasons a journal entry records.
 
 type ClearRefusedError struct {
-	Blocks []ClearBlock // sorted by namespace and table ID
+	Blocks []ClearBlock // sorted by namespace ID, then table ID, compared before a name reads [*]
 }
     ClearRefusedError is Tx.Clear's answer when the stored contract blocks its
     closure. errors.Is(err, ErrNewerBuild) holds: every block is a contract a
@@ -883,7 +883,7 @@ type Difference struct {
 	Namespace string    // namespace ID
 	Table     string    // table ID; empty for the namespace's own difference
 	Name      string    // the table's name in this build; empty for the namespace's own difference
-	Findings  []Finding // at least one, sorted by Reason, then by the stored identity each names
+	Findings  []Finding // at least one, sorted by Reason, then by what each names, compared before a name reads [*]
 }
     Difference is one table the build differs on, or a namespace's own
     difference when Table and Name are empty: a namespace ID the file holds

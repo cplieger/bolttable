@@ -121,8 +121,8 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 			diff("app.sub", "app.x", finding(bolttable.FindingReserved, "table ID app.x (held by namespace app)")),
 		))
 	})
-	// Only the ID's move is a finding: the stored app.u is no child of
-	// the declared cascade, so app.t's clear does not reach it.
+	// Following the declared child by ID would add the unrelated stored
+	// app.u to app.t's clear closure.
 	for _, changed := range []bool{false, true} {
 		t.Run("a cascade child the build declares in another namespace, app.t changed "+strconv.FormatBool(changed), func(t *testing.T) {
 			path := createContract(t, clearable())
@@ -141,9 +141,8 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 		owns := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
 		refusedUnchanged(t, path, storedPair().declaring(cascadeOwns("app.u", "app.t", "c1")), wantContract(diff("app", "app.t", owns), diff("app", "app.u", owns)))
 	})
-	// The stored cascade is not the declared one, though its bytes are the
-	// same: it still reaches the stored app.t, unknown to this build, so
-	// app.u's clear blocks.
+	// The child's clear follows the differing edge back to the undeclared
+	// stored parent, which blocks it.
 	t.Run("a cascade parent the build declares in another namespace", func(t *testing.T) {
 		path := createContract(t, clearable().declaring(cascadeOwns("app.t", "app.u", "c1")))
 		build := contract{

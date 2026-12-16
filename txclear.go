@@ -28,7 +28,7 @@ type ClearBlock struct {
 // its closure. errors.Is(err, ErrNewerBuild) holds: every block is a
 // contract a newer or other build stored.
 type ClearRefusedError struct {
-	Blocks []ClearBlock // sorted by namespace and table ID
+	Blocks []ClearBlock // sorted by namespace ID, then table ID, compared before a name reads [*]
 }
 
 // Error names each block's table, namespace and reason.
@@ -169,8 +169,8 @@ func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	return c.plan(nil)
 }
 
-// txBlocks answers the blocks among members, sorted by their stored
-// namespace and table IDs, each then named as the build declares it.
+// txBlocks answers the blocks among members. It sorts before rendering
+// because different IDs can both render as [*].
 func (c *comparison) txBlocks(members []string) []ClearBlock {
 	var blocks []ClearBlock
 	for _, id := range members {

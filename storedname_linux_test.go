@@ -124,10 +124,8 @@ func openBoth(t *testing.T, path string, c contract, logger *slog.Logger) (writa
 	return openEach(t, path, c, openLoggers{writable: logger, readOnly: logger})
 }
 
-// openLoggers are the loggers of openEach's two opens.
 type openLoggers struct{ writable, readOnly *slog.Logger }
 
-// openEach is openBoth with a logger for each open.
 func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable, all error) {
 	t.Helper()
 	s, tables := c.declare(t)
@@ -199,8 +197,6 @@ func wantPendingLines(t *testing.T, rec *recorder, want ...[2]string) {
 	}
 }
 
-// opensLogPending runs openEach opens times; each open must succeed and
-// log exactly want.
 func opensLogPending(t *testing.T, path string, c contract, logger *slog.Logger, opens int, want ...[2]string) error {
 	t.Helper()
 	var errs []error

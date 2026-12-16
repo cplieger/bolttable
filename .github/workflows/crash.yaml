@@ -1,5 +1,5 @@
 # Runs the crash-image suite (internal/crashload) as root on a hosted runner:
-# weekly, on pull requests touching the core's sources, its key codec
+# weekly, on pull requests into dev touching the core's sources, its key codec
 # (ordkey), the crash workload, its fault and no-sync switches or go.mod (an
 # engine bump), and by hand, so a branch whose pull request targets no
 # checked base can run it with `gh workflow run crash.yaml --ref <branch>`.
@@ -12,6 +12,7 @@ name: Crash suite
 
 on:
   pull_request:
+    branches: [dev]
     paths:
       - "*.go"
       - "!*_test.go"

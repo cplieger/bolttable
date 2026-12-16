@@ -53,15 +53,13 @@ type JournalEntry struct {
 	// Cause is the table ID whose own reason started the clear, for
 	// ClearCascade and ClearGrouped; empty otherwise.
 	Cause string
-	// Findings are the typed findings that made the table a clear
-	// candidate, every trigger's, with the finding of its own conversion
-	// that did not run, in the order codec, descriptor-format,
-	// member-kind, constraint, reserved, descriptor, then by the stored
-	// identity each names. Each holds its Declaration in SchemaGolden's
-	// form, as the clearing build named it, and up to 8 keyed
-	// fingerprints in Keys. A callback finding holds no error text.
-	// Empty for ClearRequested, ClearCascade, ClearGrouped and
-	// ClearLeftOut.
+	// Findings are the clear triggers that made the table a clear
+	// candidate, in the order codec, descriptor-format, member-kind,
+	// constraint, reserved, descriptor, then by the stored identity each
+	// names; the first gives Reason, ClearConstraint for a reserved one.
+	// Each holds its Declaration in SchemaGolden's form, as the clearing
+	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
+	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The

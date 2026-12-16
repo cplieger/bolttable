@@ -132,9 +132,9 @@ func (c *comparison) links(m string) []string {
 	return append(out, c.groupMates(m)...)
 }
 
-// declaredChildren answers the children of table m's declared cascades,
-// each one the file stores at its declared place or does not store: a
-// child declared where the file stores another table is not that table.
+// declaredChildren answers the children of table m's declared cascades.
+// A child whose ID the file stores in another namespace contributes no
+// declared edge: the stored table is not that child.
 func (c *comparison) declaredChildren(m string) []string {
 	d := c.decl[m]
 	if d == nil {

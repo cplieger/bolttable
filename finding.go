@@ -16,10 +16,8 @@ type finding struct {
 	keys   []string
 }
 
-// pieceKind is what a piece names. Text, a declaration and a decode-pass
-// member, whose path the pass projected, print as built; every other kind
-// is a stored identity that render names only where the build declares it
-// at that place.
+// pieceKind is what a piece names. render names a stored identity only
+// where the build declares it at that place.
 type pieceKind byte
 
 const (
@@ -46,8 +44,7 @@ func literal(s string) piece {
 	return piece{kind: pieceText, name: s}
 }
 
-// declaredPiece is text, the build's own declaration of the identity id
-// at revision, compared by that identity.
+// declaredPiece is a pieceDeclared printing text.
 func declaredPiece(text, id, revision string) piece {
 	return piece{kind: pieceDeclared, name: id, revision: revision, printed: text}
 }

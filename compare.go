@@ -297,26 +297,43 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 }
 
 // cascades compares the declared cascades with the stored ones. A stored
-// cascade the build does not declare at the same identity differs at each
+// cascade the build does not declare at its place differs at each
 // endpoint the build declares; one between two undeclared tables is
 // carried as stored.
 func (c *comparison) cascades() {
-	declared := map[string]bool{}
-	for _, d := range c.s.tables {
-		for _, cs := range d.cascades {
-			declared[string(cs.identity())] = true
-		}
-	}
+	declared := c.declaredCascadeKeys()
 	stored := map[string]bool{}
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
 		for _, id := range c.ns[ns].cascades {
-			stored[string(id)] = true
-			if !declared[string(id)] {
+			stored[cascadeKey(ns, id)] = true
+			if !declared[cascadeKey(ns, id)] {
 				c.storedCascadeDiffers(ns, id)
 			}
 		}
 	}
 	c.declaredCascades(stored)
+}
+
+// declaredCascadeKeys answers the cascadeKey of each declared cascade
+// whose two ends the build declares where the file stores them, or the
+// file does not store: the stored cascades the build declares at their
+// place. Open and Tx.Clear match the stored cascades against it.
+func (c *comparison) declaredCascadeKeys() map[string]bool {
+	out := map[string]bool{}
+	for _, d := range c.s.tables {
+		for _, cs := range d.cascades {
+			if c.decl[d.id] == d && c.decl[cs.child.id] == cs.child {
+				out[cascadeKey(d.ns.id, cs.identity())] = true
+			}
+		}
+	}
+	return out
+}
+
+// cascadeKey keys the cascade identity id within the namespace ns that
+// holds its parent.
+func cascadeKey(ns string, id []byte) string {
+	return string(append(appendString(nil, ns), id...))
 }
 
 // declaredCascades checks each declared cascade: one a reservation of its
@@ -341,13 +358,13 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 			c.constraint(d, FindingReserved, decl)
 		}
 	}
-	if !stored[string(cs.identity())] && c.clearableBoth(cs.child) {
+	if !stored[cascadeKey(d.ns.id, cs.identity())] && c.clearableBoth(cs.child) {
 		c.clearTrigger(cs.child, newFinding(FindingConstraint, declaredPiece("cascade "+cs.name+" (revision "+cs.revision+")", string(cs.identity()), "")))
 	}
 }
 
 // storedCascadeDiffers checks the cascade id stored in namespace ns, which
-// the build does not declare at that identity: removed at the commit
+// the build does not declare at its place: removed at the commit
 // point when a tombstone on its parent applies, else a constraint
 // difference at each end the build declares where the file stores it,
 // the parent in ns and the child in its own stored namespace.

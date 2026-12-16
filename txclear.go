@@ -216,17 +216,12 @@ func (c *comparison) namespaceOf(id string) string {
 }
 
 // undeclaredCascades records both ends of each stored cascade the build
-// does not declare at its identity, which a clear of either end reaches.
+// does not declare at its place, which a clear of either end reaches.
 func (c *comparison) undeclaredCascades() {
-	declared := map[string]bool{}
-	for _, d := range c.s.tables {
-		for _, cs := range d.cascades {
-			declared[string(cs.identity())] = true
-		}
-	}
+	declared := c.declaredCascadeKeys()
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
 		for _, id := range c.ns[ns].cascades {
-			if !declared[string(id)] {
+			if !declared[cascadeKey(ns, id)] {
 				parent, child := cascadeEnds(id)
 				c.differing = append(c.differing, [2]string{parent, child})
 			}

@@ -121,12 +121,19 @@ func (tr bucketTree) put(b *bbolt.Bucket, swap func([]byte) []byte) error {
 // answers the writable open's answer and every answer joined.
 func openBoth(t *testing.T, path string, c contract, logger *slog.Logger) (writable, all error) {
 	t.Helper()
+	return openEach(t, path, c, logger, logger)
+}
+
+// openEach is openBoth with the writable open logging through wl and the
+// read-only open through rl.
+func openEach(t *testing.T, path string, c contract, wl, rl *slog.Logger) (writable, all error) {
+	t.Helper()
 	s, tables := c.declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Build: "build-b", Logger: wl})
 	if db != nil {
 		closeDB(t, db)
 	}
-	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logger})
+	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: rl})
 	var reads error
 	if r != nil {
 		reads = r.View(t.Context(), func(rt *bolttable.ReadTx) error {
@@ -171,23 +178,43 @@ func teeRecorder(logger *slog.Logger) (*recorder, *slog.Logger) {
 	return rec, slog.New(slog.NewMultiHandler(logger.Handler(), rec))
 }
 
-// wantPendingLines requires rec to hold a bolttable.reset.pending line
-// for each of want ({table_id, code}), and no other.
+// wantPendingLines requires rec to hold exactly the
+// bolttable.reset.pending lines want ({table_id, code}), in any order.
 func wantPendingLines(t *testing.T, rec *recorder, want ...[2]string) {
 	t.Helper()
-	seen, wanted := map[[2]string]bool{}, map[[2]string]bool{}
+	var got [][2]string
 	for _, r := range rec.all() {
 		if r.Message == "bolttable.reset.pending" {
 			a := attrs(r)
-			seen[[2]string{a["table_id"].String(), a["code"].String()}] = true
+			got = append(got, [2]string{a["table_id"].String(), a["code"].String()})
 		}
 	}
-	for _, w := range want {
-		wanted[w] = true
+	byLine := func(a, b [2]string) int { return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1]) }
+	slices.SortFunc(got, byLine)
+	want = slices.SortedFunc(slices.Values(want), byLine)
+	if !slices.Equal(got, want) {
+		t.Errorf("reset.pending lines = %v, want %v", got, want)
 	}
-	if !maps.Equal(seen, wanted) {
-		t.Errorf("reset.pending lines = %v, want %v", slices.Collect(maps.Keys(seen)), want)
+}
+
+// opensLogPending opens path under c writable and read-only, opens times,
+// and requires each open to succeed and to log exactly the pending lines
+// want; it answers every answer joined.
+func opensLogPending(t *testing.T, path string, c contract, logger *slog.Logger, opens int, want ...[2]string) error {
+	t.Helper()
+	var errs []error
+	for range opens {
+		wrec, wl := teeRecorder(logger)
+		rrec, rl := teeRecorder(logger)
+		_, all := openEach(t, path, c, wl, rl)
+		if all != nil {
+			t.Errorf("the opens = %v, want each to succeed", all)
+		}
+		wantPendingLines(t, wrec, want...)
+		wantPendingLines(t, rrec, want...)
+		errs = append(errs, all)
 	}
+	return errors.Join(errs...)
 }
 
 // storedNamesFile creates a store under stored with placeholder held
@@ -439,21 +466,16 @@ var storedNameArms = []storedBytesCase{
 		name, holder := planted(m, "", 0)
 		stored := grouped(grouped(clearable(), "app.t", holder), "app.u", holder)
 		path := storedNamesFile(t, stored, [2]string{holder, name})
-		rec, logger := teeRecorder(logger)
-		_, both := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
-		// A second open logs the journal's pending entries.
-		_, again := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
-		wantPendingLines(t, rec, [2]string{"app.t", string(bolttable.ClearCodec)}, [2]string{"app.u", string(bolttable.ClearGrouped)})
-		return errors.Join(both, again)
+		// The first open clears both tables; every open after it logs
+		// the journal's pending entries again.
+		return opensLogPending(t, path, revised(clearable(), "app.t", "b"), logger, 2,
+			[2]string{"app.t", string(bolttable.ClearCodec)}, [2]string{"app.u", string(bolttable.ClearGrouped)})
 	}},
 	{"a pending entry of an unknown table and reason", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, _ := planted(m, "app.", 0)
 		path := createContract(t, clearable())
 		putJournalEntry(t, path, "app", name, name)
-		rec, logger := teeRecorder(logger)
-		_, both := openBoth(t, path, clearable(), logger)
-		wantPendingLines(t, rec, [2]string{"[*]", "[*]"})
-		return both
+		return opensLogPending(t, path, clearable(), logger, 1, [2]string{"[*]", "[*]"})
 	}},
 	{"a stored JSON member", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, holder := planted(m, "", 0)

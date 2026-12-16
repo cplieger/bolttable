@@ -52,8 +52,8 @@ func TestDiskFreeReadsFilesystem(t *testing.T) {
 		cause := errors.New("statfs refused")
 		f := fixtureWith(t, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Free: (&freeFault{err: cause}).free}))
 		_, err := f.db.DiskFree()
-		if !errors.Is(err, cause) || !strings.Contains(err.Error(), filepath.Dir(f.path)) {
-			t.Errorf("DiskFree with a failing Free = %v, want its error wrapped with %s", err, filepath.Dir(f.path))
+		if !errors.Is(err, cause) || strings.Contains(err.Error(), filepath.Dir(f.path)) {
+			t.Errorf("DiskFree with a failing Free = %v, want its error wrapped without %s", err, filepath.Dir(f.path))
 		}
 	})
 	t.Run("the filesystem", func(t *testing.T) {
@@ -230,8 +230,8 @@ func TestFilesystemAtReadsFilesystem(t *testing.T) {
 		dir := t.TempDir()
 		d := openDir(t, dir)
 		t.Cleanup(bolttable.SetFstatfs(func(int, *unix.Statfs_t) error { return unix.EIO }))
-		if _, err := bolttable.FilesystemAt(d); !errors.Is(err, unix.EIO) || !strings.Contains(err.Error(), dir) {
-			t.Errorf("FilesystemAt with a failing fstatfs = %v, want EIO wrapped with %s", err, dir)
+		if _, err := bolttable.FilesystemAt(d); !errors.Is(err, unix.EIO) || strings.Contains(err.Error(), dir) {
+			t.Errorf("FilesystemAt with a failing fstatfs = %v, want EIO wrapped without %s", err, dir)
 		}
 	})
 	t.Run("not a directory", func(t *testing.T) {

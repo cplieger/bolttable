@@ -1,10 +1,23 @@
 # Migrating
 
-This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`.
+This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
 ## Files of an earlier layout are refused
 
 This build writes layout 3. An open of a file written by `v2.0.0-dev.1` or `v2.0.0-dev.2`, which hold layout 2, answers `ErrFormat`. Reseed the store: remove the data file with the app stopped, and let `Create` build a new one.
+
+## Errors hold no file name
+
+Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`, and no filesafe error that answers a name through `Name()`. They keep the errno, and each error that named a file is replaced by one with the same text less the name.
+
+1. Replace `errors.As` with one of those types by `errors.Is`: `fs.ErrNotExist`, `fs.ErrPermission`, a `syscall.Errno` and filesafe's sentinels still match.
+2. To name the file in your own log line, read `FileError.Path()` for a file bolttable derived. For the data file, or an error that is not a `*FileError`, such as a failed `Update` or `Close`, use the path you passed to `Open` or `Create`.
+
+A failure to grow the data file carries the engine's text with the file's name cut out, and no errno.
+
+## `SpaceError.Dir` is removed
+
+`SpaceError` names `Op`, `Need` and `Free` only, and its text never includes `Err`. Use the path you passed to `Open` or `Create` if you report which store ran out of space.
 
 ## `FileError.Path` is a method
 
@@ -12,16 +25,6 @@ This build writes layout 3. An open of a file written by `v2.0.0-dev.1` or `v2.0
 
 A failed prune of a copy is now a `*FileError` whose check is `FilePrivateDir`, with `Path()` naming the copy.
 
-## Errors hold no absolute path
-
-Errors about files beside a store, and errors of a failed commit, close, copy or space reading, no longer hold an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError`. They keep the errno alone. Code that read the path through `errors.As` with one of those types reads `FileError.Path()` instead. `errors.Is` with `fs.ErrNotExist`, `fs.ErrPermission` or a `syscall.Errno` still matches.
-
-A failure to grow the data file carries the engine's text with the file's name cut out, and no errno.
-
-## `SpaceError.Dir` is removed
-
-`SpaceError` names `Op`, `Need` and `Free` only. Its text never includes `Err`.
-
 ## `PanicError.Stack` is removed
 
-Read `PanicError.Trace`: one `function file:line` line per frame, with no argument values and no frame of package `runtime`. Its first line is the function that panicked.
+Read `PanicError.Trace`: one `function file:line` line per frame, the function package-qualified and the file its base name, with no argument values and no frame of package `runtime`. Its first line is the function that panicked.

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
+	gofilesafe "github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -151,7 +152,7 @@ var refusals = []refusal{
 		releaseIfHeld(t, l)
 		return err
 	}},
-	{"LockPath in a missing directory", bolttable.FileLock, "app.db.lock", func(t *testing.T, path string) error {
+	{"LockPath in a missing directory", bolttable.FileLock, "", func(t *testing.T, path string) error {
 		l, err := bolttable.LockPath(t.Context(), filepath.Join(filepath.Dir(path), "missing", "app.db"))
 		releaseIfHeld(t, l)
 		return err
@@ -273,6 +274,47 @@ func TestRefusalsNamePathsRelativeToTheDataFile(t *testing.T) {
 	}
 }
 
+// TestPathFreeTakesFilesafeNamesOut hands the reduction filesafe's own
+// errors, which answer an absolute name through Name and wrap the
+// system's path errors, and checks that no name is left while each still
+// matches its sentinel.
+func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), tenantDir)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	_, writeErr := gofilesafe.WriteFile(t.Context(), filepath.Join(missing, "f"), []byte("x"))
+	for _, c := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"a private directory open to others", gofilesafe.CheckPrivateDir(dir), gofilesafe.ErrModeTooOpen},
+		{"a missing private directory", gofilesafe.CheckPrivateDir(missing), fs.ErrNotExist},
+		{"a write into a missing directory", writeErr, fs.ErrNotExist},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			named := false
+			eachInTree(c.err, func(e error) {
+				n, ok := e.(interface{ Name() string })
+				named = named || strings.Contains(e.Error(), tenantDir) || ok && strings.Contains(n.Name(), tenantDir)
+			})
+			if !named {
+				t.Fatalf("filesafe's error %v names no %s, so the case proves nothing", c.err, tenantDir)
+			}
+			got := bolttable.PathFree(fmt.Errorf("bolttable: %w", c.err), "")
+			if !errors.Is(got, c.want) {
+				t.Errorf("PathFree(%v) = %v, want it to match %v", c.err, got, c.want)
+			}
+			eachInTree(got, func(e error) { assertRendersNoTenant(t, e) })
+		})
+	}
+}
+
 // eachInTree calls fn on err and on every error errors.As reaches below it.
 func eachInTree(err error, fn func(error)) {
 	if err == nil {
@@ -292,6 +334,8 @@ func eachInTree(err error, fn func(error)) {
 // assertRendersNoTenant fails when Error, json.Marshal or any fmt verb of
 // err, of a copy of it or of a copy in an unexported field holds
 // tenantDir: each can walk the struct, the last without calling Format.
+// It also fails when err is an operating system error that carries a
+// path, or answers a name through a Name method, as filesafe's errors do.
 func assertRendersNoTenant(t *testing.T, err error) {
 	t.Helper()
 	free := func(what, s string) {
@@ -301,6 +345,12 @@ func assertRendersNoTenant(t *testing.T, err error) {
 		}
 	}
 	free("Error()", err.Error())
+	switch e := err.(type) {
+	case *fs.PathError, *os.LinkError:
+		t.Errorf("%T in the tree, want the errno alone: %v", e, e)
+	case interface{ Name() string }:
+		free("Name()", e.Name())
+	}
 	if b, mErr := json.Marshal(err); mErr == nil {
 		free("json.Marshal", string(b))
 	}
@@ -449,6 +499,10 @@ var pathFreeFailures = []failure{
 			t.Errorf("TakeCopy = %v, want ENOSPC", err)
 		}
 		return err
+	}},
+	{"TakeCopy whose pending file's commit runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitPending(func() error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC} }))
+		return takeCopyOf(t, path)
 	}},
 	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)

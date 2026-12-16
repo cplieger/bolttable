@@ -73,6 +73,7 @@ func (unwrapPanics) Unwrap() error    { panic("unwrap " + secret) }
 func (isPanics) Error() string        { return "is " + secret }
 func (isPanics) Is(target error) bool { panic("is " + secret) }
 
+// unwrapPanicsNil matches errKept, then panics with nil in its Unwrap.
 type unwrapPanicsNil struct{}
 
 // matchThenPanics matches errKept, then panics in its Is on errText, or in
@@ -94,8 +95,9 @@ func (e matchThenPanics) Unwrap() error {
 	return syscall.EIO
 }
 
-func (unwrapPanicsNil) Error() string { return "unwrap nil " + secret }
-func (unwrapPanicsNil) Unwrap() error { panic(nil) }
+func (unwrapPanicsNil) Error() string        { return "unwrap nil " + secret }
+func (unwrapPanicsNil) Unwrap() error        { panic(nil) }
+func (unwrapPanicsNil) Is(target error) bool { return target == errKept }
 
 // Errors of each nilable kind whose methods answer EIO on a nil receiver,
 // which only the typed-nil check withholds.
@@ -292,6 +294,8 @@ func TestFreeCountsEveryNodeItLooksAt(t *testing.T) {
 // bound.
 func TestFreeLimitsAreExact(t *testing.T) {
 	foreign(t)
+	// The specified limits, written out so a change of either constant fails.
+	const maxDepth, maxVisits = 16, 64
 	nilsThen := func(n int) incomparable {
 		return append(make(incomparable, n), syscall.ENOSPC)
 	}
@@ -346,6 +350,21 @@ func TestFreeIsBounded(t *testing.T) {
 				t.Errorf("Free = %v, want it to keep EIO and to withhold past its bounds", got)
 			}
 			assertNoSecret(t, got)
+		})
+	}
+}
+
+// A node whose Unwrap panics with nil after it matched a kept sentinel is
+// withheld whole, the match dropped, with or without GODEBUG=panicnil=1.
+func TestFreeDropsAMatchWhoseUnwrapPanicsNil(t *testing.T) {
+	foreign(t)
+	for _, godebug := range []string{"panicnil=0", "panicnil=1"} {
+		t.Run(godebug, func(t *testing.T) {
+			t.Setenv("GODEBUG", godebug)
+			got := Free(errors.Join(syscall.EIO, unwrapPanicsNil{}), []error{errKept}, nil)
+			if errors.Is(got, errKept) || !errors.Is(got, syscall.EIO) || !errors.Is(got, ErrWithheld) {
+				t.Errorf("Free = %v, want EIO and ErrWithheld, errKept dropped", got)
+			}
 		})
 	}
 }

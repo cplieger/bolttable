@@ -2383,9 +2383,11 @@ func (st *Store) Restart(t testing.TB)
 
 ==> github.com/cplieger/bolttable/v2/internal/crashload
 Command crashload is bolttable's crash-image suite: "crashload suite -work
-<dir>" runs the workload on a logged ext4 device and checks an image replayed to
-every log entry; "crashload run" is the workload and "crashload check" the check
-of one image.
+<dir>" runs the workload on a logged ext4 device and checks an image replayed
+to every log entry; "crashload record" logs one seed's run into a directory
+and "crashload replay -shard i/n" checks its share of that record's points,
+so a seed's points run as parallel jobs; "crashload run" is the workload and
+"crashload check" the check of one image.
 
 ==> github.com/cplieger/bolttable/v2/internal/nosync
 package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"

@@ -335,10 +335,32 @@ func TestOpenOfflineNamesNoPath(t *testing.T) {
 			}
 			r.fail[key] = &fs.PathError{Op: "open", Path: filepath.Join(filepath.Dir(c.Accounts.Path), "x"), Err: syscall.EIO}
 			_, err := OpenOffline(t.Context(), c)
-			if !errors.Is(err, syscall.EIO) {
-				t.Fatalf("error %v: want EIO", err)
+			if errno, ok := errors.AsType[syscall.Errno](err); !ok || errno != syscall.EIO {
+				t.Fatalf("error %v: want errors.As to reach EIO", err)
 			}
 			wantNoPath(t, err, c)
 		})
 	}
+	t.Run("Close", func(t *testing.T) {
+		c := validConfig(t)
+		o, err := OpenOffline(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := closeKeyFile
+		t.Cleanup(func() { closeKeyFile = saved })
+		closeKeyFile = func(k *sealed.KeyFile) error {
+			return errors.Join(saved(k), &fs.PathError{Op: "close", Path: c.KeyFile, Err: syscall.EIO})
+		}
+		err = o.Close()
+		if errno, ok := errors.AsType[syscall.Errno](err); !ok || errno != syscall.EIO {
+			t.Fatalf("error %v: want errors.As to reach EIO", err)
+		}
+		wantNoPath(t, err, c)
+		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
+			if holdsLease(t, p) {
+				t.Errorf("%s: lease still held after Close", p)
+			}
+		}
+	})
 }

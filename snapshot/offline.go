@@ -115,6 +115,9 @@ type OfflineConfig struct {
 // set it.
 var keyFileWait = 2 * time.Second
 
+// closeKeyFile closes the key file Close holds; tests replace it.
+var closeKeyFile = (*sealed.KeyFile).Close
+
 // OpenOffline checks c as New checks Config.Offline, Producer apart,
 // answering bolttable.ErrMisuse naming each refused field. It takes
 // bolttable.TryLockPath on each part's live path in part order, making a
@@ -188,7 +191,7 @@ func (o *Offline) Close() error {
 	o.closed = true
 	var errs []error
 	if o.keyFile != nil {
-		if err := o.keyFile.Close(); err != nil {
+		if err := closeKeyFile(o.keyFile); err != nil {
 			errs = append(errs, fmt.Errorf("snapshot: close the key file: %w", err))
 		}
 	}

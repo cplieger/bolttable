@@ -444,7 +444,7 @@ func storePath(path string, writable bool) (string, error) {
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, err)
+		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, pathFree(err, path))
 	}
 	if hasFoldedSuffix(filepath.Base(abs), lockSuffix) {
 		return "", fmt.Errorf("%w: the store path is a lock file's name", ErrMisuse)

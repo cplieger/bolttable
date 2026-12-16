@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"sync"
@@ -57,6 +58,10 @@ func PublishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logg
 func PublishReplace(anchor *os.Root, from, to string, work *os.Root, l *slog.Logger) error {
 	return publishReplace(dirOf(anchor), from, to, dirOf(work), l)
 }
+
+// LeaseError is the lease error an open taken with a live context answers
+// for err.
+func LeaseError(err error) error { return leaseError(context.Background(), "app.db.lock", err) }
 
 // SetPublishHook calls f with each new name just before it is linked.
 func SetPublishHook(f func(to string)) (restore func()) {

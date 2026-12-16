@@ -488,6 +488,23 @@ var pathFreeFailures = []failure{
 		}
 		return err
 	}},
+	{"a Close whose engine close fails with an error of an incomparable type", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
+			_ = closeEngine()
+			return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})
+		}))
+		err = db.Close(closeContext(t))
+		var faults closeFaults
+		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.As(err, &faults) {
+			t.Errorf("Close = %v, want ErrCloseFailed and the engine's closeFaults", err)
+		}
+		return err
+	}},
 	{"TakeCopy whose copy write fails", syscall.EIO, func(t *testing.T, path string) error {
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.EIO} }))
 		return takeCopyOf(t, path)
@@ -507,6 +524,26 @@ var pathFreeFailures = []failure{
 		err := takeCopyOf(t, path)
 		if !errors.Is(err, syscall.ENOSPC) {
 			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+		}
+		return err
+	}},
+	{"TakeCopy whose pending file's sync runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitPending(func() error {
+			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC}}
+		}))
+		err := takeCopyOf(t, path)
+		if !errors.Is(err, syscall.ENOSPC) {
+			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+		}
+		return err
+	}},
+	{"TakeCopy whose pending file's sync runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitPending(func() error {
+			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT}}
+		}))
+		err := takeCopyOf(t, path)
+		if !errors.Is(err, syscall.EDQUOT) {
+			t.Errorf("TakeCopy = %v, want EDQUOT", err)
 		}
 		return err
 	}},
@@ -535,6 +572,16 @@ var pathFreeFailures = []failure{
 		t.Cleanup(func() { _ = l.Release() })
 		second, err := bolttable.TryLockPath(path)
 		releaseIfHeld(t, second)
+		if !errors.Is(err, gofilesafe.ErrLeaseHeld) {
+			t.Errorf("TryLockPath = %v, want filesafe's ErrLeaseHeld kept", err)
+		}
+		return err
+	}},
+	{"a lease that raced, with an operating system error naming the lock", syscall.ESTALE, func(t *testing.T, path string) error {
+		err := bolttable.LeaseError(fmt.Errorf("%w: %w", gofilesafe.ErrRaced, &fs.PathError{Op: "open", Path: path + ".lock", Err: syscall.ESTALE}))
+		if !errors.Is(err, bolttable.ErrLocked) || !errors.Is(err, gofilesafe.ErrRaced) {
+			t.Errorf("LeaseError = %v, want ErrLocked and ErrRaced", err)
+		}
 		return err
 	}},
 	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
@@ -558,6 +605,15 @@ var pathFreeFailures = []failure{
 		_, err := db.DiskFree()
 		return err
 	}},
+	{"Open of a relative path whose working directory was removed", bolttable.ErrMisuse, func(t *testing.T, path string) error {
+		dir := filepath.Dir(path)
+		t.Chdir(dir)
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		_, err := bolttable.Open(t.Context(), filepath.Base(path), storeSchema(t), storeOptions())
+		return err
+	}},
 	{"FilesystemAt of a regular file", bolttable.ErrMisuse, func(t *testing.T, path string) error {
 		createAt(t, path)
 		f, err := os.Open(path)
@@ -578,6 +634,27 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 }
+
+// closeFaults is an engine close error of an incomparable type, as a
+// slice-backed error is.
+type closeFaults []error
+
+func (c closeFaults) Error() string   { return errors.Join(c...).Error() }
+func (c closeFaults) Unwrap() []error { return c }
+
+// syncFailure is shaped as filesafe's *WriteError for a failed sync: its
+// text names no file, Name answers the file, and it wraps the operating
+// system's error.
+type syncFailure struct {
+	name string
+	err  error
+}
+
+func (e *syncFailure) Error() string {
+	return "filesafe: sync temp file: " + errors.Unwrap(e.err).Error()
+}
+func (e *syncFailure) Name() string  { return e.name }
+func (e *syncFailure) Unwrap() error { return e.err }
 
 // TestFailuresNameNoPath drives every failure that names no file of the
 // caller's own under a directory named like a secret: each matches its

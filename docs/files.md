@@ -9,7 +9,7 @@ For a store at `/d/x.db`:
 | Path | What it is | Mode | Made by | Removed by |
 | --- | --- | --- | --- | --- |
 | `/d/x.db` | the data file | 0600 | `Create` of an absent path, built in `work/` and linked whole | never, though `(*Lock).Install` replaces it by rename |
-| `/d/x.db.lock` | the lock file | 0600 | the first `Open`, `Create`, `LockPath` or `TryLockPath` | never |
+| `/d/x.db.lock` | the lock file | 0600 when bolttable creates it, never checked | the first `Open`, `Create`, `LockPath` or `TryLockPath` | never |
 | `/d/.x.db.bolttable/` | the private directory | 0700 | the first writable open, or the first `Lock` method that needs it | never |
 | `/d/.x.db.bolttable/work/` | disposable files only | 0700, files 0600 | each writable open | its contents, at every writable open and by `(*Lock).ClearWork` |
 | `/d/.x.db.bolttable/copies/` | the operator's copies of this store | 0700 | each writable open | never |
@@ -27,7 +27,7 @@ A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Cop
 
 `Open`, `Create`, `LockPath` and `TryLockPath` take an exclusive lease on the lock file. It excludes every other writable open and `LockPath` of the same path, in this process and in others. A read-only open takes no lease. It holds the data file's shared engine lock instead, so a writer that starts beside one answers `ErrLocked` at once.
 
-The lease checks the lock file's type and owner, not its mode. Another user who can open the lock file can hold the lease, and your opens then answer `ErrLocked`. Keep the store's directory closed to other users when nobody else may hold it.
+The lease refuses a lock file that is a symlink, not a regular file or owned by another user. It does not check the lock file's mode. Another user who can open the lock file can lock it and hold the lease, and a writable open then answers `ErrLocked` once its `LockWait` passes. When nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
 
 Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.
 

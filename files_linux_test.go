@@ -237,13 +237,13 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 			}
 		}},
 	} {
-		for _, e := range lockForms(t) {
+		for _, e := range lockForms {
 			t.Run(c.name+" "+e.name, func(t *testing.T) {
 				dir := t.TempDir()
 				path := filepath.Join(dir, "x.db")
 				c.plant(t, path+".lock")
 				before := snapshot(t, dir)
-				l, err := e.lock(path)
+				l, err := e.lock(t.Context(), path)
 				releaseIfHeld(t, l)
 				fileErr(t, err, bolttable.FileLock, "x.db.lock")
 				for _, s := range engineSentinels {
@@ -262,43 +262,53 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 	}
 }
 
-// A lock file others can read is leased as it is: only its type and owner
-// are checked.
 func TestLeaseTakesAWideLockFile(t *testing.T) {
-	for _, e := range lockForms(t) {
+	for _, e := range lockForms {
 		t.Run(e.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "x.db")
-			if err := os.WriteFile(path+".lock", nil, 0o644); err != nil {
+			lock := path + ".lock"
+			if err := os.WriteFile(lock, []byte(foreign), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(path+".lock", 0o644); err != nil {
+			if err := os.Chmod(lock, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			before := snapshot(t, dir)
-			l, err := e.lock(path)
+			planted, err := os.Stat(lock)
 			if err != nil {
 				t.Fatal(err)
 			}
+			before := snapshot(t, dir)
+			l, err := e.lock(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beside, err := bolttable.TryLockPath(path)
+			releaseIfHeld(t, beside)
+			if !errors.Is(err, bolttable.ErrLocked) {
+				t.Errorf("TryLockPath beside the lease err = %v, want ErrLocked", err)
+			}
 			if err := l.Release(); err != nil {
 				t.Fatal(err)
+			}
+			leased, err := os.Stat(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(planted, leased) {
+				t.Error("the lease replaced the lock file")
 			}
 			sameTree(t, dir, before)
 		})
 	}
 }
 
-type lockForm struct {
+var lockForms = []struct {
 	name string
-	lock func(string) (*bolttable.Lock, error)
-}
-
-func lockForms(t *testing.T) []lockForm {
-	t.Helper()
-	return []lockForm{
-		{"TryLockPath", bolttable.TryLockPath},
-		{"LockPath", func(p string) (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), p) }},
-	}
+	lock func(context.Context, string) (*bolttable.Lock, error)
+}{
+	{"TryLockPath", func(_ context.Context, p string) (*bolttable.Lock, error) { return bolttable.TryLockPath(p) }},
+	{"LockPath", bolttable.LockPath},
 }
 
 // misuseTouchingNothing requires LockPath and TryLockPath of path to answer

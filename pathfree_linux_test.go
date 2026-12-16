@@ -547,6 +547,10 @@ var pathFreeFailures = []failure{
 		}
 		return err
 	}},
+	{"TakeCopy whose pending file's sync fails, the file named only by Name", syscall.EIO, func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetCommitPending(func() error { return &syncFailure{name: path, err: syscall.EIO} }))
+		return takeCopyOf(t, path)
+	}},
 	{"TakeCopy whose pending file's commit runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
 		t.Cleanup(bolttable.SetCommitPending(func() error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT} }))
 		err := takeCopyOf(t, path)
@@ -612,6 +616,10 @@ var pathFreeFailures = []failure{
 			t.Fatal(err)
 		}
 		_, err := bolttable.Open(t.Context(), filepath.Base(path), storeSchema(t), storeOptions())
+		var se *os.SyscallError
+		if !errors.Is(err, syscall.ENOENT) || errors.As(err, &se) {
+			t.Errorf("Open = %v, want ENOENT kept and no *os.SyscallError", err)
+		}
 		return err
 	}},
 	{"FilesystemAt of a regular file", bolttable.ErrMisuse, func(t *testing.T, path string) error {
@@ -635,8 +643,6 @@ var pathFreeFailures = []failure{
 	}},
 }
 
-// closeFaults is an engine close error of an incomparable type, as a
-// slice-backed error is.
 type closeFaults []error
 
 func (c closeFaults) Error() string   { return errors.Join(c...).Error() }
@@ -651,7 +657,9 @@ type syncFailure struct {
 }
 
 func (e *syncFailure) Error() string {
-	return "filesafe: sync temp file: " + errors.Unwrap(e.err).Error()
+	var errno syscall.Errno
+	errors.As(e.err, &errno)
+	return "filesafe: sync temp file: " + errno.Error()
 }
 func (e *syncFailure) Name() string  { return e.name }
 func (e *syncFailure) Unwrap() error { return e.err }

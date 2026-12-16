@@ -348,10 +348,12 @@ func (op *opening) birth(b *birth) error {
 	if err := b.write(op.ctx, op.abs, tx); err != nil {
 		return err
 	}
-	committed = true
-	if err := tx.Commit(); err != nil {
+	// The deferred Rollback ends a transaction whose Commit failed; after
+	// the engine's own failure it answers ErrTxClosed, ignored.
+	if err := commitEngine(tx); err != nil {
 		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, pathFree(err, op.engine.Path()))
 	}
+	committed = true
 	return nil
 }
 

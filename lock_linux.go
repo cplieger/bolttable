@@ -23,7 +23,7 @@ func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
 	name := filepath.Base(abs) + lockSuffix
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileLock, "", err) // the caller's directory
+		return nil, fileError(FileLock, name, err)
 	}
 	var lease *filesafe.Lease
 	if wait {
@@ -45,9 +45,9 @@ func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
 func leaseError(ctx context.Context, name string, err error) error {
 	switch {
 	case errors.Is(err, filesafe.ErrLeaseHeld), errors.Is(err, filesafe.ErrRaced):
-		return fmt.Errorf("%w: %w", ErrLocked, err)
+		return fmt.Errorf("%w: %w", ErrLocked, pathFree(err, ""))
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return err
+		return pathFree(err, "")
 	}
 	return fileError(FileLock, name, err)
 }

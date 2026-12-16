@@ -60,10 +60,14 @@ func (p *plan) marks() bool { return len(p.cleared) > 0 || p.silentOff }
 
 // comparison is one open's run of the rules over the planning read.
 type comparison struct {
-	tx      *bbolt.Tx
-	s       *Schema
-	ns      map[string]*manifest
-	tables  map[string]storedTable
+	tx     *bbolt.Tx
+	s      *Schema
+	ns     map[string]*manifest
+	tables map[string]storedTable
+	// decl is the build's declaration of each table ID at the place the
+	// file stores it, or anywhere in the build for an ID the file does not
+	// store.
+	decl    map[string]*tableDef
 	diffs   map[[2]string]*difference // by namespace and table ID
 	removed map[string]bool           // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
@@ -85,16 +89,12 @@ type sealedTable struct {
 	ns, id, name string // its namespace ID, table ID and qualified name
 }
 
-// undeclaredSealed answers the stored Sealed tables s does not declare,
-// by qualified name.
+// undeclaredSealed answers the stored Sealed tables s does not declare
+// in their stored namespace, by qualified name.
 func (c *comparison) undeclaredSealed() []sealedTable {
-	declared := map[string]bool{}
-	for _, d := range c.s.tables {
-		declared[d.id] = true
-	}
 	var out []sealedTable
 	for id, st := range c.tables {
-		if st.rec.sealed && !declared[id] {
+		if st.rec.sealed && c.decl[id] == nil {
 			out = append(out, sealedTable{ns: st.m.namespace, id: id, name: qualified(st.m.name, st.rec.name)})
 		}
 	}
@@ -160,7 +160,20 @@ func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 			c.tables[m.tables[i].id] = storedTable{m: m, entry: &m.tables[i], rec: &m.records[i]}
 		}
 	}
+	c.decl = map[string]*tableDef{}
+	for _, d := range s.tables {
+		if st, ok := c.tables[d.id]; !ok || st.m.namespace == d.ns.id {
+			c.decl[d.id] = d
+		}
+	}
 	return c
+}
+
+// storedAt answers the table the file stores under d's ID in d's
+// namespace; ok is false when it stores none there.
+func (c *comparison) storedAt(d *tableDef) (storedTable, bool) {
+	st, ok := c.tables[d.id]
+	return st, ok && st.m.namespace == d.ns.id
 }
 
 // readOnlyRefusals is a read-only open's answer for each declared table,
@@ -288,10 +301,8 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 // endpoint the build declares; one between two undeclared tables is
 // carried as stored.
 func (c *comparison) cascades() {
-	defs := map[string]*tableDef{}
 	declared := map[string]bool{}
 	for _, d := range c.s.tables {
-		defs[d.id] = d
 		for _, cs := range d.cascades {
 			declared[string(cs.identity())] = true
 		}
@@ -301,7 +312,7 @@ func (c *comparison) cascades() {
 		for _, id := range c.ns[ns].cascades {
 			stored[string(id)] = true
 			if !declared[string(id)] {
-				c.storedCascadeDiffers(ns, id, defs)
+				c.storedCascadeDiffers(ns, id)
 			}
 		}
 	}
@@ -335,11 +346,12 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 	}
 }
 
-// storedCascadeDiffers checks each declared endpoint of the cascade id
-// stored in namespace ns, which the build does not declare at that
-// identity: removed at the commit point when a tombstone on its parent
-// applies, else a constraint difference.
-func (c *comparison) storedCascadeDiffers(ns string, id []byte, defs map[string]*tableDef) {
+// storedCascadeDiffers checks the cascade id stored in namespace ns, which
+// the build does not declare at that identity: removed at the commit
+// point when a tombstone on its parent applies, else a constraint
+// difference at each end the build declares where the file stores it,
+// the parent in ns and the child in its own stored namespace.
+func (c *comparison) storedCascadeDiffers(ns string, id []byte) {
 	r := byteReader{b: id}
 	name, parent, child := r.str(), r.str(), r.str()
 	r.bytes()
@@ -351,8 +363,8 @@ func (c *comparison) storedCascadeDiffers(ns string, id []byte, defs map[string]
 	}
 	c.differing = append(c.differing, [2]string{parent, child})
 	p := piece{kind: pieceCascade, ns: ns, table: string(id), name: name, revision: revision}
-	for _, end := range []string{parent, child} {
-		if d := defs[end]; d != nil {
+	for _, d := range []*tableDef{c.s.tableOf(ns, parent), c.decl[child]} {
+		if d != nil {
 			c.constraint(d, FindingConstraint, p)
 		}
 	}
@@ -361,21 +373,21 @@ func (c *comparison) storedCascadeDiffers(ns string, id []byte, defs map[string]
 // constraint is a constraint difference at d: a clear trigger on a table
 // clearable on both sides, else the finding r.
 func (c *comparison) constraint(d *tableDef, r FindingReason, decl ...piece) {
-	st, ok := c.tables[d.id]
+	st, ok := c.storedAt(d)
 	if ok && st.m.clearable && d.ns.clearable {
 		c.clearTrigger(d, newFinding(r, decl...))
 		return
 	}
 	c.find(d, r, decl...)
 	if ok {
-		c.keptSide(d)
+		c.keptSide(d, st.m)
 	}
 }
 
-// clearableBoth reports whether d is stored and its namespace is
-// clearable in both the stored and the declared kind.
+// clearableBoth reports whether the file stores d in its namespace and
+// that namespace is clearable in both the stored and the declared kind.
 func (c *comparison) clearableBoth(d *tableDef) bool {
-	st, ok := c.tables[d.id]
+	st, ok := c.storedAt(d)
 	return ok && st.m.clearable && d.ns.clearable
 }
 
@@ -457,19 +469,18 @@ func (c *comparison) trigger(d *tableDef, m *manifest, fs ...finding) {
 		}
 	}
 	if !m.clearable || !d.ns.clearable {
-		c.keptSide(d)
+		c.keptSide(d, m)
 	}
 }
 
-// keptSide finds clear-blocked at the stored table d, naming the side that
-// keeps its namespace, when only one side does. Stored as kept names the
-// release to pass through first.
-func (c *comparison) keptSide(d *tableDef) {
-	st := c.tables[d.id]
+// keptSide finds clear-blocked at d, stored in the manifest m, naming the
+// side that keeps its namespace, when only one side does. Stored as kept
+// names the release to pass through first.
+func (c *comparison) keptSide(d *tableDef, m *manifest) {
 	switch {
-	case !st.m.clearable && d.ns.clearable:
+	case !m.clearable && d.ns.clearable:
 		c.find(d, FindingClearBlocked, literal("stored as kept: open this file once with a release that declares the namespace clearable with the stored codecs, then this release"))
-	case st.m.clearable && !d.ns.clearable:
+	case m.clearable && !d.ns.clearable:
 		c.find(d, FindingClearBlocked, literal("declared kept"))
 	}
 }
@@ -492,7 +503,7 @@ func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
 				if c.clearableBoth(d) {
 					decl += ": change the value revision of " + d.id + " in this release, or declare the member under a new path"
 				}
-				c.find(d, FindingReserved, declaredPiece(decl, dr.Path.segs, revision))
+				c.find(d, FindingReserved, declaredPiece(decl, string(appendString(appendString(nil, dr.Path.segs), at.segs)), revision))
 			}
 		}
 	}
@@ -683,7 +694,7 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 // without Silent.
 func (c *comparison) silentOff() bool {
 	return slices.ContainsFunc(c.s.tables, func(d *tableDef) bool {
-		st, ok := c.tables[d.id]
+		st, ok := c.storedAt(d)
 		return ok && st.rec.silent && !d.silent
 	})
 }

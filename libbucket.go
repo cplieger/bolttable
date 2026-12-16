@@ -99,8 +99,16 @@ func manifestEntries(tx *bbolt.Tx) ([]entry, error) {
 	return out, nil
 }
 
+// decodeManifests decodes the manifest entries, one namespace each. A
+// table ID that another of them stores, or that names one of their
+// namespaces, is a CorruptManifest at the later manifest: no build
+// declares one ID twice.
 func decodeManifests(s *Schema, entries []entry) ([]*manifest, error) {
 	out := make([]*manifest, 0, len(entries))
+	held := map[string]bool{}
+	for _, e := range entries {
+		held[string(e.key)] = true
+	}
 	for _, e := range entries {
 		if e.value == nil {
 			return nil, s.manifestFault(string(e.key), "")
@@ -108,6 +116,13 @@ func decodeManifests(s *Schema, entries []entry) ([]*manifest, error) {
 		m, err := decodeManifest(s, string(e.key), e.value)
 		if err != nil {
 			return nil, err
+		}
+		for i := range m.tables {
+			id := m.tables[i].id
+			if held[id] {
+				return nil, s.manifestFault(m.namespace, id)
+			}
+			held[id] = true
 		}
 		out = append(out, m)
 	}

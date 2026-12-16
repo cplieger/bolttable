@@ -165,6 +165,31 @@ func wantRefused(t *testing.T, err error) {
 	}
 }
 
+// teeRecorder answers a recorder and a logger writing to it and to logger.
+func teeRecorder(logger *slog.Logger) (*recorder, *slog.Logger) {
+	rec, _ := newRecorder()
+	return rec, slog.New(slog.NewMultiHandler(logger.Handler(), rec))
+}
+
+// wantPendingLines requires rec to hold a bolttable.reset.pending line
+// for each of want ({table_id, code}), and no other.
+func wantPendingLines(t *testing.T, rec *recorder, want ...[2]string) {
+	t.Helper()
+	seen, wanted := map[[2]string]bool{}, map[[2]string]bool{}
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.reset.pending" {
+			a := attrs(r)
+			seen[[2]string{a["table_id"].String(), a["code"].String()}] = true
+		}
+	}
+	for _, w := range want {
+		wanted[w] = true
+	}
+	if !maps.Equal(seen, wanted) {
+		t.Errorf("reset.pending lines = %v, want %v", slices.Collect(maps.Keys(seen)), want)
+	}
+}
+
 // storedNamesFile creates a store under stored with placeholder held
 // where the arm plants, then plants name there; it answers the path.
 func storedNamesFile(t *testing.T, stored contract, pairs ...[2]string) string {
@@ -285,7 +310,7 @@ var storedNameArms = []storedBytesCase{
 		stored.tables = append(slices.Clone(stored.tables), ctable{ns: "app", id: holder, prefix: 3, rev: "a", o: bolttable.TableOptions{ClearGroup: "app.g"}})
 		path := storedNamesFile(t, stored, [2]string{holder, name})
 		err, both := openBoth(t, path, grouped(revised(clearable(), "app.t", "b"), "app.t", "app.g"), logger)
-		wantRefused(t, err)
+		wantContractErr(t, err, diff("app", "app.t", blockedBy("[*]", "unknown to this build"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")))
 		return both
 	}},
 	{"a stored table the build does not declare in a Tx.Clear closure", func(t *testing.T, m string, logger *slog.Logger) error {
@@ -305,8 +330,9 @@ var storedNameArms = []storedBytesCase{
 			}
 			return tx.Clear(tables["app.t"])
 		})
-		if _, ok := errors.AsType[*bolttable.ClearRefusedError](err); !ok {
-			t.Errorf("Tx.Clear = %v, want a *ClearRefusedError", err)
+		ce, ok := errors.AsType[*bolttable.ClearRefusedError](err)
+		if want := []bolttable.ClearBlock{{Namespace: "app", Table: "[*]", Why: "unknown"}}; !ok || !slices.Equal(ce.Blocks, want) {
+			t.Errorf("Tx.Clear = %v, want a *ClearRefusedError with the blocks %+v", err, want)
 		}
 		return err
 	}},
@@ -391,14 +417,13 @@ var storedNameArms = []storedBytesCase{
 		}
 		name += strings.Repeat("z", len(format)-len(name))
 		path := storedNamesFile(t, storedPair(), [2]string{format, name})
+		key := finding(bolttable.FindingCodec, "key codec [*] (revision [*])")
 		err, both := openBoth(t, path, storedPair(), logger)
-		if err == nil {
-			t.Error("the open of a file whose key format the build does not declare succeeded")
-		}
+		wantContractErr(t, err, diff("app", "app.t", key), diff("app", "app.u", key))
 		// A build that declares the kept namespace clearable is told to
 		// pass through a release first.
 		err, promoted := openBoth(t, path, storedPair().kind("app", true), logger)
-		wantRefused(t, err)
+		wantContractErr(t, err, diff("app", "app.t", storedAsKept(), key), diff("app", "app.u", storedAsKept(), key))
 		return errors.Join(both, promoted)
 	}},
 	{"stored feature sections", func(t *testing.T, m string, logger *slog.Logger) error {
@@ -414,16 +439,20 @@ var storedNameArms = []storedBytesCase{
 		name, holder := planted(m, "", 0)
 		stored := grouped(grouped(clearable(), "app.t", holder), "app.u", holder)
 		path := storedNamesFile(t, stored, [2]string{holder, name})
+		rec, logger := teeRecorder(logger)
 		_, both := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
 		// A second open logs the journal's pending entries.
 		_, again := openBoth(t, path, revised(clearable(), "app.t", "b"), logger)
+		wantPendingLines(t, rec, [2]string{"app.t", string(bolttable.ClearCodec)}, [2]string{"app.u", string(bolttable.ClearGrouped)})
 		return errors.Join(both, again)
 	}},
 	{"a pending entry of an unknown table and reason", func(t *testing.T, m string, logger *slog.Logger) error {
 		name, _ := planted(m, "app.", 0)
 		path := createContract(t, clearable())
 		putJournalEntry(t, path, "app", name, name)
+		rec, logger := teeRecorder(logger)
 		_, both := openBoth(t, path, clearable(), logger)
+		wantPendingLines(t, rec, [2]string{"[*]", "[*]"})
 		return both
 	}},
 	{"a stored JSON member", func(t *testing.T, m string, logger *slog.Logger) error {
@@ -446,7 +475,11 @@ var storedNameArms = []storedBytesCase{
 		if err != nil {
 			t.Fatal(err)
 		}
-		ack := update(t, db, func(tx *bolttable.Tx) error { return tx.AckClear("app", name, bolttable.Generation{15: 1}) })
+		var g bolttable.Generation
+		epoch := db.Epoch()
+		copy(g[:], epoch[:])
+		g[len(g)-1] = 1
+		ack := update(t, db, func(tx *bolttable.Tx) error { return tx.AckClear("app", name, g) })
 		closeDB(t, db)
 		l, err := bolttable.TryLockPath(path)
 		if err != nil {
@@ -454,8 +487,11 @@ var storedNameArms = []storedBytesCase{
 		}
 		defer func() { _ = l.Release() }()
 		_, del := bolttable.DeleteUnparsableRows(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-a", Logger: logger, Lock: l}, name)
-		if !errors.Is(ack, bolttable.ErrMisuse) || !errors.Is(del, bolttable.ErrMisuse) {
-			t.Errorf("AckClear = %v, DeleteUnparsableRows = %v, want ErrMisuse", ack, del)
+		if !errors.Is(ack, bolttable.ErrMisuse) || !strings.Contains(ack.Error(), "a table the build does not declare") {
+			t.Errorf("AckClear = %v, want its ErrMisuse for an undeclared table", ack)
+		}
+		if !errors.Is(del, bolttable.ErrMisuse) || !strings.Contains(del.Error(), "a table the schema does not declare") {
+			t.Errorf("DeleteUnparsableRows = %v, want its ErrMisuse for an undeclared table", del)
 		}
 		return errors.Join(ack, del)
 	}},

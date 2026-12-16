@@ -52,15 +52,8 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 		damaged.Namespace, damaged.Table = d.ns.id, d.id
 		c.damaged = append(c.damaged, damaged)
 	}
-	for _, f := range found {
-		if c.clearableBoth(d) {
-			c.clearTrigger(d, f)
-		} else {
-			c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, f)
-		}
-	}
-	if len(found) > 0 && !c.clearableBoth(d) {
-		c.keptSide(d)
+	if len(found) > 0 {
+		c.trigger(d, st.m, found...)
 	}
 	return nil
 }

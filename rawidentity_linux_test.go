@@ -1,6 +1,8 @@
 package bolttable_test
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -54,11 +56,24 @@ func TestDistinctFindingsOfOneText(t *testing.T) {
 			t.Fatalf("PendingResets = %+v, want app.t and app.u", entries)
 		}
 		for _, e := range entries {
-			if len(e.Findings) != 2 || e.Findings[0].Declaration != e.Findings[1].Declaration {
-				t.Errorf("%s's findings = %+v, want the two cascades", e.Table, e.Findings)
+			if e.Reason != bolttable.ClearConstraint || !slices.EqualFunc(e.Findings, []bolttable.Finding{owns, owns}, func(a, b bolttable.Finding) bool {
+				return a.Reason == b.Reason && a.Declaration == b.Declaration
+			}) {
+				t.Errorf("%s's entry = %+v, want a constraint clear holding the two cascades", e.Table, e)
 			}
 		}
 	})
+	for _, v := range []struct {
+		name   string
+		owner  byte
+		backed bool
+	}{{"owner kind", 1, false}, {"backing index", 0, true}} {
+		t.Run("two undeclared cascades that differ only in their "+v.name, func(t *testing.T) {
+			path := createContract(t, storedPair().declaring(cascadeOwns("app.t", "app.u", "c1")))
+			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddCascadeVariant("app", b, v.owner, v.backed) })
+			refusedUnchanged(t, path, storedPair(), wantContract(diff("app", "app.t", owns, owns), diff("app", "app.u", owns, owns)))
+		})
+	}
 	t.Run("two undeclared closure members", func(t *testing.T) {
 		stored := clearable()
 		stored.tables = append(stored.tables, ctable{ns: "app", id: "app.x", prefix: 3, rev: "a"}, ctable{ns: "app", id: "app.y", prefix: 4, rev: "a"})
@@ -102,15 +117,68 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 		build.namespaces = append(build.namespaces, cns{id: "app.sub"})
 		build.tables = append(build.tables, ctable{ns: "app.sub", id: "app.x", prefix: 3, rev: "a"})
 		refusedUnchanged(t, path, build, wantContract(
-			diff("app", "app.t", blockedBy("[*]", "declared kept"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")),
+			diff("app", "app.t", blockedBy("[*]", "unknown to this build"), finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")),
 			diff("app.sub", "app.x", finding(bolttable.FindingReserved, "table ID app.x (held by namespace app)")),
 		))
 	})
+	// The file stores app.u in app; the build declares it in app.sub, the
+	// child of a cascade from app.t. Only the ID's move is a finding: the
+	// stored app.u is no cascade child, and app.t's clear, when it has
+	// one, does not reach it.
+	for _, changed := range []bool{false, true} {
+		t.Run("a cascade child the build declares in another namespace, app.t changed "+strconv.FormatBool(changed), func(t *testing.T) {
+			path := createContract(t, clearable())
+			build := contract{
+				namespaces: []cns{{id: "app", clearable: true}, {id: "app.sub", clearable: true}},
+				tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app.sub", id: "app.u", prefix: 2, rev: "a"}},
+			}.declaring(cascadeOwns("app.t", "app.u", "c1"))
+			if changed {
+				build = revised(build, "app.t", "b")
+			}
+			refusedUnchanged(t, path, build, wantContract(diff("app.sub", "app.u", finding(bolttable.FindingReserved, "table ID app.u (held by namespace app)"))))
+		})
+	}
 	t.Run("a cascade the build declares between other ends of its namespace", func(t *testing.T) {
 		path := createContract(t, storedPair().declaring(cascadeOwns("app.t", "app.u", "c1")))
 		owns := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
 		refusedUnchanged(t, path, storedPair().declaring(cascadeOwns("app.u", "app.t", "c1")), wantContract(diff("app", "app.t", owns), diff("app", "app.u", owns)))
 	})
+}
+
+// A table ID the file stores twice, in two namespaces or under a
+// namespace's ID, is a damaged manifest at the later namespace: no build
+// declares one ID twice.
+func TestTableIDStoredTwiceIsCorrupt(t *testing.T) {
+	c := contract{
+		namespaces: []cns{{id: "app"}, {id: "app.s"}},
+		tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app", id: "app.u", prefix: 2, rev: "a"}, {ns: "app.s", id: "app.v", prefix: 3, rev: "a"}},
+	}
+	for _, held := range []string{"app.t", "app.s"} {
+		t.Run(held, func(t *testing.T) {
+			path := storedNamesFile(t, c, [2]string{"app.v", held})
+			refusedUnchanged(t, path, c, func(t *testing.T, err error) { wantCorruptAt(t, err, "app.s", "[*]") })
+			r, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
+			if r != nil {
+				_ = r.Close(closeContext(t))
+			}
+			wantCorruptAt(t, err, "app.s", "[*]")
+		})
+	}
+}
+
+// One stored member reservation that folds onto two build members refuses
+// each of them, whichever spelling it was stored under.
+func TestOneReservationRefusesEveryFoldedMember(t *testing.T) {
+	for _, reserved := range []string{"hold", "Hold"} {
+		t.Run(reserved, func(t *testing.T) {
+			path := createContract(t, storedPair().with("app.t", func(d *ctable) {
+				d.drops = []bolttable.Dropped{{Path: bolttable.Member(reserved), Revision: "a+j1"}}
+			}))
+			refusedUnchanged(t, path, valued(storedPair(), jsonValue[bothHolds]()), wantContract(diff("app", "app.t",
+				finding(bolttable.FindingReserved, `member "Hold" (reserved under revision a+j1)`),
+				finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))))
+		})
+	}
 }
 
 // A library record this build does not know, such as one a later or an

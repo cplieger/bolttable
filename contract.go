@@ -30,7 +30,7 @@ const (
 type Finding struct {
 	Reason FindingReason
 	// Declaration in SchemaGolden's form: "unique index by_email (revision a)",
-	// `member "meta".{}."hold"`, "section expiry",
+	// `member "meta".{}."hold"`, "section [*]",
 	// "value codec bolttable.json (revision 3+j1)".
 	Declaration string
 	// Keys holds up to 8 keyed fingerprints of rows that show the finding,
@@ -45,7 +45,7 @@ type Finding struct {
 type Difference struct {
 	Namespace string    // namespace ID
 	Table     string    // table ID; empty for the namespace's own difference
-	Name      string    // the table's name in this build, or its stored name for a table the build does not declare; empty for the namespace's own difference
+	Name      string    // the table's name in this build; empty for the namespace's own difference
 	Findings  []Finding // at least one, sorted by Reason, then by the stored identity each names
 }
 

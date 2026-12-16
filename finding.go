@@ -16,12 +16,14 @@ type finding struct {
 	keys   []string
 }
 
-// pieceKind is what a piece names, which decides where the build must
-// declare it for publish to print it.
+// pieceKind is what a piece names. Text, a declaration and a decode-pass
+// member, whose path the pass projected, print as built; every other kind
+// is a stored identity that render names only where the build declares it
+// at that place.
 type pieceKind byte
 
 const (
-	pieceText      pieceKind = iota // fixed text
+	pieceText      pieceKind = iota // text printed and compared as is: fixed words, the build's own IDs, and numbers; never a stored name
 	pieceDeclared                   // the build's own declaration, printed; name and revision the identity it stands for
 	pieceNamespace                  // a stored namespace ID
 	pieceTable                      // a stored table ID of namespace ns
@@ -44,8 +46,8 @@ func literal(s string) piece {
 	return piece{kind: pieceText, name: s}
 }
 
-// declaredPiece prints text, the build's own declaration of the identity
-// id at revision.
+// declaredPiece is text, the build's own declaration of the identity id
+// at revision, compared by that identity.
 func declaredPiece(text, id, revision string) piece {
 	return piece{kind: pieceDeclared, name: id, revision: revision, printed: text}
 }

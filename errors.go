@@ -33,11 +33,12 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 // ErrCommit wraps a failure of the engine to begin or commit a write
 // transaction before its meta write. Nothing of the transaction is
 // visible, and the next commit may succeed. A failed page write or page
-// sync keeps its syscall.Errno alone; a failure to grow the file carries
-// the engine's text only, with no errno. No path is in the text or the
-// chain. A memory fault reading a page during the commit also matches
-// ErrInvalidFile. A failed remap answers ErrCommitUnknown instead, and
-// ErrCommit never matches ErrCommitUnknown.
+// sync keeps its syscall.Errno alone, and an engine sentinel its text
+// only; any other engine failure, such as one to grow the file, reads
+// "cause withheld". No path is in the text or the chain. A memory fault
+// reading a page during the commit also matches ErrInvalidFile. A failed
+// remap answers ErrCommitUnknown instead, and ErrCommit never matches
+// ErrCommitUnknown.
 var ErrCommit = errors.New("bolttable: commit failed")
 
 // ErrCommitUnknown reports a commit that failed at or after its meta
@@ -113,7 +114,8 @@ var ErrCloseFailed = errors.New("bolttable: close did not complete")
 
 // ErrInternal reports a defect of this library: an engine error its own
 // structure prevents reached the boundary anyway, or the engine asked
-// for its file a second time. The message keeps the engine's text. A
+// for its file a second time. The message names the step and keeps the
+// engine's errnos and sentinel texts, any other engine text withheld. A
 // caller treats it as an outage and reports it upstream; it is never
 // the caller's own error.
 var ErrInternal = errors.New("bolttable: internal error")

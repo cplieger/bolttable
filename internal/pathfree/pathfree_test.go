@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"reflect"
@@ -56,6 +57,28 @@ type incomparable []error
 
 func (e incomparable) Error() string   { return "incomparable " + secret }
 func (e incomparable) Unwrap() []error { return e }
+
+// unwrapPanics panics in its Unwrap, isPanics in its Is.
+type (
+	unwrapPanics struct{}
+	isPanics     struct{}
+)
+
+func (unwrapPanics) Error() string    { return "unwrap " + secret }
+func (unwrapPanics) Unwrap() error    { panic("unwrap " + secret) }
+func (isPanics) Error() string        { return "is " + secret }
+func (isPanics) Is(target error) bool { panic("is " + secret) }
+
+// nilFunc is a nilable error whose Unwrap calls its nil receiver.
+type nilFunc func() error
+
+func (f nilFunc) Error() string { return "nil func " + secret }
+func (f nilFunc) Unwrap() error { return f() }
+
+// boxed is comparable by type but not when v holds a slice.
+type boxed struct{ v any }
+
+func (boxed) Error() string { return "boxed " + secret }
 
 // foreign makes this package's test types foreign to Free.
 func foreign(t *testing.T) {
@@ -124,9 +147,15 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 		{"a nil path error", fmt.Errorf("w: %w", (*fs.PathError)(nil)), "cause withheld", []error{ErrWithheld}},
 		{"a sentinel kept as text", fmt.Errorf("at %s: %w", secret, errText), errText.Error(), nil},
 		{"a text sentinel beside an errno", errors.Join(errText, &fs.PathError{Op: "write", Path: secret, Err: syscall.ENOSPC}), errText.Error() + ": " + syscall.ENOSPC.Error(), []error{syscall.ENOSPC}},
+		{"a short read", &fs.PathError{Op: "read", Path: secret, Err: io.EOF}, io.EOF.Error(), []error{io.EOF}},
+		{"a read cut short", fmt.Errorf("read %s: %w", secret, io.ErrUnexpectedEOF), io.ErrUnexpectedEOF.Error(), []error{io.ErrUnexpectedEOF}},
+		{"an Unwrap that panics", errors.Join(syscall.EIO, unwrapPanics{}), syscall.EIO.Error() + ": cause withheld", []error{syscall.EIO, ErrWithheld}},
+		{"an Is that panics", errors.Join(isPanics{}, syscall.EIO), "cause withheld: " + syscall.EIO.Error(), []error{syscall.EIO, ErrWithheld}},
+		{"a nil func", fmt.Errorf("w: %w", nilFunc(nil)), "cause withheld", []error{ErrWithheld}},
+		{"a value that cannot be compared", boxed{v: []int{1}}, "cause withheld", []error{ErrWithheld}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := Free(c.err, sentinels, []error{errText})
+			got := Free(c.err, append(sentinels, boxed{v: []int{2}}), []error{errText})
 			if errors.Is(got, errText) {
 				t.Errorf("Free(%q) = %v, want errText outside the chain", c.err.Error(), got)
 			}
@@ -162,6 +191,41 @@ func TestFreeKeepsTheModulesOwnErrors(t *testing.T) {
 	twice := Free(Free(errors.Join(syscall.EIO, syscall.EBADF), nil, nil), nil, nil)
 	if twice.Error() != syscall.EIO.Error()+": "+syscall.EBADF.Error() {
 		t.Errorf("Free of a projection = %q, want the projection unchanged", twice.Error())
+	}
+	u, ok := twice.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("Free of two errnos = %T, want a join", twice)
+	}
+	u.Unwrap()[0] = errOther
+	if twice.Error() != syscall.EIO.Error()+": "+syscall.EBADF.Error() {
+		t.Errorf("after a change to Unwrap's slice, the projection reads %q", twice.Error())
+	}
+}
+
+func TestSameComparesOnlyComparableValues(t *testing.T) {
+	if same(boxed{v: []int{1}})(boxed{v: []int{1}}) {
+		t.Error("same reports two values holding slices identical")
+	}
+	if !same(boxed{v: 1})(boxed{v: 1}) {
+		t.Error("same reports two equal comparable values different")
+	}
+}
+
+func TestFreeCountsEveryNodeItLooksAt(t *testing.T) {
+	foreign(t)
+	var err error = make(incomparable, 4*maxVisits)
+	for i := range err.(incomparable) {
+		err.(incomparable)[i] = syscall.EIO
+	}
+	for range maxDepth - 1 {
+		err = fmt.Errorf("w: %w", err)
+	}
+	p := projection{visits: maxVisits}
+	if got := p.project(err, 0); got != ErrWithheld {
+		t.Errorf("project of a join past maxDepth = %v, want ErrWithheld", got)
+	}
+	if p.visits != 0 {
+		t.Errorf("project left %d visits, want the children past maxDepth to spend them all", p.visits)
 	}
 }
 

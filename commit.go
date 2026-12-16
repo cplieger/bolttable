@@ -220,12 +220,12 @@ func guardCommit(commit func() error) (err error) {
 	return engineCause(commit())
 }
 
-// commitFailure wraps cause under the commit sentinel s. An engine error
-// is kept as text only; an ErrInvalidFile cause stays in the chain only
-// under a known failure, so an unknown outcome wraps exactly one commit
-// sentinel and classes unwritable.
+// commitFailure wraps cause, guardCommit's answer, under the commit
+// sentinel s. An ErrInvalidFile cause stays in the chain only under a
+// known failure, so an unknown outcome wraps exactly one commit sentinel
+// and classes unwritable.
 func commitFailure(s, cause error, known bool) error {
-	if isEngineError(cause) || (!known && errors.Is(cause, ErrInvalidFile)) {
+	if !known && errors.Is(cause, ErrInvalidFile) {
 		return fmt.Errorf("%w: %v", s, cause)
 	}
 	return fmt.Errorf("%w: %w", s, cause)

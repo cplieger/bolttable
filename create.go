@@ -177,8 +177,8 @@ func runInit(init func(*Tx) error, tx *Tx) (err error) {
 }
 
 // engineFault is an engine error the library's own structure prevents:
-// a defect, answered as ErrInternal with the text of its projection
-// (engineCause) and none of its errors in the chain.
+// a defect, answered as ErrInternal wrapping its projection (engineCause),
+// whose errnos stay in the chain and whose engine sentinels stay text.
 func engineFault(what string, err error) error {
-	return fmt.Errorf("%w: %s: %v", ErrInternal, what, engineCause(err))
+	return fmt.Errorf("%w: %s: %w", ErrInternal, what, engineCause(err))
 }

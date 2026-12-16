@@ -17,6 +17,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // gen is one install's generation: its ID and the part it copies.
@@ -728,6 +729,27 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if n := names(t, copiesOf(path)); len(n) != 0 {
 			t.Errorf("copies/ holds %v", n)
 		}
+	})
+	t.Run("the copy engine's open answers an engine error beside ENOSPC", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			if o.ReadOnly {
+				return bbolt.Open(path, mode, o)
+			}
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			return nil, errors.Join(bolterrors.ErrInvalidMapping, syscall.ENOSPC)
+		}))
+		_, err := l.TakeCopy(t.Context(), gen)
+		var se *bolttable.SpaceError
+		if !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrInvalidMapping) {
+			t.Errorf("TakeCopy = %v, want a *SpaceError over ErrInternal and ENOSPC, the engine's sentinel as text", err)
+		}
+		wantEmptyWork(t, path)
 	})
 	t.Run("another write failure names no path", func(t *testing.T) {
 		path := newStore(t)

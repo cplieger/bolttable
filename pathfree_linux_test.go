@@ -315,6 +315,24 @@ func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
 	}
 }
 
+// TestPathFreeKeepsAShortRead reads past the end of a file, as a page
+// check of a cut file does, and requires the end of file itself.
+func TestPathFreeKeepsAShortRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), tenantDir)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, "short"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	_, err = f.ReadAt(make([]byte, 8), 0)
+	if got := bolttable.PathFree(err); got != io.EOF {
+		t.Errorf("PathFree(%v) = %v, want io.EOF itself", err, got)
+	}
+}
+
 // eachInTree calls fn on err and on every error errors.As reaches below it.
 func eachInTree(err error, fn func(error)) {
 	if err == nil {

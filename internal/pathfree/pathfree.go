@@ -70,14 +70,22 @@ type projection struct {
 	visits       int
 }
 
-func (p *projection) project(err error, depth int) error {
-	if depth >= maxDepth || p.visits <= 0 {
+// project is err at depth projected. Every node it looks at spends a
+// visit, one past maxDepth included; a panic in a foreign method, a nil
+// receiver's among them, withholds that node.
+func (p *projection) project(err error, depth int) (q error) {
+	if p.visits <= 0 {
 		return ErrWithheld
 	}
 	p.visits--
-	if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
-		return ErrWithheld // its methods may dereference it
+	if depth >= maxDepth {
+		return ErrWithheld
 	}
+	defer func() {
+		if recover() != nil {
+			q = ErrWithheld
+		}
+	}()
 	switch e := err.(type) {
 	case syscall.Errno:
 		return e

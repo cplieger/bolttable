@@ -228,7 +228,7 @@ func TestOpenOfflineLeases(t *testing.T) {
 		}
 	})
 
-	t.Run("a held part lease refuses naming its path, releasing the other", func(t *testing.T) {
+	t.Run("a held part lease refuses naming its part, releasing the other", func(t *testing.T) {
 		c := validConfig(t)
 		privateDir(t, filepath.Dir(c.Product.Path))
 		held, err := bolttable.TryLockPath(c.Product.Path)
@@ -237,9 +237,10 @@ func TestOpenOfflineLeases(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = held.Release() })
 		_, err = OpenOffline(t.Context(), c)
-		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), c.Product.Path) {
-			t.Fatalf("error %v: want ErrLocked naming %s", err, c.Product.Path)
+		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), string(PartProduct)) {
+			t.Fatalf("error %v: want ErrLocked naming the part %s", err, PartProduct)
 		}
+		wantNoPath(t, err, c)
 		if holdsLease(t, c.Accounts.Path) {
 			t.Error("the accounts lease is still held after the refusal")
 		}
@@ -258,9 +259,10 @@ func TestOpenOfflineLeases(t *testing.T) {
 		t.Cleanup(func() { _ = holder.Close() })
 		start := time.Now()
 		_, err = OpenOffline(t.Context(), c)
-		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), c.KeyFile+".lock") {
-			t.Fatalf("error %v: want ErrLocked naming %s.lock", err, c.KeyFile)
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Fatalf("error %v: want ErrLocked", err)
 		}
+		wantNoPath(t, err, c)
 		if waited := time.Since(start); waited > keyFileWait+time.Second {
 			t.Errorf("waited %v for a held key file, want about %v", waited, keyFileWait)
 		}
@@ -270,4 +272,14 @@ func TestOpenOfflineLeases(t *testing.T) {
 			}
 		}
 	})
+}
+
+// wantNoPath requires err's text to name no directory of c's paths.
+func wantNoPath(t *testing.T, err error, c OfflineConfig) {
+	t.Helper()
+	for _, p := range []string{c.Accounts.Path, c.Product.Path, c.KeyFile} {
+		if dir := filepath.Dir(p); strings.Contains(err.Error(), dir) {
+			t.Errorf("error %q names %s", err, dir)
+		}
+	}
 }

@@ -199,7 +199,7 @@ func TestRunFrame(t *testing.T) {
 		_ = l.Release()
 	})
 
-	t.Run("a held lease exits 3 naming the path", func(t *testing.T) {
+	t.Run("a held lease exits 3 naming the part", func(t *testing.T) {
 		withCommand(t, "probe", runs("", nil))
 		c := config(t)
 		path := c.Offline.Product.Path
@@ -212,8 +212,8 @@ func TestRunFrame(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = held.Release() })
 		code, _, stderr := run(t, c, "probe")
-		if code != 3 || !strings.Contains(stderr, path) {
-			t.Errorf("exit %d, stderr %q: want 3 naming %s", code, stderr, path)
+		if code != 3 || !strings.Contains(stderr, string(snapshot.PartProduct)) || strings.Contains(stderr, filepath.Dir(path)) {
+			t.Errorf("exit %d, stderr %q: want 3 naming the part %s and no path", code, stderr, snapshot.PartProduct)
 		}
 	})
 

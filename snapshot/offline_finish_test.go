@@ -341,9 +341,10 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 			if !errors.Is(err, ErrDamaged) {
 				t.Fatalf("error %v, want ErrDamaged", err)
 			}
-			for _, m := range []string{markPath(c.Accounts.Path), markPath(c.Product.Path)} {
-				if !strings.Contains(err.Error(), m) {
-					t.Errorf("error %q does not name %s", err, m)
+			wantNoPath(t, err, c)
+			for _, part := range []string{string(PartAccounts), string(PartProduct)} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name the part %s", err, part)
 				}
 			}
 			wantFile(t, c.Accounts.Path, "old accounts")
@@ -401,10 +402,9 @@ func TestOpenOfflineStagedEntryDamaged(t *testing.T) {
 			if errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("error %v matches bolttable.ErrMisuse, want the damage alone", err)
 			}
-			for _, name := range []string{string(PartProduct), p} {
-				if !strings.Contains(err.Error(), name) {
-					t.Errorf("error %q does not name %s", err, name)
-				}
+			wantNoPath(t, err, c)
+			if !strings.Contains(err.Error(), string(PartProduct)) || strings.Contains(err.Error(), p) {
+				t.Errorf("error %q, want the part %s and not the staged name %s", err, PartProduct, p)
 			}
 			if strings.Contains(err.Error(), ".bolttable") {
 				t.Errorf("error %q names a private-directory path", err)

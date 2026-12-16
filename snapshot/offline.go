@@ -207,7 +207,7 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 		}
 		l, err := ops.tryLock(path)
 		if err != nil {
-			return fmt.Errorf("snapshot: lease %s %s: %w", part, path, err)
+			return fmt.Errorf("snapshot: lease %s: %w", part, err)
 		}
 		o.parts = append(o.parts, offlinePart{lock: l, path: path, part: part})
 	}
@@ -461,11 +461,10 @@ func (o *Offline) readMarks() (records [2][]byte, stands [2]bool, err error) {
 	return records, stands, nil
 }
 
-// damagedMarker names both marker copies around err, which matches
+// damagedMarker names both parts' marker copies around err, which matches
 // ErrDamaged.
 func (o *Offline) damagedMarker(err error) error {
-	return fmt.Errorf("snapshot: install marker %s and %s: %w",
-		markerAt(o.parts[0].path), markerAt(o.parts[1].path), err)
+	return fmt.Errorf("snapshot: the install markers of %s and %s: %w", o.parts[0].part, o.parts[1].part, err)
 }
 
 // agreed decodes the standing copies, which must hold the same bytes.
@@ -518,7 +517,7 @@ func installStaged(p offlinePart, base string) error {
 	case errors.As(err, &fe) && fe.Check == bolttable.FileReplace && errors.Is(err, fs.ErrNotExist):
 		return nil
 	case errors.Is(err, bolttable.ErrMisuse):
-		return fmt.Errorf("%w: %s's staged file %s: %v", ErrDamaged, p.part, base, err)
+		return fmt.Errorf("%w: %s's staged file: %v", ErrDamaged, p.part, err)
 	}
 	return err
 }
@@ -532,10 +531,4 @@ func (o *Offline) abandon() error {
 		}
 	}
 	return nil
-}
-
-// markerAt names path's install marker copy, which a damaged marker's
-// refusal names.
-func markerAt(path string) string {
-	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable", "install.mark")
 }

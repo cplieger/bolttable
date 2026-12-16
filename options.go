@@ -79,12 +79,13 @@ type Options struct {
 // ResetPolicy configures the copies an open takes before it deletes or
 // rewrites rows.
 type ResetPolicy struct {
-	// Keep is how many of the copies opens take (copies/old-<n>) an open's
-	// pruning keeps: the Keep highest-numbered, the one just taken
-	// included; it never removes an install's copy. Zero means 1; a
-	// negative value refuses the open with ErrMisuse. An app that
-	// alternates builds over one file sets Keep to at least 2 per build
-	// switch it wants to survive, or gives each build its own data path.
+	// Keep is how many copies an open's pruning keeps: the Keep
+	// highest-numbered of either kind, an open's (copies/old-<n>) and an
+	// install's (old-<n>-<generation>), the one just taken included. Zero
+	// means 1; a negative value refuses the open with ErrMisuse. An app
+	// that alternates builds over one file sets Keep to at least 2 per
+	// build switch it wants to survive, or gives each build its own data
+	// path.
 	Keep int
 }
 

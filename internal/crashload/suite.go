@@ -355,8 +355,7 @@ func (s *suiteRun) record(seed int64) {
 
 // openRecordDir opens the record directory as openPrivate does and
 // refuses one that is the mount point or under it, or that holds anything.
-// Every check runs on the directory opened, and the record is written
-// through it, whoever can change the path to it.
+// The record is written through the directory opened.
 func (s *suiteRun) openRecordDir() (*os.Root, error) {
 	mnt := filepath.Join(s.work, "mnt")
 	under := func(dir string) error {
@@ -365,8 +364,12 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 		}
 		return nil
 	}
-	// Checked before openPrivate makes it, and again once resolved.
+	// Checked as the name resolves before openPrivate makes anything, and
+	// again on the name of the directory opened.
 	dir, err := filepath.Abs(s.recordDir)
+	if err == nil {
+		dir, err = resolveExisting(dir)
+	}
 	if err == nil {
 		err = under(dir)
 	}
@@ -400,10 +403,31 @@ func (s *suiteRun) openRecordDir() (*os.Root, error) {
 	return root, nil
 }
 
+// resolveExisting resolves the symlinks of p's longest existing ancestor
+// and joins the rest of p to it.
+func resolveExisting(p string) (string, error) {
+	var rest []string
+	for {
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(append([]string{r}, rest...)...), nil
+		}
+		parent := filepath.Dir(p)
+		if !errors.Is(err, os.ErrNotExist) || parent == p {
+			return "", err
+		}
+		rest = append([]string{filepath.Base(p)}, rest...)
+		p = parent
+	}
+}
+
+// recordRemove removes a record file; a test makes it fail.
+var recordRemove = (*os.Root).Remove
+
 // writeRecord writes the baseline image, the log device and the marks
-// into rec as new files; a failure removes the files it created and no
-// other, so a record another run wrote there stays whole, and answers a
-// removal that failed joined with it.
+// into rec. Each file is created exclusive, so a run that lost the race to
+// a name fails there and removes only the files it created, and the other
+// run's record stays whole; a removal that failed joins the answer.
 func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
 	var created []string
 	create := func(name string) (*os.File, error) {
@@ -416,7 +440,7 @@ func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
 	err := writeRecordFiles(create, baseline, logFile, marks)
 	if err != nil {
 		for _, name := range created {
-			if rerr := rec.Remove(name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			if rerr := recordRemove(rec, name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				err = errors.Join(err, rerr)
 			}
 		}

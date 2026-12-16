@@ -1037,24 +1037,63 @@ func TestWriteRecordLeavesAnotherRunsFilesWhole(t *testing.T) {
 	}
 }
 
-// TestOpenPrivateRefusesAReplacedDirectory replaces the directory between
-// its resolve and its open: the open fails at once and opens nothing.
+func TestWriteRecordJoinsAFailedRemoval(t *testing.T) {
+	src := t.TempDir()
+	baseline := filepath.Join(src, "baseline")
+	if err := os.WriteFile(baseline, []byte("this run's baseline"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stuck := errors.New("the removal failed")
+	prev := recordRemove
+	recordRemove = func(r *os.Root, name string) error {
+		if name == recordBaseline {
+			return stuck
+		}
+		return prev(r, name)
+	}
+	t.Cleanup(func() { recordRemove = prev })
+	dir := privateDir(t)
+	rec, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rec.Close() }()
+	// The log's source is missing, so the write fails once the baseline
+	// and the log exist.
+	err = writeRecord(rec, baseline, filepath.Join(src, "missing"), []string{"open-1"})
+	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, stuck) {
+		t.Fatalf("writeRecord = %v, want the write's fs.ErrNotExist joined with the removal's failure", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 || entries[0].Name() != recordBaseline {
+		t.Errorf("the record directory holds %v, want only the baseline whose removal failed", entries)
+	}
+}
+
 func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		replace func(dir string) error
+		dir     string // under the test's private directory
+		prepare func(t *testing.T, base, dir string) (swap func() error)
 		want    error
 	}{
-		{"a FIFO", func(dir string) error { return syscall.Mkfifo(dir, 0o600) }, syscall.ENOTDIR},
-		{"a symlink to another private directory", func(dir string) error { return os.Symlink(privateDir(t), dir) }, syscall.ENOTDIR},
+		{"a FIFO", "record", func(_ *testing.T, _, dir string) func() error {
+			return func() error { return errors.Join(os.Remove(dir), syscall.Mkfifo(dir, 0o600)) }
+		}, syscall.ENOTDIR},
+		{"a symlink to another private directory", "record", func(t *testing.T, _, dir string) func() error {
+			other := privateDir(t)
+			return func() error { return errors.Join(os.Remove(dir), os.Symlink(other, dir)) }
+		}, syscall.ENOTDIR},
+		{"an ancestor moved and linked back", "a/record", func(_ *testing.T, base, _ string) func() error {
+			a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
+			return func() error { return errors.Join(os.Rename(a, b), os.Symlink(b, a)) }
+		}, errMoved},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dir := filepath.Join(privateDir(t), "record")
+			base := privateDir(t)
+			dir := filepath.Join(base, c.dir)
+			swap := c.prepare(t, base, dir)
 			pinHook = func() {
-				if err := os.Remove(dir); err != nil {
-					t.Errorf("remove %s: %v", dir, err)
-				}
-				if err := c.replace(dir); err != nil {
+				if err := swap(); err != nil {
 					t.Errorf("replace %s: %v", dir, err)
 				}
 			}
@@ -1073,6 +1112,10 @@ func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 					t.Errorf("openPrivate = %v, want %v", err, c.want)
 				}
 			case <-time.After(10 * time.Second):
+				// A reader blocked on a FIFO returns once a writer opens it.
+				if f, err := os.OpenFile(dir, os.O_RDWR, 0); err == nil {
+					_ = f.Close()
+				}
 				t.Fatal("openPrivate blocked on the replacement")
 			}
 		})
@@ -1099,6 +1142,13 @@ func TestRecordRefusesADirectoryInUse(t *testing.T) {
 		}},
 		{"the mount point", func(work string) string { return filepath.Join(work, "mnt") }},
 		{"a directory under the mount point", func(work string) string { return filepath.Join(work, "mnt", "record") }},
+		{"a directory under the mount point through a symlink", func(work string) string {
+			link := filepath.Join(t.TempDir(), "work")
+			if err := os.Symlink(work, link); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(link, "mnt", "record")
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work := privateDir(t)
@@ -1110,6 +1160,9 @@ func TestRecordRefusesADirectoryInUse(t *testing.T) {
 			}
 			if slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "mkfs") }) {
 				t.Errorf("record into %s ran the workload", c.name)
+			}
+			if _, err := os.Lstat(filepath.Join(work, "mnt", "record")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("record into %s left the mount point holding a directory (%v)", c.name, err)
 			}
 		})
 	}

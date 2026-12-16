@@ -3,8 +3,6 @@ package bolttable
 import (
 	"context"
 	"slices"
-
-	"go.etcd.io/bbolt"
 )
 
 // OpenCause says why an open happened.
@@ -32,7 +30,7 @@ type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
 	Upgrade       UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
-	// build does not declare and that hold a row.
+	// build does not declare.
 	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
@@ -100,29 +98,5 @@ func (db *DB) buildReport(tx *ReadTx) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	r := Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending}
-	for _, t := range db.sealed {
-		if rowsOf(tx.tx, t.ns, t.id) {
-			r.UndeclaredSealed++
-		}
-	}
-	return r, nil
-}
-
-// rowsOf reports whether table id of namespace ns holds a row in tx.
-func rowsOf(tx *bbolt.Tx, ns, id string) bool {
-	nsb := tx.Bucket([]byte(ns))
-	if nsb == nil {
-		return false
-	}
-	tb := nsb.Bucket([]byte(id))
-	if tb == nil {
-		return false
-	}
-	rows := tb.Bucket(rowsBucket)
-	if rows == nil {
-		return false
-	}
-	k, _ := rows.Cursor().First()
-	return k != nil
+	return Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending, UndeclaredSealed: db.sealed}, nil
 }

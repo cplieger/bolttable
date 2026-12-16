@@ -4,9 +4,10 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## `Report.UndeclaredSealed` is a count
 
-`Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare and that hold a row. It no longer lists their names, which are read from the file, so no part of the report names a table the build does not declare.
+`Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare, whether or not they hold rows. It no longer lists their names.
 
-1. Test `Report.UndeclaredSealed` against zero where you tested the length of the list, and print the count where you printed the names.
+1. Replace `len(r.UndeclaredSealed)` with `r.UndeclaredSealed`.
+2. Where you printed the names, print the count.
 
 ## The private directory refuses access-control grants
 

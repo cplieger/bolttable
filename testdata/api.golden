@@ -1720,7 +1720,7 @@ type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
 	Upgrade       UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
-	// build does not declare and that hold a row.
+	// build does not declare.
 	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/internal/pathfree"
+	"github.com/cplieger/bolttable/v2/internal/sealedfree"
 	"github.com/cplieger/go/sealed/v2"
 )
 
@@ -204,21 +204,8 @@ func (o *Offline) Close() error {
 }
 
 // free is err, an error of sealed, filesafe or the operating system,
-// projected so that no path is left in it (internal/pathfree): it keeps
-// the errnos, bolttable's errors and the sentinels of sealed, filesafe,
-// the context and io/fs.
-func free(err error) error { return pathfree.Free(err, sealedSentinels, nil) }
-
-// sealedSentinels are sealed's sentinels.
-var sealedSentinels = []error{
-	sealed.ErrNoKey, sealed.ErrInvalid, sealed.ErrExpired, sealed.ErrTooLarge,
-	sealed.ErrShortTTL, sealed.ErrLongTTL, sealed.ErrKeyExists, sealed.ErrKeyFileChanged,
-	sealed.ErrNotDurable, sealed.ErrKeyFileInUse, sealed.ErrKeyFileFormat,
-	sealed.ErrUnsafeKeyFile, sealed.ErrCopyMismatch, sealed.ErrMisuse, sealed.ErrUnopenable,
-	sealed.ErrRotationUnknown, sealed.ErrRetireUnfinished, sealed.ErrResealIncomplete,
-	sealed.ErrNoRotation, sealed.ErrRotationIncomplete, sealed.ErrRetireWait,
-	sealed.ErrValuesPending,
-}
+// projected so that no path is left in it (internal/sealedfree).
+func free(err error) error { return sealedfree.Free(err) }
 
 // hold takes each part's lease in part order, then the key file's.
 func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {

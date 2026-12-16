@@ -37,17 +37,18 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
-	"./ordkey":             nil,
-	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
-	"./internal/crashload": {".", "./bolttabletest", "./internal/nosync"},
-	"./internal/seam":      nil,
-	"./internal/nosync":    nil,
-	"./internal/ownedfile": nil,
-	"./internal/pathfree":  nil,
-	"./snapshot":           {".", "./internal/pathfree"},
-	"./storecmd":           {".", "./snapshot"},
-	"./bolthealth":         {"."},
+	".":                     {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
+	"./ordkey":              nil,
+	"./bolttabletest":       {".", "./ordkey", "./internal/seam"},
+	"./internal/crashload":  {".", "./bolttabletest", "./internal/nosync"},
+	"./internal/seam":       nil,
+	"./internal/nosync":     nil,
+	"./internal/ownedfile":  nil,
+	"./internal/pathfree":   nil,
+	"./internal/sealedfree": {"./internal/pathfree"},
+	"./snapshot":            {".", "./internal/sealedfree"},
+	"./storecmd":            {".", "./snapshot"},
+	"./bolthealth":          {"."},
 }
 
 // coreLinks are the module's packages a program importing just the core may

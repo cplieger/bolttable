@@ -2564,6 +2564,19 @@ func Free(err error, keep, asText []error) error
     visit; a nil err is nil.
 
 
+==> github.com/cplieger/bolttable/v2/internal/sealedfree
+package sealedfree // import "github.com/cplieger/bolttable/v2/internal/sealedfree"
+
+Package sealedfree projects an error of sealed, the key file library, onto what
+the store packages may answer, as internal/pathfree does, keeping sealed's
+sentinels.
+
+FUNCTIONS
+
+func Free(err error) error
+    Free is err projected by pathfree.Free, keeping sealed's sentinels.
+
+
 ==> github.com/cplieger/bolttable/v2/internal/seam
 package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 

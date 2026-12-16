@@ -14,7 +14,7 @@ For a store at `/d/x.db`:
 | `/d/.x.db.bolttable/work/` | disposable files only | 0700, files 0600 | each writable open | its contents, at every writable open and by `(*Lock).ClearWork` |
 | `/d/.x.db.bolttable/copies/` | the operator's copies of this store | 0700 | each writable open | never |
 | `/d/.x.db.bolttable/copies/old-<n>-<generation>` | the copy of the live file an install replaces | 0600 | `(*Lock).TakeCopy` | `(*Lock).PruneCopies` |
-| `/d/.x.db.bolttable/copies/old-<n>` | a copy an open takes before it deletes or rewrites rows | 0600 | no open in this development tag takes one | `(*Lock).PruneCopies` |
+| `/d/.x.db.bolttable/copies/old-<n>` | a copy an open takes before it deletes or rewrites rows | 0600 | a writable open, before it applies a clear or retires a table | the open's pruning to `Options.Reset.Keep`, and `(*Lock).PruneCopies` |
 | `/d/.x.db.bolttable/install.mark` | an install's mark | 0600 | `(*Lock).MarkInstall`, before the install's first rename | `(*Lock).ClearInstall`, once every rename is durable |
 
 Everything under `work/` is disposable, and nothing else is. You may delete `work/`'s contents and filesafe's temporary files while the store is closed. A writable open removes them itself.
@@ -30,6 +30,10 @@ A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Cop
 Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.
 
 While an install mark stands, every `Open` and `Create` of the path refuses with a `*FileError` whose check is `FileInstall`. The mark stays until the program that started the install finishes it with `ClearInstall`. A read-only open is not refused.
+
+## Errors about these files
+
+A `*FileError` names the file it refused through `Path()`, relative to the data file's directory, such as `x.db.lock` or `.x.db.bolttable/work`. `Path()` is empty for the data file and its directory, which the caller named. Neither its text nor the errors below it hold an absolute path: an operating system error is reduced to its errno, so `errors.Is` still matches `fs.ErrNotExist` and the errno. The same holds for a failed commit, close, copy or space reading.
 
 ## What is outside the contract
 

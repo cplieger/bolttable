@@ -589,10 +589,10 @@ func TestTakeCopyGeneration(t *testing.T) {
 				return path
 			}, bolttable.ErrInvalidFile},
 			{"a newer layout", func(t *testing.T) string {
-				return createAtLayout(t, 3)
+				return createAtLayout(t, bolttable.ServedLayout+1)
 			}, bolttable.ErrNewerBuild},
 			{"an earlier layout", func(t *testing.T) string {
-				return createAtLayout(t, 1)
+				return createAtLayout(t, bolttable.ServedLayout-1)
 			}, bolttable.ErrFormat},
 		} {
 			t.Run(c.name, func(t *testing.T) {

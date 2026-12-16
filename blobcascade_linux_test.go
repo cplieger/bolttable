@@ -211,6 +211,10 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	notes, err := bolttable.DefineTable(scan, 'n', "notes", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "scan.notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := bolttable.DefineCascadePrefix(items, blobs, "blobs", itemPrefix, itemOwns); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +245,12 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	if err := scanItems(paths); err != nil {
 		t.Fatalf("the first scan: %v", err)
 	}
-	if err := update(t, db, func(tx *bolttable.Tx) error { return refs.Put(tx, "pinned", &itemRef{Item: "docs/a.txt"}) }); err != nil {
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		if err := notes.Put(tx, "kept", &row{N: 7}); err != nil {
+			return err
+		}
+		return refs.Put(tx, "pinned", &itemRef{Item: "docs/a.txt"})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -264,6 +273,9 @@ func testBlobRescanKeepsReference(t *testing.T) {
 			if _, found, err := blobs.Get(r, p); err != nil || found {
 				t.Errorf("blob %s after the clear = %v, %v, want gone through the cascade", p, found, err)
 			}
+		}
+		if n, found, err := notes.Get(r, "kept"); err != nil || !found || n.N != 7 {
+			t.Errorf("the namespace's other table after the clear = %+v, %v, %v, want its row kept", n, found, err)
 		}
 	})
 	reversed := slices.Clone(paths)

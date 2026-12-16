@@ -204,8 +204,8 @@ func commitEngine(tx *bbolt.Tx) error {
 }
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
-// reading a page answers ErrInvalidFile, any other panic its *PanicError.
-// Its error is the engine's, made path-free (engineCause).
+// reading a page answers ErrInvalidFile, any other panic its *PanicError,
+// and a returned error its engineCause.
 func guardCommit(commit func() error) (err error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {

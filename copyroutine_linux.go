@@ -143,10 +143,10 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	return spaceError(err)
 }
 
-// spaceError answers err, an error of the engine or filesafe, with no
-// path left in it (engineCause): a *SpaceError when it is ENOSPC or
-// EDQUOT, else err; the caller fills in the rest of the *SpaceError. A
-// chain that holds a *SpaceError stays itself.
+// spaceError answers err, an error of the engine or filesafe, as its
+// engineCause: a *SpaceError when that is ENOSPC or EDQUOT, else itself;
+// the caller fills in the rest of the *SpaceError. A *SpaceError the
+// projection keeps is answered as it stands.
 func spaceError(err error) error {
 	err = engineCause(err)
 	if _, ok := errors.AsType[*SpaceError](err); ok {

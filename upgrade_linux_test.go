@@ -324,8 +324,8 @@ func TestMoveBucketRules(t *testing.T) {
 		if _, err := lib.Bucket([]byte("from")).CreateBucket([]byte("nested")); err != nil {
 			return err
 		}
-		if err := bolttable.MoveBucket(tx, [][]byte{[]byte("from")}, [][]byte{[]byte("to")}, []byte("nested")); !errors.Is(err, berrors.ErrBucketExists) {
-			t.Errorf("a move onto an occupied name = %v, want ErrBucketExists", err)
+		if err := bolttable.MoveBucket(tx, [][]byte{[]byte("from")}, [][]byte{[]byte("to")}, []byte("nested")); !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, berrors.ErrBucketExists) {
+			t.Errorf("a move onto an occupied name = %v, want ErrInternal with no engine error in its chain", err)
 		}
 		return nil
 	})

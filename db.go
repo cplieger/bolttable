@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -459,20 +458,10 @@ func isEngineError(err error) bool {
 	return false
 }
 
-// engineSentinelsFree are the sentinels engineCause keeps: free's and
-// the engine's.
-var engineSentinelsFree = append(slices.Clone(freeSentinels), engineSentinels...)
-
 // engineCause is err, an error of the engine, projected as free projects
-// it but keeping the engine's sentinels; when one remains, the answer is
-// the projection's text alone, so no error of the engine joins a chain.
-func engineCause(err error) error {
-	p := pathfree.Free(err, engineSentinelsFree)
-	if isEngineError(p) {
-		return errors.New(p.Error())
-	}
-	return p
-}
+// it, with each of the engine's sentinels kept as its text alone, so no
+// error of the engine joins a chain.
+func engineCause(err error) error { return pathfree.Free(err, freeSentinels, engineSentinels) }
 
 // step runs the open-step hook at the named step after checking ctx, so
 // a cancelled open changes nothing more.

@@ -13,7 +13,7 @@ Errors about files beside a store, and errors of a failed commit, close, copy or
 1. Replace `errors.As` with one of those types by `errors.Is`: `fs.ErrNotExist`, `fs.ErrPermission`, a `syscall.Errno` and filesafe's sentinels still match.
 2. To name the file in your own log line, read `FileError.Path()` for a file bolttable derived. For the data file, or an error that is not a `*FileError`, such as a failed `Update` or `Close`, use the path you passed to `Open` or `Create`.
 
-A failure to grow the data file reads `cause withheld` after `ErrCommit`'s text, with no errno, since the engine keeps none for it.
+A failure to grow the data file, which the engine reports with no errno, reads `cause withheld` after `ErrCommit`'s text.
 
 ## `SpaceError.Dir` is removed
 

@@ -81,7 +81,7 @@ func fileError(check FileCheck, path string, err error) *FileError {
 // projected so that no path is left in it (internal/pathfree): it keeps
 // the errnos, the library's own errors and sentinels, and those of
 // filesafe, the context and io/fs.
-func free(err error) error { return pathfree.Free(err, freeSentinels) }
+func free(err error) error { return pathfree.Free(err, freeSentinels, nil) }
 
 // freeSentinels are the library's sentinels free keeps.
 var freeSentinels = []error{
@@ -387,10 +387,10 @@ func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
 	_, _ = rand.Read(k[:])
 	lib, err := tx.CreateBucketIfNotExists(libraryBucket)
 	if err != nil {
-		return k, fmt.Errorf("%w: create the library bucket: %v", ErrInternal, err)
+		return k, engineFault("create the library bucket", err)
 	}
 	if err := lib.Put(fpKeyName, k[:]); err != nil {
-		return k, fmt.Errorf("%w: write the fingerprint key: %v", ErrInternal, err)
+		return k, engineFault("write the fingerprint key", err)
 	}
 	return k, nil
 }

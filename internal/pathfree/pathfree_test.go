@@ -17,6 +17,7 @@ const secret = "/srv/s3cr3t-tenant/app.db"
 var (
 	errKept  = errors.New("pathfree test: kept")
 	errOther = errors.New("pathfree test: " + secret + " not kept")
+	errText  = errors.New("pathfree test: text only")
 )
 
 // foreignNamed is another package's error that names a path in its own
@@ -108,21 +109,27 @@ func TestFreeKeepsNoForeignText(t *testing.T) {
 		is   []error
 	}{
 		{"plain foreign text", fmt.Errorf("read %s: bad header", secret), "cause withheld", nil},
-		{"another spelling of the path", fmt.Errorf("open ../s3cr3t-tenant/./app.db: %w", syscall.ENOENT), "no such file or directory", []error{fs.ErrNotExist}},
-		{"a path error", &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES}, "permission denied", []error{fs.ErrPermission}},
-		{"a link error", &os.LinkError{Op: "rename", Old: secret, New: secret + ".new", Err: syscall.EXDEV}, "invalid cross-device link", []error{syscall.EXDEV}},
-		{"a syscall error", os.NewSyscallError("fsync "+secret, syscall.EIO), "input/output error", []error{syscall.EIO}},
-		{"a foreign type whose own Is matches a sentinel", &foreignNamed{path: secret, err: syscall.EIO}, "pathfree test: kept: input/output error", []error{errKept, syscall.EIO}},
+		{"another spelling of the path", fmt.Errorf("open ../s3cr3t-tenant/./app.db: %w", syscall.ENOENT), syscall.ENOENT.Error(), []error{fs.ErrNotExist}},
+		{"a path error", &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES}, syscall.EACCES.Error(), []error{fs.ErrPermission}},
+		{"a link error", &os.LinkError{Op: "rename", Old: secret, New: secret + ".new", Err: syscall.EXDEV}, syscall.EXDEV.Error(), []error{syscall.EXDEV}},
+		{"a syscall error", os.NewSyscallError("fsync "+secret, syscall.EIO), syscall.EIO.Error(), []error{syscall.EIO}},
+		{"a foreign type whose own Is matches a sentinel", &foreignNamed{path: secret, err: syscall.EIO}, "pathfree test: kept: " + syscall.EIO.Error(), []error{errKept, syscall.EIO}},
 		{"a kept sentinel under foreign text", fmt.Errorf("at %s: %w", secret, errKept), "pathfree test: kept", []error{errKept}},
 		{"a sentinel not kept", fmt.Errorf("x: %w", errOther), "cause withheld", nil},
 		{"custom formatting and As", fmt.Errorf("w: %w", formatted{path: secret}), "cause withheld", nil},
-		{"joined errnos", errors.Join(&fs.PathError{Op: "read", Path: secret, Err: syscall.EIO}, &fs.PathError{Op: "close", Path: secret, Err: syscall.EBADF}), "input/output error: bad file descriptor", []error{syscall.EIO, syscall.EBADF}},
+		{"joined errnos", errors.Join(&fs.PathError{Op: "read", Path: secret, Err: syscall.EIO}, &fs.PathError{Op: "close", Path: secret, Err: syscall.EBADF}), syscall.EIO.Error() + ": " + syscall.EBADF.Error(), []error{syscall.EIO, syscall.EBADF}},
 		{"a cycle", &cyclic{}, "cause withheld", nil},
-		{"an incomparable type", incomparable{&fs.PathError{Op: "read", Path: secret, Err: syscall.EIO}}, "input/output error", []error{syscall.EIO}},
+		{"an incomparable type", incomparable{&fs.PathError{Op: "read", Path: secret, Err: syscall.EIO}}, syscall.EIO.Error(), []error{syscall.EIO}},
 		{"a path error with no cause", &fs.PathError{Op: "open", Path: secret}, "cause withheld", []error{ErrWithheld}},
+		{"a nil path error", fmt.Errorf("w: %w", (*fs.PathError)(nil)), "cause withheld", []error{ErrWithheld}},
+		{"a sentinel kept as text", fmt.Errorf("at %s: %w", secret, errText), errText.Error(), nil},
+		{"a text sentinel beside an errno", errors.Join(errText, &fs.PathError{Op: "write", Path: secret, Err: syscall.ENOSPC}), errText.Error() + ": " + syscall.ENOSPC.Error(), []error{syscall.ENOSPC}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := Free(c.err, sentinels)
+			got := Free(c.err, sentinels, []error{errText})
+			if errors.Is(got, errText) {
+				t.Errorf("Free(%q) = %v, want errText outside the chain", c.err.Error(), got)
+			}
 			if got.Error() != c.text {
 				t.Errorf("Free(%q).Error() = %q, want %q", c.err.Error(), got.Error(), c.text)
 			}
@@ -144,16 +151,16 @@ func (e *ownError) Unwrap() error { return e.err }
 
 func TestFreeKeepsTheModulesOwnErrors(t *testing.T) {
 	o := &ownError{err: syscall.EIO}
-	got := Free(fmt.Errorf("at %s: %w", secret, o), nil)
+	got := Free(fmt.Errorf("at %s: %w", secret, o), nil, nil)
 	if oe, ok := errors.AsType[*ownError](got); !ok || oe != o {
 		t.Errorf("Free = %#v, want the module's own error itself", got)
 	}
 	var errno syscall.Errno
-	if !errors.As(Free(fmt.Errorf("at %s: %w", secret, syscall.ENOSPC), nil), &errno) || errno != syscall.ENOSPC {
+	if !errors.As(Free(fmt.Errorf("at %s: %w", secret, syscall.ENOSPC), nil, nil), &errno) || errno != syscall.ENOSPC {
 		t.Errorf("errors.As reaches errno %v, want ENOSPC", errno)
 	}
-	twice := Free(Free(errors.Join(syscall.EIO, syscall.EBADF), nil), nil)
-	if twice.Error() != "input/output error: bad file descriptor" {
+	twice := Free(Free(errors.Join(syscall.EIO, syscall.EBADF), nil, nil), nil, nil)
+	if twice.Error() != syscall.EIO.Error()+": "+syscall.EBADF.Error() {
 		t.Errorf("Free of a projection = %q, want the projection unchanged", twice.Error())
 	}
 }
@@ -170,9 +177,9 @@ func TestFreeIsBounded(t *testing.T) {
 	}
 	for name, err := range map[string]error{"wide": wide, "shared": shared} {
 		t.Run(name, func(t *testing.T) {
-			got := Free(err, nil)
-			if !errors.Is(got, syscall.EIO) {
-				t.Errorf("Free = %v, want it to keep EIO", got)
+			got := Free(err, nil, nil)
+			if !errors.Is(got, syscall.EIO) || !errors.Is(got, ErrWithheld) {
+				t.Errorf("Free = %v, want it to keep EIO and to withhold past its bounds", got)
 			}
 			assertNoSecret(t, got)
 		})

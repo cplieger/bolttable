@@ -469,14 +469,18 @@ var pathFreeFailures = []failure{
 	{"Open whose engine names the file in its own text, spelled another way", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)
 		failEngineOpen(t, func(p string) error {
-			return fmt.Errorf("open %s: %w", filepath.Join(filepath.Dir(p), ".", filepath.Base(p)), syscall.EIO)
+			return fmt.Errorf("open %s: %w", filepath.Dir(p)+"/./"+filepath.Base(p), syscall.EIO)
 		})
 		return openTenant(t, path)
 	}},
 	{"Open whose engine rejects the meta in text naming the file", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
 		createAt(t, path)
 		failEngineOpen(t, func(p string) error { return fmt.Errorf("%w: %s/./app.db", bolterrors.ErrInvalid, filepath.Dir(p)) })
-		return openTenant(t, path)
+		err := openTenant(t, path)
+		if errors.Is(err, bolterrors.ErrInvalid) {
+			t.Errorf("err = %v, want no engine error in the chain", err)
+		}
+		return err
 	}},
 	{"an Update whose page write fails", syscall.EIO, func(t *testing.T, path string) error {
 		return updateFailing(t, path, &fs.PathError{Op: "write", Path: path, Err: syscall.EIO})

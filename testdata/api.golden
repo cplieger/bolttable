@@ -2476,13 +2476,14 @@ var ErrWithheld = errors.New("cause withheld")
 
 FUNCTIONS
 
-func Free(err error, sentinels []error) error
-    Free is err projected. A syscall.Errno, one of common or of sentinels
-    and an error of a type this module defines are kept as themselves;
-    an *fs.PathError, *os.LinkError or *os.SyscallError stands for its cause.
-    Any other error stands for its parts: the sentinels its own Is matches, then
-    its causes projected. One part stands alone; several join under an error
-    whose text is theirs joined by ": "; none is ErrWithheld. A nil err is nil.
+func Free(err error, keep, asText []error) error
+    Free is err projected. A syscall.Errno, one of common or keep and an error
+    of a type this module defines are kept as themselves; one of asText is
+    kept as an error of its text alone, outside any chain. An *fs.PathError,
+    *os.LinkError or *os.SyscallError stands for its cause. Any other error
+    stands for its parts: the sentinels its own Is matches, then its causes
+    projected. One part stands alone; several join under an error whose text is
+    theirs joined by ": "; none is ErrWithheld. A nil err is nil.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

@@ -13,7 +13,7 @@ import (
 // servedLayout is the one value of the file-wide layout marker this build
 // writes and serves; a tag that adds file-wide state no manifest guards
 // serves a higher one. Tests set it to play another tag.
-var servedLayout uint32 = 2
+var servedLayout uint32 = 3
 
 // LayoutError is every open's answer for a file whose layout key is above
 // the layout this build serves. errors.Is(err, ErrNewerBuild) holds; class

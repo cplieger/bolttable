@@ -1466,3 +1466,19 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 		})
 	}
 }
+
+// A build that declares a reserved member and a reserved unique index of
+// one kept table again is refused naming both, the member first.
+func TestReservedMemberSortsBeforeAReservedIndex(t *testing.T) {
+	stored := storedPair().with("app.t", func(d *ctable) {
+		d.value, d.drops = jsonValue[count32](), []bolttable.Dropped{{Path: bolttable.Member("n"), Revision: "a+j1"}}
+		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
+	})
+	path := createContract(t, stored)
+	build := storedPair().with("app.t", func(d *ctable) {
+		d.drops = []bolttable.Dropped{{Path: bolttable.Member("count"), Revision: "a+j1"}}
+	}).declaring(uniqueByN("u1"))
+	refusedUnchanged(t, path, build, wantContract(diff("app", "app.t",
+		finding(bolttable.FindingReserved, `member "n" (reserved under revision a+j1)`),
+		finding(bolttable.FindingReserved, "unique index by_n (reserved under revision u1)"))))
+}

@@ -47,8 +47,9 @@ jobs:
       # Six shards keep a hosted runner five times slower than usual inside
       # the limit: one such runner timed a third of a seed's replay out.
       shards: 6
-      # At most four jobs at once: the account's runners are shared, and the
-      # fifteen jobs of one run would otherwise hold them all.
+      # At most four jobs of each stage (suite, record, replay) at once: the
+      # account's runners are shared, and one run's fifteen jobs would
+      # otherwise hold them all.
       max-parallel: 4
       # A hang detector, not a budget: a shard applies its seed's whole log,
       # of up to 20,000 entries, and checks about a sixth of its points; each

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/go/filesafe"
 )
 
 const installID = "0123456789abcdef0123456789abcdef"
@@ -512,6 +513,37 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 				wantEmptyWork(t, path)
 			}
 		})
+	}
+}
+
+// TestOpenOfflineRemovalRefused plants a directory where a reset removes
+// product's live file: filesafe refuses it as no regular file, and
+// OpenOffline answers that refusal naming no path and no name, leaving the
+// directory standing and every lease released.
+func TestOpenOfflineRemovalRefused(t *testing.T) {
+	c := validConfig(t)
+	a := stageName(t, c.Accounts.Path)
+	mark := markerJSON(t, "reset", map[Part]string{PartAccounts: a}, []Part{PartProduct})
+	plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+	plant(t, c.Product.Path, install{mark: mark})
+	if err := os.Mkdir(c.Product.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	o, err := OpenOffline(t.Context(), c)
+	if !errors.Is(err, filesafe.ErrNotRegular) || o != nil {
+		t.Fatalf("OpenOffline = %v, %v, want a nil Offline and filesafe.ErrNotRegular", o, err)
+	}
+	if name, ok := filesafe.FailedName(err); ok {
+		t.Errorf("error %v answers the refused name %q", err, name)
+	}
+	wantNoPath(t, err, c)
+	if fi, err := os.Lstat(c.Product.Path); err != nil || !fi.IsDir() {
+		t.Errorf("product's path: %v, want the directory standing", err)
+	}
+	for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+		if holdsLease(t, path) {
+			t.Errorf("%s: lease still held after the refusal", path)
+		}
 	}
 }
 

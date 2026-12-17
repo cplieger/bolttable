@@ -25,3 +25,11 @@ func TestFreeKeepsSealedSentinels(t *testing.T) {
 		t.Errorf("Free renders %q", s)
 	}
 }
+
+func TestFreeKeepsEverySealedSentinel(t *testing.T) {
+	for _, s := range sentinels {
+		if got := Free(fmt.Errorf("open /srv/s3cr3t-tenant/key: %w", s)); !errors.Is(got, s) {
+			t.Errorf("Free(%v) = %v, which does not match it", s, got)
+		}
+	}
+}

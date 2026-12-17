@@ -211,6 +211,19 @@ func TestCodeSpecsNoEffect(t *testing.T) {
 	}
 }
 
+// TestUpgradePendingAnswers holds a read a pending upgrade refuses to
+// upgrade_pending, a 503: the store's own condition, which its operator
+// clears, as locked is.
+func TestUpgradePendingAnswers(t *testing.T) {
+	err := fmt.Errorf("read app.t: %w", bolttable.ErrUpgradePending)
+	if got := answerCode(Owner(), err); got != "upgrade_pending" {
+		t.Errorf("Owner answers %q, want upgrade_pending", got)
+	}
+	if got := CodeSpecs()["upgrade_pending"].Status; got != http.StatusServiceUnavailable {
+		t.Errorf("upgrade_pending status = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+}
+
 type ownerRowAnswer struct {
 	Name string `json:"name"`
 }
@@ -280,7 +293,7 @@ func TestOutageClassesArePageClasses(t *testing.T) {
 	for _, c := range classes {
 		_, err := httpserver.OutagePage(httpserver.OutageConfig{
 			Title: "app cannot start", App: "app", APIPrefix: "/api",
-			Files: []httpserver.OutageFile{{Name: "DATA_PATH, /config/app.db", Class: httpserver.OutageClass(c)}},
+			Files: []httpserver.OutageFile{{Setting: "DATA_PATH", Class: httpserver.OutageClass(c)}},
 		})
 		if err != nil {
 			t.Errorf("%q: OutagePage: %v", c, err)

@@ -18,6 +18,8 @@ const (
 	codeExists   errcode.Code = "exists"
 	codeLocked   errcode.Code = "locked"
 	codeNoSpace  errcode.Code = "no_space"
+
+	codeUpgradePending errcode.Code = "upgrade_pending"
 )
 
 // CodeSpecs answers a fresh map of every code Owner answers that
@@ -42,6 +44,7 @@ func CodeSpecs() map[errcode.Code]httpwire.Spec {
 		codeExists:                               {Status: http.StatusConflict, NoEffect: true, Remediation: "The record already exists. Read it, or resend under another key."},
 		codeLocked:                               {Status: http.StatusServiceUnavailable, NoEffect: true, Remediation: "Another holder has the data file or its lease. Wait for it to finish, then retry."},
 		codeNoSpace:                              {Status: http.StatusInsufficientStorage, NoEffect: true, Remediation: "The data file's disk has too little free space for this request. Free space on it, then retry."},
+		codeUpgradePending:                       {Status: http.StatusServiceUnavailable, NoEffect: true, Remediation: "The data file has an upgrade this server has not applied. Ask the server's operator to apply it, then retry."},
 		httpwire.CodeStoreUnavailable: {
 			Status: http.StatusServiceUnavailable, NoEffect: true, RetryAfter: 5 * time.Second,
 			Remediation: "Wait for the server's data store to open, then retry.",

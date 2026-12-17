@@ -58,9 +58,13 @@ type JournalEntry struct {
 	// constraint, reserved, descriptor, then by what each names, compared
 	// before a name reads [*]; the first gives Reason, ClearConstraint for
 	// a reserved one.
-	// Each holds its Declaration in SchemaGolden's form, as the clearing
-	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
-	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
+	// Each holds its Declaration in SchemaGolden's form, and up to 8 keyed
+	// fingerprints in Keys. The journal stores what each names, and a
+	// read names it as the reading build declares it at that place: [*]
+	// elsewhere, and a member name the build does not declare there as
+	// its fingerprint. A Declaration an earlier tag journaled reads [*].
+	// Empty for ClearRequested, ClearCascade, ClearGrouped and
+	// ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The
@@ -82,16 +86,25 @@ func journalKey(ns, id string, gen uint64) []byte {
 	return binary.BigEndian.AppendUint64(b, gen)
 }
 
-// encodeJournalValue is an entry's stored value: the reason, the cause,
-// the findings each as its reason, declaration and keys, then At as Unix
-// nanoseconds.
-func encodeJournalValue(reason ClearReason, cause string, findings []Finding, at time.Time) []byte {
-	b := appendString(appendString(nil, string(reason)), cause)
+// journalFormat leads a journal value whose findings are stored as
+// pieces. A value an earlier tag wrote starts with its reason's length,
+// under 0x80, and holds each finding's printed declaration.
+const journalFormat = 0x80
+
+// encodeJournalValue is an entry's stored value: journalFormat, the
+// reason, the cause, the findings each as its reason, its pieces as
+// stored under fp (piece.raw) and its keys, then At as Unix nanoseconds.
+func encodeJournalValue(reason ClearReason, cause string, findings []finding, at time.Time, fp func([]byte) string) []byte {
+	b := appendString(appendString([]byte{journalFormat}, string(reason)), cause)
 	b = appendCount(b, len(findings))
 	for _, f := range findings {
-		b = appendString(appendString(b, string(f.Reason)), f.Declaration)
-		b = appendCount(b, len(f.Keys))
-		for _, k := range f.Keys {
+		b = appendCount(appendString(b, string(f.reason)), len(f.decl))
+		for i := range f.decl {
+			p := f.decl[i].stored(fp)
+			b = p.raw(b)
+		}
+		b = appendCount(b, len(f.keys))
+		for _, k := range f.keys {
 			b = appendString(b, k)
 		}
 	}
@@ -109,7 +122,7 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 		return engineFault("create the reset journal", err)
 	}
 	for _, ct := range p.cleared {
-		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at)
+		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at, p.names.key.of)
 		if err := j.Put(journalKey(ct.d.ns.id, ct.d.id, p.generation), v); err != nil {
 			return engineFault("write a journal entry", err)
 		}
@@ -121,16 +134,18 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 var errJournalRecord = &CorruptError{Namespace: libraryName, What: CorruptRecord}
 
 // journalEntries reads every entry of tx's journal in key order, each
-// Generation carrying epoch.
-func journalEntries(tx *bbolt.Tx, epoch [16]byte) ([]JournalEntry, error) {
+// Generation carrying epoch, its findings named as the build s reads
+// them.
+func journalEntries(tx *bbolt.Tx, s *Schema, epoch [16]byte) ([]JournalEntry, error) {
 	j := tx.Bucket(libraryBucket).Bucket(journalBucket)
 	if j == nil {
 		return nil, nil
 	}
+	names := &renderer{s: s, key: fileKey(tx), keyed: true}
 	var out []JournalEntry
 	c := j.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
-		e, ok := decodeJournalEntry(k, v)
+		e, ok := decodeJournalEntry(k, v, names)
 		if !ok {
 			return nil, errJournalRecord
 		}
@@ -141,8 +156,11 @@ func journalEntries(tx *bbolt.Tx, epoch [16]byte) ([]JournalEntry, error) {
 }
 
 // decodeJournalEntry splits key k and value v, leaving the epoch half of
-// Generation zero.
-func decodeJournalEntry(k, v []byte) (JournalEntry, bool) {
+// Generation zero, each finding published by names. A value of the
+// earlier layout reads each Declaration [*]; one whose first byte is
+// 0x80 or more and not journalFormat, or that holds a piece a journal
+// value may not, does not split.
+func decodeJournalEntry(k, v []byte, names *renderer) (JournalEntry, bool) {
 	var e JournalEntry
 	ns, rest, ok := bytes.Cut(k, []byte{0})
 	if !ok {
@@ -154,22 +172,60 @@ func decodeJournalEntry(k, v []byte) (JournalEntry, bool) {
 	}
 	e.Namespace, e.Table = string(ns), string(id)
 	copy(e.Generation[16:], gen)
+	pieces := len(v) > 0 && v[0] >= journalFormat
+	if pieces && v[0] != journalFormat {
+		return e, false
+	}
 	r := byteReader{b: v}
+	if pieces {
+		r.byte1()
+	}
 	e.Reason, e.Cause = ClearReason(r.str()), r.str()
 	n := r.count()
 	for range n {
-		f := Finding{Reason: FindingReason(r.str()), Declaration: r.str()}
-		keys := r.count()
-		if keys > maxFindingKeys {
+		f, ok := readFinding(&r, pieces)
+		if !ok {
 			return e, false
 		}
-		for range keys {
-			f.Keys = append(f.Keys, r.str())
+		if pieces {
+			e.Findings = append(e.Findings, names.publish(f))
+		} else {
+			e.Findings = append(e.Findings, Finding{Reason: f.reason, Declaration: unnamed, Keys: f.keys})
 		}
-		e.Findings = append(e.Findings, f)
 	}
 	e.At = time.Unix(0, int64(r.uint64BE())) //nolint:gosec // G115: the stored two's complement of UnixNano
 	return e, r.end()
+}
+
+// readFinding reads one stored finding: its reason, its pieces when
+// pieces is true, else its declaration, which it drops, then its keys.
+// A finding of pieces holds a clear trigger's reason.
+func readFinding(r *byteReader, pieces bool) (finding, bool) {
+	f := finding{reason: FindingReason(r.str())}
+	if !pieces {
+		r.str()
+	} else {
+		if !slices.Contains(clearOrder, f.reason) {
+			return f, false
+		}
+		n := r.count()
+		for range n {
+			p := piece{kind: pieceKind(r.byte1()), side: r.byte1()}
+			p.ns, p.table, p.name, p.revision = r.str(), r.str(), r.str(), r.str()
+			if r.bad || !p.journaled() {
+				return f, false
+			}
+			f.decl = append(f.decl, p)
+		}
+	}
+	keys := r.count()
+	if keys > maxFindingKeys {
+		return f, false
+	}
+	for range keys {
+		f.keys = append(f.keys, r.str())
+	}
+	return f, !r.bad
 }
 
 // PendingResets returns every unacknowledged entry, sorted by namespace
@@ -183,7 +239,7 @@ func (r *ReadTx) PendingResets() ([]JournalEntry, error) {
 		return nil, ErrTxDone
 	}
 	defer r.state.exit()
-	return guardRead(func() ([]JournalEntry, error) { return journalEntries(r.tx, r.epoch) })
+	return guardRead(func() ([]JournalEntry, error) { return journalEntries(r.tx, r.schema, r.epoch) })
 }
 
 // AckClear acknowledges the entry of the table whose table generation is
@@ -221,7 +277,7 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 // package declare them. A damaged journal logs nothing here: the app's
 // PendingResets answers its *CorruptError.
 func logPending(tx *bbolt.Tx, s *Schema, l *slog.Logger) {
-	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, [16]byte{}) })
+	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, s, [16]byte{}) })
 	if err != nil {
 		return
 	}
@@ -246,7 +302,7 @@ func (p *plan) clearedEntries(epoch [16]byte) []JournalEntry {
 	}
 	out := make([]JournalEntry, 0, len(p.cleared))
 	for _, ct := range p.cleared {
-		e := JournalEntry{Namespace: ct.d.ns.id, Table: ct.d.id, Reason: ct.reason, Cause: ct.cause, Findings: ct.findings, At: p.at}
+		e := JournalEntry{Namespace: ct.d.ns.id, Table: ct.d.id, Reason: ct.reason, Cause: ct.cause, Findings: p.names.publishAll(ct.findings), At: p.at}
 		copy(e.Generation[:16], epoch[:])
 		binary.BigEndian.PutUint64(e.Generation[16:], p.generation)
 		out = append(out, e)

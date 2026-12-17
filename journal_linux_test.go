@@ -415,9 +415,10 @@ func TestJournalKeepsFindings(t *testing.T) {
 	}
 }
 
-// journalValue encodes a journal entry's value as the journal's on-disk layout
-// gives it: the reason, the cause, the finding count and each finding's
-// reason, declaration, key count and keys, then At's Unix nanoseconds.
+// journalValue encodes a journal entry's value in the layout an earlier
+// tag wrote: the reason, the cause, the finding count and each finding's
+// reason, printed declaration, key count and keys, then At's Unix
+// nanoseconds.
 func journalValue(reason, cause string, keys []string, at time.Time) []byte {
 	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
 	b := str(str(nil, reason), cause)
@@ -463,7 +464,7 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the same layout reads", func(t *testing.T) {
+	t.Run("an entry an earlier tag wrote reads [*]", func(t *testing.T) {
 		path := createContract(t, cl)
 		at := time.Unix(1700000000, 5)
 		writeEngine(t, path, func(tx *bbolt.Tx) error {
@@ -475,9 +476,18 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 		})
 		db, _ := openUnder(t, path, cl)
 		entries := pendingOf(t, db)
-		if len(entries) != 1 || entries[0].Reason != bolttable.ClearDescriptor || !entries[0].At.Equal(at) ||
-			tableHalf(entries[0].Generation) != 1 || entries[0].Findings[0].Keys[0] != "0123456789abcdef" {
-			t.Errorf("PendingResets = %+v, want the planted entry", entries)
+		if len(entries) != 1 || entries[0].Namespace != "app" || entries[0].Table != "app.t" || entries[0].Reason != bolttable.ClearDescriptor ||
+			entries[0].Cause != "" || !entries[0].At.Equal(at) || tableHalf(entries[0].Generation) != 1 || len(entries[0].Findings) != 1 {
+			t.Fatalf("PendingResets = %+v, want the planted entry", entries)
+		}
+		if f := entries[0].Findings[0]; f.Reason != bolttable.FindingDescriptor || f.Declaration != "[*]" || !slices.Equal(f.Keys, []string{"0123456789abcdef"}) {
+			t.Errorf("the planted finding reads %+v, want its reason and keys with the declaration [*]", f)
+		}
+		if err := ack(t, db, entries[0]); err != nil {
+			t.Fatalf("AckClear of the planted entry: %v", err)
+		}
+		if left := pendingOf(t, db); len(left) != 0 {
+			t.Errorf("after its AckClear PendingResets = %+v, want none", left)
 		}
 	})
 }

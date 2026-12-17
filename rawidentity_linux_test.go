@@ -152,8 +152,8 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 		want := []bolttable.Difference{
 			diff("app", "app.u", blockedBy("[*]", "unknown to this build"),
 				finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])"),
-				finding(bolttable.FindingConstraint, "cascade owns (revision c1)"),
-				finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")),
+				finding(bolttable.FindingConstraint, "cascade [*] (revision [*])"),
+				finding(bolttable.FindingConstraint, "cascade owns (revision c1)")),
 			diff("app.sub", "app.t", finding(bolttable.FindingReserved, "table ID app.t (held by namespace app)")),
 		}
 		refusedUnchanged(t, path, build, wantContract(want...))

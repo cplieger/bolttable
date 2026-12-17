@@ -39,7 +39,7 @@ type clearedTable struct {
 	d        *tableDef
 	reason   ClearReason
 	cause    string
-	findings []Finding
+	findings []finding
 }
 
 // clearTrigger records f as a clear trigger of d, which is stored and
@@ -245,7 +245,7 @@ func (c *comparison) clearClosure(members []string) {
 		}
 		ct := clearedTable{d: c.decl[id]}
 		if cc := c.candidates[id]; cc != nil {
-			ct.reason, ct.findings = cc.reason(), c.s.publishAll(cc.findings)
+			ct.reason, ct.findings = cc.reason(), cc.findings
 		} else {
 			ct.reason, ct.cause = c.reachedBy(id, members), cause[id]
 		}

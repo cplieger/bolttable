@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +39,7 @@ type plan struct {
 	at time.Time
 
 	manifests     map[string][]byte
+	names         *renderer // publishes cleared's findings
 	created       []*tableDef
 	newNamespaces []*Namespace
 	damaged       []DamagedRows // the rows the decode pass skipped, by table
@@ -76,6 +76,12 @@ type comparison struct {
 	candidates map[string]*clearCandidate // by table ID
 	differing  [][2]string                // the parent and child of each stored cascade the build lacks or declares otherwise
 	cleared    []clearedTable             // the tables of every closure that clears
+	key        fingerprintKey             // the file's, which keys a member's names
+}
+
+// renderer publishes c's findings as its build reads its file.
+func (c *comparison) renderer() *renderer {
+	return &renderer{s: c.s, key: c.key}
 }
 
 // difference is a Difference before publication: its findings.
@@ -145,7 +151,7 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 // nothing yet.
 func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 	c := &comparison{
-		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{},
+		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, key: fileKey(tx),
 		diffs: map[[2]string]*difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{},
 	}
 	for _, m := range stored {
@@ -280,7 +286,7 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 			c.block(d, stepRebuild, new(d.derivedPiece(id)))
 		case id.kind != 'u':
 		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
-			c.constraint(d, FindingReserved, declaredPiece("unique index "+id.name+" (reserved under revision "+id.revision+")", id.name, id.revision))
+			c.constraint(d, FindingReserved, d.derivedPiece(id))
 		case slices.Contains(st.entry.derived, id):
 		case st.m.clearable && d.ns.clearable:
 			c.clearTrigger(d, newFinding(FindingConstraint, d.derivedPiece(id)))
@@ -339,7 +345,7 @@ func (c *comparison) declaredCascades(stored map[string]bool) {
 // declaredCascade is declaredCascades' check of d's cascade cs.
 func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[string]bool) {
 	if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
-		decl := declaredPiece("cascade "+cs.name+" (reserved under revision "+cs.revision+")", string(cs.identity()), "")
+		decl := d.cascadePiece(cs)
 		if c.clearableBoth(cs.child) {
 			c.clearTrigger(cs.child, newFinding(FindingReserved, decl))
 		} else {
@@ -347,7 +353,7 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 		}
 	}
 	if !stored[cascadeKey(d.ns.id, cs.identity())] && c.clearableBoth(cs.child) {
-		c.clearTrigger(cs.child, newFinding(FindingConstraint, declaredPiece("cascade "+cs.name+" (revision "+cs.revision+")", string(cs.identity()), "")))
+		c.clearTrigger(cs.child, newFinding(FindingConstraint, d.cascadePiece(cs)))
 	}
 }
 
@@ -443,7 +449,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	}
 	superseded, known := knownFormats[e.descFormat]
 	if !known {
-		c.trigger(d, st.m, newFinding(FindingDescriptorFormat, literal("descriptor format d"+strconv.Itoa(int(e.descFormat)))))
+		c.trigger(d, st.m, newFinding(FindingDescriptorFormat, formatPiece(e.descFormat)))
 		return nil
 	}
 	stored, ok := decodeD1(e.desc)
@@ -451,7 +457,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 		return c.s.manifestFault(d.ns.id, d.id)
 	}
 	built, _ := decodeD1([]byte(d.desc.bytes))
-	if kinds := kindDifferences(stored, built); len(kinds) > 0 {
+	if kinds := kindDifferences(d, stored, built); len(kinds) > 0 {
 		c.trigger(d, st.m, kinds...)
 		return nil
 	}
@@ -521,10 +527,11 @@ func joinSegments(segs []string) string {
 	return string(b)
 }
 
-// kindDifferences answers a member-kind finding for every member both
-// descriptors carry whose kind differs, an emission change counted when
-// the omitted value can decode to something other than what was written.
-func kindDifferences(stored, built []member) []finding {
+// kindDifferences answers a member-kind finding of d for every member
+// both descriptors carry whose kind differs, an emission change counted
+// when the omitted value can decode to something other than what was
+// written.
+func kindDifferences(d *tableDef, stored, built []member) []finding {
 	var out []finding
 	for _, a := range stored {
 		i := slices.IndexFunc(built, func(b member) bool { return b.path == a.path })
@@ -538,7 +545,7 @@ func kindDifferences(stored, built []member) []finding {
 				a.omitZero == omitIsZero || b.omitZero == omitIsZero
 		}
 		if differs {
-			out = append(out, newFinding(FindingMemberKind, declaredPiece("member "+cmp.Or(a.path.String(), "(root)"), a.path.segs, "")))
+			out = append(out, newFinding(FindingMemberKind, memberPiece(d.ns.id, d.id, a.path, "")))
 		}
 	}
 	return out
@@ -639,7 +646,7 @@ func (c *comparison) contractError() *ContractError {
 		for _, td := range c.diffs {
 			slices.SortFunc(td.findings, compareFindings)
 			df := td.at
-			df.Findings = c.s.publishAll(td.findings)
+			df.Findings = c.renderer().publishAll(td.findings)
 			ce.Differences = append(ce.Differences, df)
 		}
 		slices.SortFunc(ce.Differences, func(a, b Difference) int {
@@ -657,7 +664,7 @@ func (c *comparison) contractError() *ContractError {
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
-	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
+	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared, names: c.renderer()}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))

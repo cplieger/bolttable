@@ -4,24 +4,24 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## A journal entry's findings name what the reading build declares
 
-The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored namespace, table, index, counter, cascade or codec only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's other fields, read as stored. An entry an earlier tag wrote holds only text, and each of its findings' `Declaration` reads `[*]`.
+The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored index, counter, cascade or codec, and its revision, only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint, and a descriptor format reads as stored. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's `Namespace`, `Table`, `Cause` and `At`, read as stored. An entry an earlier tag wrote stored each finding's `Declaration` as text, which now reads `[*]`. An earlier tag does not read an entry this one writes: its `PendingResets` answers a `*CorruptError` for it.
 
-1. Handle each finding of a journal entry on its own, by its `Reason`, never by the text of its `Declaration`: two findings can share a `Reason`, and many hold no `Keys`.
-2. Where you show a pending entry's findings, expect `[*]` for each `Declaration` of an entry an earlier tag wrote.
+1. Choose how to handle each finding of a journal entry by its `Reason`, never by the text of its `Declaration`, and handle every finding: two can share a `Reason`, and many hold no `Keys`.
+2. Where you show a pending entry's findings, expect the reading build's name, a fingerprint or `[*]` in a `Declaration`, and `[*]` in each one of an entry an earlier tag wrote.
+3. Before you run an earlier tag on a file this one opened, acknowledge every pending entry with `AckClear`.
 
 ## `Options.Build` is removed
 
 `Options` has no `Build` field, and the library no longer writes a build record into the file. An open leaves the record an earlier build wrote as it is and never reads it.
 
 1. Delete `Build` from every `bolttable.Options` you set, `bolttabletest`'s included.
-2. Keep the version you release in your own records.
 
 ## `Report.UndeclaredSealed` is a count
 
 `Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare, whether or not they hold rows. It no longer lists their names.
 
-1. Replace `len(r.UndeclaredSealed)` with `r.UndeclaredSealed`.
-2. Where you printed the names, print the count.
+1. Replace `len(r.UndeclaredSealed)` with `r.UndeclaredSealed`. A table that holds no rows now counts too.
+2. Where you printed the names, print the count, and drop any handling of each listed table: the report names none.
 
 ## The private directory refuses access-control grants
 

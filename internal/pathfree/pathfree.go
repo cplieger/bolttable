@@ -42,7 +42,7 @@ var common = []error{
 	filesafe.ErrNotRegular, filesafe.ErrNotDirectory, filesafe.ErrNotOwned,
 	filesafe.ErrModeTooOpen, filesafe.ErrLeaseHeld, filesafe.ErrModeNotStored,
 	filesafe.ErrParentNotSynced, filesafe.ErrAborted, filesafe.ErrFileBusy,
-	filesafe.ErrModeUnsupported,
+	filesafe.ErrModeUnsupported, filesafe.ErrNoCustody, filesafe.ErrCustodyUnsupported,
 	context.Canceled, context.DeadlineExceeded, os.ErrDeadlineExceeded,
 	io.EOF, io.ErrUnexpectedEOF,
 	fs.ErrInvalid, fs.ErrPermission, fs.ErrExist, fs.ErrNotExist, fs.ErrClosed,

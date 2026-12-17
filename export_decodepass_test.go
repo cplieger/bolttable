@@ -44,7 +44,7 @@ func DecodePassRow[V any](b []byte) (findings []string, damaged bool) {
 	p.fp = k.of
 	members, damaged := roundTripRow(p, b)
 	for i := range members {
-		findings = append(findings, (*Schema)(nil).render(&members[i]))
+		findings = append(findings, memberText(keyedPath(members[i].name, k.of), members[i].revision, p.built, k.of))
 	}
 	return findings, damaged
 }

@@ -832,7 +832,7 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	changed := base.with("app.t", func(d *ctable) { d.rev = "b" })
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	n, err := bolttable.DeleteUnparsableRows(t.Context(), path, changed.schema(t), bolttable.Options{Name: "app", Build: "build-b", Lock: l}, "app.app.t")
+	n, err := bolttable.DeleteUnparsableRows(t.Context(), path, changed.schema(t), bolttable.Options{Name: "app", Lock: l}, "app.app.t")
 	if n != 0 {
 		t.Errorf("deleted %d rows, want 0", n)
 	}

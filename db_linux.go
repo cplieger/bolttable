@@ -27,8 +27,9 @@ type opening struct {
 	engine  *bbolt.DB
 	ef      *os.File // the descriptor the engine took
 	ws      *writeState
-	plan    *plan // the planning read's
-	live    *Live // the Live the open serves, whose lease it runs under
+	plan    *plan          // the planning read's
+	cleared []JournalEntry // the entries its commit point wrote, read back
+	live    *Live          // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string
 	copy    string // the path of the copy the open took, if any
@@ -107,7 +108,10 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	}
 	if op.plan != nil {
 		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
-		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.plan.clearedEntries(epoch)
+		for i := range op.cleared {
+			copy(op.cleared[i].Generation[:16], epoch[:])
+		}
+		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.cleared
 		db.upgrade.Copy = op.copy
 	}
 	db.writer.last = op.last
@@ -391,7 +395,7 @@ func (op *opening) planningRead() error {
 	}
 	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
 	h.ws, h.file = op.ws, op.ef
-	cpErr := commitPoint(&h, p, op.opts.Build)
+	cpErr := commitPoint(&h, p)
 	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
 		// unwind would drop the close's error.
 		if cerr := h.closeEngine(); cerr != nil {
@@ -404,6 +408,9 @@ func (op *opening) planningRead() error {
 	}
 	return readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
 		logPending(tx, op.schema, op.logger)
+		if op.cleared, derr = p.clearedEntries(tx, op.schema); derr != nil {
+			return derr
+		}
 		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
 		return derr
 	})

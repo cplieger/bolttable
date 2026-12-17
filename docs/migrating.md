@@ -2,6 +2,27 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## A journal entry's findings name what the reading build declares
+
+The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored index, counter, cascade or codec, and its revision, only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint, and a descriptor format reads as stored. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's `Namespace`, `Table`, `Cause` and `At`, read as stored. An entry an earlier tag wrote stored each finding's `Declaration` as text, which now reads `[*]`. An earlier tag does not read an entry this one writes: its `PendingResets` answers a `*CorruptError` for it.
+
+1. Choose how to handle each finding of a journal entry by its `Reason`, never by the text of its `Declaration`, and handle every finding: two can share a `Reason`, and many hold no `Keys`.
+2. Where you show a pending entry's findings, expect the reading build's name, a fingerprint or `[*]` in a `Declaration`, and `[*]` in each one of an entry an earlier tag wrote.
+3. Before you run an earlier tag on a file this one opened, acknowledge every pending entry with `AckClear`.
+
+## `Options.Build` is removed
+
+`Options` has no `Build` field, and the library no longer writes a build record into the file. An open leaves the record an earlier build wrote as it is and never reads it.
+
+1. Delete `Build` from every `bolttable.Options` you set, `bolttabletest`'s included.
+
+## `Report.UndeclaredSealed` is a count
+
+`Report.UndeclaredSealed` is an `int`: the number of tables the file stores as Sealed that the build does not declare, whether or not they hold rows. It no longer lists their names.
+
+1. Replace `len(r.UndeclaredSealed)` with `r.UndeclaredSealed`. A table that holds no rows now counts too.
+2. Where you printed the names, print the count, and drop any handling of each listed table: the report names none.
+
 ## The private directory refuses access-control grants
 
 bolttable builds on filesafe v1.3.0-dev.7. A writable open refuses the private directory `.<name>.bolttable/`, its `work/` and its `copies/` with a `*FileError` whose check is `FilePrivateDir` when an access-control entry grants another user, a group or everyone any permission beyond read-attributes, read-named-attributes, read-ACL and synchronize, or when the filesystem's access-control list cannot be read, besides the mode checks it made before. `Copies` checks the private directory and its `copies/` the same way.
@@ -19,7 +40,7 @@ The lock file's mode is no longer checked: an open leases a lock file whose mode
 
 ## Errors name a stored identity only as the build declares it
 
-An error or log line names a namespace, table, index, counter, cascade, clear group, feature section, codec format or revision read from the file only where this build declares that name at that place, and reads `[*]` elsewhere; a JSON member only the file holds reads as its fingerprint. At that place means a table in its stored namespace, an index or counter of its own kind on its table, a codec on its table's same side, and a cascade anywhere in its stored namespace. A name the build declares only through a `Removal` counts too: a unique index's on its table, a cascade's in its namespace. A feature section this build does not know always reads `section [*]`. This covers `*ContractError` findings, `*CorruptError`, `ErrUpgradeBlocked`, `*ClearRefusedError` blocks and the `bolttable.reset.pending` line. A stored cascade reads its name where the build declares a cascade of that name in its stored namespace, a `Removal` included, and its revision where that declaration has it too, whatever its tables: one whose name the namespace no longer declares reads `cascade [*] (revision [*])`, and one whose name it declares only under another revision `cascade owns (revision [*])`. Reads of stored data, such as `PendingResets` and `Declarations`, still answer the stored names; a journal entry's `Findings` hold the text of the build that cleared the table.
+An error or log line names a namespace, table, index, counter, cascade, clear group, feature section, codec format or revision read from the file only where this build declares that name at that place, and reads `[*]` elsewhere; a JSON member only the file holds reads as its fingerprint. At that place means a table in its stored namespace, an index or counter of its own kind on its table, a codec on its table's same side, and a cascade anywhere in its stored namespace. A name the build declares only through a `Removal` counts too: a unique index's on its table, a cascade's in its namespace. A feature section this build does not know always reads `section [*]`. This covers `*ContractError` findings, `*CorruptError`, `ErrUpgradeBlocked`, `*ClearRefusedError` blocks and the `bolttable.reset.pending` line. A stored cascade reads its name where the build declares a cascade of that name in its stored namespace, a `Removal` included, and its revision where that declaration has it too, whatever its tables: one whose name the namespace no longer declares reads `cascade [*] (revision [*])`, and one whose name it declares only under another revision `cascade owns (revision [*])`. Reads of stored data, such as a journal entry's `Namespace`, `Table` and `Cause`, and `Declarations`, still answer the stored names; a journal entry's `Findings` follow this rule, as the build that reads them declares.
 
 1. Match a finding by its `Reason`, not by the text of its `Declaration`.
 2. Two stored identities that read alike, such as two cascades the build does not declare, or two unknown sections, are two findings. A `*ContractError`'s findings sort by reason, then by what each names, compared before a name reads `[*]`, so the same findings always come in the same order. A journal entry's findings sort by the clear's trigger order instead (codec, descriptor-format, member-kind, constraint, reserved, descriptor), then the same way.

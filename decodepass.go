@@ -2,13 +2,11 @@ package bolttable
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"math/big"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"go.etcd.io/bbolt"
@@ -38,10 +36,9 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 	if rows == nil {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
 	}
-	var k fingerprintKey
-	copy(k[:], c.tx.Bucket(libraryBucket).Get(fpKeyName))
 	p := newPassTable(stored, d.built)
-	p.decode, p.encode, p.fp = d.decode, d.encode, k.of
+	p.decode, p.encode, p.fp = d.decode, d.encode, c.key.of
+	p.ns, p.table = d.ns.id, d.id
 	for _, dr := range slices.Concat(d.dropped, storedDrops(st.entry)) {
 		if dr.Revision == d.valueRevision && dr.Path.segs != "" {
 			p.exempt = append(p.exempt, dr.Path)
@@ -75,8 +72,9 @@ type passTable struct {
 	types         map[string]builtMember // the build's members by path
 	decode        func([]byte) (any, error)
 	encode        func(any) ([]byte, error)
-	fp            func([]byte) string // a stored name's printed form
+	fp            func([]byte) string // fingerprints a row key
 	stored, built descTree
+	ns, table     string // the table's namespace and table IDs
 	exempt        []Path // the stored paths a discard is authorised at or below
 }
 
@@ -174,12 +172,60 @@ func (t descTree) child(at string, inTree bool, name string, elem bool) (path st
 	return p.segs, seg, ok
 }
 
-// passPos is a position in a stored row: its typed path as stored, its
-// printed path, and the descriptor paths of the stored and the build's
-// descriptor that describe it.
+// bind answers the path below at that the keyed segment seg takes in t,
+// and for a name segment the name t declares there whose fingerprint
+// under fp seg holds; ok is false when t describes nothing there or
+// describes another kind.
+func (t descTree) bind(at string, inTree bool, seg string, fp func([]byte) string) (path, name string, ok bool) {
+	if !inTree {
+		return "", "", false
+	}
+	if ancestor, cycles := t.cycles[at]; cycles {
+		at = ancestor
+	}
+	p := Path{segs: at}
+	switch k := strings.TrimPrefix(t.kinds[at], "?"); {
+	case seg[0] == segElem && k == kindArray:
+		p = p.Elem()
+	case seg[0] == segMap && k == kindMap:
+		p = p.MapValue()
+	case seg[0] == segName && k == kindObject:
+		if name, ok = t.declaredName(at, seg[1:], fp); !ok {
+			return "", "", false
+		}
+		p = p.Member(name)
+	default:
+		return "", "", false
+	}
+	_, ok = t.kinds[p.segs]
+	return p.segs, name, ok
+}
+
+// declaredName answers the one member name t declares directly below at
+// whose fingerprint under fp is want; two such names bind neither.
+func (t descTree) declaredName(at, want string, fp func([]byte) string) (name string, ok bool) {
+	for path := range t.kinds {
+		rest, below := strings.CutPrefix(path, at)
+		if !below || rest == "" {
+			continue
+		}
+		segs := Path{segs: rest}.segments()
+		if len(segs) != 1 || segs[0][0] != segName || fp([]byte(segs[0][1:])) != want {
+			continue
+		}
+		if ok {
+			return "", false
+		}
+		name, ok = segs[0][1:], true
+	}
+	return name, ok
+}
+
+// passPos is a position in a stored row: its typed path as stored, and
+// the descriptor paths of the stored and the build's descriptor that
+// describe it.
 type passPos struct {
 	path              Path
-	printed           string
 	stored, built     string
 	inStored, inBuilt bool
 }
@@ -191,28 +237,19 @@ func (p *passTable) root() passPos {
 }
 
 // step answers the position of at's member name, or of its element when
-// elem is true. A name prints quoted only as a member the build's
-// descriptor declares there, else as its fingerprint; a map key prints
-// as "{}".
+// elem is true; a member of a stored map is its map value.
 func (p *passTable) step(at passPos, name string, elem bool) passPos {
 	var n passPos
-	var seg, builtSeg byte
+	var seg byte
 	n.stored, seg, n.inStored = p.stored.child(at.stored, at.inStored, name, elem)
-	n.built, builtSeg, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
-	var printed string
+	n.built, _, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
 	switch {
 	case elem:
-		n.path, printed = at.path.Elem(), "[]"
+		n.path = at.path.Elem()
 	case seg == segMap:
-		n.path, printed = at.path.MapValue(), "{}"
-	case n.inBuilt && builtSeg == segName:
-		n.path, printed = at.path.Member(name), strconv.Quote(name)
+		n.path = at.path.MapValue()
 	default:
-		n.path, printed = at.path.Member(name), p.fp([]byte(name))
-	}
-	n.printed = printed
-	if at.printed != "" {
-		n.printed = at.printed + "." + printed
+		n.path = at.path.Member(name)
 	}
 	return n
 }
@@ -260,7 +297,7 @@ type roundTrip struct {
 }
 
 func (r *roundTrip) report(at passPos, kind string) {
-	m := piece{kind: pieceMember, name: at.path.segs, revision: kind, printed: cmp.Or(at.printed, "(root)")}
+	m := memberPiece(r.p.ns, r.p.table, at.path, kind)
 	if !slices.ContainsFunc(r.found, func(f piece) bool { return f.name == m.name && f.revision == m.revision }) {
 		r.found = append(r.found, m)
 	}

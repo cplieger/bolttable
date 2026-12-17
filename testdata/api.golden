@@ -1138,13 +1138,13 @@ type JournalEntry struct {
 	// Cause is the table ID whose own reason started the clear, for
 	// ClearCascade and ClearGrouped; empty otherwise.
 	Cause string
-	// Findings are the clear triggers that made the table a clear
-	// candidate, in the order codec, descriptor-format, member-kind,
-	// constraint, reserved, descriptor, then by what each names, compared
-	// before a name reads [*]; the first gives Reason, ClearConstraint for
-	// a reserved one.
-	// Each holds its Declaration in SchemaGolden's form, as the clearing
-	// build named it, and up to 8 keyed fingerprints in Keys. Empty for
+	// Findings are the clear triggers that made the table a candidate, in
+	// the order codec, descriptor-format, member-kind, constraint,
+	// reserved, descriptor, then by what each names before a name reads
+	// [*]; the first gives Reason, ClearConstraint for a reserved one. Each
+	// Declaration names what the reading build declares at that place, [*]
+	// or a member's fingerprint elsewhere, and reads [*] for an entry an
+	// earlier tag wrote. Keys holds up to 8 row fingerprints. Empty for
 	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
@@ -1444,10 +1444,6 @@ type Options struct {
 	// required.
 	Name string
 
-	// Build is the app's version string, recorded in the file by Create;
-	// required.
-	Build string
-
 	// Reset configures the copies an open takes before it deletes or
 	// rewrites rows.
 	Reset ResetPolicy
@@ -1463,9 +1459,9 @@ type Options struct {
 	Retention int
 	// Has unexported fields.
 }
-    Options configures Open and Create. Every zero value but Build's and Name's
-    works and means the default its field names. Open and Create copy every
-    value they keep, so a caller may change or reuse o afterwards.
+    Options configures Open and Create. Every zero value but Name's works and
+    means the default its field names. Open and Create copy every value they
+    keep, so a caller may change or reuse o afterwards.
 
 type OrderedKeyOptions struct {
 	// Format is the app's stable name for the layout, in reverse-DNS form
@@ -1718,11 +1714,10 @@ type Removed struct {
 
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	// UndeclaredSealed names, by qualified name, each table the file stores
-	// Sealed that the build does not declare and that holds a row;
-	// storecmd's rotate-key refuses while one stands.
-	UndeclaredSealed []string
-	Upgrade          UpgradeReport
+	Upgrade       UpgradeReport
+	// UndeclaredSealed counts the tables the file stores Sealed that the
+	// build does not declare.
+	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
 }
@@ -2367,12 +2362,11 @@ type Store struct {
     Store is a store the kit created under t.TempDir(), served by a Live.
 
 func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store
-    NewStore creates a store at a new path under t.TempDir() with s and o:
-    Create, closing the *DB it returns (no open of a Live creates a file),
-    then NewLive, then setup on that handle, then Live.Open, so the first open
-    already runs the app's hooks. It closes the current handle in t.Cleanup.
-    A failure, setup's included, fails the test. An empty o.Build or o.Name is
-    set to "bolttabletest" (both are required); NewDB does the same.
+    NewStore creates a store under t.TempDir() with s and o, served by a Live:
+    setup runs on that Live before its first open, so the first open already
+    runs the app's hooks. The current handle closes in t.Cleanup. A failure,
+    setup's included, fails the test. An empty o.Name is set to "bolttabletest",
+    as NewDB does.
 
 func (st *Store) Crash(t testing.TB)
     Crash is a restart after a kill: Crash on the current handle, then a fresh

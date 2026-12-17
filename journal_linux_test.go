@@ -33,7 +33,7 @@ func init() {
 		cl := clearable()
 		path := createContract(t, valued(cl, jsonValue[labelsRow]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"labels":{"` + marker + `":1},"` + marker + `":"` + marker + `"}`})
-		db, err := bolttable.Open(t.Context(), path, valued(cl, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+		db, err := bolttable.Open(t.Context(), path, valued(cl, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Logger: logger})
 		if err != nil {
 			return err
 		}
@@ -90,10 +90,10 @@ func clearedTwice(t *testing.T) (string, contract) {
 	cl := clearable()
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	openPending(t, path, revised(cl, "app.t", "b"), "build-b")
+	openPending(t, path, revised(cl, "app.t", "b"))
 	last := revised(cl, "app.t", "c")
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	openPending(t, path, last, "build-c")
+	openPending(t, path, last)
 	return path, last
 }
 
@@ -112,7 +112,7 @@ func TestJournalEntryPerClearedTable(t *testing.T) {
 	t.Run("an open's clear", func(t *testing.T) {
 		path := newPath(t)
 		start := time.Now()
-		entries, epoch := openPending(t, path, revised(stored, "app.t", "b"), "build-b")
+		entries, epoch := openPending(t, path, revised(stored, "app.t", "b"))
 		end := time.Now()
 		wantClosureEntries(t, entries, epoch, bolttable.ClearCodec)
 		for i, e := range entries {
@@ -126,7 +126,7 @@ func TestJournalEntryPerClearedTable(t *testing.T) {
 	})
 	t.Run("Tx.Clear", func(t *testing.T) {
 		path := newPath(t)
-		db, tables := openUnder(t, path, stored, "build-a")
+		db, tables := openUnder(t, path, stored)
 		now := time.Now().Add(-time.Hour).Truncate(time.Second)
 		var entries []bolttable.JournalEntry
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -185,11 +185,11 @@ func TestJournalSurvivesCrash(t *testing.T) {
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 	build := revised(cl, "app.t", "b")
-	earlier, earlierEpoch := openPending(t, path, build, "build-b")
+	earlier, earlierEpoch := openPending(t, path, build)
 	if len(earlier) != 1 {
 		t.Fatalf("the clearing open left %+v, want one entry", earlier)
 	}
-	l := newLive(t, path, build.schema(t), bolttable.Options{Name: "app", Build: "build-b"})
+	l := newLive(t, path, build.schema(t), bolttable.Options{Name: "app"})
 	var stale, own error
 	var listed []bolttable.JournalEntry
 	var hookEpoch [16]byte
@@ -216,14 +216,14 @@ func TestJournalSurvivesCrash(t *testing.T) {
 	if err := l.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
-	if entries, _ := openPending(t, path, build, "build-b"); len(entries) != 0 {
+	if entries, _ := openPending(t, path, build); len(entries) != 0 {
 		t.Errorf("after the acknowledgement PendingResets = %+v, want none", entries)
 	}
 }
 
 func TestAckClearExact(t *testing.T) {
 	path, last := clearedTwice(t)
-	db, tables := openUnder(t, path, last, "build-c")
+	db, tables := openUnder(t, path, last)
 	entries := pendingOf(t, db)
 	if len(entries) != 2 || tableHalf(entries[0].Generation) != 2 || tableHalf(entries[1].Generation) != 3 {
 		t.Fatalf("PendingResets = %+v, want app.t's entries at table generations 2 and 3", entries)
@@ -262,10 +262,10 @@ func TestPendingEntryNeverLost(t *testing.T) {
 	cl := grouped(grouped(clearable(), "app.t", "app.g"), "app.u", "app.g")
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	openPending(t, path, revised(cl, "app.t", "b"), "build-b")
+	openPending(t, path, revised(cl, "app.t", "b"))
 	withoutU := contract{namespaces: cl.namespaces, tables: []ctable{revised(cl, "app.t", "b").tables[0]}}
 	withoutU.tables[0].o.ClearGroup = ""
-	db, _ := openUnder(t, path, withoutU, "build-c")
+	db, _ := openUnder(t, path, withoutU)
 	var u bolttable.JournalEntry
 	for _, e := range pendingOf(t, db) {
 		if e.Table == "app.u" {
@@ -314,7 +314,7 @@ func TestPendingEntryNeverLost(t *testing.T) {
 func TestPendingResetsReported(t *testing.T) {
 	path, last := clearedTwice(t)
 	rec, logger := newRecorder()
-	l := newLive(t, path, last.schema(t), bolttable.Options{Name: "app", Build: "build-c", Logger: logger})
+	l := newLive(t, path, last.schema(t), bolttable.Options{Name: "app", Logger: logger})
 	var hooked []bolttable.JournalEntry
 	mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
 		hooked = r.PendingResets
@@ -374,7 +374,7 @@ func TestPendingLogNamesOnlyDeclared(t *testing.T) {
 	putJournalEntry(t, path, "app", "app.z", string(bolttable.ClearCodec))
 	putJournalEntry(t, path, "app.other", "app.t", string(bolttable.ClearCodec))
 	rec, logger := newRecorder()
-	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Build: "build-b", Logger: logger})
+	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,8 +398,8 @@ func TestJournalKeepsFindings(t *testing.T) {
 	const secret = "row-value-Zq4"
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"` + secret + `"}`})
 	key := fileFingerprint(t, path, rowKey(1))
-	openPending(t, path, cl, "build-b")
-	entries, _ := openPending(t, path, cl, "build-b")
+	openPending(t, path, cl)
+	entries, _ := openPending(t, path, cl)
 	if len(entries) != 1 || len(entries[0].Findings) != 1 {
 		t.Fatalf("after a restart PendingResets = %+v, want one entry with one finding", entries)
 	}
@@ -415,9 +415,10 @@ func TestJournalKeepsFindings(t *testing.T) {
 	}
 }
 
-// journalValue encodes a journal entry's value as the journal's on-disk layout
-// gives it: the reason, the cause, the finding count and each finding's
-// reason, declaration, key count and keys, then At's Unix nanoseconds.
+// journalValue encodes a journal entry's value in the layout an earlier
+// tag wrote: the reason, the cause, the finding count and each finding's
+// reason, printed declaration, key count and keys, then At's Unix
+// nanoseconds.
 func journalValue(reason, cause string, keys []string, at time.Time) []byte {
 	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
 	b := str(str(nil, reason), cause)
@@ -444,7 +445,7 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := createContract(t, cl)
-			db, _ := openUnder(t, path, cl, "build-a")
+			db, _ := openUnder(t, path, cl)
 			closeDB(t, db)
 			writeEngine(t, path, func(tx *bbolt.Tx) error {
 				j, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("journal"))
@@ -453,7 +454,7 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 				}
 				return j.Put(kv[0], kv[1])
 			})
-			db, _ = openUnder(t, path, cl, "build-a")
+			db, _ = openUnder(t, path, cl)
 			err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 				_, err := r.PendingResets()
 				return err
@@ -463,7 +464,7 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the same layout reads", func(t *testing.T) {
+	t.Run("an entry an earlier tag wrote reads [*]", func(t *testing.T) {
 		path := createContract(t, cl)
 		at := time.Unix(1700000000, 5)
 		writeEngine(t, path, func(tx *bbolt.Tx) error {
@@ -473,11 +474,20 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 			}
 			return j.Put(good, journalValue("descriptor", "", []string{"0123456789abcdef"}, at))
 		})
-		db, _ := openUnder(t, path, cl, "build-a")
+		db, _ := openUnder(t, path, cl)
 		entries := pendingOf(t, db)
-		if len(entries) != 1 || entries[0].Reason != bolttable.ClearDescriptor || !entries[0].At.Equal(at) ||
-			tableHalf(entries[0].Generation) != 1 || entries[0].Findings[0].Keys[0] != "0123456789abcdef" {
-			t.Errorf("PendingResets = %+v, want the planted entry", entries)
+		if len(entries) != 1 || entries[0].Namespace != "app" || entries[0].Table != "app.t" || entries[0].Reason != bolttable.ClearDescriptor ||
+			entries[0].Cause != "" || !entries[0].At.Equal(at) || tableHalf(entries[0].Generation) != 1 || len(entries[0].Findings) != 1 {
+			t.Fatalf("PendingResets = %+v, want the planted entry", entries)
+		}
+		if f := entries[0].Findings[0]; f.Reason != bolttable.FindingDescriptor || f.Declaration != "[*]" || !slices.Equal(f.Keys, []string{"0123456789abcdef"}) {
+			t.Errorf("the planted finding reads %+v, want its reason and keys with the declaration [*]", f)
+		}
+		if err := ack(t, db, entries[0]); err != nil {
+			t.Fatalf("AckClear of the planted entry: %v", err)
+		}
+		if left := pendingOf(t, db); len(left) != 0 {
+			t.Errorf("after its AckClear PendingResets = %+v, want none", left)
 		}
 	})
 }

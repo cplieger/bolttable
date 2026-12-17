@@ -1,20 +1,17 @@
 package bolttable_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 )
 
 func init() {
-	sealedStoredArms["undeclared and populated in Report"] = undeclaredSealedArm
+	sealedStoredArms["undeclared in Report"] = undeclaredSealedArm
 }
 
-// undeclaredSealedArm stores two Sealed tables, one holding a row, and
-// opens a build that declares neither, beside a declared Sealed table
-// holding a row: Report.UndeclaredSealed names the populated undeclared
-// one only, by qualified name.
+// undeclaredSealedArm: an undeclared Sealed table counts whether or not it
+// holds a row, and a declared one never does.
 func undeclaredSealedArm(t *testing.T) {
 	stored := contract{
 		namespaces: []cns{{id: "app"}},
@@ -29,13 +26,13 @@ func undeclaredSealedArm(t *testing.T) {
 	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
 	putRows(t, path, "app", "app.w", map[uint64]string{1: `{"n":1}`})
 	build := contract{namespaces: stored.namespaces, tables: []ctable{stored.tables[0], stored.tables[3]}}
-	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Build: "build-b"})
+	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeDB(t, db)
 	r, err := db.Report(t.Context())
-	if err != nil || !slices.Equal(r.UndeclaredSealed, []string{"app.u"}) {
-		t.Errorf("Report = %+v, %v; want UndeclaredSealed [app.u]", r, err)
+	if err != nil || r.UndeclaredSealed != 2 {
+		t.Errorf("Report = %+v, %v; want UndeclaredSealed 2", r, err)
 	}
 }

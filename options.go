@@ -9,9 +9,9 @@ import (
 	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
-// Options configures Open and Create. Every zero value but Build's and
-// Name's works and means the default its field names. Open and Create copy
-// every value they keep, so a caller may change or reuse o afterwards.
+// Options configures Open and Create. Every zero value but Name's works
+// and means the default its field names. Open and Create copy every value
+// they keep, so a caller may change or reuse o afterwards.
 type Options struct {
 	// Logger receives the library's operator log lines, each with the
 	// open's Name as its part. Lines carry kinds and counts, never key,
@@ -57,10 +57,6 @@ type Options struct {
 	// required.
 	Name string
 
-	// Build is the app's version string, recorded in the file by Create;
-	// required.
-	Build string
-
 	// Reset configures the copies an open takes before it deletes or
 	// rewrites rows.
 	Reset ResetPolicy
@@ -105,8 +101,6 @@ func (o *Options) accepted() (Options, error) {
 	switch {
 	case o.Name == "":
 		return Options{}, fmt.Errorf("%w: Options.Name is required", ErrMisuse)
-	case o.Build == "":
-		return Options{}, fmt.Errorf("%w: Options.Build is required", ErrMisuse)
 	case o.LockWait < 0:
 		return Options{}, fmt.Errorf("%w: Options.LockWait is negative", ErrMisuse)
 	case o.Reset.Keep < 0:

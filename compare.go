@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -43,8 +42,8 @@ type plan struct {
 	created       []*tableDef
 	newNamespaces []*Namespace
 	damaged       []DamagedRows // the rows the decode pass skipped, by table
-	sealed        []sealedTable // the stored Sealed tables the build does not declare
 	cleared       []clearedTable
+	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
 	attempt       uint64
 	silentOff     bool // a stored Silent table is declared without it
@@ -76,6 +75,12 @@ type comparison struct {
 	candidates map[string]*clearCandidate // by table ID
 	differing  [][2]string                // the parent and child of each stored cascade the build lacks or declares otherwise
 	cleared    []clearedTable             // the tables of every closure that clears
+	key        fingerprintKey             // the file's, which keys a member's names
+}
+
+// renderer publishes c's findings as its build reads its file.
+func (c *comparison) renderer() *renderer {
+	return &renderer{s: c.s, key: c.key}
 }
 
 // difference is a Difference before publication: its findings.
@@ -84,22 +89,16 @@ type difference struct {
 	findings []finding
 }
 
-// sealedTable is a stored Sealed table the build does not declare.
-type sealedTable struct {
-	ns, id, name string // its namespace ID, table ID and qualified name
-}
-
-// undeclaredSealed answers the stored Sealed tables s does not declare
-// in their stored namespace, by qualified name.
-func (c *comparison) undeclaredSealed() []sealedTable {
-	var out []sealedTable
+// undeclaredSealed counts the stored Sealed tables the build does not
+// declare in their stored namespace.
+func (c *comparison) undeclaredSealed() int {
+	n := 0
 	for id, st := range c.tables {
 		if st.rec.sealed && c.decl[id] == nil {
-			out = append(out, sealedTable{ns: st.m.namespace, id: id, name: qualified(st.m.name, st.rec.name)})
+			n++
 		}
 	}
-	slices.SortFunc(out, func(a, b sealedTable) int { return strings.Compare(a.name, b.name) })
-	return out
+	return n
 }
 
 // compare decides the open's plan from the stored manifests and s, in tx,
@@ -151,7 +150,7 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 // nothing yet.
 func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 	c := &comparison{
-		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{},
+		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, key: fileKey(tx),
 		diffs: map[[2]string]*difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{},
 	}
 	for _, m := range stored {
@@ -286,7 +285,7 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 			c.block(d, stepRebuild, new(d.derivedPiece(id)))
 		case id.kind != 'u':
 		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
-			c.constraint(d, FindingReserved, declaredPiece("unique index "+id.name+" (reserved under revision "+id.revision+")", id.name, id.revision))
+			c.constraint(d, FindingReserved, d.derivedPiece(id))
 		case slices.Contains(st.entry.derived, id):
 		case st.m.clearable && d.ns.clearable:
 			c.clearTrigger(d, newFinding(FindingConstraint, d.derivedPiece(id)))
@@ -345,7 +344,7 @@ func (c *comparison) declaredCascades(stored map[string]bool) {
 // declaredCascade is declaredCascades' check of d's cascade cs.
 func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[string]bool) {
 	if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
-		decl := declaredPiece("cascade "+cs.name+" (reserved under revision "+cs.revision+")", string(cs.identity()), "")
+		decl := d.cascadePiece(cs)
 		if c.clearableBoth(cs.child) {
 			c.clearTrigger(cs.child, newFinding(FindingReserved, decl))
 		} else {
@@ -353,7 +352,7 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 		}
 	}
 	if !stored[cascadeKey(d.ns.id, cs.identity())] && c.clearableBoth(cs.child) {
-		c.clearTrigger(cs.child, newFinding(FindingConstraint, declaredPiece("cascade "+cs.name+" (revision "+cs.revision+")", string(cs.identity()), "")))
+		c.clearTrigger(cs.child, newFinding(FindingConstraint, d.cascadePiece(cs)))
 	}
 }
 
@@ -449,7 +448,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	}
 	superseded, known := knownFormats[e.descFormat]
 	if !known {
-		c.trigger(d, st.m, newFinding(FindingDescriptorFormat, literal("descriptor format d"+strconv.Itoa(int(e.descFormat)))))
+		c.trigger(d, st.m, newFinding(FindingDescriptorFormat, formatPiece(e.descFormat)))
 		return nil
 	}
 	stored, ok := decodeD1(e.desc)
@@ -457,7 +456,7 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 		return c.s.manifestFault(d.ns.id, d.id)
 	}
 	built, _ := decodeD1([]byte(d.desc.bytes))
-	if kinds := kindDifferences(stored, built); len(kinds) > 0 {
+	if kinds := kindDifferences(d, stored, built); len(kinds) > 0 {
 		c.trigger(d, st.m, kinds...)
 		return nil
 	}
@@ -527,10 +526,11 @@ func joinSegments(segs []string) string {
 	return string(b)
 }
 
-// kindDifferences answers a member-kind finding for every member both
-// descriptors carry whose kind differs, an emission change counted when
-// the omitted value can decode to something other than what was written.
-func kindDifferences(stored, built []member) []finding {
+// kindDifferences answers a member-kind finding of d for every member
+// both descriptors carry whose kind differs, an emission change counted
+// when the omitted value can decode to something other than what was
+// written.
+func kindDifferences(d *tableDef, stored, built []member) []finding {
 	var out []finding
 	for _, a := range stored {
 		i := slices.IndexFunc(built, func(b member) bool { return b.path == a.path })
@@ -544,7 +544,7 @@ func kindDifferences(stored, built []member) []finding {
 				a.omitZero == omitIsZero || b.omitZero == omitIsZero
 		}
 		if differs {
-			out = append(out, newFinding(FindingMemberKind, declaredPiece("member "+cmp.Or(a.path.String(), "(root)"), a.path.segs, "")))
+			out = append(out, newFinding(FindingMemberKind, memberPiece(d.ns.id, d.id, a.path, "")))
 		}
 	}
 	return out
@@ -568,20 +568,25 @@ func decodeD1(b []byte) ([]member, bool) {
 		if len(out) > 0 && slices.Compare(out[len(out)-1].path.segments(), m.path.segments()) >= 0 {
 			return nil, false
 		}
+		if s := m.path.segments(); len(s) > 0 && s[len(s)-1][0] == segCycle && m != (member{path: m.path}) {
+			return nil, false // a cycle marker carries no member fields
+		}
 		out = append(out, m)
 	}
 	return out, r.end()
 }
 
 // validDescriptorPath reports whether segs split into a descriptor's
-// segments: a name, an element, a map value or a cycle level.
+// segments: a name, an element, a map value or, last, a cycle level.
 func validDescriptorPath(segs []byte) bool {
 	r := byteReader{b: segs}
+	cycled := false
 	for len(r.b) > 0 {
 		seg := r.bytes()
-		if r.bad || len(seg) == 0 {
+		if r.bad || len(seg) == 0 || cycled {
 			return false
 		}
+		cycled = seg[0] == segCycle
 		switch seg[0] {
 		case segName:
 		case segElem, segMap:
@@ -645,7 +650,7 @@ func (c *comparison) contractError() *ContractError {
 		for _, td := range c.diffs {
 			slices.SortFunc(td.findings, compareFindings)
 			df := td.at
-			df.Findings = c.s.publishAll(td.findings)
+			df.Findings = c.renderer().publishAll(td.findings)
 			ce.Differences = append(ce.Differences, df)
 		}
 		slices.SortFunc(ce.Differences, func(a, b Difference) int {
@@ -801,13 +806,9 @@ func unionRecords(a, b [][]byte) [][]byte {
 // each commit point that commits.
 var commitPointStatsHook func(bbolt.TxStats)
 
-// commitPoint applies p in one library write transaction: the
-// cleared tables' moves into the retired area, the created namespaces'
-// and tables' buckets and the cleared tables' empty ones, the raised
-// generation, each changed manifest replaced whole, the build record, the
-// clears' journal entries and the one reserved mark. A plan that changes
-// nothing writes nothing.
-func commitPoint(h *handle, p *plan, build string) (err error) {
+// commitPoint applies p in one library write transaction; a plan that
+// changes nothing writes nothing.
+func commitPoint(h *handle, p *plan) (err error) {
 	if p.empty() {
 		return nil
 	}
@@ -819,7 +820,7 @@ func commitPoint(h *handle, p *plan, build string) (err error) {
 		ph.rollback()
 		err = ph.answer(err)
 	}()
-	if err := p.write(ph, build); err != nil {
+	if err := p.write(ph); err != nil {
 		return err
 	}
 	ph.writes++
@@ -832,7 +833,7 @@ func commitPoint(h *handle, p *plan, build string) (err error) {
 	return nil
 }
 
-func (p *plan) write(ph *physical, build string) error {
+func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
@@ -852,7 +853,7 @@ func (p *plan) write(ph *physical, build string) error {
 		return err
 	}
 	lib := tx.Bucket(libraryBucket)
-	if err := p.writeRecords(lib, build); err != nil {
+	if err := p.writeContract(lib); err != nil {
 		return err
 	}
 	p.at = time.Now()
@@ -861,18 +862,6 @@ func (p *plan) write(ph *physical, build string) error {
 	}
 	if p.marks() {
 		return ph.logMark()
-	}
-	return nil
-}
-
-// writeRecords writes p's library records into lib: the raised
-// generation, each changed manifest and the build record.
-func (p *plan) writeRecords(lib *bbolt.Bucket, build string) error {
-	if err := p.writeContract(lib); err != nil {
-		return err
-	}
-	if err := lib.Put(buildKeyName, []byte(build)); err != nil {
-		return engineFault("write the build record", err)
 	}
 	return nil
 }

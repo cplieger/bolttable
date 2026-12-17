@@ -580,7 +580,7 @@ func goldenStore(t testing.TB, s any) *bolttable.DB {
 	t.Helper()
 	schema, _ := s.(*bolttable.Schema)
 	db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "golden.db"), schema,
-		bolttable.Options{Name: "golden", Build: "bolttabletest"}, nil)
+		bolttable.Options{Name: "golden"}, nil)
 	if err != nil {
 		t.Fatalf("a temporary store: %v", err)
 	}

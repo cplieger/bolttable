@@ -46,8 +46,8 @@ func Owner() *httpwire.Owner {
 // follows so a declared function's error answers callback even when it
 // wraps a classed sentinel; ErrCommitUnknown precedes the classes because
 // the fence it raises also matches a classed sentinel. The classed
-// sentinels follow in OutageClass's order, then the clean and
-// no-transaction refusals.
+// sentinels follow in OutageClass's order, ahead of the refusals, because
+// ErrUpgrade can wrap ErrNoSpace's *SpaceError.
 var coded = []struct {
 	err    error
 	answer func(error, time.Time) *httpwire.Error
@@ -65,6 +65,7 @@ var coded = []struct {
 	{name: "ErrWriteFenced", err: bolttable.ErrWriteFenced, code: classCode(bolttable.ClassUnwritable)},
 	{name: "ErrFileRefused", err: bolttable.ErrFileRefused, code: classCode(bolttable.ClassUnwritable)},
 	{name: "ErrSequenceExhausted", err: bolttable.ErrSequenceExhausted, code: classCode(bolttable.ClassUnwritable)},
+	{name: "ErrUpgrade", err: bolttable.ErrUpgrade, code: classCode(bolttable.ClassUnwritable)},
 	{name: "ErrClosed", err: bolttable.ErrClosed, code: httpwire.CodeStoreUnavailable, answer: storeUnavailable},
 	{name: "ErrCloseFailed", err: bolttable.ErrCloseFailed, code: classCode(bolttable.ClassUnreadable)},
 	{name: "ErrInternal", err: bolttable.ErrInternal, code: classCode(bolttable.ClassUnreadable)},
@@ -73,6 +74,7 @@ var coded = []struct {
 	{name: "ErrExists", err: bolttable.ErrExists, code: codeExists},
 	{name: "ErrLocked", err: bolttable.ErrLocked, code: codeLocked},
 	{name: "ErrNoSpace", err: bolttable.ErrNoSpace, code: codeNoSpace},
+	{name: "ErrUpgradePending", err: bolttable.ErrUpgradePending, code: codeUpgradePending},
 }
 
 // outside is every sentinel with no class that only a handler defect
@@ -88,6 +90,7 @@ var outside = []struct {
 	{bolttable.ErrTooLarge, "ErrTooLarge", "a handler stores only keys and values it bounded, so one over a limit is its defect"},
 	{bolttable.ErrCounterRange, "ErrCounterRange", "a counter leaving the int64 range is a fault of the weights the app declared"},
 	{bolttable.ErrNoOp, "ErrNoOp", "a write that needs an Op without one bound is a handler defect"},
+	{bolttable.ErrClearUnacknowledged, "ErrClearUnacknowledged", "a transaction that clears a table acknowledges the entries its clear wrote, so one left pending is a handler defect"},
 }
 
 // through is every exported error type, each answered through the
@@ -97,6 +100,7 @@ var through = []struct {
 	why string
 }{
 	{reflect.TypeFor[*bolttable.CallbackError](), "matches ErrCallback"},
+	{reflect.TypeFor[*bolttable.ClearRefusedError](), "matches ErrNewerBuild: each block is a contract another build stored"},
 	{reflect.TypeFor[*bolttable.ClosedError](), "matches ErrClosed, whose entry reads its facts"},
 	{reflect.TypeFor[*bolttable.ConflictError](), "matches ErrConflict"},
 	{reflect.TypeFor[*bolttable.ContractError](), "matches ErrNewerBuild"},

@@ -10,7 +10,7 @@ It is licensed under Apache-2.0.
 
 boltwire is built for apps that serve a bolttable store through httpwire rows and want every store error to reach the client as a code it can act on.
 
-- Every sentinel and error type bolttable exports has an answer. A store outage answers its class's code (`damaged`, `unwritable` and the rest) as a 503 that committed nothing, a commit callback's error answers `callback`, and a programming error answers `internal_error`.
+- Every sentinel and error type bolttable exports has an answer. A store outage answers its class's code (`damaged`, `unwritable` and the rest) as a 503 that committed nothing, a commit callback's error answers `callback`, and a programming error answers `internal_error`. A read that a pending upgrade refuses answers `upgrade_pending`, a 503.
 - `ErrCommitUnknown` answers `outcome_unknown`, so the client reads the write's result before it sends the write again.
 - A closed store answers `503 store_unavailable` with `Retry-After: 5` and a `StoreUnavailable` detail naming the store and why it does not serve, never a path or error text.
 - Each outage class code is one `httpserver.OutagePage` accepts, so an outage page and an API answer name the same class.

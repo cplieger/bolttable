@@ -157,12 +157,11 @@ func noUser(context.Context, *bolttable.ReadTx) (bool, error) { return false, ni
 func noReseal(*bolttable.DB) sealed.ResealHook { return sealed.ResealHook{} }
 
 // privateDir makes dir at 0700.
-func privateDir(t *testing.T, dir string) string {
+func privateDir(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return dir
 }
 
 // validConfig answers a configuration OpenOffline accepts, under a fresh

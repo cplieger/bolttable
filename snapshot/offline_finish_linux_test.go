@@ -56,9 +56,8 @@ type install struct {
 	mark         []byte
 }
 
-// plant writes p's state under path's lease and answers the staged file's
-// base name ("" with none). The lease is released before it returns.
-func plant(t *testing.T, path string, p install) string {
+// plant writes p's state under path's lease, released before it returns.
+func plant(t *testing.T, path string, p install) {
 	t.Helper()
 	privateDir(t, filepath.Dir(path))
 	if p.live != "" {
@@ -75,7 +74,6 @@ func plant(t *testing.T, path string, p install) string {
 			t.Fatal(err)
 		}
 	}()
-	var base string
 	if p.staged != "" {
 		name, err := l.WorkFile("stage")
 		if err != nil {
@@ -84,14 +82,12 @@ func plant(t *testing.T, path string, p install) string {
 		if err := os.WriteFile(name, []byte(p.staged), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		base = filepath.Base(name)
 	}
 	if p.mark != nil {
 		if err := l.MarkInstall(p.mark); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return base
 }
 
 // stageName draws a WorkFile("stage") name for path without a file.

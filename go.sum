@@ -6,8 +6,8 @@ github.com/cplieger/go/health/v2 v2.1.0-dev.11 h1:EjP1+Fx2J3l1ECCac7LO+2hrSSJ7kf
 github.com/cplieger/go/health/v2 v2.1.0-dev.11/go.mod h1:FC8nFKyYDU/G6rv7xOPrzco12wJcqCYZ0hl49Z6wnnA=
 github.com/cplieger/go/masked v1.1.0-dev.3 h1:nEwyyv7ZxVqFXgimG9qCwxwHGM3mRWK41TWwDehDd9U=
 github.com/cplieger/go/masked v1.1.0-dev.3/go.mod h1:N0eIef0pWyTxOuLGCA1z0aWB1XDMk7SFRePPF39R/eQ=
-github.com/cplieger/go/sealed/v2 v2.0.0-dev.10 h1:UrerydAp9B9MDjR0yD2WpW4xEkQR8UYgkhpeTxzw6/Y=
-github.com/cplieger/go/sealed/v2 v2.0.0-dev.10/go.mod h1:NQHG4MKnex4bN2QMbMDOQQ3GpUQ9yF20/0xTmYI++i8=
+github.com/cplieger/go/sealed/v2 v2.0.0-dev.11 h1:PsRcyo9E2zpZ1Cv23edbqWxzWyCjWaUMXp8XL1I/IhU=
+github.com/cplieger/go/sealed/v2 v2.0.0-dev.11/go.mod h1:NQHG4MKnex4bN2QMbMDOQQ3GpUQ9yF20/0xTmYI++i8=
 github.com/cplieger/go/slogx v1.2.0-dev.6 h1:jFf+qUR2DMFA66+a6NdW0Rk8CHffNWJOAHZeeC7K25M=
 github.com/cplieger/go/slogx v1.2.0-dev.6/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

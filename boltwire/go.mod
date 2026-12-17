@@ -6,7 +6,7 @@ require (
 	github.com/cplieger/bolttable/v2 v2.0.0-dev.7
 	github.com/cplieger/go/apptest v1.0.0-dev.17
 	github.com/cplieger/go/errcode v1.0.0-dev.8
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.53
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.54
 	github.com/cplieger/go/httpwire v1.0.0-dev.70
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.31
 )

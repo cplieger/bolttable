@@ -421,14 +421,13 @@ type retiredTxs struct {
 	release chan struct{}
 	first   chan struct{}
 	keys    []int
-	held    []time.Duration
 	mu      sync.Mutex
 	hold    atomic.Bool
 }
 
-func (r *retiredTxs) record(keys int, held time.Duration) {
+func (r *retiredTxs) record(keys int) {
 	r.mu.Lock()
-	r.keys, r.held = append(r.keys, keys), append(r.held, held)
+	r.keys = append(r.keys, keys)
 	first := len(r.keys) == 1
 	r.mu.Unlock()
 	if first && r.first != nil {
@@ -439,10 +438,10 @@ func (r *retiredTxs) record(keys int, held time.Duration) {
 	}
 }
 
-func (r *retiredTxs) seen() (keys []int, held []time.Duration) {
+func (r *retiredTxs) seen() []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.keys), slices.Clone(r.held)
+	return slices.Clone(r.keys)
 }
 
 func TestRetiredDeletionInChunks(t *testing.T) {
@@ -450,29 +449,39 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", manyRows(200_000))
 	build := revised(cl, "app.t", "b")
-	rec := &retiredTxs{release: make(chan struct{})}
-	rec.hold.Store(true)
-	restore := bolttable.SetRetiredTxHook(rec.record)
-	t.Cleanup(restore)
+	rec := &retiredTxs{}
+	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+	var txs atomic.Int64
+	holding, resume := make(chan struct{}), make(chan struct{})
+	t.Cleanup(bolttable.SetRetiredTxFault(func() error {
+		if txs.Add(1) == 2 {
+			close(holding)
+			<-resume
+		}
+		return nil
+	}))
 	db, tables := openUnder(t, path, build)
-	var wait time.Duration
+	<-holding
+	var during int
 	done := make(chan error, 1)
 	go func() {
-		start := time.Now()
 		done <- db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			wait = time.Since(start)
+			during = len(rec.seen())
 			return tables["app.t"].Put(tx, 1, &row{N: 1})
 		})
 	}()
-	time.Sleep(10 * time.Millisecond)
-	close(rec.release)
+	waitsForWriter(t, "bolttable/v2.(*DB).update(")
+	close(resume)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if during > 2 {
+		t.Errorf("a writer waiting on the deletion's second transaction ran after %d of them, want right after that one", during)
 	}
 	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	keys, held := rec.seen()
+	keys := rec.seen()
 	if len(keys) < 200 {
 		t.Errorf("the deletion ran %d transactions for 200,000 keys, want at least 200", len(keys))
 	}
@@ -480,9 +489,6 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		if k > 1000 {
 			t.Errorf("retired transaction %d deleted %d keys, want at most 1,000", i, k)
 		}
-	}
-	if longest := slices.Max(held[1:]); wait >= 2*longest+10*time.Millisecond {
-		t.Errorf("a writer started during the deletion waited %v, want under two transactions' time (longest %v) after the deletion's release", wait, longest)
 	}
 	closeDB(t, db)
 	if n, _ := retiredKeys(t, path); n != 0 {
@@ -506,7 +512,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err == nil {
 			t.Error("the fenced deletion answered nil, want it stopped by the fence")
 		}
-		if keys, _ := rec.seen(); len(keys) != 2 {
+		if keys := rec.seen(); len(keys) != 2 {
 			t.Errorf("the deletion ran %d transactions after the fence, want it stopped at the fenced one", len(keys)-2)
 		}
 		_ = db.Close(closeContext(t))
@@ -533,11 +539,11 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		var after atomic.Int32
 		rec := &retiredTxs{release: make(chan struct{})}
 		rec.hold.Store(true)
-		t.Cleanup(bolttable.SetRetiredTxHook(func(keys int, held time.Duration) {
+		t.Cleanup(bolttable.SetRetiredTxHook(func(keys int) {
 			if closed.Load() {
 				after.Add(1)
 			}
-			rec.record(keys, held)
+			rec.record(keys)
 		}))
 		db, err := openWith(t, path, build, bolttable.Options{})
 		if err != nil {

@@ -125,8 +125,8 @@ const (
 )
 
 // retiredTxHook, set only by tests, sees the keys each transaction of the
-// deletion deleted and how long it held the writer, after it released it.
-var retiredTxHook func(keys int, held time.Duration)
+// deletion deleted, after it released the writer.
+var retiredTxHook func(keys int)
 
 // retiredTxFault, set only by tests, fails each transaction of the
 // deletion with its error before the transaction commits.
@@ -289,18 +289,16 @@ func (db *DB) maintenanceStop() error {
 // answering the keys it deleted and whether retired/ is gone.
 func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 	_ = db.writer.acquire(context.Background())
-	start := time.Now()
 	var d *delivery
 	func() {
 		defer db.writer.release()
 		d, keys, finished, err = db.retiredTx()
 	}()
-	held := time.Since(start)
 	if d != nil {
 		d.run()
 	}
 	if retiredTxHook != nil {
-		retiredTxHook(keys, held)
+		retiredTxHook(keys)
 	}
 	return keys, finished, err
 }

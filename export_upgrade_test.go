@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"context"
-	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -28,8 +27,8 @@ func SetCommitPointStatsHook(f func(bbolt.TxStats)) (restore func()) {
 }
 
 // SetRetiredTxHook makes f see the keys each transaction of the retired
-// area's deletion deleted and how long it held the writer, until restore.
-func SetRetiredTxHook(f func(keys int, held time.Duration)) (restore func()) {
+// area's deletion deleted, until restore.
+func SetRetiredTxHook(f func(keys int)) (restore func()) {
 	retiredTxHook = f
 	return func() { retiredTxHook = nil }
 }

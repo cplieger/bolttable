@@ -128,19 +128,19 @@ func waitTrim(t *testing.T, db *bolttable.DB) {
 	}
 }
 
-// trimWaitsForWriter polls the goroutine stacks for up to five seconds
-// until the open's trim waits for the writer in its next transaction.
-func trimWaitsForWriter(t *testing.T) {
+// waitsForWriter polls the goroutine stacks for up to five seconds until
+// a goroutine whose stack holds the frame caller waits for the writer.
+func waitsForWriter(t *testing.T, caller string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		buf := make([]byte, 1<<20)
 		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if strings.Contains(g, "bolttable/v2.(*DB).logTrimChunk(") && strings.Contains(g, "bolttable/v2.(*writer).acquire(") {
+			if strings.Contains(g, caller) && strings.Contains(g, "bolttable/v2.(*writer).acquire(") {
 				return
 			}
 		}
 	}
-	t.Fatal("the open's trim never waited for the writer")
+	t.Fatalf("no goroutine in %s waited for the writer", caller)
 }
 
 func TestRetentionTrimsOnePerCommit(t *testing.T) {
@@ -256,7 +256,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()
-			trimWaitsForWriter(t)
+			waitsForWriter(t, "bolttable/v2.(*DB).logTrimChunk(")
 			unknown.Store(true)
 			return putRow(users, 2, 2)(tx)
 		})

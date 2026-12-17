@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -74,7 +75,8 @@ func faultedCommit(t *testing.T) error {
 
 // commitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE at
 // the data file's size and SIGXFSZ ignored, a commit that grows the file
-// must fail as known, and once the limit is lifted the next must commit.
+// must fail as known, naming no path, and once the limit is lifted the
+// next must commit.
 func commitPastFileSizeLimit(path string) error {
 	ctx := context.Background()
 	s, err := newStoreSchema()
@@ -103,6 +105,9 @@ func commitPastFileSizeLimit(path string) error {
 	err = db.Update(ctx, grow)
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 		return fmt.Errorf("a commit past RLIMIT_FSIZE = %v, want ErrCommit and not ErrCommitUnknown", err)
+	}
+	if strings.Contains(err.Error(), filepath.Dir(path)) {
+		return fmt.Errorf("a commit past RLIMIT_FSIZE = %q, which names the store's directory", err)
 	}
 	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		return err

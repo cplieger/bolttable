@@ -52,15 +52,8 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 		damaged.Namespace, damaged.Table = d.ns.id, d.id
 		c.damaged = append(c.damaged, damaged)
 	}
-	for _, f := range found {
-		if c.clearableBoth(d) {
-			c.block(d, stepClearDescriptor, f.Declaration)
-		} else {
-			c.add(Difference{Namespace: d.ns.id, Table: d.id, Name: d.name}, f)
-		}
-	}
-	if len(found) > 0 && !c.clearableBoth(d) {
-		c.keptSide(d, st.m)
+	if len(found) > 0 {
+		c.trigger(d, st.m, found...)
 	}
 	return nil
 }
@@ -91,28 +84,28 @@ type passTable struct {
 // answers a finding per declaration, each with the fingerprints of its
 // first rows, and the rows it skipped as damaged: their count and the
 // fingerprints of the first.
-func (p *passTable) rows(rows *bbolt.Bucket) (found []Finding, damaged DamagedRows) {
+func (p *passTable) rows(rows *bbolt.Bucket) (found []finding, damaged DamagedRows) {
 	cur := rows.Cursor()
 	for key, v := cur.First(); key != nil; key, v = cur.Next() {
 		if passRowHook != nil {
 			passRowHook()
 		}
-		var decls []string
+		var members []piece
 		bad := v == nil // a nested bucket at a row key is damage
 		if !bad {
-			decls, bad = roundTripRow(p, v)
+			members, bad = roundTripRow(p, v)
 		}
 		if bad {
 			damaged.Count++
 			damaged.Keys = appendKey(damaged.Keys, p.fp(key))
 		}
-		for _, decl := range decls {
-			i := slices.IndexFunc(found, func(f Finding) bool { return f.Declaration == decl })
+		for _, m := range members {
+			f := newFinding(FindingDescriptor, m)
+			i := slices.IndexFunc(found, func(g finding) bool { return bytes.Equal(g.raw(), f.raw()) })
 			if i < 0 {
-				found = append(found, Finding{Reason: FindingDescriptor, Declaration: decl})
-				i = len(found) - 1
+				found, i = append(found, f), len(found)
 			}
-			found[i].Keys = appendKey(found[i].Keys, p.fp(key))
+			found[i].keys = appendKey(found[i].keys, p.fp(key))
 		}
 	}
 	return found, damaged
@@ -198,20 +191,21 @@ func (p *passTable) root() passPos {
 }
 
 // step answers the position of at's member name, or of its element when
-// elem is true. A name the stored descriptor lacks prints as its
-// fingerprint; a map key prints as "{}".
+// elem is true. A name prints quoted only as a member the build's
+// descriptor declares there, else as its fingerprint; a map key prints
+// as "{}".
 func (p *passTable) step(at passPos, name string, elem bool) passPos {
 	var n passPos
-	var seg byte
+	var seg, builtSeg byte
 	n.stored, seg, n.inStored = p.stored.child(at.stored, at.inStored, name, elem)
-	n.built, _, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
+	n.built, builtSeg, n.inBuilt = p.built.child(at.built, at.inBuilt, name, elem)
 	var printed string
 	switch {
 	case elem:
 		n.path, printed = at.path.Elem(), "[]"
 	case seg == segMap:
 		n.path, printed = at.path.MapValue(), "{}"
-	case n.inStored:
+	case n.inBuilt && builtSeg == segName:
 		n.path, printed = at.path.Member(name), strconv.Quote(name)
 	default:
 		n.path, printed = at.path.Member(name), p.fp([]byte(name))
@@ -237,9 +231,9 @@ func (p *passTable) builtKind(at passPos) string {
 }
 
 // roundTripRow decodes row b through the table's codec and encodes it
-// again, answering each finding's declaration, or damaged for bytes that
-// are not one JSON value.
-func roundTripRow(p *passTable, b []byte) (findings []string, damaged bool) {
+// again, answering each finding's member, or damaged for bytes that are
+// not one JSON value.
+func roundTripRow(p *passTable, b []byte) (findings []piece, damaged bool) {
 	if !json.Valid(b) {
 		return nil, true
 	}
@@ -262,13 +256,13 @@ func roundTripRow(p *passTable, b []byte) (findings []string, damaged bool) {
 // roundTrip collects one row's findings.
 type roundTrip struct {
 	p     *passTable
-	found []string
+	found []piece
 }
 
 func (r *roundTrip) report(at passPos, kind string) {
-	decl := "member " + cmp.Or(at.printed, "(root)") + " (" + kind + ")"
-	if !slices.Contains(r.found, decl) {
-		r.found = append(r.found, decl)
+	m := piece{kind: pieceMember, name: at.path.segs, revision: kind, printed: cmp.Or(at.printed, "(root)")}
+	if !slices.ContainsFunc(r.found, func(f piece) bool { return f.name == m.name && f.revision == m.revision }) {
+		r.found = append(r.found, m)
 	}
 }
 

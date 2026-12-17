@@ -18,22 +18,25 @@ import (
 // opening is one open's state while its file steps run: what it holds,
 // released in reverse order when a step fails.
 type opening struct {
-	ctx    context.Context
-	schema *Schema
-	logger *slog.Logger
-	lock   *Lock
-	priv   *privateDir
-	file   *os.File // the data or work file until the engine takes it
-	engine *bbolt.DB
-	ef     *os.File // the descriptor the engine took
-	ws     *writeState
-	plan   *plan // the planning read's
-	live   *Live // the Live the open serves, whose lease it runs under
-	abs    string
-	base   string
-	opts   Options
-	last   lastStamp // the stamp record the planning step read
-	owned  bool
+	ctx     context.Context
+	schema  *Schema
+	logger  *slog.Logger
+	lock    *Lock
+	priv    *privateDir
+	file    *os.File // the data or work file until the engine takes it
+	engine  *bbolt.DB
+	ef      *os.File // the descriptor the engine took
+	ws      *writeState
+	plan    *plan // the planning read's
+	live    *Live // the Live the open serves, whose lease it runs under
+	abs     string
+	base    string
+	copy    string // the path of the copy the open took, if any
+	opts    Options
+	last    lastStamp // the stamp record the planning step read
+	owned   bool
+	retired bool // retired/ holds something after the commit point
+	logTrim bool // the log holds an entry at or below head − retention after the commit point
 }
 
 // openStore runs the open's file steps, with the new store's steps for
@@ -65,7 +68,7 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 			return
 		}
 		if cerr := op.priv.close(); err == nil && cerr != nil {
-			db, err = nil, &FileError{Path: joinRoot(op.lock.anchor, privateDirName(op.base)), Check: FilePrivateDir, Err: cerr}
+			db, err = nil, fileError(FilePrivateDir, op.priv.root.rel, cerr)
 		}
 	}()
 	err = op.privateDir()
@@ -88,22 +91,38 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	return op.newDB(as, epoch), nil
 }
 
-// newDB is the DB of the open op completed, serving as.
+// newDB is the DB of the open op completed, serving as. A plain open
+// admits it here, so its retired deletion and log trim start; a Live's
+// start at the Live's admission.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
-		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
+		handle: newHandle(op.engine, op.schema, op.abs, o.Name, o.retention()), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		cause: OpenStart, epoch: epoch,
+		cause: OpenStart,
 	}}
+	db.epoch = epoch
 	if as.live != nil {
 		db.cause = as.cause
 	}
 	if op.plan != nil {
 		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
+		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.plan.clearedEntries(epoch)
+		db.upgrade.Copy = op.copy
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
+	db.damage = &logDamage{logger: op.logger}
+	db.retired.left, db.logTrim.left = op.retired, op.logTrim
+	db.resume = func() {
+		db.resumeRetired()
+		db.resumeLogTrim()
+	}
+	if as.live == nil {
+		db.admitRetired()
+		db.admitLogTrim()
+	}
+	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.engine.Info().PageSize}
 	return db
 }
 
@@ -166,13 +185,13 @@ func (op *opening) existing() error {
 		return err
 	}
 	op.file = f
-	if err := lockData(f, op.abs, true); err != nil {
+	if err := lockData(f, "", true); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "data-file"); err != nil {
 		return err
 	}
-	pages, verr := validate(f, op.abs)
+	pages, verr := validate(f)
 	if verr != nil {
 		return verr
 	}
@@ -185,13 +204,13 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "clean-up"); err != nil {
 		return err
 	}
-	if err := syncDir(op.lock.anchor, ".", op.logger); err != nil {
+	if err := syncDir(dataDir(op.lock.anchor), op.logger); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "parent-sync"); err != nil {
 		return err
 	}
-	if err := durableMeta(f, pages, op.abs); err != nil {
+	if err := durableMeta(f, pages); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "durable-meta"); err != nil {
@@ -212,27 +231,27 @@ var (
 // engine will choose is on disk before it reuses a page an older meta
 // references, whatever a failed writeback left in the page cache. A
 // failure is a *FileError with FileData whose Err matches ErrCommit.
-func durableMeta(f *os.File, pages *checkedPages, path string) error {
+func durableMeta(f *os.File, pages *checkedPages) error {
 	for _, m := range pages.metas {
 		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
 		if _, err := metaWriteAt(f, m.b, off); err != nil {
-			return metaNotDurable(path, err)
+			return metaNotDurable(err)
 		}
 	}
 	if err := metaSync(int(f.Fd())); err != nil {
-		return metaNotDurable(path, err)
+		return metaNotDurable(err)
 	}
 	return nil
 }
 
-// metaNotDurable is the durable-meta step's refusal of the open of path.
-func metaNotDurable(path string, err error) error {
-	return &FileError{Path: path, Check: FileData, Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, err)}
+// metaNotDurable is the durable-meta step's refusal of the open.
+func metaNotDurable(err error) error {
+	return &FileError{Check: FileData, step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
 }
 
 func (op *opening) startEngine(f *os.File) error {
-	e, err := startEngine(f, op.abs, false, op.logger)
-	op.file = nil
+	op.file = nil // startEngine owns f on every exit
+	e, err := startEngine(f, false, op.logger)
 	if err != nil {
 		return err
 	}
@@ -245,7 +264,7 @@ func (op *opening) startEngine(f *os.File) error {
 func (op *opening) create(b *birth) error {
 	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY); err == nil {
 		closeDescriptor(f)
-		return &FileError{Path: op.abs, Check: FileData, Err: fs.ErrExist}
+		return fileError(FileData, "", fs.ErrExist)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -275,15 +294,16 @@ func (op *opening) create(b *birth) error {
 // reports whether the link was attempted, after which the work/ name is
 // left for the next writable open's clean-up.
 func (op *opening) build(b *birth, name string) (linked bool, err error) {
+	work := op.priv.work.path(name)
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+		return false, fileError(FilePrivateDir, work, err)
 	}
 	op.file = f
 	if _, err := filesafe.EnforceMode(f, 0o600); err != nil {
-		return false, &FileError{Path: joinRoot(op.priv.work, name), Check: FilePrivateDir, Err: err}
+		return false, fileError(FilePrivateDir, work, err)
 	}
-	if err := lockData(f, joinRoot(op.priv.work, name), true); err != nil {
+	if err := lockData(f, work, true); err != nil {
 		return false, err
 	}
 	if err := step(op.ctx, "work-file"); err != nil {
@@ -292,6 +312,7 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	if err := op.startEngine(f); err != nil {
 		return false, err
 	}
+	b.data = &dataFile{f: f, path: joinRoot(op.priv.work.Root, name), pageSize: op.engine.Info().PageSize}
 	if err := op.birth(b); err != nil {
 		return false, err
 	}
@@ -299,53 +320,56 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 		return false, err
 	}
 	from := filepath.Join(privateDirName(op.base), workDir, name)
-	if err := linkNew(op.lock.anchor, from, op.base, op.lock.anchor, op.logger); err != nil {
+	if err := linkNew(dataDir(op.lock.anchor), from, op.base, dataDir(op.lock.anchor), op.logger); err != nil {
 		return true, err
 	}
 	if err := step(op.ctx, "link"); err != nil {
 		return true, err
 	}
-	if err := unlinkWork(op.lock.anchor, from, op.priv.work); err != nil {
+	if err := unlinkWork(dataDir(op.lock.anchor), from, op.priv.work); err != nil {
 		return true, err
 	}
 	return true, step(op.ctx, "unlink")
 }
 
-// birth runs the birth transaction, one engine commit before any writer
-// exists.
-func (op *opening) birth(b *birth) error {
+// birth runs the birth transaction, before any writer exists. A panic in
+// its rollback abandons the engine, whose close would wait on the writer
+// lock the panic left held.
+func (op *opening) birth(b *birth) (err error) {
 	tx, err := op.engine.Begin(true)
 	if err != nil {
 		return engineFault("begin the birth transaction", err)
 	}
 	committed := false
 	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+		if committed {
+			return
+		}
+		if pe := rollbackEngine(tx); pe != nil {
+			op.ws.abandoned.Store(true)
+			err = errors.Join(err, pe)
 		}
 	}()
-	if err := b.write(op.ctx, op.abs, tx); err != nil {
-		return err
+	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
+		return werr
+	}
+	if cerr := commitEngine(tx); cerr != nil {
+		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, cerr)
 	}
 	committed = true
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: the birth commit: %v", ErrCommit, err)
-	}
 	return nil
 }
 
-// planningRead is the open's planning step as far as this tag runs it: the
-// library bucket, the stamp record, every manifest and the comparison in
-// one read transaction, then the commit point. A commit point classed
-// unknown fences the open before it admits a call, so the open closes as
-// a fenced close and answers that error, joined with ErrCloseFailed when
-// the engine's close failed.
+// planningRead is the open's planning step: the library bucket, the stamp
+// record, every manifest and the comparison in one read transaction, then
+// the commit point.
 func (op *opening) planningRead() error {
 	var p *plan
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
 		manifests, err := checkLibrary(tx, op.schema)
 		if err == nil {
 			op.last = openStamp(tx, op.logger)
+			op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
 		return err
@@ -357,16 +381,41 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
-	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name)
+	op.retired = op.retired || len(p.cleared) > 0
+	if len(p.cleared) > 0 {
+		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
+		if err != nil {
+			return upgradeFailed(err)
+		}
+		op.copy = c
+	}
+	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
 	h.ws, h.file = op.ws, op.ef
 	cpErr := commitPoint(&h, p, op.opts.Build)
 	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+		// unwind would drop the close's error.
 		if cerr := h.closeEngine(); cerr != nil {
 			cpErr = errors.Join(cpErr, cerr)
 		}
 		op.engine = nil
 	}
-	return cpErr
+	if cpErr != nil {
+		return upgradeFailed(cpErr)
+	}
+	return readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
+		logPending(tx, op.schema, op.logger)
+		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
+		return derr
+	})
+}
+
+// upgradeFailed is err, a failure of the open's copy or commit point,
+// joined under ErrUpgrade; a context error stays the caller's own.
+func upgradeFailed(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUpgrade, err)
 }
 
 // readLibrary runs read in one read transaction of e.
@@ -381,17 +430,17 @@ func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 
 // validate is the page validation and layout read through the locked
 // descriptor f, before anything is removed or rewritten.
-func validate(f *os.File, path string) (*checkedPages, error) {
+func validate(f *os.File) (*checkedPages, error) {
 	if descriptorHook != nil {
 		descriptorHook("validated", f)
 	}
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, &FileError{Path: path, Check: FileData, Err: err}
+		return nil, fileError(FileData, "", err)
 	}
 	c, err := checkPages(f, fi.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, path)
+		return nil, err
 	}
 	layout, ok, err := c.layout()
 	if err != nil {
@@ -410,7 +459,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	}
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, &FileError{Path: abs, Check: FileData, Err: err}
+		return nil, fileError(FileData, "", err)
 	}
 	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY)
 	_ = anchor.Close()
@@ -418,11 +467,11 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		return nil, err
 	}
 	logger := openLogger(o.Logger, "")
-	if cerr := checkReadOnly(ctx, f, abs); cerr != nil {
+	if cerr := checkReadOnly(ctx, f); cerr != nil {
 		closeDescriptor(f)
 		return nil, cerr
 	}
-	e, err := startEngine(f, abs, true, logger)
+	e, err := startEngine(f, true, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -434,6 +483,9 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 			if cerr == nil {
 				refused, cerr = readOnlyRefusals(tx, s, manifests)
 			}
+			if cerr == nil {
+				logPending(tx, s, logger)
+			}
 			return cerr
 		})
 	}
@@ -444,22 +496,23 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		_ = engineClose(e.Close)
 		return nil, err
 	}
-	db := &ReadDB{handle: newHandle(e, s, abs, "")}
-	db.refused = refused
+	db := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
+	db.refused, db.damage = refused, &logDamage{logger: logger}
+	db.data = &dataFile{f: f, path: abs, pageSize: e.Info().PageSize}
 	_, _ = rand.Read(db.epoch[:])
 	return db, nil
 }
 
 // checkReadOnly takes the shared engine lock on f and validates its pages
 // and layout.
-func checkReadOnly(ctx context.Context, f *os.File, abs string) error {
-	if err := lockData(f, abs, false); err != nil {
+func checkReadOnly(ctx context.Context, f *os.File) error {
+	if err := lockData(f, "", false); err != nil {
 		return err
 	}
 	if err := step(ctx, "data-file"); err != nil {
 		return err
 	}
-	if _, err := validate(f, abs); err != nil {
+	if _, err := validate(f); err != nil {
 		return err
 	}
 	return step(ctx, "pages")

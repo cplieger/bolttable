@@ -106,7 +106,7 @@ func operationSteps(t *testing.T, marks []string, first uint64) [][]uint64 {
 func TestRowPhasesMarkTheirOperations(t *testing.T) {
 	img := runWorkload(t)
 	opens := slices.DeleteFunc(slices.Clone(img.marks), func(m string) bool { return !strings.HasPrefix(m, "open-") })
-	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8", "open-9", "open-10", "open-11", "open-12", "open-13", "open-14", "open-15", "open-16"}; !slices.Equal(opens, want) {
+	if want := []string{"open-1", "open-2", "open-3", "open-4", "open-5", "open-6", "open-7", "open-8", "open-9", "open-10", "open-11", "open-12", "open-13", "open-14", "open-15", "open-16", "open-17", "open-18", "open-19", "open-20", "open-21", "open-22"}; !slices.Equal(opens, want) {
 		t.Fatalf("open marks %q, want %q", opens, want)
 	}
 	commits := operationSteps(t, between(t, img.marks, "open-3", "open-4"), 1)

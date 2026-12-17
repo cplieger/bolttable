@@ -11,20 +11,19 @@ func init() {
 	typedErrors = append(typedErrors,
 		typedRow{
 			name:  "SpaceError of a check",
-			err:   &bolttable.SpaceError{Op: "install", Dir: "/secret-dir/.x.db.bolttable/work", Need: 16 << 20, Free: 4096},
+			err:   &bolttable.SpaceError{Op: "install", Need: 16 << 20, Free: 4096},
 			match: bolttable.ErrNoSpace, outcome: refused,
-			parts:  []string{"install", "16777216", "4096"},
-			absent: []string{"secret-dir"},
+			parts: []string{"install", "16777216", "4096"},
 		},
 		typedRow{
 			name: "SpaceError of a write",
 			err: &bolttable.SpaceError{
-				Op: "install", Dir: "/secret-dir/work", Need: 2 << 20, Free: 0,
+				Op: "install", Need: 2 << 20, Free: 0,
 				Err: &fs.PathError{Op: "write", Path: "/secret-path/copy", Err: syscall.ENOSPC},
 			},
 			match: bolttable.ErrNoSpace, outcome: refused,
 			parts:  []string{"install", "2097152", "free 0"},
-			absent: []string{"secret-dir", "secret-path"},
+			absent: []string{"secret-path"},
 		},
 	)
 }

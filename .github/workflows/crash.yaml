@@ -1,17 +1,16 @@
 # Runs the crash-image suite (internal/crashload) as root on a hosted runner:
-# weekly, on pull requests touching the core's sources, its key codec
-# (ordkey), the crash workload, its fault and no-sync switches or go.mod (an
-# engine bump), and by hand, so a branch whose pull request targets no
-# checked base can run it with `gh workflow run crash.yaml --ref <branch>`.
-# An edit to this file alone, such as a bump of the ci pin below, starts no
-# run: the weekly run and the next pull request touching the sources cover
-# it, and a change to the legs is dispatched by hand on its branch. A new
-# push to a pull request cancels the run on its previous head; a weekly or
-# dispatched run has a group of its own.
+# weekly, on pull requests into dev touching the core's sources, ordkey, the
+# crash workload, its fault and no-sync switches or go.mod, and by hand with
+# `gh workflow run crash.yaml --ref <branch>`. An edit to this file alone,
+# such as a bump of the ci pin below, starts no run: the weekly run and the
+# next pull request touching the sources cover it, and a change to the legs
+# is dispatched by hand on its branch. A new push to a pull request cancels
+# the run on its previous head; a weekly or dispatched run has its own group.
 name: Crash suite
 
 on:
   pull_request:
+    branches: [dev]
     paths:
       - "*.go"
       - "!*_test.go"
@@ -40,10 +39,15 @@ jobs:
       contents: read
     uses: cplieger/ci/.github/workflows/crash-suite.yaml@ce30f45bc803e79847ae6713359e5fb5fdca1c6f # v3.67.12
     with:
-      # One parallel job per seed and one for the red controls, so the run
-      # takes about one seed's time.
-      legs: '[["-seed","1"],["-seed","2"],["-controls-only"]]'
-      # A hang detector, not a budget: a leg replays every log entry of
-      # its seed, up to 20,000, or the red controls, and each phase a
-      # release adds lengthens it.
+      # The red controls run as one job. Each seed is recorded once, and its
+      # crash points are split across parallel jobs that each apply the
+      # whole log, so the run takes about one seed's record and one shard.
+      legs: '[["-controls-only"]]'
+      sharded-legs: '[["-seed","1"],["-seed","2"]]'
+      # Six shards keep a hosted runner five times slower than usual inside
+      # the limit: one such runner timed a third of a seed's replay out.
+      shards: 6
+      # A hang detector, not a budget: a shard applies its seed's whole log,
+      # of up to 20,000 entries, and checks about a sixth of its points; each
+      # phase a release adds lengthens it.
       timeout-minutes: 300

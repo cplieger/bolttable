@@ -7,14 +7,21 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// Change is one committed revision as OnCommit gives it. An app commit
-// has Subjects and Marks and a nil Reserved; a reserved change has
-// Reserved set and no Subjects or Marks. Its slices are copies.
+// Change is one committed revision as OnCommit and Since give it. An app
+// commit has Subjects and Marks and a nil Reserved; a reserved change has
+// Reserved set and no Subjects or Marks. Since never returns a reserved
+// change: it answers Full across a reserved mark, and a gap is never
+// logged. Its slices are copies.
 type Change struct {
 	Reserved *Reserved
 	Subjects []Subject
 	Marks    []string
 	Rev      uint64
+	// Epoch is DB.Epoch() of the open that committed the change. Every
+	// delivered Change carries it, gap and reserved changes included; a
+	// Change read back by Since carries the zero value, because the log
+	// stores no epoch.
+	Epoch [16]byte
 }
 
 // ReservedKind says which library event a reserved change records.
@@ -28,7 +35,8 @@ const (
 	ReservedMark ReservedKind = iota + 1
 	// ReservedGap records that the revisions Rev to Through are logged
 	// app commits whose OnCommit never ran, because their commit's outcome was
-	// unknown. It is delivered through OnCommit only and never logged.
+	// unknown. It is delivered through OnCommit only and never logged;
+	// Since returns those revisions as the app commits they are.
 	ReservedGap
 )
 
@@ -87,15 +95,15 @@ func (p *physical) reserve() (uint64, error) {
 	return p.head.rev + 1, nil
 }
 
-// logChange writes c's kind-0 entry and moves the head to c.Rev, two
-// engine writes of p.
+// logChange writes c's kind-0 entry, moves the head to c.Rev and runs
+// the commit's trim.
 func (p *physical) logChange(c *Change) error {
 	lib := p.tx.Bucket(libraryBucket)
 	lb, err := lib.CreateBucketIfNotExists(logBucket)
 	if err != nil {
 		return engineFault("create the change log", err)
 	}
-	if err := lb.Put(binary.BigEndian.AppendUint64(nil, c.Rev), encodeEntry(c)); err != nil {
+	if err := lb.Put(revKey(c.Rev), encodeEntry(c)); err != nil {
 		return engineFault("write a change-log entry", err)
 	}
 	b := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(make([]byte, 0, 16), c.Rev), p.head.lastMark)
@@ -104,14 +112,39 @@ func (p *physical) logChange(c *Change) error {
 	}
 	p.writes += 2
 	p.head.rev = c.Rev
+	return p.trimFirst(lb, c.Rev)
+}
+
+// trimFirst is the commit's trim after p logged rev: the first stored
+// entry goes when it is at or below rev − keep, so one logged revision
+// deletes at most one entry and the log stays contiguous from its first
+// key, whatever retention an earlier open kept.
+func (p *physical) trimFirst(lb *bbolt.Bucket, rev uint64) error {
+	if rev <= p.keep {
+		return nil
+	}
+	c := lb.Cursor()
+	if first, ok := keyRev(firstKey(c)); !ok || first > rev-p.keep {
+		return nil
+	}
+	if err := c.Delete(); err != nil {
+		return engineFault("trim the change log", err)
+	}
+	p.writes++
 	return nil
 }
+
+// The log entry kinds: an app commit and a reserved mark.
+const (
+	entryCommit byte = 0
+	entryMark   byte = 1
+)
 
 // encodeEntry is an app commit's log entry: kind 0, then the subject
 // count and the subjects, then the mark count and the marks, each count
 // an unsigned varint and each item length-delimited by one.
 func encodeEntry(c *Change) []byte {
-	b := binary.AppendUvarint([]byte{0}, uint64(len(c.Subjects)))
+	b := binary.AppendUvarint([]byte{entryCommit}, uint64(len(c.Subjects)))
 	for _, s := range c.Subjects {
 		b = append(binary.AppendUvarint(b, uint64(len(s))), s...)
 	}
@@ -140,4 +173,27 @@ func (s *Schema) checkSubject(sub Subject) error {
 		return fmt.Errorf("%w: a subject of table %s whose key is over %d bytes", ErrMisuse, d.qualified(), bbolt.MaxKeySize)
 	}
 	return nil
+}
+
+// logMark writes a reserved mark's kind-1 entry at the next revision D,
+// moves the head to (D, D) and runs the commit's trim.
+func (p *physical) logMark() error {
+	rev, err := p.reserve()
+	if err != nil {
+		return err
+	}
+	lb, err := p.tx.Bucket(libraryBucket).CreateBucketIfNotExists(logBucket)
+	if err != nil {
+		return engineFault("create the change log", err)
+	}
+	key := binary.BigEndian.AppendUint64(nil, rev)
+	if err := lb.Put(key, []byte{entryMark}); err != nil {
+		return engineFault("write a change-log entry", err)
+	}
+	if err := p.tx.Bucket(libraryBucket).Put(headKeyName, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(make([]byte, 0, 16), rev), rev)); err != nil {
+		return engineFault("write the head record", err)
+	}
+	p.writes += 2
+	p.head = head{rev: rev, lastMark: rev}
+	return p.trimFirst(lb, rev)
 }

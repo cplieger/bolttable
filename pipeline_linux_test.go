@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -168,6 +169,42 @@ func panickingEntries(uint64, *user) ([]bolttable.Entry, error) { panic("index p
 func nilEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 	var m *map[string]string
 	return []bolttable.Entry{{Key: []byte((*m)[v.Name])}}, nil
+}
+
+// sitedPanicLine is the line sitedPanicEntries panics on, which
+// sitedPanicValue records from its caller's frame.
+var sitedPanicLine int
+
+func sitedPanicEntries(uint64, *user) ([]bolttable.Entry, error) { panic(sitedPanicValue()) }
+
+// sitedPanicValue records its caller's line as sitedPanicLine and answers
+// the value to panic with.
+func sitedPanicValue() string {
+	_, _, sitedPanicLine, _ = runtime.Caller(1)
+	return "sited panic"
+}
+
+// TestPanicTraceStartsAtThePanickingLine pins Trace's first line to the
+// panicking function, its file's base name and the line that panicked, and
+// every line to "function file:line" with a base file name and no frame of
+// package runtime.
+func TestPanicTraceStartsAtThePanickingLine(t *testing.T) {
+	_, err := putThroughIndex(t, sitedPanicEntries)
+	pe, ok := errors.AsType[*bolttable.PanicError](err)
+	if !ok {
+		t.Fatalf("%v holds no *PanicError", err)
+	}
+	lines := strings.Split(pe.Trace, "\n")
+	if want := fmt.Sprintf("%s.sitedPanicEntries pipeline_linux_test.go:%d", pkgPath, sitedPanicLine); lines[0] != want {
+		t.Errorf("Trace starts %q, want %q", lines[0], want)
+	}
+	for _, line := range lines {
+		fn, site, ok := strings.Cut(line, " ")
+		file, _, hasLine := strings.Cut(site, ":")
+		if !ok || !hasLine || fn == "" || strings.HasPrefix(fn, "runtime.") || strings.Contains(file, "/") {
+			t.Errorf("Trace line %q is not \"function file:line\" with a base file name outside package runtime", line)
+		}
+	}
 }
 
 var errRepanic = errors.New("re-panicked")

@@ -38,19 +38,22 @@ type callback struct {
 func (w *writer) waiting(db *DB) *delivery { return &delivery{db: db, prev: w.tail} }
 
 // appendDelivery appends the delivery of runs, which committed (or rolled
-// back with no write), to the chain: one item per run, in join order, its
-// change when it reserved one and then its AfterCommit functions. The
-// caller holds the writer.
+// back with no write), to the chain: one item per run, in join order, the
+// changes it reserved in revision order and then its AfterCommit
+// functions, which carry the run's last revision. The caller holds the
+// writer.
 func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
 	db.writer.tail = d.done
 	for _, t := range runs {
 		ctx := mark(context.WithoutCancel(t.run.caller), marker{open: &db.handle, path: db.path, kind: markDelivery})
 		var rev uint64
-		if c := t.run.change; c != nil {
+		for _, c := range t.run.changes {
 			rev = c.Rev
 			if db.hooks.onCommit != nil {
-				d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: rev, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, *c) }})
+				ch := *c
+				ch.Epoch = db.epoch
+				d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: rev, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, ch) }})
 			}
 		}
 		for _, fn := range t.run.after {
@@ -70,7 +73,7 @@ func (db *DB) appendGap(runs []*Tx) *delivery {
 	db.writer.tail = d.done
 	var first, last uint64
 	for _, t := range runs {
-		if c := t.run.change; c != nil {
+		for _, c := range t.run.changes {
 			if first == 0 {
 				first = c.Rev
 			}
@@ -80,7 +83,7 @@ func (db *DB) appendGap(runs []*Tx) *delivery {
 	if first == 0 || db.hooks.onCommit == nil {
 		return d
 	}
-	c := Change{Rev: first, Reserved: &Reserved{Kind: ReservedGap, Through: last}}
+	c := Change{Rev: first, Reserved: &Reserved{Kind: ReservedGap, Through: last}, Epoch: db.epoch}
 	ctx := mark(context.Background(), marker{open: &db.handle, path: db.path, kind: markDelivery})
 	d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: first, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, c) }})
 	return d
@@ -147,21 +150,16 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 
 // invoke runs one callback, answering its recovered panic; a Goexit
 // records its report in d before the goroutine ends.
-func (d *delivery) invoke(c callback) (pe *PanicError) {
+func (d *delivery) invoke(c callback) *PanicError {
 	returned := false
 	defer func() {
-		if returned {
-			return
+		if !returned {
+			d.goexit = recoveredPanic(Goexit{})
 		}
-		if v := recover(); v != nil {
-			pe = recoveredPanic(v)
-			return
-		}
-		d.goexit = recoveredPanic(Goexit{})
 	}()
-	c.fn(c.ctx)
+	pe := catch(func() { c.fn(c.ctx) })
 	returned = true
-	return nil
+	return pe
 }
 
 // callbackReport is a CallbackPanic with the delivery context it is
@@ -182,16 +180,13 @@ func (db *DB) report(r *callbackReport) {
 	}
 	returned := false
 	defer func() {
-		if returned {
-			return
+		if !returned {
+			eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, recoveredPanic(Goexit{}).Trace)
 		}
-		v := recover()
-		if v == nil {
-			v = Goexit{}
-		}
-		pe := recoveredPanic(v)
-		eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, pe.Trace)
 	}()
-	db.hooks.onPanic(r.ctx, r.p)
+	pe := catch(func() { db.hooks.onPanic(r.ctx, r.p) })
 	returned = true
+	if pe != nil {
+		eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), rev, r.p.Label, pe.Trace)
+	}
 }

@@ -237,13 +237,12 @@ func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []by
 // prefixOf runs cs's prefix function over the parent's canonical key pk
 // under a recover; a panic answers a *CallbackError of kind prefix keyed
 // by the parent row's fingerprint fp.
-func (cs *cascadeDef) prefixOf(pk any, fp func() string) (p []byte, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			p, err = nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: recoveredPanic(r)}
-		}
-	}()
-	return cs.prefix(pk), nil
+func (cs *cascadeDef) prefixOf(pk any, fp func() string) ([]byte, error) {
+	var p []byte
+	if pe := catch(func() { p = cs.prefix(pk) }); pe != nil {
+		return nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: pe}
+	}
+	return p, nil
 }
 
 // prefixChildren reads every row of d's rows bucket whose key starts with p.
@@ -257,7 +256,7 @@ func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) 
 		if v == nil && rows.Bucket(k) != nil {
 			return nil, d.undecodable(bytes.Clone(k), fp(k))
 		}
-		h, err := d.hit(bytes.Clone(k), bytes.Clone(v), fp)
+		h, err := d.hit(bytes.Clone(k), bytes.Clone(d.headerPrefix(v)), fp)
 		if err != nil {
 			return nil, err
 		}
@@ -307,7 +306,7 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 // derives for the via index.
 func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) string) (childHit, []Entry, error) {
 	d := cs.child
-	stored, ok, nested := rowAt(rows, rowKey)
+	stored, _, ok, nested := d.rowAt(rows, rowKey)
 	if !ok {
 		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexDangling}
 	}
@@ -322,8 +321,8 @@ func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) 
 	return h, entries, err
 }
 
-// hit reads one child row of d: its key parsed and its value decoded
-// afresh, each refusal its *CorruptError.
+// hit reads one child row of d: its key parsed and what its derived
+// structures read decoded afresh, each refusal its *CorruptError.
 func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, error) {
 	corrupt := func(what CorruptWhat) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(key), What: what}
@@ -332,7 +331,7 @@ func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, err
 	if err != nil {
 		return childHit{}, corrupt(CorruptRowKey)
 	}
-	v, err := d.decode(bytes.Clone(value))
+	v, err := d.readDerived(value, false)
 	if err != nil {
 		return childHit{}, d.undecodable(key, fp(key))
 	}
@@ -375,25 +374,25 @@ func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error
 	if cs.owner == nil && cs.ownerKey == nil {
 		return nil, false, nil
 	}
-	defer func() {
-		if p := recover(); p != nil {
-			parent, err = nil, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: recoveredPanic(p)}
+	pe := catch(func() {
+		var pk any
+		var ok bool
+		if cs.owner != nil {
+			pk, ok, err = cs.owner(k, v)
+		} else {
+			pk, ok, err = cs.ownerKey(k)
 		}
-	}()
-	var pk any
-	var ok bool
-	if cs.owner != nil {
-		pk, ok, err = cs.owner(k, v)
-	} else {
-		pk, ok, err = cs.ownerKey(k)
-	}
+		if err == nil && ok {
+			parent = cs.parent.appendKey(pk)
+		}
+	})
 	switch {
+	case pe != nil:
+		return nil, false, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: pe}
 	case err != nil:
 		return nil, true, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: err}
-	case !ok:
-		return nil, true, nil
 	}
-	return cs.parent.appendKey(pk), true, nil
+	return parent, true, nil
 }
 
 // childKeys answers the encoded keys of the children the walk's first

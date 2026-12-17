@@ -21,7 +21,7 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit}, openAs{})
+	return openStore(ctx, path, s, &o, &birth{schema: s, build: o.Build, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{})
 }
 
 // birth is a new store's birth transaction: the library bucket and the
@@ -31,7 +31,9 @@ type birth struct {
 	schema *Schema
 	init   func(*Tx) error
 	before beforeCommitFunc
+	data   *dataFile // the work/ file the birth writes
 	build  string
+	keep   uint64 // Options.retention, which the logged birth trims by
 }
 
 // write runs the birth of the store at path in tx, which the caller
@@ -43,8 +45,9 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	if b.init == nil {
 		return nil
 	}
-	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx}, b.schema)
+	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx, keep: b.keep}, b.schema)
 	t.run.birth, t.run.removals = true, b.before != nil
+	t.read.data = b.data
 	defer t.read.end()
 	initErr := runInit(b.init, t)
 	t.read.end()
@@ -164,18 +167,17 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 
 // runInit runs Create's init; a panic answers a *CallbackError of kind
 // CallbackCreate.
-func runInit(init func(*Tx) error, tx *Tx) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = &CallbackError{Kind: CallbackCreate, Err: recoveredPanic(v)}
-		}
-	}()
-	return init(tx)
+func runInit(init func(*Tx) error, tx *Tx) error {
+	var err error
+	if pe := catch(func() { err = init(tx) }); pe != nil {
+		return &CallbackError{Kind: CallbackCreate, Err: pe}
+	}
+	return err
 }
 
 // engineFault is an engine error the library's own structure prevents:
-// a defect, answered as ErrInternal with the engine's text and none of
-// its errors in the chain.
+// a defect, answered as ErrInternal wrapping its projection (engineCause),
+// whose errnos stay in the chain and whose engine sentinels stay text.
 func engineFault(what string, err error) error {
-	return fmt.Errorf("%w: %s: %v", ErrInternal, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrInternal, what, engineCause(err))
 }

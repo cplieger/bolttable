@@ -151,7 +151,7 @@ func TestEveryCommitIsMarked(t *testing.T) {
 			continue
 		}
 		a := as[0]
-		if k+1 >= len(img.marks) || img.marks[k+1] != "commit"+strings.TrimPrefix(line, "attempt") {
+		if next := nextCommitMark(img.marks[k+1:], len(a.ops) > 0); next != "commit"+strings.TrimPrefix(line, "attempt") {
 			t.Errorf("attempt mark %q is not followed by its commit mark", line)
 		}
 		for _, i := range a.ops {
@@ -172,14 +172,38 @@ func TestEveryCommitIsMarked(t *testing.T) {
 	if len(open) == 0 {
 		t.Fatal("no open marks")
 	}
-	for _, seg := range segments(img.marks) {
-		as := slices.DeleteFunc(attemptMarks(t, seg), func(a attemptMark) bool { return a.verb != "attempt" })
-		for k, a := range as {
-			if a.n != uint64(k)+1 {
-				t.Errorf("attempt %d of an open is numbered %d, want each open's attempts from 1 in order", k+1, a.n)
-			}
+	// Each open numbers its commits from 1. The retired deletion commits
+	// in the background from the open's admission, which can come before
+	// the workload writes the open's mark, so the attempts are cut into
+	// opens by their numbers: each is the one before it plus one, or 1 to
+	// begin the next open's.
+	as := slices.DeleteFunc(attemptMarks(t, img.marks), func(a attemptMark) bool { return a.verb != "attempt" })
+	runs := 0
+	for k, a := range as {
+		switch {
+		case a.n == 1:
+			runs++
+		case k == 0 || a.n != as[k-1].n+1:
+			t.Errorf("attempt %d is numbered %d after %d, want each open's attempts from 1 in order", k+1, a.n, as[max(k-1, 0)].n)
 		}
 	}
+	if runs > len(open) {
+		t.Errorf("the attempts number %d opens' commits from 1, but the run made %d opens", runs, len(open))
+	}
+}
+
+// nextCommitMark answers the first attempt or commit mark of marks: for
+// an operation's attempt the next mark, since its call waits for the
+// commit; for a library attempt the next of those two kinds, since the
+// retired deletion commits in the background while the workload writes
+// its other marks, and the writer runs one commit at a time.
+func nextCommitMark(marks []string, ops bool) string {
+	for _, m := range marks {
+		if ops || strings.HasPrefix(m, "attempt ") || strings.HasPrefix(m, "commit ") {
+			return m
+		}
+	}
+	return ""
 }
 
 // segments cuts marks at each open mark, one segment per open.
@@ -318,6 +342,22 @@ func TestRowsOracleJudgesPresenceByTheLog(t *testing.T) {
 				return nil
 			})
 			return img
+		}},
+		{name: "a blob holding another operation's payload", want: "blob", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				return tb.blobs.Put(tx, last, (&workload{seed: img.seed}).blob(last, last+1))
+			})
+			return img
+		}},
+		{name: "a blob outliving its row", want: "blob", change: func(t *testing.T, img image) image {
+			damage(t, img, func(tx *bolttable.Tx, tb *tables) error {
+				err := deleteOperation(tx, tb, last)
+				if err == nil {
+					err = tb.blobs.Put(tx, last, (&workload{seed: img.seed}).blob(last, last))
+				}
+				return err
+			})
+			return withMarks(img, func(m []string) []string { return answeredAs(m, last, markUnknown) })
 		}},
 		{name: "an attempt's operations split", want: "attempt", change: func(t *testing.T, img image) image {
 			ops, member := sharedAttempt(t, img.marks)

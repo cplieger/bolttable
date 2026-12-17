@@ -53,7 +53,7 @@ func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocriti
 	case d == nil:
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a nil table", ErrMisuse)
 	case r.Header:
-		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a header-only row of %s", ErrMisuse, r.Table)
+		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a header-only row of %s; DecodeRemovedBlob reads it", ErrMisuse, r.Table)
 	case r.Table != d.qualified():
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a row of %s on table %s", ErrMisuse, r.Table, d.qualified())
 	}
@@ -96,7 +96,7 @@ type beforeCommitFunc = func(tx *Tx, p *Pending) ([]Subject, error)
 type runState struct {
 	caller   context.Context //nolint:containedctx // the committing call's context, which the run's delivery derives from
 	seen     map[string]struct{}
-	change   *Change // the change the finish step logged, nil when the run reserved no revision
+	changes  []*Change // the changes the run reserved, in revision order: a Tx.Clear's mark, then the change the finish step logged
 	subjects []Subject
 	marks    []string
 	after    []func(context.Context)
@@ -155,11 +155,11 @@ func (tx *Tx) Touch(s Subject) error {
 // AfterCommit registers fn to run once after the run's commit is durable,
 // after OnCommit received the run's change, in registration order. A run
 // of a transaction that wrote nothing still runs fn, in the same order,
-// with no change. fn never runs after a failed run, a discarded Batch run,
-// or a commit that failed or whose outcome is unknown. Its context is
-// OnCommit's. A nil fn, or one registered in Create's init (whose birth
-// commit delivers nothing), answers ErrMisuse, a fault; it answers
-// ErrTxDone and the poisoning fault as Mark does.
+// with no change, once its rollback returned. fn never runs after a failed
+// run, a discarded Batch run, or a commit that failed or whose outcome is
+// unknown. Its context is OnCommit's. A nil fn, or one registered in
+// Create's init (whose birth commit delivers nothing), answers ErrMisuse,
+// a fault; it answers ErrTxDone and the poisoning fault as Mark does.
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error {
 	return tx.record(func() error {
 		switch {
@@ -201,11 +201,17 @@ func (tx *Tx) refuseInBeforeCommit(d *tableDef) error {
 }
 
 // finish is the run's finish step, after fn returned nil on an
-// unpoisoned transaction whose context is live: a run that recorded a
-// subject or a mark reserves the next revision, runs before when set,
-// and logs its change in its own engine transaction.
+// unpoisoned transaction whose context is live: it records a Tx.Clear's
+// mark among the run's changes, then a run that recorded a subject or a
+// mark reserves the next revision, runs before when set, and logs its
+// change in its own engine transaction.
 func (tx *Tx) finish(before beforeCommitFunc) error {
 	r := &tx.run
+	if tx.clear != nil {
+		// Tx.Clear is the transaction's first write and runs at most once,
+		// so the newest mark the head records is its mark.
+		r.changes = append(r.changes, &Change{Rev: tx.phys.head.lastMark, Reserved: &Reserved{Kind: ReservedMark}})
+	}
 	if len(r.subjects) == 0 && len(r.marks) == 0 {
 		return nil
 	}
@@ -224,7 +230,7 @@ func (tx *Tx) finish(before beforeCommitFunc) error {
 	if err := tx.phys.logChange(c); err != nil {
 		return err
 	}
-	r.change = c
+	r.changes = append(r.changes, c)
 	return nil
 }
 

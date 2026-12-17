@@ -1,8 +1,10 @@
 package bolttable
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"sync"
 )
 
 // PrivateDir is an open private directory's three roots.
@@ -17,7 +19,22 @@ func OpenPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*PrivateDir, 
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateDir{Root: p.root, Work: p.work, Copies: p.copies, p: p}, nil
+	for _, d := range []dirRoot{p.root, p.work, p.copies} {
+		openedDirs.Store(d.Root, d)
+	}
+	return &PrivateDir{Root: p.root.Root, Work: p.work.Root, Copies: p.copies.Root, p: p}, nil
+}
+
+// openedDirs maps each root OpenPrivateDir opened to its dirRoot.
+var openedDirs sync.Map
+
+// dirOf answers r as the dirRoot OpenPrivateDir opened, or as the data
+// file's directory.
+func dirOf(r *os.Root) dirRoot {
+	if d, ok := openedDirs.Load(r); ok {
+		return d.(dirRoot)
+	}
+	return dataDir(r)
 }
 
 // Clean runs a writable open's clean-up.
@@ -33,10 +50,18 @@ var PrivateDirName = privateDirName
 var FreshWorkName = freshWorkName
 
 // PublishNew publishes from (a work/ name under root) at to, syncing dir.
-var PublishNew = publishNew
+func PublishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logger) error {
+	return publishNew(dirOf(root), from, to, dirOf(dir), dirOf(work), l)
+}
 
 // PublishReplace renames from over to in anchor, syncing anchor and work.
-var PublishReplace = publishReplace
+func PublishReplace(anchor *os.Root, from, to string, work *os.Root, l *slog.Logger) error {
+	return publishReplace(dirOf(anchor), from, to, dirOf(work), l)
+}
+
+// LeaseError is the lease error an open taken with a live context answers
+// for err.
+func LeaseError(err error) error { return leaseError(context.Background(), "app.db.lock", err) }
 
 // SetPublishHook calls f with each new name just before it is linked.
 func SetPublishHook(f func(to string)) (restore func()) {

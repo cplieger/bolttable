@@ -174,14 +174,15 @@ func (m *manifest) coreBody() []byte {
 // decodeManifest reads the manifest stored under key. A header this build
 // does not know answers ErrFormat; any other value that does not split by
 // the encoding's rules, or names another namespace, answers a
-// *CorruptError CorruptManifest naming key.
-func decodeManifest(key string, b []byte) (*manifest, error) {
-	corrupt := &CorruptError{Namespace: key, What: CorruptManifest}
+// *CorruptError CorruptManifest. Each names key's namespace as s declares
+// it.
+func decodeManifest(s *Schema, key string, b []byte) (*manifest, error) {
+	corrupt := s.manifestFault(key, "")
 	if len(b) < len(manifestHeader) {
 		return nil, corrupt
 	}
 	if string(b[:len(manifestHeader)]) != manifestHeader {
-		return nil, fmt.Errorf("%w: namespace %q: manifest header %q", ErrFormat, key, b[:len(manifestHeader)])
+		return nil, fmt.Errorf("%w: namespace %s: a manifest header this build does not know", ErrFormat, corrupt.Namespace)
 	}
 	r := byteReader{b: b[len(manifestHeader):]}
 	m := &manifest{namespace: r.str()}

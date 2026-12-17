@@ -107,7 +107,12 @@ func TestLiveReopenPhaseRunsItsHooksAtEachOpen(t *testing.T) {
 	if at < 0 {
 		t.Fatal("no open-14 mark")
 	}
-	segs := segments(img.marks[at:])
+	// The clear phase's first fill opens the store before its start mark.
+	end := slices.Index(img.marks, markFill(1, "start")) - 1
+	if end <= at || !strings.HasPrefix(img.marks[end], "open-") {
+		t.Fatalf("no open before the clear phase's first fill in %v", img.marks[at:])
+	}
+	segs := segments(img.marks[at:end])
 	if len(segs) != liveReopens+1 {
 		t.Fatalf("live-reopen made %d opens, want %d", len(segs), liveReopens+1)
 	}

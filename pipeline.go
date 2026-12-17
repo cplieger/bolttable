@@ -35,8 +35,11 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 // libraryValueCodec reports whether v is a library codec no app encoder
 // writes into, whose result encoding does not copy.
 func libraryValueCodec[V any](v Codec[V]) bool {
-	_, ok := any(v).(jsonCodec[V])
-	return ok
+	switch any(v).(type) {
+	case jsonCodec[V], blobCodec:
+		return true
+	}
+	return false
 }
 
 // Test seams, nil outside tests: bucketWriteHook sees the bucket of every
@@ -193,8 +196,8 @@ func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
 	if value == nil {
 		value = []byte{}
 	}
-	if len(value) > bbolt.MaxValueSize {
-		return nil, fmt.Errorf("%w: table %s: a value of %d bytes, over %d", ErrTooLarge, d.qualified(), len(value), bbolt.MaxValueSize)
+	if len(value) > d.maxValue {
+		return nil, fmt.Errorf("%w: table %s: a value of %d bytes, over MaxValue %d", ErrTooLarge, d.qualified(), len(value), d.maxValue)
 	}
 	return value, nil
 }
@@ -311,7 +314,7 @@ func (w *rowWrite) run() error {
 	if cursorHook != nil {
 		cursorHook()
 	}
-	old, found, nested := rowAt(w.tb.Bucket(rowsBucket), w.key)
+	old, mapped, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), w.key)
 	w.found, w.old = found, old
 	if err := w.decide(); err != nil {
 		return err
@@ -321,13 +324,14 @@ func (w *rowWrite) run() error {
 	}
 	var oldValue any
 	if w.found {
-		val, err := d.decode(bytes.Clone(w.old))
+		val, err := d.readDerived(w.old, true)
 		if err != nil || nested {
 			return d.undecodable(w.key, w.fingerprint())
 		}
 		oldValue = val
 	}
-	if !w.delete && w.found && bytes.Equal(w.old, w.value) {
+	// mapped is valid here: no write of this call has run yet.
+	if !w.delete && w.found && bytes.Equal(mapped, w.value) {
 		return nil
 	}
 	return w.write(oldValue)
@@ -379,6 +383,11 @@ func (w *rowWrite) canonicalRow() (ck, cv any, err error) {
 	if w.delete {
 		ck, err = w.d.canonicalKey(w.key, w.k)
 		return ck, nil, err
+	}
+	if w.d.blobs {
+		ck, err = w.d.canonicalKey(w.key, w.k)
+		h, _ := parseBlobHeader(w.value) // Append wrote the header from the payload
+		return ck, h, err
 	}
 	return w.d.canonical(w.key, w.value, w.k)
 }
@@ -524,13 +533,13 @@ func (ix *indexDef) entriesOf(k, v any, rowKey []byte, fp func() string) ([]Entr
 }
 
 // call runs ix's function; a panic answers its *PanicError.
-func (ix *indexDef) call(k, v any) (entries []Entry, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			entries, err = nil, recoveredPanic(p)
-		}
-	}()
-	return ix.fn(k, v)
+func (ix *indexDef) call(k, v any) ([]Entry, error) {
+	var entries []Entry
+	var err error
+	if pe := catch(func() { entries, err = ix.fn(k, v) }); pe != nil {
+		return nil, pe
+	}
+	return entries, err
 }
 
 // diff plans ix's writes from the row's old and new entries. A
@@ -613,7 +622,7 @@ func (w *rowWrite) check() error {
 func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	d := w.d
 	fp := func() string { return w.tx.read.fingerprint(holder) }
-	stored, found, nested := rowAt(w.tb.Bucket(rowsBucket), holder)
+	stored, _, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), holder)
 	if _, err := c.ix.holder(holder, stored, found, nested, c.key, fp); err != nil {
 		return err
 	}
@@ -623,7 +632,8 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 // holder judges the row a hit or a unique collision names: stored is the
 // row at rowKey, found false when none is stored. It answers the decoded
 // row when its entries for ix hold indexKey, else the *CorruptError of
-// the entry or the row, or the *CallbackError of ix's function. Index.Row
+// the entry or the row, or the *CallbackError of ix's function; the row
+// answered is what derived structures read (a Blobs row's header). Index.Row
 // and a write's collision share it, so a read and a write meeting one
 // entry give one answer.
 func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
@@ -641,7 +651,7 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 	if nested {
 		return nil, d.undecodable(rowKey, fp())
 	}
-	v, err := d.decode(stored)
+	v, err := d.readDerived(stored, true)
 	if err != nil {
 		return nil, d.undecodable(rowKey, fp())
 	}
@@ -704,7 +714,7 @@ func (w *rowWrite) record() {
 		r.touch(w.d.subject(w.key))
 	}
 	if w.root != nil && r.removals {
-		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Cause: RemovedByCascade, Root: w.root.qualified()})
+		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Header: w.d.blobs, Cause: RemovedByCascade, Root: w.root.qualified()})
 	}
 }
 

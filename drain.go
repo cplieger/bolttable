@@ -106,6 +106,9 @@ const packagePrefix = "github.com/cplieger/bolttable/v2."
 // counts as drained, its admission kept closed.
 func (h *handle) drain(ctx context.Context, op string) error {
 	h.mu.Lock()
+	if !h.draining {
+		close(h.stop)
+	}
 	h.draining = true
 	idle := make(chan struct{})
 	if len(h.holders) == 0 {
@@ -120,12 +123,17 @@ func (h *handle) drain(ctx context.Context, op string) error {
 	case <-ctx.Done():
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(h.holders) == 0 {
+		h.mu.Unlock()
 		return nil
 	}
-	h.draining, h.idle = false, nil
-	return &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
+	h.draining, h.idle, h.stop = false, nil, make(chan struct{})
+	err := &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
+	h.mu.Unlock()
+	if h.resume != nil {
+		h.resume()
+	}
+	return err
 }
 
 // inFlight answers h's holders, oldest first. The caller holds h.mu.

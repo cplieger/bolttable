@@ -14,8 +14,8 @@ import (
 // A classification case stores a file under stored, opens it under build,
 // then opens it again under stored, the reverse difference; each open is
 // checked against what the classification gives its difference in the
-// namespace kind the case declares. A step this tag lacks refuses with
-// ErrUpgradeBlocked.
+// namespace kind the case declares: a clear runs, and a step this tag
+// lacks refuses with ErrUpgradeBlocked.
 
 // outcome checks one open of path under c, which runs with Build build.
 type outcome func(t *testing.T, path string, c contract, build string)
@@ -42,15 +42,11 @@ func opensUnchanged(t *testing.T, path string, c contract, build string) {
 }
 
 // refuses requires the open to answer what check accepts with the
-// directory byte-identical; the stored build is whatever last wrote.
-func refuses(check func(t *testing.T, storedBuild string, err error)) outcome {
+// directory byte-identical.
+func refuses(check func(t *testing.T, err error)) outcome {
 	return func(t *testing.T, path string, c contract, _ string) {
 		t.Helper()
-		storedBy := storedBuild(t, path)
-		refusedUnchanged(t, path, c, func(t *testing.T, err error) {
-			t.Helper()
-			check(t, storedBy, err)
-		})
+		refusedUnchanged(t, path, c, check)
 	}
 }
 
@@ -65,19 +61,16 @@ func refusesAt(tables func(path string) []bolttable.Difference) outcome {
 	return func(t *testing.T, path string, c contract, build string) {
 		t.Helper()
 		want := tables(path)
-		refuses(func(t *testing.T, storedBuild string, err error) {
+		refuses(func(t *testing.T, err error) {
 			t.Helper()
-			wantContractBy(t, err, storedBuild, want...)
+			wantContractErr(t, err, want...)
 		})(t, path, c, build)
 	}
 }
 
 // blocked is refuses over the dev tag's refusal of step on table.
 func blocked(step, table, declaration string) outcome {
-	return refuses(func(t *testing.T, _ string, err error) {
-		t.Helper()
-		wantBlockedFor(step, table, declaration)(t, err)
-	})
+	return refuses(wantBlockedFor(step, table, declaration))
 }
 
 type classification struct {
@@ -109,12 +102,12 @@ func TestClassificationTable(t *testing.T) {
 		return c.with("app.t", func(d *ctable) { d.removals = []bolttable.Removal{{Kind: kind, Name: name, Revision: revision}} })
 	}
 	revised := func(c contract) contract { return c.with("app.t", func(d *ctable) { d.rev = "b" }) }
-	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision a+j1)")
-	ownsDiff := finding(bolttable.FindingConstraint, "cascade owns (revision c1)")
-	uniqueDiff := finding(bolttable.FindingConstraint, "unique index by_n (revision u1)")
+	codec := finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")
+	ownsDiff := finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")
+	uniqueDiff := finding(bolttable.FindingConstraint, "unique index [*] (revision [*])")
 	reservedUnique := finding(bolttable.FindingReserved, "unique index by_n (reserved under revision u1)")
 	reservedOwns := finding(bolttable.FindingReserved, "cascade owns (reserved under revision c1)")
-	held := finding(bolttable.FindingReserved, "prefix 2 (held by table app.u)")
+	held := finding(bolttable.FindingReserved, "prefix 2 (held by table [*])")
 	n1 := map[string]string{"app.t": `{"n":1}`}
 	var cases []classification
 	for _, k := range []struct {
@@ -161,13 +154,13 @@ func TestClassificationTable(t *testing.T) {
 				before: func(t *testing.T, path string) {
 					rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", "app.t") })
 				},
-				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))),
-				reverse: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section zz"))),
+				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section [*]"))),
+				reverse: refusesWith(diff("app", "app.t", finding(bolttable.FindingFeature, "section [*]"))),
 			},
 			{
 				name: "a value codec revision", stored: c, build: revised(c), rows: n1,
-				forward: pick(refusesWith(diff("app", "app.t", codec)), blocked("the clear (codec)", "app.t", "value codec bolttable.json (revision a+j1)")),
-				reverse: opensUnchanged,
+				forward: pick(refusesWith(diff("app", "app.t", codec)), clearsOne("app.t", bolttable.ClearCodec)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearCodec)),
 			},
 			{
 				name: "an unknown descriptor format", stored: c, build: c, rows: n1,
@@ -175,15 +168,14 @@ func TestClassificationTable(t *testing.T) {
 					rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.SetDescriptorFormat("app", b, "app.t", 9) })
 				},
 				forward: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))),
-					blocked("the clear (descriptor-format)", "app.t", "descriptor format d9")),
-				reverse: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))),
-					blocked("the clear (descriptor-format)", "app.t", "descriptor format d9")),
+					clearsOne("app.t", bolttable.ClearDescriptorFormat)),
+				reverse: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingDescriptorFormat, "descriptor format d9"))), opensUnchanged),
 			},
 			{
 				name: "a member's kind under one revision", stored: valued(c, jsonValue[count32]()), build: valued(c, jsonValue[count64]()),
 				rows:    map[string]string{"app.t": `{"count":1}`},
-				forward: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "count"`))), blocked("the clear (member-kind)", "app.t", `member "count"`)),
-				reverse: opensUnchanged,
+				forward: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingMemberKind, `member "count"`))), clearsOne("app.t", bolttable.ClearMemberKind)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearMemberKind)),
 			},
 			{
 				name: "a member added that no row holds", stored: c, build: valued(c, jsonValue[moreMembers]()), rows: n1,
@@ -193,14 +185,14 @@ func TestClassificationTable(t *testing.T) {
 				name: "a member removed that a row holds", stored: valued(c, jsonValue[moreMembers]()), build: c,
 				rows: map[string]string{"app.t": `{"n":1,"extra":"e"}`},
 				forward: pick(refusesAt(func(path string) []bolttable.Difference {
-					return []bolttable.Difference{diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(1))))}
-				}), blocked("the clear (descriptor)", "app.t", `member "extra" (not kept)`)),
-				reverse: opensUnchanged,
+					return []bolttable.Difference{diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1))))}
+				}), clearsOne("app.t", bolttable.ClearDescriptor)),
+				reverse: pick(opensUnchanged, opens(map[string]uint64{"app.t": 2})),
 			},
 			{
 				name: "a stored unique index the build lacks", stored: c.declaring(unique("u1")), build: c, rows: n1,
-				forward: pick(refusesWith(diff("app", "app.t", uniqueDiff)), blocked("the clear (constraint)", "app.t", "unique index by_n (revision u1)")),
-				reverse: opensUnchanged,
+				forward: pick(refusesWith(diff("app", "app.t", uniqueDiff)), clearsOne("app.t", bolttable.ClearConstraint)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a unique index removed by its tombstone", stored: c.declaring(unique("u1")), build: removing(c, bolttable.RemoveIndex, "by_n", "u1"), rows: n1,
@@ -209,7 +201,7 @@ func TestClassificationTable(t *testing.T) {
 			{
 				name: "a cascade removed by its tombstone", stored: c.declaring(owns), build: removing(c, bolttable.RemoveCascade, "owns", "c1"), rows: n1,
 				forward: opens(nil),
-				reverse: pick(refusesWith(diff("app", "app.t", reservedOwns)), blocked("the clear (constraint)", "app.t", "cascade owns (reserved under revision c1)")),
+				reverse: pick(refusesWith(diff("app", "app.t", reservedOwns)), clearsOne("app.u", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a tombstone that applies to nothing", stored: c, build: removing(c, bolttable.RemoveIndex, "by_n", "u1"),
@@ -217,13 +209,14 @@ func TestClassificationTable(t *testing.T) {
 			},
 			{
 				name: "a unique index declared and not stored", stored: c, build: c.declaring(unique("u1")), rows: n1,
-				forward: pick(blocked("the unique-index build", "app.t", "unique index by_n (revision u1)"), blocked("the clear (constraint)", "app.t", "unique index by_n (revision u1)")),
-				reverse: opensUnchanged,
+				forward: pick(blocked("the unique-index build", "app.t", "unique index by_n (revision u1)"), clearsOne("app.t", bolttable.ClearConstraint)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a cascade declared and not stored", stored: c, build: c.declaring(owns), rows: n1,
-				forward: pick(opens(nil), blocked("the clear (constraint)", "app.u", "cascade owns (revision c1)")),
-				reverse: pick(refusesWith(diff("app", "app.t", ownsDiff), diff("app", "app.u", ownsDiff)), opensUnchanged),
+				forward: pick(opens(nil), clearsOne("app.u", bolttable.ClearConstraint)),
+				reverse: pick(refusesWith(diff("app", "app.t", ownsDiff), diff("app", "app.u", ownsDiff)),
+					clears(map[string]bolttable.ClearReason{"app.t": bolttable.ClearConstraint, "app.u": bolttable.ClearConstraint})),
 			},
 			{
 				name: "a non-unique index added", stored: c, build: c.declaring(nonUnique), rows: n1,
@@ -231,14 +224,16 @@ func TestClassificationTable(t *testing.T) {
 			},
 			{
 				name: "a reserved unique index declared again", stored: removing(c, bolttable.RemoveIndex, "by_n", "u1"), build: c.declaring(unique("u1")),
-				forward: pick(refusesWith(diff("app", "app.t", reservedUnique)), blocked("the clear (constraint)", "app.t", "unique index by_n (reserved under revision u1)")),
-				reverse: opensUnchanged,
+				forward: pick(refusesWith(diff("app", "app.t", reservedUnique)), clearsOne("app.t", bolttable.ClearConstraint)),
+				reverse: pick(opensUnchanged, blocked("the constraint removal", "app.t", "unique index by_n (revision u1)")),
 			},
 			{
-				name:    "a reserved member declared again",
-				stored:  c.with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}} }),
-				build:   valued(c, jsonValue[holdRow]()),
-				forward: refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))),
+				name:   "a reserved member declared again",
+				stored: c.with("app.t", func(d *ctable) { d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}} }),
+				build:  valued(c, jsonValue[holdRow]()),
+				forward: pick(refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved, `member "hold" (reserved under revision a+j1)`))),
+					refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved,
+						`member "hold" (reserved under revision a+j1): change the value revision of app.t in this release, or declare the member under a new path`)))),
 				reverse: opensUnchanged,
 			},
 			{
@@ -341,9 +336,12 @@ func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Cleanup(bolttable.SetBuildInfo(c.info, c.ok))
-			base := storedPair().kind("app", true)
+			base := storedPair()
 			path := createContract(t, base)
-			refusedUnchanged(t, path, base.with("app.t", func(d *ctable) { d.rev = "b" }), func(t *testing.T, err error) {
+			counted := base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				declareCounter(t, tables["app.t"], "rows", "c1")
+			})
+			refusedUnchanged(t, path, counted, func(t *testing.T, err error) {
 				t.Helper()
 				if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), c.want) {
 					t.Errorf("err = %v, want ErrUpgradeBlocked naming %q", err, c.want)

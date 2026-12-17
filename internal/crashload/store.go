@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -32,31 +33,48 @@ func (payloadCodec) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("crashload.payload"))
 }
 
+// scratchCodec is scratch's value codec: payloadCodec under the revision
+// rev, which each clearing reopen of the clear phase raises by one.
+type scratchCodec struct {
+	payloadCodec
+	rev int
+}
+
+func (c scratchCodec) Revision() string { return strconv.Itoa(c.rev) }
+
+// lastScratch is scratch's revision after the clear phase, which every
+// later open and every check declares.
+const lastScratch = 3
+
 // rowsTable is the workload's table rows.
 type rowsTable = bolttable.Table[uint64, []byte]
 
-// tables are the workload's tables, index and counter an operation
-// writes: rows, its cascade child parts, rows' index by_tag and its
-// counter count, and log.
+// tables are the workload's tables, index and counter: rows, its cascade
+// child parts, rows' index by_tag and its counter count, and log, which
+// an operation writes, and scratch, which the clear phase fills and
+// clears.
 type tables struct {
-	rows  *rowsTable
-	log   *rowsTable
-	parts *bolttable.Table[[]byte, []byte]
-	byTag *bolttable.Index[uint64, []byte]
-	count *bolttable.Counter[uint64, []byte]
+	rows    *rowsTable
+	log     *rowsTable
+	scratch *rowsTable
+	parts   *bolttable.Table[[]byte, []byte]
+	blobs   *bolttable.Table[uint64, bolttable.Blob]
+	byTag   *bolttable.Index[uint64, []byte]
+	count   *bolttable.Counter[uint64, []byte]
 }
 
-// workloadSchema is the store's schema: rows with its unique index by_tag,
-// its counter count and its cascade child parts, and log, in the durable
-// namespace crash; scratch in the clearable namespace scratch.
-func workloadSchema() (*bolttable.Schema, error) {
-	s, _, err := declare()
+// workloadSchema is the store's schema with scratch at its revision rev:
+// rows with its unique index by_tag, its counter count and its cascade
+// children parts and blobs, and log, in the durable namespace crash;
+// scratch in the clearable namespace scratch.
+func workloadSchema(rev int) (*bolttable.Schema, error) {
+	s, _, err := declare(rev)
 	return s, err
 }
 
-// declare builds the store's schema and answers it with the tables an
-// operation writes.
-func declare() (*bolttable.Schema, *tables, error) {
+// declare builds the store's schema with scratch at its revision rev and
+// answers it with the tables an operation writes.
+func declare(rev int) (*bolttable.Schema, *tables, error) {
 	s, err := bolttable.NewSchema("crashload")
 	if err != nil {
 		return nil, nil, err
@@ -65,7 +83,7 @@ func declare() (*bolttable.Schema, *tables, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	scratch, err := s.Namespace("scratch", bolttable.NamespaceOptions{ID: "scratch", Clearable: true})
+	scratch, err := s.Namespace(scratchNS, bolttable.NamespaceOptions{ID: scratchNS, Clearable: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -74,7 +92,7 @@ func declare() (*bolttable.Schema, *tables, error) {
 		ns       *bolttable.Namespace
 		name, id string
 		prefix   byte
-	}{{crash, "rows", "crash.rows", 'r'}, {crash, "log", "crash.log", 'l'}, {scratch, "scratch", "scratch.scratch", 's'}} {
+	}{{crash, "rows", "crash.rows", 'r'}, {crash, "log", "crash.log", 'l'}} {
 		tbl, derr := bolttable.DefineTable(t.ns, t.prefix, t.name, bolttable.Uint64Key{}, payloadCodec{}, bolttable.TableOptions{ID: t.id})
 		if derr != nil {
 			return nil, nil, derr
@@ -87,6 +105,9 @@ func declare() (*bolttable.Schema, *tables, error) {
 		}
 	}
 	t := &tables{rows: rows, log: log}
+	if t.scratch, err = bolttable.DefineTable(scratch, 's', "scratch", bolttable.Uint64Key{}, bolttable.Codec[[]byte](scratchCodec{rev: rev}), bolttable.TableOptions{ID: scratchTable}); err != nil {
+		return nil, nil, err
+	}
 	if t.byTag, err = bolttable.DefineIndex(rows, "by_tag", bolttable.IndexOptions{Unique: true, Revision: "1"}, tagOf); err != nil {
 		return nil, nil, err
 	}
@@ -99,7 +120,27 @@ func declare() (*bolttable.Schema, *tables, error) {
 	if _, err = bolttable.DefineCascadePrefix(rows, t.parts, "parts", rowKey, bolttable.CascadeOptions[uint64, []byte, []byte]{Revision: "1", OwnerKey: partOwner}); err != nil {
 		return nil, nil, err
 	}
+	if t.blobs, err = declareBlobs(crash, rows); err != nil {
+		return nil, nil, err
+	}
 	return s, t, nil
+}
+
+// declareBlobs declares blobs, the blob table in crash, as a cascade
+// child of rows.
+func declareBlobs(crash *bolttable.Namespace, rows *rowsTable) (*bolttable.Table[uint64, bolttable.Blob], error) {
+	codec, err := bolttable.Blobs(bolttable.BlobOptions{Layout: "crashload.payload"})
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := bolttable.DefineTable(crash, 'b', "blobs", bolttable.Uint64Key{}, codec, bolttable.TableOptions{ID: "crash.blobs"})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = bolttable.DefineCascadePrefix(rows, blobs, "blobs", rowKey, bolttable.CascadeOptions[uint64, uint64, bolttable.Blob]{Revision: "1", OwnerKey: blobOwner}); err != nil {
+		return nil, err
+	}
+	return blobs, nil
 }
 
 // oneRow is count's weight: each row counts one.
@@ -115,6 +156,9 @@ func partOwner(k []byte) (row uint64, ok bool, err error) {
 	}
 	return binary.BigEndian.Uint64(k), true, nil
 }
+
+// blobOwner names blob i's row: row i.
+func blobOwner(i uint64) (row uint64, ok bool, err error) { return i, true, nil }
 
 // partKeys are operation i's two parts: its row key, then one byte.
 func partKeys(i uint64) [][]byte {

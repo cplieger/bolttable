@@ -29,22 +29,22 @@ func init() {
 	typedErrors = append(typedErrors,
 		typedRow{
 			name:  "ContractError",
-			err:   &bolttable.ContractError{Differences: twoTables, StoredBuild: "v1.4.0"},
+			err:   &bolttable.ContractError{Differences: twoTables},
 			match: bolttable.ErrNewerBuild, class: bolttable.ClassNewer, outcome: refused,
 			parts: []string{
-				bolttable.ErrNewerBuild.Error(), "namespace app (reserved)", "app.items (codec, reserved)", "app.users (feature)", `stored build "v1.4.0"`,
+				bolttable.ErrNewerBuild.Error(), "namespace app (reserved)", "app.items (codec, reserved)", "app.users (feature)",
 			},
 			absent: []string{"reserved, reserved"},
 		},
 	)
 	outageClassCases = append(outageClassCases,
-		outageClassCase{"contract refusal over a callback over ErrCommitUnknown", fixed(bolttable.ContractErrorWithCause(twoTables, "v1", commitUnknownCallback)), bolttable.ClassNewer},
-		outageClassCase{"contract refusal over a callback over ErrCorrupt", fixed(bolttable.ContractErrorWithCause(twoTables, "v1", corruptCallback)), bolttable.ClassNewer},
+		outageClassCase{"contract refusal over a callback over ErrCommitUnknown", fixed(bolttable.ContractErrorWithCause(twoTables, commitUnknownCallback)), bolttable.ClassNewer},
+		outageClassCase{"contract refusal over a callback over ErrCorrupt", fixed(bolttable.ContractErrorWithCause(twoTables, corruptCallback)), bolttable.ClassNewer},
 	)
 	diagnosticsCases = append(diagnosticsCases, diagnosticsCase{"contract refusal", func(t *testing.T) ([]error, []string) {
 		pe := markedPanic()
 		cb := &bolttable.CallbackError{Kind: bolttable.CallbackConvert, Name: "app.items.to_b", Err: pe}
-		err := bolttable.ContractErrorWithCause(twoTables, "v1", cb)
+		err := bolttable.ContractErrorWithCause(twoTables, cb)
 		if got, ok := errors.AsType[*bolttable.PanicError](err); !ok || got != pe {
 			t.Error("the ContractError does not reach the callback's panic")
 		}
@@ -53,7 +53,7 @@ func init() {
 }
 
 func TestContractErrorUnwrap(t *testing.T) {
-	plain := &bolttable.ContractError{Differences: twoTables, StoredBuild: "v1"}
+	plain := &bolttable.ContractError{Differences: twoTables}
 	if u := plain.Unwrap(); u != nil {
 		t.Errorf("Unwrap() = %#v with no callback finding, want nil", u)
 	}
@@ -61,7 +61,7 @@ func TestContractErrorUnwrap(t *testing.T) {
 		t.Error("errors.As finds a *CallbackError in a refusal with no callback finding")
 	}
 	cb := &bolttable.CallbackError{Kind: bolttable.CallbackConvert, Name: "app.items.to_b", Err: errors.New("app")}
-	withCause := bolttable.ContractErrorWithCause(twoTables, "v1", cb)
+	withCause := bolttable.ContractErrorWithCause(twoTables, cb)
 	if got, ok := errors.AsType[*bolttable.CallbackError](withCause); !ok || got != cb {
 		t.Errorf("errors.As = %v, %v, want the callback's *CallbackError", got, ok)
 	}
@@ -70,13 +70,6 @@ func TestContractErrorUnwrap(t *testing.T) {
 	}
 	if msg := withCause.Error(); strings.Contains(msg, "app.items.to_b") || !strings.Contains(msg, "app.items (") {
 		t.Errorf("%q formats the cause or omits the table", msg)
-	}
-}
-
-func TestContractErrorEmptyBuild(t *testing.T) {
-	msg := (&bolttable.ContractError{Differences: twoTables[2:]}).Error()
-	if !strings.Contains(msg, `stored build ""`) {
-		t.Errorf("%q does not name the empty stored build", msg)
 	}
 }
 

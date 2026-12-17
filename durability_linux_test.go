@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -44,11 +46,11 @@ func recordMetaStep(t *testing.T, writeErr, syncErr error) *metaEvents {
 // pageSizeOf reads the page size the file's first meta records.
 func pageSizeOf(b []byte) int64 { return int64(binary.LittleEndian.Uint32(b[16+8:])) }
 
-// wantMetaRefusal requires err to be the durable-meta step's refusal of
-// path: a *FileError with FileData matching ErrCommit and cause.
-func wantMetaRefusal(t *testing.T, err error, path string, cause error) {
+// wantMetaRefusal requires err to be the durable-meta step's refusal: a
+// *FileError with FileData matching ErrCommit and cause.
+func wantMetaRefusal(t *testing.T, err, cause error) {
 	t.Helper()
-	fileErr(t, err, bolttable.FileData, path)
+	fileErr(t, err, bolttable.FileData, "")
 	if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, cause) {
 		t.Errorf("err = %v, want ErrCommit and %v", err, cause)
 	}
@@ -88,8 +90,8 @@ func TestDurableMetaStep(t *testing.T) {
 		name              string
 		writeErr, syncErr error
 	}{
-		{"a failed write", syscall.EIO, nil},
-		{"a failed sync", nil, syscall.EIO},
+		{"a failed write", &fs.PathError{Op: "write", Path: "/srv/s3cr3t-tenant/x.db", Err: syscall.EIO}, nil},
+		{"a failed sync", nil, os.NewSyscallError("fdatasync /srv/s3cr3t-tenant/x.db", syscall.EIO)},
 	} {
 		t.Run(c.name+" refuses the open", func(t *testing.T) {
 			path := newStore(t)
@@ -100,7 +102,12 @@ func TestDurableMetaStep(t *testing.T) {
 			m := recordMetaStep(t, c.writeErr, c.syncErr)
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)
-			wantMetaRefusal(t, err, path, syscall.EIO)
+			wantMetaRefusal(t, err, syscall.EIO)
+			_, pathErr := errors.AsType[*fs.PathError](err)
+			_, sysErr := errors.AsType[*os.SyscallError](err)
+			if pathErr || sysErr || strings.Contains(fmt.Sprintf("%v %+v", err, errors.Unwrap(err)), "s3cr3t") {
+				t.Errorf("err = %v reaches the failed call's path", err)
+			}
 			if slices.Contains(m.events, "handed") {
 				t.Error("the engine took the descriptor after the step failed")
 			}
@@ -236,9 +243,9 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	exists := func(path string) func() bool {
 		return func() bool { _, err := os.Lstat(path); return err == nil }
 	}
-	wantSyncErr := func(t *testing.T, err error, dir string) {
+	wantSyncErr := func(t *testing.T, err error, rel string) {
 		t.Helper()
-		fileErr(t, err, bolttable.FileSync, dir)
+		fileErr(t, err, bolttable.FileSync, rel)
 		if !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want EIO", err)
 		}
@@ -249,7 +256,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		stop := failAfter(t, filepath.Dir(path), exists(path))
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
-		wantSyncErr(t, err, filepath.Dir(path))
+		wantSyncErr(t, err, "")
 		stop()
 		readsDeclarations(t, path)
 	})
@@ -259,7 +266,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		l := holdLock(t, path)
 		failAfter(t, copiesOf(path), func() bool { return true })
 		_, err := l.TakeCopy(t.Context(), gen)
-		wantSyncErr(t, err, copiesOf(path))
+		wantSyncErr(t, err, filepath.Join(".x.db.bolttable", "copies"))
 		readsKey(t, filepath.Join(copiesOf(path), "old-1-"+gen), "k", "v")
 	})
 	t.Run("the install mark's link", func(t *testing.T) {
@@ -267,7 +274,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		l := holdLock(t, path)
 		priv := filepath.Dir(copiesOf(path))
 		stop := failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
-		wantSyncErr(t, l.MarkInstall([]byte("record")), priv)
+		wantSyncErr(t, l.MarkInstall([]byte("record")), ".x.db.bolttable")
 		stop()
 		if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "record" {
 			t.Errorf("InstallMark = %q, %v, %v, want the mark whole", rec, ok, err)
@@ -282,7 +289,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		priv := filepath.Dir(copiesOf(path))
 		mark := filepath.Join(priv, "install.mark")
 		stop := failAfter(t, priv, func() bool { return !exists(mark)() })
-		wantSyncErr(t, l.ClearInstall(), priv)
+		wantSyncErr(t, l.ClearInstall(), ".x.db.bolttable")
 		stop()
 		if _, ok, err := l.InstallMark(); ok || err != nil {
 			t.Errorf("InstallMark = %v, %v, want the mark gone", ok, err)
@@ -297,7 +304,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		stop := failAfter(t, filepath.Dir(path), func() bool { return true })
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
-		wantSyncErr(t, err, filepath.Dir(path))
+		wantSyncErr(t, err, "")
 		wantBytes(t, path, before)
 		stop()
 		closeDB(t, openStore(t, path))
@@ -312,7 +319,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		failAfter(t, filepath.Dir(path), func() bool { return cleaned })
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
-		wantSyncErr(t, err, filepath.Dir(path))
+		wantSyncErr(t, err, "")
 	})
 	t.Run("the durable-meta step", func(t *testing.T) {
 		path := newStore(t)
@@ -324,7 +331,10 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		restore()
 		closeIfOpen(t, db)
-		wantMetaRefusal(t, err, path, syscall.EIO)
+		wantMetaRefusal(t, err, syscall.EIO)
+		if !strings.Contains(err.Error(), "the meta pages are not durable") {
+			t.Errorf("err = %v, want its text to name the durable-meta step", err)
+		}
 		wantBytes(t, path, before)
 		closeDB(t, openStore(t, path))
 	})
@@ -333,7 +343,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		l := holdLock(t, path)
 		name := stageStore(t, l, "new")
 		failAfter(t, filepath.Dir(path), func() bool { return !exists(name)() })
-		wantSyncErr(t, l.Install(filepath.Base(name)), filepath.Dir(path))
+		wantSyncErr(t, l.Install(filepath.Base(name)), "")
 		readsKey(t, path, "new", "staged")
 	})
 }

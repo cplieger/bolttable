@@ -17,7 +17,7 @@ import (
 )
 
 // phase is one step of the workload with the oracle that checks every
-// replayed image of it. A unit that adds a durability path fills its row
+// replayed image of it. A change that adds a durability path fills its row
 // of phaseTable from its own file's init function, through register.
 type phase struct {
 	run    func(w *workload) error
@@ -37,9 +37,9 @@ type image struct {
 	seed  int64    // the run's seed, which derives every payload
 }
 
-// phaseTable is v2.0.0-dev.1's required phases, in the order the
-// workload runs them; a phase whose run is nil is missing from the tree,
-// which fails the suite.
+// phaseTable is the tag's required phases, v2.0.0-dev.1's and then the
+// ones added since, in the order the workload runs them; a phase whose run
+// is nil is missing from the tree, which fails the suite.
 var phaseTable = []*phase{
 	{name: "directory-create"},
 	{name: "new-store"},
@@ -56,6 +56,7 @@ var phaseTable = []*phase{
 	{name: "live-open"},
 	{name: "live-close"},
 	{name: "live-reopen"},
+	{name: "clear"},
 }
 
 // register fills the named phase of the table; a name not in it, a phase
@@ -138,7 +139,13 @@ type workload struct {
 	// syncsOff is set under a red control under which no commit syncs its
 	// meta write.
 	syncsOff bool
+	// rev is the revision of scratch's value codec every open declares,
+	// 0 for 1; the clear phase raises it.
+	rev int
 }
+
+// scratchRev is the revision of scratch's codec w's opens declare.
+func (w *workload) scratchRev() int { return max(1, w.rev) }
 
 // applyControls sets the faults of the red controls flags names and
 // answers the function that restores them and w's syncsOff.

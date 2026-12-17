@@ -1,0 +1,443 @@
+package bolttable_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/bolttabletest"
+)
+
+// openRetention opens path under s with the tests' store options and
+// retention, closed when the test ends.
+func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int) *bolttable.DB {
+	t.Helper()
+	o := storeOptions()
+	o.Retention = retention
+	db, err := bolttable.Open(t.Context(), path, s, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	return db
+}
+
+// commitRange puts keys from to through into users, one Update each, so
+// each stores the next revision.
+func commitRange(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], from, through uint64) {
+	t.Helper()
+	for k := from; k <= through; k++ {
+		if err := db.Update(t.Context(), putRow(users, k, int(k))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// growLog makes db's log hold revisions 1 to head: an Update of key 1
+// stores revision 1, then one hand edit writes entries 2 to head, each an
+// app commit with no subject, and the head record (head, 0).
+func growLog(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], head uint64) {
+	t.Helper()
+	commitRange(t, db, users, 1, 1)
+	handEdit(t, db, func(tx *bolttable.Tx) error {
+		for r := uint64(2); r <= head; r++ {
+			if err := bolttable.PutLogEntry(tx, r, []byte{0, 0, 0}); err != nil {
+				return err
+			}
+		}
+		return bolttable.SetHead(tx, head, 0)
+	})
+}
+
+// trimTx is one transaction of an open's trim as the trim hook saw it.
+type trimTx struct {
+	id            int
+	from, through uint64
+}
+
+// trimRecorder records the open's trim transactions until the test ends.
+// When block is set, the hook signals first after the trim's first
+// transaction and waits for release.
+type trimRecorder struct {
+	mu      sync.Mutex
+	txs     []trimTx
+	ids     []int
+	first   chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func recordTrim(t *testing.T, block bool) *trimRecorder {
+	t.Helper()
+	tr := &trimRecorder{first: make(chan struct{}), release: make(chan struct{})}
+	if !block {
+		tr.unblock()
+	}
+	t.Cleanup(tr.unblock)
+	t.Cleanup(bolttable.SetTxIDRecorder(func(id int) {
+		tr.mu.Lock()
+		tr.ids = append(tr.ids, id)
+		tr.mu.Unlock()
+	}))
+	t.Cleanup(bolttable.SetLogTrimTxHook(func(id int, from, through uint64) {
+		tr.mu.Lock()
+		tr.txs = append(tr.txs, trimTx{id, from, through})
+		n := len(tr.txs)
+		tr.mu.Unlock()
+		if n == 1 {
+			close(tr.first)
+		}
+		<-tr.release
+	}))
+	return tr
+}
+
+func (tr *trimRecorder) unblock() { tr.once.Do(func() { close(tr.release) }) }
+
+// seen answers the trim transactions recorded so far.
+func (tr *trimRecorder) seen() []trimTx {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return slices.Clone(tr.txs)
+}
+
+// waitFirst waits for the trim's first transaction.
+func (tr *trimRecorder) waitFirst(t *testing.T) {
+	t.Helper()
+	select {
+	case <-tr.first:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the open's trim ran no transaction")
+	}
+}
+
+// waitTrim waits for db's open's trim to stop and requires that it
+// finished.
+func waitTrim(t *testing.T, db *bolttable.DB) {
+	t.Helper()
+	if err := bolttable.WaitLogTrim(db); err != nil {
+		t.Fatalf("the open's trim stopped with %v", err)
+	}
+}
+
+// trimWaitsForWriter polls the goroutine stacks for up to five seconds
+// until the open's trim waits for the writer in its next transaction.
+func trimWaitsForWriter(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		buf := make([]byte, 1<<20)
+		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, "bolttable/v2.(*DB).logTrimChunk(") && strings.Contains(g, "bolttable/v2.(*writer).acquire(") {
+				return
+			}
+		}
+	}
+	t.Fatal("the open's trim never waited for the writer")
+}
+
+func TestRetentionTrimsOnePerCommit(t *testing.T) {
+	t.Run("one entry per commit", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openRetention(t, path, s, 5)
+		commitRows(t, db, users, 5)
+		wantPage(t, "Since(0) at head 5", since(t, db, 0, 10), []uint64{1, 2, 3, 4, 5}, false)
+		commitRange(t, db, users, 6, 6)
+		wantFull(t, "Since(0) after the sixth commit", since(t, db, 0, 10))
+		wantPage(t, "Since(1) after the sixth commit", since(t, db, 1, 10), []uint64{2, 3, 4, 5, 6}, false)
+		view(t, db, func(r *bolttable.ReadTx) {
+			if _, found, err := users.Get(r, 1); err != nil || !found {
+				t.Errorf("row 1 after the trim: found %v (%v), want the row kept", found, err)
+			}
+		})
+		closeDB(t, db)
+
+		tr := recordTrim(t, false)
+		db = openRetention(t, path, s, 2)
+		waitTrim(t, db)
+		if got := tr.seen(); len(got) != 1 || got[0].from != 2 || got[0].through != 4 {
+			t.Errorf("the reopen's trim ran %+v, want one transaction deleting 2 to 4", got)
+		}
+		wantFull(t, "Since(3) after the reopen", since(t, db, 3, 10))
+		wantPage(t, "Since(4) after the reopen", since(t, db, 4, 10), []uint64{5, 6}, false)
+	})
+
+	t.Run("an open's trim after a retention cut", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openSchema(t, path, s)
+		growLog(t, db, users, 2105)
+		closeDB(t, db)
+
+		tr := recordTrim(t, true)
+		opened := make(chan *bolttable.DB, 1)
+		go func() {
+			o := storeOptions()
+			o.Retention = 2
+			db, err := bolttable.Open(t.Context(), path, s, o)
+			if err != nil {
+				t.Error(err)
+			}
+			opened <- db
+		}()
+		select {
+		case db = <-opened:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Open waited for its trim: the trim runs after admission")
+		}
+		if db == nil {
+			t.FailNow()
+		}
+		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		t.Cleanup(tr.unblock)
+		tr.waitFirst(t)
+
+		wantFull(t, "Since(999) after the trim's first transaction", since(t, db, 999, 10))
+		wantPage(t, "Since(1000) after the trim's first transaction", since(t, db, 1000, 1), []uint64{1001}, true)
+		commitRange(t, db, users, 2, 2)
+		wantFull(t, "Since(1000) after a commit at the cut retention", since(t, db, 1000, 10))
+		wantPage(t, "Since(1001) after a commit at the cut retention", since(t, db, 1001, 1), []uint64{1002}, true)
+
+		tr.unblock()
+		waitTrim(t, db)
+		wantPage(t, "Since(2104) after the trim", since(t, db, 2104, 10), []uint64{2105, 2106}, false)
+
+		got := tr.seen()
+		if len(got) != 3 {
+			t.Fatalf("the trim ran %d transactions (%+v), want 3 of at most 1,000 keys", len(got), got)
+		}
+		if got[0].from != 1 || got[0].through != 1000 {
+			t.Errorf("the first transaction deleted %d to %d, want 1 to 1000", got[0].from, got[0].through)
+		}
+		if got[1].from != 1002 {
+			t.Errorf("the second transaction started at %d, want the first key 1002", got[1].from)
+		}
+		ids := map[int]bool{}
+		tr.mu.Lock()
+		recorded := slices.Clone(tr.ids)
+		tr.mu.Unlock()
+		for i, x := range got {
+			if x.through < x.from || x.through-x.from >= 1000 {
+				t.Errorf("transaction %d deleted %d to %d, want 1 to 1,000 keys", i, x.from, x.through)
+			}
+			if i > 0 && x.from <= got[i-1].through {
+				t.Errorf("transaction %d started at %d, not above the previous one's %d: the trim deletes lowest first", i, x.from, got[i-1].through)
+			}
+			if ids[x.id] || !slices.Contains(recorded, x.id) {
+				t.Errorf("transaction %d ran in engine transaction %d, want its own recorded write transaction", i, x.id)
+			}
+			ids[x.id] = true
+		}
+	})
+	t.Run("a fence latched while the trim waits for the writer stops it", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openSchema(t, path, s)
+		growLog(t, db, users, 2105)
+		closeDB(t, db)
+
+		tr := recordTrim(t, true)
+		var unknown atomic.Bool
+		o := storeOptions()
+		o.Retention = 2
+		db, err := bolttable.Open(t.Context(), path, s, bolttabletest.WithFaults(o, bolttabletest.Faults{
+			AfterMeta: func(bolttabletest.Commit) bool { return unknown.CompareAndSwap(true, false) },
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		tr.waitFirst(t)
+
+		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			tr.unblock()
+			trimWaitsForWriter(t)
+			unknown.Store(true)
+			return putRow(users, 2, 2)(tx)
+		})
+		wantUnknown(t, "the app commit", err)
+		fe := fenceOf(t, db)
+		if got, ok := errors.AsType[*bolttable.WriteFenceError](bolttable.WaitLogTrim(db)); !ok || got != fe {
+			t.Errorf("the open's trim stopped with %v, want the open's fence", got)
+		}
+		if got := tr.seen(); len(got) != 1 {
+			t.Errorf("the trim ran %d transactions (%+v), want only the one before the fence", len(got), got)
+		}
+	})
+	t.Run("a drain failing as the trim stops resumes it", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openSchema(t, path, s)
+		growLog(t, db, users, 2105)
+		closeDB(t, db)
+
+		stopping, proceed := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		t.Cleanup(bolttable.SetLogTrimStopHook(func(err error) {
+			if _, ok := errors.AsType[*bolttable.ClosedError](err); ok {
+				once.Do(func() { close(stopping) })
+				<-proceed
+			}
+		}))
+		tr := recordTrim(t, true)
+		db = openRetention(t, path, s, 2)
+		release := sync.OnceFunc(func() { close(proceed) })
+		t.Cleanup(release)
+		tr.waitFirst(t)
+
+		inView, leave := make(chan struct{}), make(chan struct{})
+		viewDone := make(chan error, 1)
+		go func() {
+			viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
+				close(inView)
+				<-leave
+				return nil
+			})
+		}()
+		<-inView
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		closed := make(chan error, 1)
+		go func() { closed <- db.Close(ctx) }()
+		for deadline := time.Now().Add(5 * time.Second); !errors.Is(db.View(t.Context(), viewNothing), bolttable.ErrClosed); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("Close never closed admission")
+			}
+		}
+		tr.unblock()
+		<-stopping
+		cancel()
+		if _, ok := errors.AsType[*bolttable.DrainError](<-closed); !ok {
+			t.Fatal("Close with a View in flight did not answer *DrainError")
+		}
+		release()
+		close(leave)
+		if err := <-viewDone; err != nil {
+			t.Fatal(err)
+		}
+		if err := bolttable.WaitLogTrim(db); err != nil {
+			t.Fatalf("after the failed drain, the trim answered %v, want it resumed and finished", err)
+		}
+		wantFull(t, "Since(2102) after the resumed trim", since(t, db, 2102, 10))
+		wantPage(t, "Since(2103) after the resumed trim", since(t, db, 2103, 10), []uint64{2104, 2105}, false)
+	})
+}
+
+func TestRetentionZeroMeansDefault(t *testing.T) {
+	path, s, users := liveStore(t)
+	db := openRetention(t, path, s, 0)
+	if got := db.Retention(); got != 10000 {
+		t.Errorf("Retention() under a zero Retention = %d, want 10000", got)
+	}
+	growLog(t, db, users, 9999)
+	commitRange(t, db, users, 2, 2)
+	wantPage(t, "Since(0) at head 10,000", since(t, db, 0, 2), []uint64{1, 2}, true)
+	commitRange(t, db, users, 3, 3)
+	wantFull(t, "Since(0) at head 10,001", since(t, db, 0, 10))
+	wantPage(t, "Since(1) at head 10,001", since(t, db, 1, 2), []uint64{2, 3}, true)
+	closeDB(t, db)
+
+	tr := recordTrim(t, false)
+	db = openRetention(t, path, s, 0)
+	waitTrim(t, db)
+	if got := tr.seen(); len(got) != 0 {
+		t.Errorf("a reopen at the default retention trimmed %+v, want nothing", got)
+	}
+	wantPage(t, "Since(1) after the reopen", since(t, db, 1, 1), []uint64{2}, true)
+	closeDB(t, db)
+
+	db = openRetention(t, path, s, 10001)
+	if got := db.Retention(); got != 10001 {
+		t.Errorf("Retention() under Retention 10001 = %d, want 10001", got)
+	}
+	closeDB(t, db)
+
+	before := snapshot(t, filepath.Dir(path))
+	o := storeOptions()
+	o.Retention = -1
+	db, err := bolttable.Open(t.Context(), path, s, o)
+	closeIfOpen(t, db)
+	wantMisuse(t, "Open", err, "Retention")
+	sameTree(t, filepath.Dir(path), before)
+}
+
+func TestLogStartIsStored(t *testing.T) {
+	t.Run("an empty file", func(t *testing.T) {
+		path, s, _ := liveStore(t)
+		tr := recordTrim(t, false)
+		db := openRetention(t, path, s, 5)
+		waitTrim(t, db)
+		view(t, db, func(r *bolttable.ReadTx) {
+			if rev, err := r.Rev(); err != nil || rev != 0 {
+				t.Errorf("Rev = %d (%v), want 0", rev, err)
+			}
+		})
+		wantPage(t, "Since(0) on an empty file", since(t, db, 0, 10), []uint64{}, false)
+		if got := tr.seen(); len(got) != 0 {
+			t.Errorf("the open of an empty file trimmed %+v, want nothing", got)
+		}
+	})
+
+	t.Run("the first key moves with the commit's trim", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openRetention(t, path, s, 5)
+		commitRows(t, db, users, 3)
+		wantPage(t, "Since(0) after the third commit", since(t, db, 0, 10), []uint64{1, 2, 3}, false)
+		commitRange(t, db, users, 4, 6)
+		wantFull(t, "Since(0) after the sixth commit", since(t, db, 0, 10))
+		wantPage(t, "Since(1) after the sixth commit", since(t, db, 1, 10), []uint64{2, 3, 4, 5, 6}, false)
+	})
+
+	t.Run("a grown retention keeps every stored entry", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openRetention(t, path, s, 2)
+		commitRows(t, db, users, 100)
+		closeDB(t, db)
+		db = openRetention(t, path, s, 10)
+		waitTrim(t, db)
+		wantPage(t, "Since(98, 10)", since(t, db, 98, 10), []uint64{99, 100}, false)
+		wantFull(t, "Since(97, 10)", since(t, db, 97, 10))
+	})
+
+	t.Run("a young file trims nothing at open", func(t *testing.T) {
+		path, s, users := liveStore(t)
+		db := openSchema(t, path, s)
+		commitRows(t, db, users, 3)
+		closeDB(t, db)
+		tr := recordTrim(t, false)
+		db = openRetention(t, path, s, 10)
+		waitTrim(t, db)
+		if got := tr.seen(); len(got) != 0 {
+			t.Errorf("a reopen at head 3 with Retention 10 trimmed %+v, want nothing", got)
+		}
+		wantPage(t, "Since(0) after the reopen", since(t, db, 0, 10), []uint64{1, 2, 3}, false)
+	})
+}
+
+func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
+	path, s, users := liveStore(t)
+	db := openRetention(t, path, s, 5)
+	commitRows(t, db, users, 6)
+	closeDB(t, db)
+	restoreCommit := bolttable.SetCommitHook(func(func() error) error { return errors.New("the trim's commit failed") })
+	restoreRollback := bolttable.SetRollbackPanicFirst()
+	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+	t.Cleanup(restore)
+	db = openRetention(t, path, s, 2)
+	if err := bolttable.WaitLogTrim(db); err == nil {
+		t.Fatal("the trim whose rollback panicked finished, want it stopped")
+	}
+	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
+	}
+	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 9, 1)))
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	}
+	restore()
+	closeDB(t, openRetention(t, path, s, 2))
+}

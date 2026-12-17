@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -25,11 +24,13 @@ const (
 )
 
 // Finding is one difference, with the declaration it names. It is built
-// from the stored descriptor's and the build's declarations only.
+// from the stored descriptor's and the build's declarations only, and
+// names a stored name or revision only as the build declares it there,
+// "[*]" otherwise.
 type Finding struct {
 	Reason FindingReason
 	// Declaration in SchemaGolden's form: "unique index by_email (revision a)",
-	// `member "meta".{}."hold"`, "section expiry",
+	// `member "meta".{}."hold"`, "section [*]",
 	// "value codec bolttable.json (revision 3+j1)".
 	Declaration string
 	// Keys holds up to 8 keyed fingerprints of rows that show the finding,
@@ -44,24 +45,21 @@ type Finding struct {
 type Difference struct {
 	Namespace string    // namespace ID
 	Table     string    // table ID; empty for the namespace's own difference
-	Name      string    // the table's name in this build, or its stored name for a table the build does not declare; empty for the namespace's own difference
-	Findings  []Finding // at least one, sorted by Reason, then Declaration
+	Name      string    // the table's name in this build; empty for the namespace's own difference
+	Findings  []Finding // at least one, sorted by Reason, then by what each names, compared before a name reads [*]
 }
 
 // ContractError refuses an open whose build does not meet the stored
 // contract of a kept table. errors.Is(err, ErrNewerBuild) holds; class
 // newer. It is not a write fence (*WriteFenceError).
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type ContractError struct {
-	Differences []Difference   // sorted by namespace ID, then table ID, so a namespace's own comes first
-	StoredBuild string         // the library bucket's build record
 	cause       *CallbackError // the first callback finding's error; nil otherwise
+	Differences []Difference   // sorted by namespace ID, then table ID, so a namespace's own comes first
 }
 
 // Error names each table by its ID, and each namespace's own difference
-// as "namespace <ID>", with its reasons, then StoredBuild. It never
-// formats the cause, which a caller reads through errors.As.
+// as "namespace <ID>", with its reasons. It never formats the cause,
+// which a caller reads through errors.As.
 func (e *ContractError) Error() string {
 	var b strings.Builder
 	b.WriteString(ErrNewerBuild.Error())
@@ -83,7 +81,6 @@ func (e *ContractError) Error() string {
 		}
 		b.WriteString(name + " (" + strings.Join(reasons, ", ") + ")")
 	}
-	b.WriteString("; stored build " + strconv.Quote(e.StoredBuild))
 	return b.String()
 }
 

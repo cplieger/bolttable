@@ -9,12 +9,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/cplieger/bolttable/v2/internal/ownedfile"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx"
 	"go.etcd.io/bbolt"
 )
 
@@ -24,8 +28,8 @@ type FileCheck string
 
 // The checks a *FileError names.
 const (
-	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, too open, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned or too open
+	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, open to others by its mode or access-control list, or on a filesystem whose access-control list cannot be read; or a copy that pruning could not remove
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
@@ -35,19 +39,32 @@ const (
 
 // FileError reports a file or directory beside a store that bolttable
 // refused or could not make durable. It matches ErrFileRefused and unwraps
-// to Err, the filesystem's or filesafe's error. Path is the absolute path
-// it names; it never holds stored bytes.
+// to Err, the filesystem's or filesafe's error with the operating
+// system's path errors reduced to their errno, so errors.Is still matches
+// fs.ErrNotExist, the errno and filesafe's sentinels. Neither its text nor
+// any error below it names a path; Path names a file bolttable derived.
 type FileError struct {
 	Err   error
-	Path  string
 	Check FileCheck
+	path  string
+	step  string // the fixed name of the step that failed, or ""
 }
 
-// Error names the check, the path and the cause.
+// Path answers the file the refusal names when bolttable derived it, as a
+// path relative to the data file's directory, such as app.db.lock or
+// .app.db.bolttable/work; it is empty for the data file and its directory,
+// which the caller named.
+func (e *FileError) Path() string { return e.path }
+
+// Error names the check, the step that failed where one is named, and
+// the cause's reason, never a path.
 func (e *FileError) Error() string {
-	msg := "bolttable: " + string(e.Check) + ": " + e.Path
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+	msg := "bolttable: " + string(e.Check)
+	if e.step != "" {
+		msg += ": " + e.step
+	}
+	if r := reasonOf(e.Err); r != "" {
+		msg += ": " + r
 	}
 	return msg
 }
@@ -57,6 +74,125 @@ func (*FileError) Is(target error) bool { return target == ErrFileRefused }
 
 // Unwrap returns Err.
 func (e *FileError) Unwrap() error { return e.Err }
+
+// fileError is the *FileError for check at path, relative to the data
+// file's directory and "" for the data file or that directory, with err
+// projected by free.
+func fileError(check FileCheck, path string, err error) *FileError {
+	return &FileError{Check: check, path: path, Err: free(err)}
+}
+
+// free is err, an error of the operating system, filesafe or the engine,
+// projected so that no path is left in it (internal/pathfree): it keeps
+// the errnos, the library's own errors and sentinels, and those of
+// filesafe, the context and io/fs.
+func free(err error) error { return pathfree.Free(err, freeSentinels, nil) }
+
+// freeSentinels are the library's sentinels free keeps.
+var freeSentinels = []error{
+	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
+	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
+	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
+	ErrLocked, ErrInvalidFile, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
+	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
+	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, errFileAskedAgain,
+	ownedfile.ErrRefused,
+}
+
+// reasons are fixed phrases for the verdicts an errno beside them would
+// hide: the library's own, then filesafe's.
+var reasons = []struct {
+	err    error
+	reason string
+}{
+	{errNotDurable, errNotDurable.Error()},
+	{errMarkTooLarge, errMarkTooLarge.Error()},
+	{filesafe.ErrSymlinkTarget, "a symlink"},
+	{filesafe.ErrNotRegular, "not a regular file"},
+	{filesafe.ErrNotDirectory, "not a directory"},
+	{filesafe.ErrNotOwned, "not owned by the effective uid"},
+	{filesafe.ErrModeTooOpen, "mode grants group or other access"},
+	{filesafe.ErrModeNotStored, "the filesystem did not store the mode"},
+	{filesafe.ErrLeaseHeld, "lease held by another holder"},
+	{filesafe.ErrRaced, "changed between the check and the open"},
+	{filesafe.ErrUnsafePath, "unsafe path"},
+}
+
+// ownedReasons are the phrases of the opened-handle check's refusals.
+var ownedReasons = map[ownedfile.Check]string{
+	ownedfile.CheckSymlink: "a symlink",
+	ownedfile.CheckRegular: "not a regular file",
+	ownedfile.CheckOwner:   "not owned by the effective uid",
+	ownedfile.CheckMode:    "mode grants group or other access",
+}
+
+// laterReasons are fixed phrases for the causes an errno names better.
+var laterReasons = []struct {
+	err    error
+	reason string
+}{
+	{context.Canceled, "canceled"},
+	{context.DeadlineExceeded, "context deadline exceeded"},
+	{fs.ErrNotExist, "not found"},
+	{fs.ErrPermission, "permission denied"},
+	{fs.ErrExist, "already exists"},
+	{fs.ErrClosed, "file already closed"},
+}
+
+// reasonOf is the reason a *FileError renders for err: a fixed phrase
+// where reasons or the opened-handle check has one, else the operating
+// system's text for its errno, else a phrase from laterReasons, else "".
+// A cause's own text never reaches the message, since a foreign one can
+// name a path.
+func reasonOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	for _, r := range reasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	if oe, ok := errors.AsType[*ownedfile.Error](err); ok && ownedReasons[oe.Check] != "" {
+		return ownedReasons[oe.Check]
+	}
+	if r := slogx.Reason(err); r != "" {
+		return r
+	}
+	for _, r := range laterReasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	return ""
+}
+
+// dirRoot is a directory of a store's file set opened as a root: the data
+// file's directory, the private directory, its work/ or its copies/. rel
+// is its path relative to the data file's directory, "" for that
+// directory, the only form a *FileError names it in.
+type dirRoot struct {
+	*os.Root
+	rel string
+}
+
+// dataDir is the data file's directory, opened as anchor.
+func dataDir(anchor *os.Root) dirRoot { return dirRoot{Root: anchor} }
+
+// path answers name inside d relative to the data file's directory; "."
+// answers d itself.
+func (d dirRoot) path(name string) string {
+	if name == "." {
+		return d.rel
+	}
+	return filepath.Join(d.rel, name)
+}
+
+// openRoot opens d's directory name as a dirRoot.
+func (d dirRoot) openRoot(name string) (dirRoot, error) {
+	r, err := d.OpenRoot(name)
+	return dirRoot{Root: r, rel: d.path(name)}, err
+}
 
 // Lock is the exclusive lease on a store path, held on its lock file
 // <path>.lock. A Lock that is no longer reachable releases its lease, so
@@ -117,7 +253,7 @@ func (l *Lock) Release() error {
 		err = cerr
 	}
 	if err != nil {
-		return &FileError{Path: l.path + lockSuffix, Check: FileLock, Err: err}
+		return fileError(FileLock, filepath.Base(l.path)+lockSuffix, err)
 	}
 	return nil
 }
@@ -205,7 +341,7 @@ func storePath(path string, writable bool) (string, error) {
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, err)
+		return "", fmt.Errorf("%w: the store path cannot be made absolute: %w", ErrMisuse, free(err))
 	}
 	if hasFoldedSuffix(filepath.Base(abs), lockSuffix) {
 		return "", fmt.Errorf("%w: the store path is a lock file's name", ErrMisuse)
@@ -257,10 +393,10 @@ func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
 	_, _ = rand.Read(k[:])
 	lib, err := tx.CreateBucketIfNotExists(libraryBucket)
 	if err != nil {
-		return k, fmt.Errorf("%w: create the library bucket: %v", ErrInternal, err)
+		return k, engineFault("create the library bucket", err)
 	}
 	if err := lib.Put(fpKeyName, k[:]); err != nil {
-		return k, fmt.Errorf("%w: write the fingerprint key: %v", ErrInternal, err)
+		return k, engineFault("write the fingerprint key", err)
 	}
 	return k, nil
 }

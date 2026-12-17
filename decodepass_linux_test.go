@@ -222,7 +222,7 @@ func TestDecodePassFindsUnknownMember(t *testing.T) {
 		putRows(t, path, "app", "app.t", rows)
 		build := valued(base, jsonValue[metaX]())
 		refusedUnchanged(t, path, build, wantContract(diff("app", "app.t",
-			notKept(`"meta"."hold"`, fileFingerprint(t, path, rowKey(500))))))
+			notKept(`"meta".`+fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(500))))))
 		dropping := build.with("app.t", func(d *ctable) {
 			d.drops = []bolttable.Dropped{{Path: bolttable.Member("meta").Member("hold"), Revision: "a+j1"}}
 		})
@@ -242,7 +242,7 @@ func TestDecodePassNullIsData(t *testing.T) {
 	path := createContract(t, valued(base, jsonValue[metaHold]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"meta":{"x":1}}`, 2: `{"meta":{"hold":null,"x":1}}`})
 	refusedUnchanged(t, path, valued(base, jsonValue[metaX]()), wantContract(diff("app", "app.t",
-		notKept(`"meta"."hold"`, fileFingerprint(t, path, rowKey(2))))))
+		notKept(`"meta".`+fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(2))))))
 }
 
 func TestDecodePassFieldNoRowSetIsFree(t *testing.T) {
@@ -335,11 +335,11 @@ func TestDecodePassRoundTrip(t *testing.T) {
 			putIn(t, db, tb, 1, &caseTwinA{Foo2: "private"})
 		})
 		key := fileFingerprint(t, path, rowKey(1))
-		refusedUnchanged(t, path, valued(base, jsonValue[caseTwinB]()), wantContract(diff("app", "app.t", notKept(`"foo"`, key))))
+		refusedUnchanged(t, path, valued(base, jsonValue[caseTwinB]()), wantContract(diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("foo")), key))))
 		cl := base.kind("app", true)
 		path = createContract(t, valued(cl, jsonValue[caseTwinA]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"foo":"private"}`})
-		refusedUnchanged(t, path, valued(cl, jsonValue[caseTwinB]()), wantBlocked("the clear (descriptor)", "app.t"))
+		clearsOne("app.t", bolttable.ClearDescriptor)(t, path, valued(cl, jsonValue[caseTwinB]()), "build-b")
 	})
 	t.Run("two map keys that differ only in case", func(t *testing.T) {
 		cl := base.kind("app", true)
@@ -459,8 +459,8 @@ func TestDecodePassReportsEveryPath(t *testing.T) {
 	path := createContract(t, valued(base, jsonValue[twoPaths]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"a":"x","n":1}`, 2: `{"n":2}`, 3: `{"b":"y","n":3}`})
 	refusedUnchanged(t, path, base, wantContract(diff("app", "app.t",
-		notKept(`"a"`, fileFingerprint(t, path, rowKey(1))),
-		notKept(`"b"`, fileFingerprint(t, path, rowKey(3))))))
+		notKept(fileFingerprint(t, path, []byte("a")), fileFingerprint(t, path, rowKey(1))),
+		notKept(fileFingerprint(t, path, []byte("b")), fileFingerprint(t, path, rowKey(3))))))
 }
 
 // A finding's rows are named by up to 8 fingerprints, in key order.
@@ -476,16 +476,24 @@ func TestDecodePassKeepsEightKeys(t *testing.T) {
 	for k := uint64(1); k <= 8; k++ {
 		keys = append(keys, fileFingerprint(t, path, rowKey(k)))
 	}
-	refusedUnchanged(t, path, base, wantContract(diff("app", "app.t", notKept(`"hold"`, keys...))))
+	refusedUnchanged(t, path, base, wantContract(diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), keys...))))
 }
 
-// This tag lacks the clear, so a finding on a table clearable on both
-// sides refuses with ErrUpgradeBlocked.
 func TestDecodePassClearableTableIsCleared(t *testing.T) {
 	cl := storedPair().kind("app", true)
 	path := createContract(t, valued(cl, jsonValue[holdRow]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"hold":"h","n":1}`})
-	refusedUnchanged(t, path, cl, wantBlockedFor("the clear (descriptor)", "app.t", `member "hold" (not kept)`))
+	want := notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))
+	entries, _ := openPending(t, path, cl, "build-b")
+	if len(entries) != 1 || entries[0].Table != "app.t" || entries[0].Reason != bolttable.ClearDescriptor {
+		t.Fatalf("PendingResets = %+v, want one descriptor entry for app.t", entries)
+	}
+	if f := entries[0].Findings; len(f) != 1 || f[0].Declaration != want.Declaration || !slices.Equal(f[0].Keys, want.Keys) {
+		t.Errorf("the entry's findings = %+v, want %+v", f, want)
+	}
+	if n := storedRowCount(t, path, "app", "app.t"); n != 0 {
+		t.Errorf("app.t holds %d rows after its clear", n)
+	}
 }
 
 func TestHotfixRewriteRefused(t *testing.T) {
@@ -500,7 +508,7 @@ func TestHotfixRewriteRefused(t *testing.T) {
 	})
 	refusedUnchanged(t, path, v21, func(t *testing.T, err error) {
 		t.Helper()
-		wantContractBy(t, err, "v2.2", diff("work", "work.tasks", notKept(`"exempt"`, fileFingerprint(t, path, rowKey(1)), fileFingerprint(t, path, rowKey(2)))))
+		wantContractErr(t, err, diff("work", "work.tasks", notKept(fileFingerprint(t, path, []byte("exempt")), fileFingerprint(t, path, rowKey(1)), fileFingerprint(t, path, rowKey(2)))))
 	})
 	withTable(t, path, v22, "v2.2", "work.tasks", func(db *bolttable.DB, tb *bolttable.Table[uint64, taskExempt]) {
 		view(t, db, func(r *bolttable.ReadTx) {
@@ -525,7 +533,7 @@ func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 	}
 	wantManifestOf(t, path, added, "app", nil)
 	putRows(t, path, "app", "app.t", map[uint64]string{3: `{"n":3,"extra":"e"}`})
-	refusedUnchanged(t, path, base, wantContractFrom("build-b", diff("app", "app.t", notKept(`"extra"`, fileFingerprint(t, path, rowKey(3))))))
+	refusedUnchanged(t, path, base, wantContract(diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(3))))))
 	if n := read(); n != 5 {
 		t.Errorf("the passes read %d rows, want 5", n)
 	}
@@ -537,14 +545,6 @@ func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 	opensUnder(t, path, base, "build-d")
 	if n := read(); n != 8 {
 		t.Errorf("the passes read %d rows, want 8: an open over an equal descriptor read rows", n)
-	}
-}
-
-// wantContractFrom is wantContractBy as a check.
-func wantContractFrom(storedBuild string, tables ...bolttable.Difference) func(t *testing.T, err error) {
-	return func(t *testing.T, err error) {
-		t.Helper()
-		wantContractBy(t, err, storedBuild, tables...)
 	}
 }
 
@@ -563,7 +563,7 @@ func TestDroppedBindsExactMember(t *testing.T) {
 			}
 		})
 	}
-	refusedUnchanged(t, path, dropping("hold"), wantContract(diff("app", "app.t", notKept(`"Hold"`, key))))
+	refusedUnchanged(t, path, dropping("hold"), wantContract(diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("Hold")), key))))
 	opensUnder(t, path, dropping("hold", "Hold"), "build-b")
 }
 

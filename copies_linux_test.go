@@ -10,12 +10,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // gen is one install's generation: its ID and the part it copies.
@@ -160,7 +162,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 		}))
 		_, err := l.TakeCopy(t.Context(), gen)
 		planted := filepath.Join(copies, "old-1-"+gen)
-		fileErr(t, err, bolttable.FileData, planted)
+		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", filepath.Base(planted)))
 		if !errors.Is(err, fs.ErrExist) {
 			t.Errorf("err = %v, want fs.ErrExist", err)
 		}
@@ -351,7 +353,7 @@ func TestLockInstall(t *testing.T) {
 		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Install of a missing name = %v, want fs.ErrNotExist and no ErrMisuse", err)
 		}
-		fileErr(t, err, bolttable.FileReplace, missing)
+		fileErr(t, err, bolttable.FileReplace, filepath.Join(".x.db.bolttable", "work", filepath.Base(missing)))
 		sameTree(t, filepath.Dir(path), before)
 	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
@@ -420,7 +422,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 			}
 		}
 		err := l.Install(filepath.Base(name))
-		fileErr(t, err, bolttable.FileSync, filepath.Dir(path))
+		fileErr(t, err, bolttable.FileSync, "")
 		if !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want EIO", err)
 		}
@@ -483,10 +485,10 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	o.Lock = l
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
 	closeIfOpen(t, db)
-	fileErr(t, err, bolttable.FileInstall, markPath)
+	fileErr(t, err, bolttable.FileInstall, filepath.Join(".x.db.bolttable", "install.mark"))
 	db, err = bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
 	closeIfOpen(t, db)
-	fileErr(t, err, bolttable.FileInstall, markPath)
+	fileErr(t, err, bolttable.FileInstall, filepath.Join(".x.db.bolttable", "install.mark"))
 	sameTree(t, workOf(path), before)
 	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 	if err != nil {
@@ -589,10 +591,10 @@ func TestTakeCopyGeneration(t *testing.T) {
 				return path
 			}, bolttable.ErrInvalidFile},
 			{"a newer layout", func(t *testing.T) string {
-				return createAtLayout(t, 3)
+				return createAtLayout(t, bolttable.ServedLayout+1)
 			}, bolttable.ErrNewerBuild},
 			{"an earlier layout", func(t *testing.T) string {
-				return createAtLayout(t, 1)
+				return createAtLayout(t, bolttable.ServedLayout-1)
 			}, bolttable.ErrFormat},
 		} {
 			t.Run(c.name, func(t *testing.T) {
@@ -656,8 +658,8 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if !errors.As(err, &se) || !errors.Is(err, bolttable.ErrNoSpace) {
 			t.Fatalf("TakeCopy with 1 byte free = %v, want a *SpaceError", err)
 		}
-		if se.Op != "install" || se.Free != 1 || se.Need <= 1 || se.Dir != workOf(path) || se.Err != nil {
-			t.Errorf("SpaceError %+v, want Op install, Free 1, Dir work/, no Err", se)
+		if se.Op != "install" || se.Free != 1 || se.Need <= 1 || se.Err != nil {
+			t.Errorf("SpaceError %+v, want Op install, Free 1, no Err", se)
 		}
 		if !slices.Equal(dirs, []string{workOf(path)}) {
 			t.Errorf("free space read for %v, want work/ once", dirs)
@@ -728,16 +730,87 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Errorf("copies/ holds %v", n)
 		}
 	})
-	t.Run("another write failure names the temporary", func(t *testing.T) {
+	t.Run("the copy engine's open answers an engine error beside ENOSPC", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			if o.ReadOnly {
+				return bbolt.Open(path, mode, o)
+			}
+			f, err := o.OpenFile(path, os.O_RDWR, mode)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			return nil, errors.Join(bolterrors.ErrInvalidMapping, syscall.ENOSPC)
+		}))
+		_, err := l.TakeCopy(t.Context(), gen)
+		var se *bolttable.SpaceError
+		if !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrInvalidMapping) {
+			t.Errorf("TakeCopy = %v, want a *SpaceError over ErrInternal and ENOSPC, the engine's sentinel as text", err)
+		} else if !strings.Contains(se.Err.Error(), "open the engine: "+bolterrors.ErrInvalidMapping.Error()) {
+			t.Errorf("the *SpaceError's Err = %v, want the operation's and the engine sentinel's words", se.Err)
+		}
+		wantEmptyWork(t, path)
+	})
+	t.Run("another write failure names no path", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO }))
 		_, err := l.TakeCopy(t.Context(), gen)
 		var se *bolttable.SpaceError
-		if !errors.Is(err, syscall.EIO) || errors.As(err, &se) || !strings.Contains(fmt.Sprint(err), workOf(path)) {
-			t.Errorf("TakeCopy = %v, want EIO naming the temporary in work/, no *SpaceError", err)
+		if !errors.Is(err, syscall.EIO) || errors.As(err, &se) || strings.Contains(fmt.Sprint(err), filepath.Dir(path)) {
+			t.Errorf("TakeCopy = %v, want EIO naming no path, no *SpaceError", err)
 		}
 		wantEmptyWork(t, path)
+	})
+	t.Run("a copy commit whose rollback panics", func(t *testing.T) {
+		var failed error = syscall.EIO
+		for _, c := range []struct {
+			name   string
+			commit func(int) error
+			is     []error
+			panics []any
+			errno  error // the *SpaceError's Err; nil for none
+		}{
+			{"an error", func(int) error { return failed }, []error{failed}, []any{"engine rollback"}, nil},
+			{"a panic", func(int) error { panic("copy commit") }, nil, []any{"copy commit", "engine rollback"}, nil},
+			{"ENOSPC", func(int) error { return syscall.ENOSPC }, []error{bolttable.ErrNoSpace}, []any{"engine rollback"}, syscall.ENOSPC},
+		} {
+			t.Run("a commit that answers "+c.name, func(t *testing.T) {
+				path := newStore(t)
+				l := holdLock(t, path)
+				restoreCommit := bolttable.SetCopyCommitHook(c.commit)
+				restoreRollback := bolttable.SetRollbackPanicFirst()
+				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+				t.Cleanup(restore)
+				done := make(chan error, 1)
+				go func() {
+					_, err := l.TakeCopy(t.Context(), gen)
+					done <- err
+				}()
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("TakeCopy blocked closing a copy engine whose rollback panicked")
+				}
+				restore()
+				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
+				var errno error
+				if se, ok := errors.AsType[*bolttable.SpaceError](err); ok {
+					errno = se.Err
+				}
+				if errno != c.errno { //nolint:errorlint // the errno itself, never a chain
+					t.Errorf("TakeCopy's *SpaceError holds %v, want %v", errno, c.errno)
+				}
+				wantEmptyWork(t, path)
+				if n := descriptorsUnder(t, workOf(path)); n != 0 {
+					t.Errorf("%d descriptors still open under work/", n)
+				}
+				takeCopy(t, l, gen)
+			})
+		}
 	})
 }
 

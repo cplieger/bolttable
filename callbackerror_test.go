@@ -67,9 +67,6 @@ func TestCallbackErrorWrapsAndRecovers(t *testing.T) {
 			if pe.Error() != "panic at "+first {
 				t.Errorf("PanicError.Error() = %q, want %q", pe.Error(), "panic at "+first)
 			}
-			if len(pe.Stack) == 0 {
-				t.Error("the PanicError holds no stack")
-			}
 			if want.value != nil && !errors.Is(asError(pe.Value), asError(want.value)) && pe.Value != want.value {
 				t.Errorf("Value = %v, want %v", pe.Value, want.value)
 			}

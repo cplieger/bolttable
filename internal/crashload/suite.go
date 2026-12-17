@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/cplieger/go/filesafe"
 )
 
 // The device and the run: the data device holds the filesystem the workload
@@ -134,6 +132,7 @@ type suiteRun struct {
 	out       io.Writer
 	work      string
 	prefix    string
+	recordDir string   // the directory record writes and replay reads
 	marks     []string // the marks of the current run, by index
 	teardowns []teardown
 	failed    bool
@@ -158,6 +157,47 @@ type sections struct {
 // status: 0 when every required phase is built, every red control it ran
 // was detected and every image of every seed it ran passed.
 func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
+	return runIn(ctx, work, out, func(s *suiteRun) { s.runAll(sel) })
+}
+
+// record runs seed's workload on a logged device in work and writes the
+// log, the baseline image and the marks into dir for replay to check, so
+// a seed's points can be checked in parallel; it answers 0 when every
+// step passed.
+func record(ctx context.Context, work, dir string, seed int64, out io.Writer) int {
+	return runIn(ctx, work, out, func(s *suiteRun) {
+		if s.setRecordDir(dir) {
+			s.record(seed)
+		}
+	})
+}
+
+// replayRecord checks the points sh holds of the record in dir, which
+// record wrote for seed, in work; it answers 0 when every one passed.
+func replayRecord(ctx context.Context, work, dir string, seed int64, sh shard, out io.Writer) int {
+	return runIn(ctx, work, out, func(s *suiteRun) {
+		if s.setRecordDir(dir) {
+			s.replayRecord(seed, sh)
+		}
+	})
+}
+
+// setRecordDir sets the record directory to dir made absolute, reporting
+// whether absName took it.
+func (s *suiteRun) setRecordDir(dir string) bool {
+	abs, err := absName(dir)
+	if err != nil {
+		s.fail("the record directory: %v", err)
+		return false
+	}
+	s.recordDir = abs
+	return true
+}
+
+// runIn runs fn on a suite run in work, after the host's and the phase
+// table's checks and with the state a killed run left removed, and
+// answers 1 when any of them or fn failed.
+func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)) int {
 	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
 		for _, m := range missing {
@@ -165,23 +205,12 @@ func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
 		}
 		return 1
 	}
-	// The kernel reports loop backing files and mount points resolved, so
-	// the run's paths are too; root then writes only inside a directory no
-	// other user can change.
-	abs, err := filepath.Abs(work)
-	if err == nil {
-		err = os.MkdirAll(abs, 0o700) //nolint:gosec // the operator's working directory
-	}
-	if err == nil {
-		abs, err = filepath.EvalSymlinks(abs)
-	}
-	if err == nil {
-		err = filesafe.CheckPrivateDir(abs)
-	}
+	root, abs, err := openPrivate(work)
 	if err != nil {
 		s.fail("the working directory: %v", err)
 		return 1
 	}
+	_ = root.Close()
 	s.work, s.prefix = abs, prefixOf(abs)
 	for _, n := range coverageNotices {
 		fmt.Fprintf(out, "::notice title=crashload suite::%s\n", n)
@@ -190,7 +219,7 @@ func suite(ctx context.Context, work string, sel sections, out io.Writer) int {
 		s.fail("required phase %s is missing", p)
 	}
 	if s.step("remove leftovers", s.removeLeftovers) == nil {
-		s.runAll(sel)
+		fn(s)
 	}
 	s.unwindTo(0)
 	if err := s.removeLeftovers(); err != nil {
@@ -292,6 +321,8 @@ func (s *suiteRun) unwindTo(depth int) bool {
 
 func (s *suiteRun) file(name string) string { return filepath.Join(s.work, s.prefix+"-"+name) }
 
+func (s *suiteRun) recordFile(name string) string { return filepath.Join(s.recordDir, name) }
+
 func (s *suiteRun) cmd(name string, args ...string) (string, error) {
 	return theHost.command(s.ctx, "", name, args...)
 }
@@ -302,6 +333,223 @@ func (s *suiteRun) cmd(name string, args ...string) (string, error) {
 func (s *suiteRun) runSeed(seed int64, red string) (detected, ok bool) {
 	base := len(s.teardowns)
 	defer s.unwindTo(base)
+	wl, ok := s.logSeed(seed, red)
+	if !ok {
+		return false, false
+	}
+	detected, _, ok = s.replay(seed, red, wl, s.file("baseline.img"), shard{i: 1, n: 1})
+	return detected, ok
+}
+
+// The files of a record: the baseline image, the log device and the
+// workload's marks, by index.
+const (
+	recordBaseline = "baseline.img"
+	recordLog      = "log.img"
+	recordMarks    = "marks"
+)
+
+// record logs seed's run as runSeed does and writes it into the record
+// directory.
+func (s *suiteRun) record(seed int64) {
+	base := len(s.teardowns)
+	defer s.unwindTo(base)
+	var rec *os.Root
+	if s.step("open the record directory", func() (err error) {
+		rec, err = s.openRecordDir()
+		return err
+	}) != nil {
+		return
+	}
+	defer func() { _ = rec.Close() }()
+	wl, ok := s.logSeed(seed, "")
+	if !ok {
+		return
+	}
+	if s.step("write the record", func() error {
+		return writeRecord(rec, s.file("baseline.img"), s.file("log.img"), s.marks)
+	}) == nil {
+		fmt.Fprintf(s.out, "record seed=%d entries=%d points=%d\n", seed, len(wl.entries), len(wl.entries)+1)
+	}
+}
+
+// openRecordDir opens the record directory as openPrivate does and
+// refuses one that is the mount point or under it, or that holds anything.
+func (s *suiteRun) openRecordDir() (*os.Root, error) {
+	mnt := filepath.Join(s.work, "mnt")
+	under := func(dir string) error {
+		if rel, err := filepath.Rel(mnt, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("the record directory %s is the suite's mount point or inside it", dir)
+		}
+		return nil
+	}
+	// Checked before openPrivate makes a directory, which could land under
+	// the mount point, and again on the directory opened.
+	dir, err := resolveExisting(s.recordDir)
+	if err == nil {
+		err = under(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	root, dir, err := openPrivate(dir)
+	if err != nil {
+		return nil, err
+	}
+	err = under(dir)
+	var f *os.File
+	if err == nil {
+		f, err = root.Open(".")
+	}
+	if err == nil {
+		var names []string
+		names, err = f.Readdirnames(1)
+		_ = f.Close()
+		switch {
+		case errors.Is(err, io.EOF):
+			err = nil
+		case err == nil:
+			err = fmt.Errorf("the record directory %s holds %s; a record is written into an empty one", dir, names[0])
+		}
+	}
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+var (
+	errDotDot   = errors.New("a directory name with a .. component")
+	errDangling = errors.New("a dangling symlink")
+)
+
+// absName is dir made absolute. It refuses a ".." component: filepath.Abs
+// folds it before the symlink ahead of it resolves, where the kernel
+// resolves the symlink first.
+func absName(dir string) (string, error) {
+	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+		return "", fmt.Errorf("%s: %w", dir, errDotDot)
+	}
+	return filepath.Abs(dir)
+}
+
+// resolveExisting resolves the symlinks of p's longest existing ancestor
+// and joins the rest of p to it. Only a name absent from its directory is
+// missing: a dangling symlink is refused, since a directory made through
+// it lands where the link points.
+func resolveExisting(p string) (string, error) {
+	var rest []string
+	for {
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(append([]string{r}, rest...)...), nil
+		}
+		parent := filepath.Dir(p)
+		_, lerr := os.Lstat(p)
+		if lerr == nil && errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%s: %w", p, errDangling)
+		}
+		if !errors.Is(lerr, os.ErrNotExist) || parent == p {
+			return "", err
+		}
+		rest = append([]string{filepath.Base(p)}, rest...)
+		p = parent
+	}
+}
+
+// recordRemove removes a record file; a test makes it fail.
+var recordRemove = (*os.Root).Remove
+
+// writeRecord writes the baseline image, the log device and the marks
+// into rec. Each file is created exclusive and a failed write removes only
+// the files it created, so another run's record stays whole.
+func writeRecord(rec *os.Root, baseline, logFile string, marks []string) error {
+	var created []string
+	create := func(name string) (*os.File, error) {
+		f, err := rec.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			created = append(created, name)
+		}
+		return f, err
+	}
+	err := writeRecordFiles(create, baseline, logFile, marks)
+	if err != nil {
+		for _, name := range created {
+			if rerr := recordRemove(rec, name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}
+	return err
+}
+
+func writeRecordFiles(create func(name string) (*os.File, error), baseline, logFile string, marks []string) error {
+	for _, f := range []struct{ name, src string }{{recordBaseline, baseline}, {recordLog, logFile}} {
+		out, err := create(f.name)
+		if err != nil {
+			return err
+		}
+		if err := cloneInto(out, f.src); err != nil {
+			return err
+		}
+	}
+	out, err := create(recordMarks)
+	if err != nil {
+		return err
+	}
+	_, err = out.WriteString(strings.Join(append(slices.Clone(marks), ""), "\n"))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// replayRecord checks the points sh holds of the record directory's record.
+func (s *suiteRun) replayRecord(seed int64, sh shard) {
+	base := len(s.teardowns)
+	defer s.unwindTo(base)
+	s.push("remove the backing files", func(context.Context) error { return s.removeFiles() })
+	var wl *writeLog
+	if s.step("read the record", func() error {
+		err := os.MkdirAll(filepath.Join(s.work, "mnt"), 0o700)
+		if err != nil {
+			return err
+		}
+		if s.marks, err = readMarks(s.recordFile(recordMarks)); err != nil {
+			return err
+		}
+		wl, err = s.readLog(s.recordFile(recordLog))
+		return err
+	}) != nil {
+		return
+	}
+	if _, checked, ok := s.replay(seed, "", wl, s.recordFile(recordBaseline), sh); ok {
+		fmt.Fprintf(s.out, "shard %d/%d seed=%d points=%d of %d\n", sh.i, sh.n, seed, checked, len(wl.entries)+1)
+	}
+}
+
+// shard is the i-th of n shares of a replay's points, from 1: point p is
+// in it when p mod n is i-1.
+type shard struct{ i, n int }
+
+func (sh shard) holds(p int) bool { return p%sh.n == sh.i-1 }
+
+// parseShard reads "i/n", 1 <= i <= n.
+func parseShard(s string) (shard, bool) {
+	a, b, ok := strings.Cut(s, "/")
+	i, err1 := strconv.Atoi(a)
+	n, err2 := strconv.Atoi(b)
+	if !ok || err1 != nil || err2 != nil || n < 1 || i < 1 || i > n {
+		return shard{}, false
+	}
+	return shard{i: i, n: n}, true
+}
+
+// logSeed runs seed's workload on a fresh logged device and reads its log;
+// ok is false when a step failed. The teardowns it pushes are the
+// caller's to run.
+func (s *suiteRun) logSeed(seed int64, red string) (wl *writeLog, ok bool) {
 	data, logFile, mnt := s.file("data.img"), s.file("log.img"), filepath.Join(s.work, "mnt")
 	logName, faultName := s.prefix+"-log", s.prefix+"-fault"
 	s.marks = nil
@@ -333,22 +581,21 @@ func (s *suiteRun) runSeed(seed int64, red string) (detected, ok bool) {
 	}
 	for _, st := range steps {
 		if s.step(st.name, st.fn) != nil {
-			return false, false
+			return nil, false
 		}
 	}
 	// The log's last super block is written when its target is removed.
 	if !s.unwindTo(devices) {
-		return false, false
+		return nil, false
 	}
-	var wl *writeLog
 	if s.step("read the log", func() (err error) { wl, err = s.readLog(logFile); return err }) != nil {
-		return false, false
+		return nil, false
 	}
 	if len(wl.entries) >= maxLogEntries {
 		s.fail("the log of seed %d holds %d entries, not under the limit of %d", seed, len(wl.entries), maxLogEntries)
-		return false, false
+		return nil, false
 	}
-	return s.replay(seed, red, wl, mnt)
+	return wl, true
 }
 
 func backingFiles(data, logFile, mnt string) error {
@@ -543,39 +790,44 @@ func (s *suiteRun) readLog(path string) (*writeLog, error) {
 	return wl, nil
 }
 
-// replay applies the log entry by entry to a copy of the baseline and
-// checks a disposable copy of the image at every point, from the baseline
-// itself to the last entry; detected reports a failed check. A red
-// control's run stops at its first failed check, which is all it must
-// show.
-func (s *suiteRun) replay(seed int64, red string, wl *writeLog, mnt string) (detected, ok bool) {
-	img, ok := s.replayImage()
+// replay applies the log entry by entry to a copy of baseline and checks
+// a disposable copy of the image at every point sh holds, from the
+// baseline itself (point 0) to the last entry; detected reports a failed
+// check and checked counts the points checked. A red control's run stops
+// at its first failed check, which is all it must show.
+func (s *suiteRun) replay(seed int64, red string, wl *writeLog, baseline string, sh shard) (detected bool, checked int, ok bool) {
+	img, ok := s.replayImage(baseline)
 	if !ok {
-		return false, false
+		return false, 0, false
 	}
+	mnt := filepath.Join(s.work, "mnt")
 	n := len(wl.entries)
 	for p := 0; p <= n; p++ {
 		if p > 0 && s.step("replay", func() error { return wl.apply(img, wl.entries[p-1]) }) != nil {
-			return detected, false
+			return detected, checked, false
+		}
+		if !sh.holds(p) {
+			continue
 		}
 		failed, ok := s.checkPoint(seed, red, p, wl, img, mnt)
 		if !ok {
-			return detected, false
+			return detected, checked, false
 		}
+		checked++
 		if failed && red != "" {
-			return true, true
+			return true, checked, true
 		}
 		detected = detected || failed
 	}
-	return detected, true
+	return detected, checked, true
 }
 
-// replayImage opens a fresh copy of the baseline for the replay; ok is
-// false when a step failed.
-func (s *suiteRun) replayImage() (img *os.File, ok bool) {
+// replayImage opens a fresh copy of baseline for the replay; ok is false
+// when a step failed.
+func (s *suiteRun) replayImage(baseline string) (img *os.File, ok bool) {
 	replayed := s.file("replay.img")
 	if s.step("replay", func() (err error) {
-		if err = cloneFile(replayed, s.file("baseline.img")); err == nil {
+		if err = cloneFile(replayed, baseline); err == nil {
 			img, err = os.OpenFile(replayed, os.O_RDWR, 0)
 		}
 		return err

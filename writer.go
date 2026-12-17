@@ -155,6 +155,9 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 	if err := t.finish(db.hooks.before); err != nil {
 		return err
 	}
+	if err := t.clearAcknowledged(); err != nil {
+		return err
+	}
 	if db.ws.faults.Commit == nil {
 		return nil
 	}
@@ -169,6 +172,9 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
+	t.read.epoch = db.epoch
 	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
+	t.read.damage = db.damage
+	t.read.data = db.data
 	return t
 }

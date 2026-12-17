@@ -44,3 +44,7 @@ func (*Lock) clearWork() error { return errUnsupportedPlatform }
 func (*Lock) takeCopy(context.Context, string) (Copy, error) { return Copy{}, errUnsupportedPlatform }
 
 func (*Lock) pruneCopies(int) error { return errUnsupportedPlatform }
+
+var freeSpace = func(string) (int64, error) { return 0, errUnsupportedPlatform }
+
+func readFilesystem(*os.File) (Filesystem, error) { return Filesystem{}, errUnsupportedPlatform }

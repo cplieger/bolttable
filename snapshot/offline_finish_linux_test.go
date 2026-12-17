@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -516,10 +517,8 @@ func TestOpenOfflineRecoveryFailures(t *testing.T) {
 	}
 }
 
-// TestOpenOfflineRemovalRefused plants a directory where a reset removes
-// product's live file: filesafe refuses it as no regular file, and
-// OpenOffline answers that refusal naming no path and no name, leaving the
-// directory standing and every lease released.
+// TestOpenOfflineRemovalRefused projects a real filesafe refusal, whose
+// error carries the refused name.
 func TestOpenOfflineRemovalRefused(t *testing.T) {
 	c := validConfig(t)
 	a := stageName(t, c.Accounts.Path)
@@ -537,14 +536,19 @@ func TestOpenOfflineRemovalRefused(t *testing.T) {
 		t.Errorf("error %v answers the refused name %q", err, name)
 	}
 	wantNoPath(t, err, c)
+	if base := filepath.Base(c.Product.Path); strings.Contains(fmt.Sprintf("%v %+v", err, err), base) {
+		t.Errorf("error %v names %s", err, base)
+	}
 	if fi, err := os.Lstat(c.Product.Path); err != nil || !fi.IsDir() {
 		t.Errorf("product's path: %v, want the directory standing", err)
 	}
-	for _, path := range []string{c.Accounts.Path, c.Product.Path} {
-		if holdsLease(t, path) {
-			t.Errorf("%s: lease still held after the refusal", path)
-		}
+	if err := os.Remove(c.Product.Path); err != nil {
+		t.Fatal(err)
 	}
+	o = openOffline(t, c)
+	wantFinished(t, o, false, Op("reset"), PartAccounts, PartProduct)
+	wantFile(t, c.Accounts.Path, "new accounts")
+	wantAbsent(t, c.Product.Path)
 }
 
 // validMark answers a well-formed marker staging accounts.

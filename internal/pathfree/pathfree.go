@@ -34,8 +34,9 @@ var ErrWithheld = errors.New("cause withheld")
 // module's too.
 var module = "github.com/cplieger/bolttable/v2"
 
-// common are the sentinels Free keeps for every caller: filesafe's, the
-// context's, io's, io/fs's and errors.ErrUnsupported.
+// common are the sentinels Free keeps for every caller: every one filesafe
+// declares, which TestKeptSentinelsAreComplete checks, and selected
+// standard-library ones.
 var common = []error{
 	filesafe.ErrEmptyPath, filesafe.ErrUnsafePath, filesafe.ErrInvalidArgument,
 	filesafe.ErrFileTooLarge, filesafe.ErrSymlinkTarget, filesafe.ErrRaced,

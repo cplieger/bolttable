@@ -46,7 +46,7 @@ var packageImports = map[string][]string{
 	"./internal/ownedfile":  nil,
 	"./internal/pathfree":   nil,
 	"./internal/sealedfree": {"./internal/pathfree"},
-	"./snapshot":            {".", "./internal/sealedfree"},
+	"./snapshot":            {".", "./internal/pathfree", "./internal/sealedfree"},
 	"./storecmd":            {".", "./snapshot"},
 	"./bolthealth":          {"."},
 }

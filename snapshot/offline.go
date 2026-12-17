@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"github.com/cplieger/bolttable/v2/internal/sealedfree"
 	"github.com/cplieger/go/sealed/v2"
 )
@@ -206,7 +207,7 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	for _, part := range Parts() {
 		path := filepath.Clean(c.part(part).Path)
 		if err := ops.makeParent(filepath.Dir(path)); err != nil {
-			return fmt.Errorf("snapshot: lease %s: %w", part, sealedfree.Free(err))
+			return fmt.Errorf("snapshot: lease %s: %w", part, pathfree.Free(err, nil, nil))
 		}
 		l, err := ops.tryLock(path)
 		if err != nil {
@@ -494,7 +495,7 @@ func (o *Offline) finish(m *marker) error {
 	for _, p := range o.parts {
 		if slices.Contains(m.Remove, p.part) {
 			if err := ops.removeLive(p.path); err != nil {
-				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, sealedfree.Free(err))
+				return fmt.Errorf("snapshot: finish %s: remove: %w", p.part, pathfree.Free(err, nil, nil))
 			}
 		}
 	}

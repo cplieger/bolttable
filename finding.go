@@ -81,7 +81,6 @@ func (d *tableDef) codecPiece(side byte, format, revision string) piece {
 	return piece{kind: pieceCodec, side: side, ns: d.ns.id, table: d.id, name: format, revision: revision}
 }
 
-// cascadePiece is the piece of d's cascade cs.
 func (d *tableDef) cascadePiece(cs *cascadeDef) piece {
 	return piece{kind: pieceCascade, ns: d.ns.id, table: string(cs.identity()), name: cs.name, revision: cs.revision}
 }

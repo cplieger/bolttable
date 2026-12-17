@@ -53,18 +53,14 @@ type JournalEntry struct {
 	// Cause is the table ID whose own reason started the clear, for
 	// ClearCascade and ClearGrouped; empty otherwise.
 	Cause string
-	// Findings are the clear triggers that made the table a clear
-	// candidate, in the order codec, descriptor-format, member-kind,
-	// constraint, reserved, descriptor, then by what each names, compared
-	// before a name reads [*]; the first gives Reason, ClearConstraint for
-	// a reserved one.
-	// Each holds its Declaration in SchemaGolden's form, and up to 8 keyed
-	// fingerprints in Keys. The journal stores what each names, and a
-	// read names it as the reading build declares it at that place: [*]
-	// elsewhere, and a member name the build does not declare there as
-	// its fingerprint. A Declaration an earlier tag journaled reads [*].
-	// Empty for ClearRequested, ClearCascade, ClearGrouped and
-	// ClearLeftOut.
+	// Findings are the clear triggers that made the table a candidate, in
+	// the order codec, descriptor-format, member-kind, constraint,
+	// reserved, descriptor, then by what each names before a name reads
+	// [*]; the first gives Reason, ClearConstraint for a reserved one. Each
+	// Declaration names what the reading build declares at that place, [*]
+	// or a member's fingerprint elsewhere, and reads [*] for an entry an
+	// earlier tag wrote. Keys holds up to 8 row fingerprints. Empty for
+	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
 	Findings []Finding
 	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
 	// with the table generation the clear committed (its last 8). The
@@ -121,8 +117,10 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	if err != nil {
 		return engineFault("create the reset journal", err)
 	}
+	var key fingerprintKey
+	copy(key[:], lib.Get(fpKeyName))
 	for _, ct := range p.cleared {
-		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at, p.names.key.of)
+		v := encodeJournalValue(ct.reason, ct.cause, ct.findings, p.at, key.of)
 		if err := j.Put(journalKey(ct.d.ns.id, ct.d.id, p.generation), v); err != nil {
 			return engineFault("write a journal entry", err)
 		}
@@ -294,23 +292,32 @@ func logPending(tx *bbolt.Tx, s *Schema, l *slog.Logger) {
 	}
 }
 
-// clearedEntries is the entries p's commit point wrote, read in the open
-// whose epoch is epoch; nil when it cleared nothing.
-func (p *plan) clearedEntries(epoch [16]byte) []JournalEntry {
+// clearedEntries reads back from tx's journal the entries p's commit
+// point wrote, as PendingResets reads them with the build s, their
+// Generation's epoch half zero; nil when it cleared nothing.
+func (p *plan) clearedEntries(tx *bbolt.Tx, s *Schema) ([]JournalEntry, error) {
 	if len(p.cleared) == 0 {
-		return nil
+		return nil, nil
 	}
+	j := tx.Bucket(libraryBucket).Bucket(journalBucket)
+	names := &renderer{s: s, key: fileKey(tx), keyed: true}
 	out := make([]JournalEntry, 0, len(p.cleared))
 	for _, ct := range p.cleared {
-		e := JournalEntry{Namespace: ct.d.ns.id, Table: ct.d.id, Reason: ct.reason, Cause: ct.cause, Findings: p.names.publishAll(ct.findings), At: p.at}
-		copy(e.Generation[:16], epoch[:])
-		binary.BigEndian.PutUint64(e.Generation[16:], p.generation)
+		k := journalKey(ct.d.ns.id, ct.d.id, p.generation)
+		var v []byte
+		if j != nil {
+			v = j.Get(k)
+		}
+		e, ok := decodeJournalEntry(k, v, names)
+		if !ok {
+			return nil, errJournalRecord
+		}
 		out = append(out, e)
 	}
 	slices.SortFunc(out, func(a, b JournalEntry) int {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Table, b.Table))
 	})
-	return out
+	return out, nil
 }
 
 // cloneEntries copies entries deeply.

@@ -53,4 +53,10 @@ func TestMemberPathWalksTheBuild(t *testing.T) {
 			}
 		})
 	}
+	t.Run("two declared names of one fingerprint", func(t *testing.T) {
+		same := func([]byte) string { return "0123456789abcdef" }
+		if got := memberPath(keyedPath(Member("m").Member("x").segs, same), build, same); got != "0123456789abcdef.0123456789abcdef" {
+			t.Errorf("memberPath = %s, want both fingerprints: siblings that share one bind neither", got)
+		}
+	})
 }

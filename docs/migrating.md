@@ -6,7 +6,7 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored namespace, table, index, counter, cascade or codec only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's other fields, read as stored. An entry an earlier tag wrote holds only text, and each of its findings' `Declaration` reads `[*]`.
 
-1. Match a journal entry's finding by its `Reason` and `Keys`, not by the text of its `Declaration`.
+1. Handle each finding of a journal entry on its own, by its `Reason`, never by the text of its `Declaration`: two findings can share a `Reason`, and many hold no `Keys`.
 2. Where you show a pending entry's findings, expect `[*]` for each `Declaration` of an entry an earlier tag wrote.
 
 ## `Options.Build` is removed

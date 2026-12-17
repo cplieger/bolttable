@@ -39,7 +39,6 @@ type plan struct {
 	at time.Time
 
 	manifests     map[string][]byte
-	names         *renderer // publishes cleared's findings
 	created       []*tableDef
 	newNamespaces []*Namespace
 	damaged       []DamagedRows // the rows the decode pass skipped, by table
@@ -569,20 +568,25 @@ func decodeD1(b []byte) ([]member, bool) {
 		if len(out) > 0 && slices.Compare(out[len(out)-1].path.segments(), m.path.segments()) >= 0 {
 			return nil, false
 		}
+		if s := m.path.segments(); len(s) > 0 && s[len(s)-1][0] == segCycle && m != (member{path: m.path}) {
+			return nil, false // a cycle marker carries no member fields
+		}
 		out = append(out, m)
 	}
 	return out, r.end()
 }
 
 // validDescriptorPath reports whether segs split into a descriptor's
-// segments: a name, an element, a map value or a cycle level.
+// segments: a name, an element, a map value or, last, a cycle level.
 func validDescriptorPath(segs []byte) bool {
 	r := byteReader{b: segs}
+	cycled := false
 	for len(r.b) > 0 {
 		seg := r.bytes()
-		if r.bad || len(seg) == 0 {
+		if r.bad || len(seg) == 0 || cycled {
 			return false
 		}
+		cycled = seg[0] == segCycle
 		switch seg[0] {
 		case segName:
 		case segElem, segMap:
@@ -664,7 +668,7 @@ func (c *comparison) contractError() *ContractError {
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
-	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared, names: c.renderer()}
+	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))

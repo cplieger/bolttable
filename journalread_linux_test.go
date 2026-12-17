@@ -1,8 +1,11 @@
 package bolttable_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -136,4 +139,125 @@ func TestPendingResetsRefusesDamagedPieces(t *testing.T) {
 			t.Errorf("PendingResets = %+v, want the planted member read as its stored fingerprint", e)
 		}
 	})
+}
+
+type (
+	recNode struct {
+		A *recNode `json:"a,omitempty"`
+		N int      `json:"n"`
+	}
+	// mapTree's members k nest mapTree again under each map key.
+	mapTree struct {
+		K map[string]*mapTree `json:"k,omitempty"`
+	}
+	// objTree declares k's values as objects whose k is an object, where
+	// mapTree's recursion holds a map.
+	objTree struct {
+		K map[string]*objMid `json:"k,omitempty"`
+	}
+	objMid struct {
+		K objLeaf `json:"k"`
+	}
+	objLeaf struct {
+		Y objQ `json:"y"`
+	}
+	objQ struct {
+		Q int `json:"q"`
+	}
+)
+
+// A stored cycle marker that carries member fields is a damaged
+// descriptor: the open refuses it before any clear, so the journal never
+// holds a path it cannot read.
+func TestNoncanonicalCycleMarkerIsRefused(t *testing.T) {
+	cl := valued(clearable(), jsonValue[recNode]())
+	path := createContract(t, cl)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+	marker, damaged := []byte("\x06\x02na\x02c\x01\x00"), []byte("\x06\x02na\x02c\x01\x01x")
+	rewriteManifest(t, path, "app", func(b []byte) []byte {
+		desc := bolttable.DescriptorBytesOf("app", b, "app.t")
+		if !bytes.Contains(desc, marker) {
+			t.Fatalf("the stored descriptor %q holds no cycle marker below a", desc)
+		}
+		return bolttable.SetDescriptorBytes("app", b, "app.t", bytes.Replace(desc, marker, damaged, 1))
+	})
+	db, err := bolttable.Open(t.Context(), path, cl.schema(t), bolttable.Options{Name: "app"})
+	if err == nil {
+		closeDB(t, db)
+	}
+	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptManifest {
+		t.Errorf("Open = %v, want a *CorruptError CorruptManifest", err)
+	}
+	if kv := journalBytes(t, path); len(kv) != 0 {
+		t.Errorf("the refused open journaled %q", kv)
+	}
+}
+
+// Below a stored map that the reading build declares as an object, a
+// name the build declares at the position the map's key would take still
+// reads as its fingerprint, live and from the journal.
+func TestMemberBelowAKindMismatchIsFingerprinted(t *testing.T) {
+	row := map[uint64]string{1: `{"k":{"x":{"k":{"y":{"q":"s"}}}}}`}
+	want := func(path string) string {
+		return `member "k".{}."k".{}.` + fileFingerprint(t, path, []byte("q")) + " (lossy)"
+	}
+	t.Run("live", func(t *testing.T) {
+		path := createContract(t, valued(storedPair(), jsonValue[mapTree]()))
+		putRows(t, path, "app", "app.t", row)
+		refusedUnchanged(t, path, valued(storedPair(), jsonValue[objTree]()), wantContract(diff("app", "app.t",
+			bolttable.Finding{Reason: bolttable.FindingDescriptor, Declaration: want(path), Keys: []string{fileFingerprint(t, path, rowKey(1))}})))
+	})
+	t.Run("journal", func(t *testing.T) {
+		path := createContract(t, valued(clearable(), jsonValue[mapTree]()))
+		putRows(t, path, "app", "app.t", row)
+		entries, _ := openPending(t, path, valued(clearable(), jsonValue[objTree]()))
+		e := entryAt(t, entries, "app.t", 2)
+		if len(e.Findings) != 1 || e.Findings[0].Declaration != want(path) {
+			t.Errorf("the entry's findings = %+v, want one %q", e.Findings, want(path))
+		}
+	})
+}
+
+// A journal entry's findings keep the stored path order whatever order
+// the file's key gives their fingerprints.
+func TestJournalFindingsSortByTheStoredPath(t *testing.T) {
+	cl := clearable()
+	for _, reversed := range []bool{false, true} {
+		path := createContract(t, valued(cl, jsonValue[twoPaths]()))
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"b":"y","n":1}`, 3: `{"a":"x","n":3}`})
+		key := orderedKey(t, reversed)
+		writeEngine(t, path, func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte("fpkey"), key[:]) })
+		entries, _ := openPending(t, path, cl)
+		e := entryAt(t, entries, "app.t", 2)
+		want := []bolttable.Finding{
+			notKept(fileFingerprint(t, path, []byte("a")), fileFingerprint(t, path, rowKey(3))),
+			notKept(fileFingerprint(t, path, []byte("b")), fileFingerprint(t, path, rowKey(1))),
+		}
+		if !slices.EqualFunc(e.Findings, want, func(a, b bolttable.Finding) bool {
+			return a.Reason == b.Reason && a.Declaration == b.Declaration && slices.Equal(a.Keys, b.Keys)
+		}) {
+			t.Errorf("reversed %v: the entry's findings = %+v, want %+v", reversed, e.Findings, want)
+		}
+	}
+}
+
+// UpgradeReport.Cleared answers the entries the open's PendingResets
+// reads, a member finding's declaration and row fingerprints included.
+func TestUpgradeReportClearedIsThePendingEntries(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, valued(cl, jsonValue[moreMembers]()))
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"x"}`})
+	db, err := bolttable.Open(t.Context(), path, cl.schema(t), bolttable.Options{Name: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared, pending := db.UpgradeReport().Cleared, pendingOf(t, db)
+	closeDB(t, db)
+	if len(cleared) != 1 || !reflect.DeepEqual(cleared, pending) {
+		t.Fatalf("Cleared = %+v, want the open's PendingResets %+v", cleared, pending)
+	}
+	want := notKept(fileFingerprint(t, path, []byte("extra")), fileFingerprint(t, path, rowKey(1)))
+	if f := cleared[0].Findings; len(f) != 1 || f[0].Declaration != want.Declaration || !slices.Equal(f[0].Keys, want.Keys) {
+		t.Errorf("Cleared's findings = %+v, want %+v", f, want)
+	}
 }

@@ -72,7 +72,7 @@ type passTable struct {
 	types         map[string]builtMember // the build's members by path
 	decode        func([]byte) (any, error)
 	encode        func(any) ([]byte, error)
-	fp            func([]byte) string // keys a member name read from a row
+	fp            func([]byte) string // fingerprints a row key
 	stored, built descTree
 	ns, table     string // the table's namespace and table IDs
 	exempt        []Path // the stored paths a discard is authorised at or below
@@ -201,23 +201,24 @@ func (t descTree) bind(at string, inTree bool, seg string, fp func([]byte) strin
 	return p.segs, name, ok
 }
 
-// declaredName answers the member name t declares directly below at
-// whose fingerprint under fp is want.
-func (t descTree) declaredName(at, want string, fp func([]byte) string) (string, bool) {
+// declaredName answers the one member name t declares directly below at
+// whose fingerprint under fp is want; two such names bind neither.
+func (t descTree) declaredName(at, want string, fp func([]byte) string) (name string, ok bool) {
 	for path := range t.kinds {
 		rest, below := strings.CutPrefix(path, at)
 		if !below || rest == "" {
 			continue
 		}
 		segs := Path{segs: rest}.segments()
-		if len(segs) != 1 || segs[0][0] != segName {
+		if len(segs) != 1 || segs[0][0] != segName || fp([]byte(segs[0][1:])) != want {
 			continue
 		}
-		if name := segs[0][1:]; fp([]byte(name)) == want {
-			return name, true
+		if ok {
+			return "", false
 		}
+		name, ok = segs[0][1:], true
 	}
-	return "", false
+	return name, ok
 }
 
 // passPos is a position in a stored row: its typed path as stored, and

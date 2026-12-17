@@ -66,9 +66,12 @@ It serves:
 - the change log's reads: `ReadTx.Since`, bounded by `Options.Retention`
 - space: `ReadTx.Space`, `DiskFree` and `FilesystemAt`
 - blob tables: the `Blobs` codec, indexes and counters on a blob's header, and deletes that read the header only
-- a `*FileError` whose text names no store path: it answers `Path()` relative to the data file's directory; a `*PanicError` carries the panic's `Trace`.
+- a `*FileError` whose text names no store path: it answers `Path()` relative to the data file's directory; a `*PanicError` carries the panic's `Trace`
+- `snapshot.OpenOffline`, the snapshot store's open with the app stopped, which takes the leases of both parts (`accounts` and `product`) and of the key file, and finishes or abandons an interrupted install
+- `storecmd.Run`, the frame of the store command an app's main mounts, which answers only its usage until the commands arrive
+- `bolthealth`, the condition codes the store owns and `Codes()`, their one list
 
-Schema evolution, `Verify`, backups, compaction and the store commands are not served yet.
+Schema evolution, `Verify`, backups, compaction, the snapshot exports and restores, the running app's snapshot half and the store commands are not served yet.
 
 **Warning:** a development tag gives no migration or restore guarantee. This build writes layout 3 and refuses a file of an earlier layout, one written by `v2.0.0-dev.1` or `v2.0.0-dev.2` included, with `ErrFormat`. Build on a development tag only with a store your app can reseed, and reseed it when you upgrade.
 

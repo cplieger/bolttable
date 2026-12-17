@@ -37,14 +37,18 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                    {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
-	"./ordkey":             nil,
-	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
-	"./internal/crashload": {".", "./bolttabletest", "./internal/nosync"},
-	"./internal/seam":      nil,
-	"./internal/nosync":    nil,
-	"./internal/ownedfile": nil,
-	"./internal/pathfree":  nil,
+	".":                     {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
+	"./ordkey":              nil,
+	"./bolttabletest":       {".", "./ordkey", "./internal/seam"},
+	"./internal/crashload":  {".", "./bolttabletest", "./internal/nosync"},
+	"./internal/seam":       nil,
+	"./internal/nosync":     nil,
+	"./internal/ownedfile":  nil,
+	"./internal/pathfree":   nil,
+	"./internal/sealedfree": {"./internal/pathfree"},
+	"./snapshot":            {".", "./internal/pathfree", "./internal/sealedfree"},
+	"./storecmd":            {".", "./snapshot"},
+	"./bolthealth":          {"."},
 }
 
 // coreLinks are the module's packages a program importing just the core may
@@ -115,7 +119,7 @@ func importRules(packages, modules []string) []importrules.Rule {
 		// fails a pattern that names no package.
 		importrules.OnlyImports("./internal/ownedfile").Production().Because("rule 7: ownedfile imports only the standard library"),
 		importrules.OnlyFrom("github.com/cplieger/bolttable/boltwire/...").Production().Because("rule 4: no package imports the adapter module"),
-		importrules.OnlyFrom(firstParty+"health/...").Production().Because("rule 8: only bolthealth imports go/health"),
+		importrules.OnlyFrom(firstParty+"health/...", "./bolthealth").Production().Because("rule 8: only bolthealth imports go/health"),
 	)
 	for _, target := range slices.Sorted(maps.Keys(packageImports)) {
 		var importers []string

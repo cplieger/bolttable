@@ -2207,6 +2207,76 @@ type WriteRecord struct {
     WriteRecord is WriteHealth's state at one moment.
 
 
+==> github.com/cplieger/bolttable/v2/bolthealth
+package bolthealth // import "github.com/cplieger/bolttable/v2/bolthealth"
+
+Package bolthealth holds every condition code a bolttable package owns, as typed
+constants, and Codes, their one health.Codes list. It derives no condition:
+the store packages report plain facts, and the app's conditions function reads
+them and builds each health.Condition.
+
+FUNCTIONS
+
+func Codes() health.Codes
+    Codes answers the ConditionCode constants in their order, each with its
+    level, urgency, subject and facts, in a new list each call: changing an
+    answer's slices leaves the next call's unchanged. The app concatenates it
+    into its own list (slices.Concat(appCodes, bolthealth.Codes())), the one
+    list behind its condition family, codes row and derive tests' Check.
+
+
+TYPES
+
+type ConditionCode string
+    ConditionCode is one of the store's condition codes: a code label of the
+    app's one <prefix>_condition{code, id} gauge family, which the app seeds
+    at 0 for each code of its list (health's Series). Each constant's doc
+    names the facts that raise and clear its code. Each export_ code names the
+    export-folder setting, never its path.
+
+const (
+	// CodeStoreFull is raised while ceiling's State().Full is true, its
+	// since State.FullSince: the code ceiling's ErrFull answers.
+	CodeStoreFull ConditionCode = "store_full"
+	// CodeStoreSpaceLow is raised when, in snapshot's Status, a read input
+	// is below its need: a part's DiskFree below its Space.InUseBytes
+	// rounded up to the engine's next growth step, or Folder.Free below
+	// three times the parts' Space.FileBytes plus 1 MiB (ExportTo's step 3).
+	// An input with a -1 operand or a nil Folder is unread and raises
+	// nothing. A Status with an input read and none below its need clears
+	// it; one with no input read leaves it as it was.
+	CodeStoreSpaceLow ConditionCode = "store_space_low"
+	// CodeStoreDrift is one code over both parts, read from each part's
+	// newest finished scan, as go/jobs' verify ends report it; a part with
+	// no entry, its scan failed or cut short, keeps its last. Raised while
+	// any part's newest finished scan has Findings above 0; cleared once
+	// every part's newest finished scan is Complete with no finding.
+	CodeStoreDrift ConditionCode = "store_drift"
+	// CodeExportFailed is raised while Status.LastExport is a failed end, or
+	// a timer start's skipped end, or Status.ExportStale is true, the last
+	// two while the schedule records a producer, until an ok or partial end
+	// publishes an export.
+	CodeExportFailed ConditionCode = "export_failed"
+	// CodeExportFolderUnavailable is raised while Status.LastExport's Class
+	// is export_dir_missing or export_dir_unmarked (the configured folder is
+	// missing, or its marker is missing, unreadable or holds another
+	// identifier; CheckExportDir) and Status.Folder is nil.
+	CodeExportFolderUnavailable ConditionCode = "export_folder_unavailable"
+	// CodeExportFolderExposed is raised while Status.Folder.Warnings is not
+	// empty, the custody warning (FolderReport), one instance per warning it
+	// names.
+	CodeExportFolderExposed ConditionCode = "export_folder_exposed"
+	// CodeStoreUnavailable is one instance per store, raised while its open
+	// or start has failed or its PartStatus.Serving is false (a fault closed
+	// it or fenced its writes), and cleared once it serves; a store that
+	// will not open raises it, never a failed conditions read. Its class
+	// fact is PartStatus.Class, or bolttable.OutageClass of the open's
+	// error, absent when the error has none (ErrLocked, an OnOpen hook error
+	// or a context error), so it covers more failures than boltwire's
+	// ErrClosed answer.
+	CodeStoreUnavailable ConditionCode = "store_unavailable"
+)
+
 ==> github.com/cplieger/bolttable/v2/bolttabletest
 package bolttabletest // import "github.com/cplieger/bolttable/v2/bolttabletest"
 
@@ -2488,6 +2558,19 @@ func Free(err error, keep, asText []error) error
     visit; a nil err is nil.
 
 
+==> github.com/cplieger/bolttable/v2/internal/sealedfree
+package sealedfree // import "github.com/cplieger/bolttable/v2/internal/sealedfree"
+
+Package sealedfree projects an error of sealed, the key file library, onto what
+the store packages may answer, as internal/pathfree does, keeping sealed's
+sentinels.
+
+FUNCTIONS
+
+func Free(err error) error
+    Free is pathfree.Free of err with sealed's sentinels in its keep list.
+
+
 ==> github.com/cplieger/bolttable/v2/internal/seam
 package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 
@@ -2686,5 +2769,351 @@ func (r *Reader) ReadUint64() (uint64, error)
 
 func (r *Reader) ReadUint64Desc() (uint64, error)
     ReadUint64Desc reads the next component, written by AppendUint64Desc.
+
+
+==> github.com/cplieger/bolttable/v2/snapshot
+package snapshot // import "github.com/cplieger/bolttable/v2/snapshot"
+
+Package snapshot is the store half of an app's two store files, accounts and
+product: the offline engine storecmd runs with the app stopped (OpenOffline),
+which takes both parts' leases and the key file and finishes or abandons an
+interrupted install by its marker.
+
+Status: the exports, restores, resets, checks and the running app's half are not
+yet built.
+
+VARIABLES
+
+var ErrDamaged = errors.New("snapshot: damaged")
+    ErrDamaged reports a part that is quarantined, or offline a staged file,
+    a copy, the install marker or a current file a trust reset needs that fails
+    its check (code snapshot_damaged, exit 4).
+
+var ErrUnknownPart = errors.New("snapshot: unknown part")
+    ErrUnknownPart reports a Part that is neither of the two.
+
+
+TYPES
+
+type ArchiveInfo struct {
+	Created         time.Time     // the capture instant: when both parts' reads began
+	ID              string        // the export's ID, 32 lowercase hex digits
+	App, AppVersion string        // the producing app and build (OfflineConfig's)
+	Producer        string        // the producing installation (OfflineConfig.Producer)
+	Parts           []ArchivePart // every part the export holds, in part order
+}
+    ArchiveInfo is what an export's manifest says of itself.
+
+type ArchivePart struct {
+	Part Part
+	// Namespaces names, sorted, every namespace the part's file stores, by
+	// ID, as its manifest declares them, LeftOut's included.
+	Namespaces []string
+	// LeftOut names, sorted, each clearable namespace of the part the
+	// export left out: it restores empty, with a pending reset-journal
+	// entry per table. Every other namespace was carried whole.
+	LeftOut []string
+	Bytes   int64
+}
+    ArchivePart is one part an export holds.
+
+type Offline struct {
+	// Has unexported fields.
+}
+    Offline is one storecmd process's hold on the store: both parts' leases and
+    the key file. Its methods are not for concurrent use.
+
+func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error)
+    OpenOffline checks c, answering bolttable.ErrMisuse naming each refused
+    field, takes bolttable.TryLockPath on each part's live path in part order,
+    making a missing parent at 0700, and opens the key file; a held lease
+    answers bolttable.ErrLocked naming its part or the key file. Then it
+    finishes or abandons an interrupted install (Finished), answering ErrDamaged
+    for a damaged marker or a staged entry that is no regular file, and empties
+    work/. An error frees all. No error names a path.
+
+func (o *Offline) Close() error
+    Close closes the key file and releases both leases. A second Close returns
+    nil. No error it answers names a path.
+
+func (o *Offline) Finished() (out Outcome, ok bool)
+    Finished answers the Outcome of the interrupted install OpenOffline finished
+    or abandoned (Outcome.Abandoned); ok is false when it found none.
+
+func (o *Offline) KeyFile() *sealed.KeyFile
+    KeyFile answers the key file OpenOffline opened, valid until Close, which
+    storecmd hands to sealed.RunRotateKey; nil when no part declares a sealed
+    table, though the Offline still holds the key file until Close.
+
+type OfflineConfig struct {
+	// Logger receives every command's events, snapshot's and the core's.
+	// nil is slog.Default.
+	Logger *slog.Logger
+	// Record is the published-export record's tables, declared in
+	// Accounts.Schema.
+	Record Record
+	// KeyFile is the app's key file, an absolute path. Required.
+	KeyFile string
+	// DefaultFolder is exports under the data directory, an absolute path:
+	// the one export folder an export ever creates, and the one folder
+	// first setup reads. Required.
+	DefaultFolder string
+	// App names the app in every manifest: 1 to 64 bytes of a-z, 0-9 and
+	// '-'. A restore refuses an archive of another app. Required.
+	App string
+	// AppVersion is the build, written into every manifest as its
+	// producing build. Required, 1 to 64 printable ASCII bytes.
+	AppVersion string
+	// Producer is this installation's identity, lifecycle's setup-mark ID,
+	// 32 lowercase hex digits: written into every manifest as provenance.
+	// Only an export needs it; a restore and a reset read none.
+	Producer string
+	// Protected names every other path rule 4.10 keeps the export folder
+	// off (the admin socket's directory, the local root's key), each
+	// absolute.
+	Protected []string
+	// ConfinedRoots names every directory a product feature serves files
+	// from, browses or lets a job read or write, each absolute; no export
+	// folder is, holds or lies inside one.
+	ConfinedRoots []string
+	// Product and Accounts are the two parts. Both required.
+	Product, Accounts OfflinePart
+	// LongestTTL is the key file's expiry bound, the longest lifetime any
+	// issuer seals with the key file's own Sealer: OpenOffline opens
+	// KeyFile with sealed.WithLongestTTL(LongestTTL), and the app's live
+	// open passes the same field. Zero declares no expiring value. Not
+	// negative.
+	LongestTTL time.Duration
+	// MaxArchive bounds an archive a restore or an archive check reads, in
+	// bytes. Zero is 1 GiB; at most 1 TiB.
+	MaxArchive int64
+}
+    OfflineConfig is what storecmd runs the engine on, and what the running
+    app's Snapshot exports with.
+
+type OfflinePart struct {
+	// Schema is the build's schema of the part: every staged open of a
+	// restore, a reset or a trust reset opens with it, and the exact match
+	// compares a copy's declarations with it. Required.
+	Schema *bolttable.Schema
+	// Restore is the part's restore hook. Required: settingstore's Stage,
+	// then the app's own work, for the product part; access/store's for
+	// the accounts part.
+	Restore RestoreHook
+	// TrustReset resets the trust this part holds, on its staged file,
+	// whenever another part is installed with it. Required for the
+	// accounts part; for the product part nil when the product file holds
+	// no trust another part's install invalidates.
+	TrustReset TrustResetHook
+	// Verify is the part's own logical checks, report-only, which only
+	// store check and Snapshot.Verify run, after the core's Verify. nil:
+	// the part gets the core's Verify alone.
+	Verify VerifyHook
+	// HoldsUser answers whether the part's file holds a user, read in one
+	// View of its live file opened read-only under the held lease.
+	// Required for the accounts part, nil for the product part; its error
+	// is an accounts file that cannot be read.
+	HoldsUser func(ctx context.Context, tx *bolttable.ReadTx) (bool, error)
+	// Reseal holds the part's re-seal hooks for sealed's rotate-key, one
+	// per sealed table of Schema (TableInfo.Sealed), keyed by its
+	// declaration ID (TableInfo.ID), each built over the part's DB opened
+	// under the held lease. Its keys are exactly the part's sealed tables,
+	// and no declaration ID is sealed in both parts. nil with none.
+	Reseal map[string]func(db *bolttable.DB) sealed.ResealHook
+	// Path is the part's live path. Required, absolute.
+	Path string
+	// Op is this part's Op source, the one its live write wrapper uses (the
+	// product settingstore's Config.Op, or access/store's for accounts).
+	// The engine calls it once in each write transaction it opens on this
+	// part's files, a staged file's first among them, and binds the whole
+	// Op first, before the record step and the part's hooks, which read
+	// tx.Op() and bind none. Each part binds its own, since SetOp refuses
+	// another schema's Keep keys. nil is Op{Now: time.Now()}.
+	Op func() bolttable.Op
+	// IncludeClearable names, by ID, the clearable namespaces of Schema
+	// that every export carries; every other clearable namespace is left
+	// out, and restores empty. A durable namespace is always carried and
+	// may not be named.
+	IncludeClearable []string
+}
+    OfflinePart is one part as storecmd opens it.
+
+type Op string
+    Op names an operation.
+
+const (
+	OpRestore      Op = "restore"
+	OpReset        Op = "reset"
+	OpCheckArchive Op = "check-archive"
+)
+    The operations an Outcome names.
+
+type Outcome struct {
+	Started time.Time
+	// Archive is what the archive's manifest says of itself, read once its
+	// SHA-256 matched; nil for a restore from copies and a reset.
+	Archive *ArchiveInfo
+	Op      Op
+	// ID is the operation's ID, 32 lowercase hex digits: in the install
+	// marker, in the name of every copy the install took
+	// (old-<n>-<generation>) and in every log record.
+	ID string
+	// Parts holds every part the install replaced, in part order: each
+	// chosen part, and each part not chosen that was staged from its
+	// current file for its trust reset.
+	Parts []PartOutcome
+	// CopiesSkipped names by base name, newest first, each copy newer than
+	// the one a restore from copies took for a part, passed over because
+	// its declarations or its layout are another build's.
+	CopiesSkipped []string
+	// Abandoned is set only in the Outcome Finished answers, for an
+	// interrupted install that had not committed: OpenOffline abandoned it
+	// with nothing installed.
+	Abandoned bool
+}
+    Outcome is what an install did, or, for an archive check, would do.
+    In the Outcome Finished answers, only Op, ID, Started, each part's Part and
+    Abandoned are set, read from the install marker.
+
+type Part string
+    Part names one of an app's two store files.
+
+const (
+	PartAccounts Part = "accounts" // access/store's file
+	PartProduct  Part = "product"  // the product file, settingstore's document inside it
+)
+    The two parts, in part order.
+
+func Parts() []Part
+    Parts lists the two parts in part order: accounts, then product. Every
+    walk over parts runs in it: the archive's entries, OpenOffline's leases,
+    an install's copies, marker copies and renames, store check.
+
+type PartOutcome struct {
+	Part Part
+	// CopyUsed names by base name the copy a restore from copies took for
+	// the part; "" otherwise.
+	CopyUsed string
+	// Copy names by base name the copy the install took of the part's
+	// replaced live file (old-<n>-<generation>); "" when the path held no
+	// file, or one that did not open (damaged, or at a layout this build
+	// does not read), which CopyMissing reports.
+	Copy string
+	// Unreadable names by path, sorted, each secret the part's hooks
+	// reported installed as unreadable; storecmd prints them, and they
+	// refuse nothing.
+	Unreadable []string
+	// Orphans counts the cascade children Verify found without a parent
+	// in the staged file.
+	Orphans int
+	// Chosen is false for a part staged from its current file for its
+	// trust reset alone.
+	Chosen      bool
+	CopyMissing bool
+	// TrustReset reports that the part's TrustResetHook ran on its staged
+	// file.
+	TrustReset bool
+	// FirstStart reports a product reset that left no product file, its
+	// accounts store holding no user, so the next start is a first start.
+	FirstStart bool
+}
+    PartOutcome is what an install did to one part.
+
+type Record struct{}
+    Record is the published-export record's two tables in the accounts part:
+    the exports this installation published, keyed by base name, and the last
+    noted export attempt. Only snapshot reads or writes them.
+
+type RestoreHook func(ctx context.Context, in RestoreInput) (RestoreReport, error)
+    RestoreHook is a part's restore hook. It runs in the staged file's first
+    write transaction, under the whole Op the engine bound first from the part's
+    OfflinePart.Op, before the install marker, whether or not the current
+    file opens; its error rolls the transaction back and refuses with nothing
+    installed. Every secret of the stage is already sealed under Sealer, or kept
+    marked unreadable, by the part's restore rewrites. It writes what the part's
+    restore needs and reports each secret that does not open under Sealer.
+    storecmd implements none of a part's rules.
+
+type RestoreInput struct {
+	Tx *bolttable.Tx // the staged file's first write transaction, its Op bound
+	// Current is the part's live file, opened read-only while the command
+	// holds its lease; nil when there is none, it does not open, or the
+	// run is ExportTo's archive check or RestoreFresh.
+	Current *bolttable.ReadDB
+	// Archive is the export's manifest facts; nil for a reset and a
+	// restore from copies.
+	Archive *ArchiveInfo
+	// Sealer is the live key file's Sealer, under which every installed
+	// value ends sealed.
+	Sealer *sealed.Sealer
+	Op     Op // OpRestore, OpReset or OpCheckArchive
+	Part   Part
+}
+    RestoreInput is what a restore hook runs on.
+
+type RestoreReport struct {
+	// Unreadable names each secret of the stage that does not open under
+	// Sealer, by field path validated against the part's schema. Each is
+	// installed marked unreadable and reported in PartOutcome.Unreadable;
+	// none refuses the install.
+	Unreadable []string
+}
+    RestoreReport is what a restore hook found.
+
+type TrustResetHook func(ctx context.Context, tx *bolttable.Tx, installed Part) error
+    TrustResetHook resets the trust a part holds when the other part, installed,
+    is installed in the same install. It runs in the part's staged file's first
+    write transaction, under the whole Op the engine bound first from the
+    part's OfflinePart.Op, after its RestoreHook when the part is chosen too;
+    a part not chosen is staged from its current file for it. Its error refuses
+    the install with nothing installed.
+
+type VerifyFinding struct {
+	Check string // the hook's name for it, [a-z0-9_]+
+	Count int64  // its cases, at least 1
+}
+    VerifyFinding is one check of a verify hook that found cases.
+
+type VerifyHook func(ctx context.Context, in VerifyInput) ([]VerifyFinding, error)
+    VerifyHook is a part's own logical checks, report-only, the counterpart of
+    its RestoreHook: it runs in one read transaction of the part's file after
+    the core's Verify, opens what it must with Sealer, writes nothing, and
+    answers each check that found cases, by name and count, never a stored byte,
+    key or secret. An error is a check that could not run.
+
+type VerifyInput struct {
+	Tx     *bolttable.ReadTx
+	Sealer *sealed.Sealer // the live key file's
+}
+    VerifyInput is what a verify hook reads.
+
+
+==> github.com/cplieger/bolttable/v2/storecmd
+package storecmd // import "github.com/cplieger/bolttable/v2/storecmd"
+
+Package storecmd is an app's store command, which the app's main mounts: each
+command is a thin call of one snapshot engine method, run with the app stopped
+under OpenOffline's leases.
+
+Status: the commands (restore, reset, check, check-archive, repair, rotate-key
+and export) are not yet built.
+
+FUNCTIONS
+
+func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int
+    Run parses args before OpenOffline, so a usage error touches nothing; then
+    it runs the command, printing to stdout first what OpenOffline finished or
+    abandoned and then the command's outcome, and to stderr a refusal's cause,
+    and answers its exit code. ctx needs no deadline: main's signal context is
+    the intended one.
+
+
+TYPES
+
+type Config struct {
+	// Offline is the engine's configuration.
+	Offline snapshot.OfflineConfig
+}
+    Config is what the commands run on.
 
 

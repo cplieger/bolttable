@@ -368,3 +368,11 @@ func TestFreeDropsAMatchWhoseUnwrapPanicsNil(t *testing.T) {
 		})
 	}
 }
+
+func TestFreeKeepsEveryCommonSentinel(t *testing.T) {
+	for _, s := range common {
+		if got := Free(fmt.Errorf("open %s: %w", secret, s), nil, nil); !errors.Is(got, s) {
+			t.Errorf("Free(%v) = %v, which does not match it", s, got)
+		}
+	}
+}

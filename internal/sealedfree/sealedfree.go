@@ -8,9 +8,9 @@ import (
 	"github.com/cplieger/go/sealed/v2"
 )
 
-// Free is err projected by pathfree.Free with sealed's sentinels kept:
-// the answer names no path, and errors.Is still matches each errno,
-// sealed sentinel and sentinel pathfree keeps that err matched.
+// Free is err projected by pathfree.Free with sealed's sentinels kept as
+// well: the answer names no path and, within that projection's bounds,
+// still matches each errno and kept sentinel err matched.
 func Free(err error) error { return pathfree.Free(err, sentinels, nil) }
 
 var sentinels = []error{

@@ -2574,9 +2574,9 @@ sentinels.
 FUNCTIONS
 
 func Free(err error) error
-    Free is err projected by pathfree.Free with sealed's sentinels kept:
-    the answer names no path, and errors.Is still matches each errno, sealed
-    sentinel and sentinel pathfree keeps that err matched.
+    Free is err projected by pathfree.Free with sealed's sentinels kept as well:
+    the answer names no path and, within that projection's bounds, still matches
+    each errno and kept sentinel err matched.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

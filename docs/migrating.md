@@ -4,11 +4,18 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## The private directory refuses access-control grants
 
-bolttable builds on filesafe v1.3.0-dev.7. A writable open refuses the private directory `.<name>.bolttable/`, its `work/` and its `copies/` with a `*FileError` whose check is `FilePrivateDir` when an access-control entry grants another user, a group or everyone more than reading its attributes and its list, and when the filesystem's access-control list cannot be read, besides the mode checks it made before. The lock file's mode is no longer checked: a lock file others can read is leased.
+bolttable builds on filesafe v1.3.0-dev.7. A writable open refuses the private directory `.<name>.bolttable/`, its `work/` and its `copies/` with a `*FileError` whose check is `FilePrivateDir` when an access-control entry grants another user, a group or everyone any permission beyond read-attributes, read-named-attributes, read-ACL and synchronize, or when the filesystem's access-control list cannot be read, besides the mode checks it made before. `Copies` checks the private directory and its `copies/` the same way.
 
-1. Before upgrading, list the access-control entries of each store's private directory, its `work/` and `copies/`, and the directory that holds the store (`getfacl`, or `nfs4xdr_getfacl` on OpenZFS). Remove every entry that grants another user, a group or everyone more than read-attributes, read-named-attributes, read-ACL and synchronize, and every inheritable one on the store's directory, so a private directory created there inherits none.
-2. Keep each store on a local filesystem whose access-control list can be read.
-3. Delete any handling that expects a `FileLock` refusal for a lock file whose mode grants group or other access. When nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
+1. Before upgrading, list the access-control entries of each store's private directory, its `work/` and its `copies/` (`getfacl`, or `nfs4xdr_getfacl` on OpenZFS). Remove each entry that grants another user, a group or everyone a permission beyond those four, and keep the entries that grant only them.
+2. List the inheritable entries of the directory that holds the store, which a new private directory inherits, and of each private directory, which a new `work/` or `copies/` inherits. Remove each one that would grant another user, a group or everyone a permission beyond those four, and keep the others.
+3. If a store's filesystem has an access-control list that cannot be read, move the store to a local filesystem whose list can be read: every writable open there is refused.
+
+## The lease takes a lock file others can read
+
+The lock file's mode is no longer checked: an open leases a lock file whose mode grants a group or others access, which it refused with `FileLock` before.
+
+1. Delete any handling that expects a `FileLock` refusal for a lock file whose mode grants group or other access.
+2. Where nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
 
 ## Errors name a stored identity only as the build declares it
 
@@ -50,3 +57,12 @@ A failed prune of a copy is now a `*FileError` whose check is `FilePrivateDir`, 
 ## `PanicError.Stack` is removed
 
 Read `PanicError.Trace`: one `function file:line` line per frame, the function package-qualified and the file its base name, with no argument values and no frame of package `runtime`. Its first line is the function that panicked.
+
+## A writable open clears a clearable table whose format changed
+
+A table whose namespace is clearable in both the stored kind and the build's, and whose codec, descriptor format, member kinds or constraints changed, is cleared by a writable open at its commit point. Before, such an open answered `ErrUpgradeBlocked`. The open first takes a copy of the file into `copies/` and keeps the `Options.Reset.Keep` newest copies, one when it is zero. Each clear writes a reset-journal entry. A clear group or cascade that the stored contract blocks still refuses the open with a `*ContractError`, and a read-only open answers `ErrUpgradePending` for a table that a writable open would clear.
+
+1. Review each namespace you declare `Clearable`: an upgrade's first writable open can now empty its tables.
+2. After each writable open, read `ReadTx.PendingResets`, and refetch or rebuild what each cleared table held.
+3. Once a cleared table is rebuilt, acknowledge its entry with `Tx.AckClear`, passing the entry's `Namespace`, `Table` and `Generation` in the same open.
+4. Set `Options.Reset.Keep` to the number of copies you want kept.

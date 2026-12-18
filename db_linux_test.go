@@ -253,6 +253,12 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 		field string
 	}{
 		{"empty Name", func(o *bolttable.Options) { o.Name = "" }, "Name"},
+		{"Name of 65 bytes", func(o *bolttable.Options) { o.Name = "a" + strings.Repeat("b", 64) }, "Name"},
+		{"Name with an upper-case letter", func(o *bolttable.Options) { o.Name = "aPp" }, "Name"},
+		{"Name with a leading digit", func(o *bolttable.Options) { o.Name = "1app" }, "Name"},
+		{"Name with a leading dot", func(o *bolttable.Options) { o.Name = ".app" }, "Name"},
+		{"Name holding a colon", func(o *bolttable.Options) { o.Name = "app:1" }, "Name"},
+		{"Name holding a non-ASCII letter", func(o *bolttable.Options) { o.Name = "caf\u00e9" }, "Name"},
 		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
 		{"negative Retention", func(o *bolttable.Options) { o.Retention = -1 }, "Retention"},
 	} {
@@ -277,17 +283,36 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 				dir := t.TempDir()
 				o := storeOptions()
 				c.edit(&o)
-				db, err := call.open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
+				s := storeSchema(t)
+				db, err := call.open(t.Context(), filepath.Join(dir, "x.db"), s, o)
 				closeIfOpen(t, db)
-				wantMisuse(t, call.name, err, c.field)
+				wantMisuse(t, call.name, err, "Options."+c.field)
 				if errors.Is(err, bolttable.ErrFileRefused) {
 					t.Errorf("%v also matches ErrFileRefused", err)
 				}
-				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-					t.Errorf("the refused open left %v", entries)
+				if c.field == "Name" && o.Name != "" && err != nil && strings.Contains(err.Error(), o.Name) {
+					t.Errorf("%v repeats the refused Name", err)
+				}
+				if _, err := s.Namespace("later", bolttable.NamespaceOptions{ID: "later"}); err != nil {
+					t.Errorf("a declaration after the refused open: %v, want the schema left unsealed", err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 0 {
+					t.Errorf("the refused open left %v (%v)", entries, err)
 				}
 			})
 		}
+	}
+	for _, name := range []string{"product", "accounts", "settings", "a", "z9.._-", "a0._-" + strings.Repeat("z", 59)} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			o := storeOptions()
+			o.Name = name
+			db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
+			if err != nil {
+				t.Fatalf("Create with Name %q: %v", name, err)
+			}
+			closeDB(t, db)
+		})
 	}
 }
 

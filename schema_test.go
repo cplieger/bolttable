@@ -271,9 +271,21 @@ func TestDeclarationIDRules(t *testing.T) {
 		wantMisuse(t, "nil child", err, `"nochild"`)
 		_, err = bolttable.DefineCascadeIndex(fresh(t).tasks, (*bolttable.Index[uint64, row])(nil), "novia", prefix, o)
 		wantMisuse(t, "nil via index", err, `"novia"`)
-		foreign := mustTable(t, mustNamespace(t, mustSchema(t, "app"), "work", bolttable.NamespaceOptions{ID: "app.work"}), 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
-		_, err = bolttable.DefineCascadePrefix(foreign, fresh(t).steps, "foreign", prefix, o)
-		wantMisuse(t, "tables of two schemas", err, `"foreign"`)
+		t.Run("tables of two schemas poison only the parent's", func(t *testing.T) {
+			parent := mustSchema(t, "app")
+			foreign := mustTable(t, mustNamespace(t, parent, "work", bolttable.NamespaceOptions{ID: "app.work"}), 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"})
+			child := fresh(t)
+			_, err := bolttable.DefineCascadePrefix(foreign, child.steps, "foreign", prefix, o)
+			if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), `"foreign"`) {
+				t.Fatalf("tables of two schemas: %v, want ErrMisuse naming the cascade", err)
+			}
+			if serr := parent.Seal(); !errors.Is(serr, err) {
+				t.Errorf("the parent's Seal: %v, want the refusal %v", serr, err)
+			}
+			if serr := child.s.Seal(); serr != nil {
+				t.Errorf("the child's Seal: %v, want nil", serr)
+			}
+		})
 		f = fresh(t)
 		if err := f.s.Seal(); err != nil {
 			t.Fatal(err)

@@ -42,8 +42,8 @@ func (t *Table[K, V]) Remove(r Removal) error {
 		return fmt.Errorf("%w: removal %q: the table is nil or was not made by DefineTable", ErrMisuse, r.Name)
 	}
 	s := d.ns.schema
-	if s.refused != nil {
-		return s.refused
+	if err := s.refuse(nil); err != nil {
+		return err
 	}
 	if rule := d.checkRemoval(r); rule != "" {
 		return s.refuse(fmt.Errorf("%w: removal %q of table %q: %s", ErrMisuse, r.Name, d.id, rule))

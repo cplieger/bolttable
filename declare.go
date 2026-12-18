@@ -102,8 +102,8 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil or was not made by Schema.Namespace", ErrMisuse, name, o.ID)
 	}
 	s := ns.schema
-	if s.refused != nil {
-		return nil, s.refused
+	if err := s.refuse(nil); err != nil {
+		return nil, err
 	}
 	if r := ns.checkTable(prefix, name, o.ID); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))

@@ -110,10 +110,10 @@ func defineCascade[PK, CK, CV any](parent, child *tableDef, via *indexDef, paren
 		return nil, declined(child, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
 	s := parent.ns.schema
-	switch {
-	case s.refused != nil:
-		return nil, s.refused
-	case child == nil:
+	if err := s.refuse(nil); err != nil {
+		return nil, err
+	}
+	if child == nil {
 		return nil, s.refuse(fmt.Errorf("%w: cascade %q: the child table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
 	if r := checkCascade(parent, child, via, name, o.Revision, prefix == nil, o.Owner != nil && o.OwnerKey != nil); r != "" {

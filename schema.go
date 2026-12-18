@@ -9,11 +9,11 @@ import (
 )
 
 // Schema is the set of declarations one file is opened with. Declarations
-// are made from one goroutine before Open; Open seals the schema and every
-// later declaration answers ErrMisuse. The first declaration refused before
-// the seal is kept: every later declaration, Seal and Open answer its error.
-// After sealing a Schema is immutable and backs any number of opens at
-// once; per-open state lives on the DB.
+// are made on one goroutine before the first seal (Seal, Declarations or an
+// open), and every later declaration answers ErrMisuse. The first
+// declaration refused before the seal is kept: every later declaration,
+// Seal and open answer its error. After sealing a Schema is immutable and
+// backs any number of opens at once; per-open state lives on the DB.
 type Schema struct {
 	ids        map[string]string // every namespace and table ID, to the declaration holding it
 	nsNames    map[string]bool
@@ -75,8 +75,8 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	if s == nil || s.ids == nil {
 		return nil, fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, errNoSchema)
 	}
-	if s.refused != nil {
-		return nil, s.refused
+	if err := s.refuse(nil); err != nil {
+		return nil, err
 	}
 	if r := s.checkNamespace(name, o.ID); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r))
@@ -88,24 +88,21 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	return ns, nil
 }
 
-// refuse keeps err unless s is sealed, and answers it. Every declaration
-// answers s.refused before its own checks, so err is the first refusal.
+// refuse answers the first refused declaration, which s keeps; once sealed,
+// s keeps nothing, since it backs concurrent opens.
 func (s *Schema) refuse(err error) error {
-	if !s.sealed.Load() {
+	if s.refused != nil {
+		return s.refused
+	}
+	if err != nil && !s.sealed.Load() {
 		s.refused = err
 	}
 	return err
 }
 
-// declined answers err, a refused declaration of d's schema, through the
-// schema: its first refusal, else err, which it keeps. A nil d reaches no
-// schema.
 func declined(d *tableDef, err error) error {
-	switch {
-	case d == nil:
+	if d == nil {
 		return err
-	case d.ns.schema.refused != nil:
-		return d.ns.schema.refused
 	}
 	return d.ns.schema.refuse(err)
 }
@@ -193,21 +190,18 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 	return d.info(), true
 }
 
-// Seal runs Open's sealing checks once and seals s, so a later declaration
-// answers ErrMisuse. It answers s's first refused declaration, else
-// ErrMisuse naming each rule the declarations break together (clear
-// groups, cascades, removals, blob tables) or a Schema not made by
-// NewSchema. A later call answers the first call's result. Open calls it,
-// so a schema sealed early opens as one Open seals.
+// Seal seals s once and answers that result at every call: s's first
+// refused declaration, else ErrMisuse naming each rule the declarations
+// break together (clear groups, cascades, removals, blob tables) or a
+// Schema not made by NewSchema, else nil.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)
-		switch {
-		case s.ids == nil:
+		if s.ids == nil {
 			s.sealErr = fmt.Errorf("%w: %s", ErrMisuse, errNoSchema)
 			return
-		case s.refused != nil:
-			s.sealErr = s.refused
+		}
+		if s.sealErr = s.refuse(nil); s.sealErr != nil {
 			return
 		}
 		var refusals []string

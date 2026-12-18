@@ -60,8 +60,8 @@ func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHe
 		return nil, fmt.Errorf("%w: counter %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
 	}
 	s := d.ns.schema
-	if s.refused != nil {
-		return nil, s.refused
+	if err := s.refuse(nil); err != nil {
+		return nil, err
 	}
 	if r := d.checkCounter(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: counter %q of table %q: %s", ErrMisuse, name, d.id, r))

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -143,9 +144,56 @@ func (f poisonFixture) refusals() []struct {
 			_, err := bolttable.DefineCascadeIndex(f.tasks, (*bolttable.Index[uint64, row])(nil), "taken", prefix, o)
 			return err
 		}},
+		{"an index cascade with no parent", func() error {
+			_, err := bolttable.DefineCascadeIndex((*bolttable.Table[uint64, row])(nil), f.byN, "taken", prefix, o)
+			return err
+		}},
 		{"a removal of no kind", func() error {
 			return f.tasks.Remove(bolttable.Removal{Name: "taken", Revision: "a"})
 		}},
+	}
+}
+
+// poisonOpens makes every call that seals a schema, each answering its
+// error; the Open uses an option it refuses.
+func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
+	name string
+	call func() error
+} {
+	return []struct {
+		name string
+		call func() error
+	}{
+		{"Open with a refused option", func() error {
+			o := storeOptions()
+			o.Name = ""
+			db, err := bolttable.Open(t.Context(), path, s, o)
+			closeIfOpen(t, db)
+			return err
+		}},
+		{"Create", func() error {
+			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+			closeIfOpen(t, db)
+			return err
+		}},
+		{"NewLive", func() error {
+			live, err := bolttable.NewLive(t.Context(), path, s, storeOptions())
+			if live != nil {
+				t.Error("NewLive answered a Live")
+				_ = live.Close(closeContext(t))
+			}
+			return err
+		}},
+		{"OpenReadOnly", func() error {
+			read, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+			if read != nil {
+				t.Error("OpenReadOnly answered a ReadDB")
+				_ = read.Close(closeContext(t))
+			}
+			return err
+		}},
+		{"Seal", s.Seal},
+		{"Declarations", func() error { _, err := s.Declarations(); return err }},
 	}
 }
 
@@ -161,12 +209,62 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 			t.Errorf("Seal: %v", err)
 		}
 	})
+	blobRead := func(t *testing.T, f poisonFixture) error {
+		t.Helper()
+		_, _, err := bolttable.DecodeRemovedBlob(f.plain, bolttable.Removed{Table: "work.plain", Header: true})
+		if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "whose value codec is not one returned by Blobs") {
+			t.Errorf("DecodeRemovedBlob of a table Blobs does not encode: %v, want its codec refusal", err)
+		}
+		return err
+	}
 	t.Run("a refused blob read keeps nothing", func(t *testing.T) {
 		f := newPoisonFixture(t)
-		_, _, err := bolttable.DecodeRemovedBlob(f.plain, bolttable.Removed{Table: "app.work.plain", Header: true})
-		wantMisuse(t, "DecodeRemovedBlob of a table Blobs does not encode", err)
+		blobRead(t, f)
 		if err := f.s.Seal(); err != nil {
 			t.Errorf("Seal after the refused blob read: %v, want nil", err)
+		}
+	})
+	t.Run("a blob read of a poisoned schema answers its own refusal", func(t *testing.T) {
+		f := newPoisonFixture(t)
+		refused := f.refusals()[0].declare()
+		if !errors.Is(refused, bolttable.ErrMisuse) {
+			t.Fatalf("the first refusal: %v, want ErrMisuse", refused)
+		}
+		if err := blobRead(t, f); errors.Is(err, refused) {
+			t.Errorf("DecodeRemovedBlob answered the schema's refusal %v", err)
+		}
+	})
+	t.Run("a refusal that reaches no schema keeps nothing", func(t *testing.T) {
+		f := newPoisonFixture(t)
+		prefix := func(k uint64) []byte { return u64(k) }
+		o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
+		var noRows *bolttable.Table[uint64, row]
+		var noBlobs *bolttable.Table[uint64, bolttable.Blob]
+		for _, c := range []struct {
+			name    string
+			declare func() error
+		}{
+			{"DefineCascadePrefix", func() error {
+				_, err := bolttable.DefineCascadePrefix(noRows, noRows, "none", prefix, o)
+				return err
+			}},
+			{"DefineCascadeIndex", func() error {
+				_, err := bolttable.DefineCascadeIndex(noRows, (*bolttable.Index[uint64, row])(nil), "none", prefix, o)
+				return err
+			}},
+			{"DefineIndexOnHeader", func() error {
+				_, err := bolttable.DefineIndexOnHeader(noBlobs, "none", bolttable.IndexOptions{Revision: "1"}, func(uint64, bolttable.BlobHeader) ([]bolttable.Entry, error) { return nil, nil })
+				return err
+			}},
+			{"DefineCounterOnHeader", func() error {
+				_, err := bolttable.DefineCounterOnHeader(noBlobs, "none", bolttable.CounterOptions{Revision: "1"}, func(uint64, bolttable.BlobHeader) (int64, error) { return 1, nil })
+				return err
+			}},
+		} {
+			wantMisuse(t, c.name+" with no table", c.declare())
+		}
+		if err := f.s.Seal(); err != nil {
+			t.Errorf("Seal: %v, want nil", err)
 		}
 	})
 	for i, c := range newPoisonFixture(t).refusals() {
@@ -176,7 +274,9 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := f.refusals()[i].declare()
-			wantMisuse(t, c.name+" after the seal", first)
+			if !errors.Is(first, bolttable.ErrMisuse) {
+				t.Fatalf("%s after the seal: %v, want ErrMisuse", c.name, first)
+			}
 			for _, later := range append(f.laters(), f.refusals()...) {
 				if err := later.declare(); !errors.Is(err, bolttable.ErrMisuse) || errors.Is(err, first) {
 					t.Errorf("%s after the seal: %v, want its own refusal", later.name, err)
@@ -185,52 +285,39 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 		})
 	}
 	for i, c := range newPoisonFixture(t).refusals() {
-		t.Run(c.name, func(t *testing.T) {
-			f := newPoisonFixture(t)
-			refusals := f.refusals()
-			refused := refusals[i].declare()
-			wantMisuse(t, c.name, refused)
-			same := func(what string, err error) {
-				t.Helper()
-				if !errors.Is(err, refused) || err.Error() != refused.Error() {
-					t.Errorf("%s: %v, want the refusal %v", what, err, refused)
+		for j, first := range poisonOpens(t, nil, "") {
+			t.Run(c.name+", "+first.name+" first", func(t *testing.T) {
+				f := newPoisonFixture(t)
+				refusals := f.refusals()
+				refused := refusals[i].declare()
+				if !errors.Is(refused, bolttable.ErrMisuse) {
+					t.Fatalf("%s: %v, want ErrMisuse", c.name, refused)
 				}
-			}
-			declareAll := func(when string) {
-				t.Helper()
-				for _, later := range append(f.laters(), refusals...) {
-					same(later.name+" "+when, later.declare())
+				same := func(what string, err error) {
+					t.Helper()
+					if !errors.Is(err, refused) || err.Error() != refused.Error() {
+						t.Errorf("%s: %v, want the refusal %v", what, err, refused)
+					}
 				}
-			}
-			declareAll("before the seal")
-			dir := t.TempDir()
-			path := filepath.Join(dir, "x.db")
-			unnamed := storeOptions()
-			unnamed.Name = ""
-			db, err := bolttable.Open(t.Context(), path, f.s, unnamed)
-			closeIfOpen(t, db)
-			same("Open with a refused option, before any Seal", err)
-			db, err = bolttable.Create(t.Context(), path, f.s, storeOptions(), nil)
-			closeIfOpen(t, db)
-			same("Create", err)
-			live, err := bolttable.NewLive(t.Context(), path, f.s, storeOptions())
-			if live != nil {
-				t.Error("NewLive answered a Live")
-				_ = live.Close(closeContext(t))
-			}
-			same("NewLive", err)
-			read, err := bolttable.OpenReadOnly(t.Context(), path, f.s, bolttable.ReadOptions{})
-			if read != nil {
-				t.Error("OpenReadOnly answered a ReadDB")
-				_ = read.Close(closeContext(t))
-			}
-			same("OpenReadOnly", err)
-			same("Seal", f.s.Seal())
-			declareAll("after the seal")
-			entries, err := os.ReadDir(dir)
-			if err != nil || len(entries) != 0 {
-				t.Errorf("the refused opens left %v (%v)", entries, err)
-			}
-		})
+				declareAll := func(when string) {
+					t.Helper()
+					for _, later := range append(f.laters(), refusals...) {
+						same(later.name+" "+when, later.declare())
+					}
+				}
+				declareAll("before the seal")
+				dir := t.TempDir()
+				opens := poisonOpens(t, f.s, filepath.Join(dir, "x.db"))
+				for k := range opens {
+					o := opens[(j+k)%len(opens)]
+					same(o.name, o.call())
+				}
+				declareAll("after the seal")
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 0 {
+					t.Errorf("the refused opens left %v (%v)", entries, err)
+				}
+			})
+		}
 	}
 }

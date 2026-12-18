@@ -109,8 +109,8 @@ func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader
 		return nil, fmt.Errorf("%w: index %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
 	}
 	s := d.ns.schema
-	if s.refused != nil {
-		return nil, s.refused
+	if err := s.refuse(nil); err != nil {
+		return nil, err
 	}
 	if r := d.checkIndex(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: index %q of table %q: %s", ErrMisuse, name, d.id, r))

@@ -45,6 +45,34 @@ func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 	return err
 }
 
+// existing runs fn as private does, over the private directory and those
+// of work/ and copies/ that exist, each proven as provenDir proves it,
+// without private's set-up, which creates and syncs them: a call with
+// nothing to read or remove must change nothing. With no private directory
+// fn does not run.
+func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.released || l.anchor == nil {
+		return fmt.Errorf("%w: the Lock is released", ErrMisuse)
+	}
+	root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
+	if err != nil || root.Root == nil {
+		return err
+	}
+	p := &privateDir{root: root}
+	if p.work, err = existingRoot(root, workDir); err == nil {
+		p.copies, err = existingRoot(root, copiesDir)
+	}
+	if err == nil {
+		err = fn(p, openLogger(nil, ""))
+	}
+	if cerr := p.close(); err == nil && cerr != nil {
+		err = fileError(FilePrivateDir, p.root.rel, cerr)
+	}
+	return err
+}
+
 func (l *Lock) workFile(kind string) (name string, err error) {
 	err = l.private(func(p *privateDir, _ *slog.Logger) error {
 		name = joinRoot(p.work.Root, freshWorkName(kind))
@@ -118,7 +146,7 @@ func writeWorkFile(work dirRoot, name string, b []byte) error {
 }
 
 func (l *Lock) installMark() (record []byte, ok bool, err error) {
-	err = l.private(func(p *privateDir, _ *slog.Logger) error {
+	err = l.existing(func(p *privateDir, _ *slog.Logger) error {
 		path := p.root.path(installMark)
 		f, oerr := ownedfile.Open(p.root.Root, installMark, os.O_RDONLY)
 		if errors.Is(oerr, fs.ErrNotExist) {
@@ -146,7 +174,7 @@ func (l *Lock) installMark() (record []byte, ok bool, err error) {
 }
 
 func (l *Lock) clearInstall() error {
-	return l.private(func(p *privateDir, lg *slog.Logger) error {
+	return l.existing(func(p *privateDir, lg *slog.Logger) error {
 		path := p.root.path(installMark)
 		if _, err := p.root.Lstat(installMark); errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -164,7 +192,7 @@ func (l *Lock) clearInstall() error {
 }
 
 func (l *Lock) clearWork() error {
-	return l.private(func(p *privateDir, lg *slog.Logger) error { return p.clean(lg) })
+	return l.existing(func(p *privateDir, lg *slog.Logger) error { return p.clean(lg) })
 }
 
 // markStands refuses a writable open while the install mark
@@ -288,7 +316,12 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 }
 
 func (l *Lock) pruneCopies(keep int) error {
-	return l.private(func(p *privateDir, _ *slog.Logger) error { return prune(p.copies, keep) })
+	return l.existing(func(p *privateDir, _ *slog.Logger) error {
+		if p.copies.Root == nil {
+			return nil
+		}
+		return prune(p.copies, keep)
+	})
 }
 
 // prune removes every copy of copies below its keep highest numbers.

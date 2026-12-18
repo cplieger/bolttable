@@ -13,9 +13,10 @@ import (
 )
 
 // privateDir is a store's private directory .<base>.bolttable and its
-// work/ and copies/ directories, each opened as a root openPrivateDir
-// proved. Every operation inside them goes through these roots, so no name
-// leaves them.
+// work/ and copies/ directories, each opened as a root openPrivateDir or
+// Lock.existing proved; existing leaves a child it does not find unset.
+// Every operation inside them goes through these roots, so no name leaves
+// them.
 type privateDir struct {
 	root, work, copies dirRoot
 }
@@ -137,16 +138,21 @@ var removeWorkEntry = func(work *os.Root, name string) error { return work.Remov
 // entry that is not a regular file stays and is logged. Nothing else is
 // touched. A failure is a *FileError with FileCleanup.
 func (p *privateDir) clean(l *slog.Logger) error {
-	entries, err := readDir(p.work.Root)
-	if err != nil {
-		return fileError(FileCleanup, p.work.rel, err)
-	}
-	for _, e := range entries {
-		if err := removeWorkEntry(p.work.Root, e.Name()); err != nil {
-			return fileError(FileCleanup, p.work.path(e.Name()), err)
+	if p.work.Root != nil {
+		entries, err := readDir(p.work.Root)
+		if err != nil {
+			return fileError(FileCleanup, p.work.rel, err)
+		}
+		for _, e := range entries {
+			if err := removeWorkEntry(p.work.Root, e.Name()); err != nil {
+				return fileError(FileCleanup, p.work.path(e.Name()), err)
+			}
 		}
 	}
 	for _, dir := range []dirRoot{p.root, p.copies} {
+		if dir.Root == nil {
+			continue
+		}
 		if err := removeTemps(dir, l); err != nil {
 			return err
 		}

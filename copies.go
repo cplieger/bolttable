@@ -81,17 +81,19 @@ func (l *Lock) MarkInstall(record []byte) error {
 }
 
 // InstallMark answers the standing mark's record; ok is false with none.
-// It opens the mark through the opened-handle check.
+// It creates and syncs no directory.
 func (l *Lock) InstallMark() (record []byte, ok bool, err error) { return l.installMark() }
 
 // ClearInstall syncs the lock's parent directory, so every rename the
 // install made over the path is durable, then removes the mark and syncs
-// the private directory. With none it returns nil.
+// the private directory. With none it returns nil, syncing nothing.
 func (l *Lock) ClearInstall() error { return l.clearInstall() }
 
-// ClearWork removes every entry of the path's private directory's work/,
-// as a writable open's clean-up does, under the held lease; the install
-// mark and copies/ are kept.
+// ClearWork removes every entry of the path's private directory's work/
+// and filesafe's temporaries at the top of the private directory and of
+// copies/, as a writable open's clean-up does, under the held lease; the
+// install mark and the copies are kept, and a directory that is not there
+// is not created.
 func (l *Lock) ClearWork() error { return l.clearWork() }
 
 // TakeCopy copies the lock's live file, opened read-only under this
@@ -111,7 +113,8 @@ func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error) {
 
 // PruneCopies prunes copies/ to the keep highest numbers of either kind
 // (zero means 1; a negative keep answers ErrMisuse), removing no name
-// that does not parse exactly as a copy's.
+// that does not parse exactly as a copy's; with no copies/ it does
+// nothing.
 func (l *Lock) PruneCopies(keep int) error {
 	if keep < 0 {
 		return fmt.Errorf("%w: PruneCopies' keep is negative", ErrMisuse)

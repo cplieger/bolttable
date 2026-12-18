@@ -212,6 +212,97 @@ func TestPruneTouchesOnlyCopies(t *testing.T) {
 	sameTree(t, dir, before)
 }
 
+func TestRecoveryCallsWithNothingToDoChangeNothing(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(l *bolttable.Lock) error
+	}{
+		{"InstallMark", func(l *bolttable.Lock) error {
+			if rec, ok, err := l.InstallMark(); err != nil || ok || rec != nil {
+				return fmt.Errorf("InstallMark = %q, %v, %w, want no mark", rec, ok, err)
+			}
+			return nil
+		}},
+		{"ClearInstall", (*bolttable.Lock).ClearInstall},
+		{"ClearWork", (*bolttable.Lock).ClearWork},
+		{"PruneCopies", func(l *bolttable.Lock) error { return l.PruneCopies(1) }},
+	}
+	fixtures := []struct {
+		name string
+		path func(t *testing.T) string
+	}{
+		{"no private directory", func(t *testing.T) string { return filepath.Join(t.TempDir(), "x.db") }},
+		{"an empty private directory", func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "x.db")
+			if err := os.Mkdir(privateOf(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}},
+		{"an idle store", newStore},
+	}
+	// counted runs call with every directory sync counted and answers the count.
+	counted := func(t *testing.T, l *bolttable.Lock, call func(*bolttable.Lock) error) (int, error) {
+		t.Helper()
+		syncs := 0
+		restore := bolttable.SetSyncDir(func(string) error { syncs++; return nil })
+		defer restore()
+		return syncs, call(l)
+	}
+	for _, c := range calls {
+		for _, f := range fixtures {
+			t.Run(c.name+", "+f.name, func(t *testing.T) {
+				path := f.path(t)
+				l := holdLock(t, path)
+				before := snapshot(t, filepath.Dir(path))
+				syncs, err := counted(t, l, c.call)
+				for _, d := range []string{privateOf(path), workOf(path), copiesOf(path)} {
+					if n := descriptorsOn(t, d); n != 0 {
+						t.Errorf("%d descriptors left on %s, want 0", n, filepath.Base(d))
+					}
+				}
+				if err != nil || syncs != 0 {
+					t.Errorf("%s = %v after %d directory syncs, want nil and none", c.name, err, syncs)
+				}
+				sameTree(t, filepath.Dir(path), before)
+			})
+		}
+		t.Run(c.name+", a private directory gone after its check", func(t *testing.T) {
+			path := newStore(t)
+			l := holdLock(t, path)
+			t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
+				if rel == bolttable.PrivateDirName(filepath.Base(path)) {
+					if err := os.RemoveAll(privateOf(path)); err != nil {
+						t.Error(err)
+					}
+				}
+			}))
+			syncs, err := counted(t, l, c.call)
+			if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || syncs != 0 {
+				t.Errorf("%s = %v after %d directory syncs, want a *FileError for the private directory and none", c.name, err, syncs)
+			}
+			if _, err := os.Lstat(privateOf(path)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the private directory is back (%v), want it left absent", err)
+			}
+		})
+	}
+	t.Run("InstallMark of a standing mark", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		if err := l.MarkInstall([]byte("r")); err != nil {
+			t.Fatal(err)
+		}
+		var rec []byte
+		syncs, err := counted(t, l, func(l *bolttable.Lock) (err error) {
+			rec, _, err = l.InstallMark()
+			return err
+		})
+		if err != nil || string(rec) != "r" || syncs != 0 {
+			t.Errorf("InstallMark = %q, %v after %d directory syncs, want the record and none", rec, err, syncs)
+		}
+	})
+}
+
 func TestCopiesListsNewestFirst(t *testing.T) {
 	path := newStore(t)
 	copies := copiesOf(path)

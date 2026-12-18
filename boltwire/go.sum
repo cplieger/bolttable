@@ -1,9 +1,9 @@
-github.com/cplieger/bolttable/v2 v2.0.0-dev.10 h1:WwxeGZu296c0odjUyKYEXcvw9SenMD9yk2e13CtwRd8=
-github.com/cplieger/bolttable/v2 v2.0.0-dev.10/go.mod h1:3V2aEkKtOk8YLFBTeAbgAup1K/0IIjeHR0/1DZvxEZM=
+github.com/cplieger/bolttable/v2 v2.0.0-dev.15 h1:AzPAZILy/i2x/+zBTiw4xarTy/ZNbnZ8pPFaUl8R4R4=
+github.com/cplieger/bolttable/v2 v2.0.0-dev.15/go.mod h1:GgfsFjGCHKa8MesiwUaOGgXgpbFuA7UgTdb1dhDbFWk=
 github.com/cplieger/go/apptest v1.0.0-dev.17 h1:6WjiSXigwYcK9lrN1LsnJPGWc7FEszY1hucl8vq4o3Y=
 github.com/cplieger/go/apptest v1.0.0-dev.17/go.mod h1:F1uYqmU7Hdd9HZg+dq4HAZmhlpKz0DcToM0WGd7M57E=
-github.com/cplieger/go/errcode v1.0.0-dev.8 h1:chbbBNjlxfmWL07r5aVcKo8qQ5X/3d/TT/AqlT/iD7Y=
-github.com/cplieger/go/errcode v1.0.0-dev.8/go.mod h1:RezPOptxHU/rAkhOyG/Jh58C0NTfK82oJQMzaRlJny8=
+github.com/cplieger/go/errcode v1.0.0-dev.9 h1:EiWsHdI7gobSlYHJZiY8zWpR83GqfjLBAr+z5ITMldQ=
+github.com/cplieger/go/errcode v1.0.0-dev.9/go.mod h1:ZRlFEtYmWNmee3TuFi5kHL2FIc/gqmVW43OiF6XnMsA=
 github.com/cplieger/go/filesafe v1.3.0-dev.8 h1:h0c24+gdW+jAwX3iFQYy4GMG1bJG+YS+V0zjNo/wPdU=
 github.com/cplieger/go/filesafe v1.3.0-dev.8/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
 github.com/cplieger/go/health/v2 v2.1.0-dev.12 h1:m+7VX4jRqyIe8mnLHVsH6wOY4bUvLz8W0hth+g8l7cM=
@@ -14,6 +14,8 @@ github.com/cplieger/go/httpwire v1.0.0-dev.70 h1:VA/KAniuXYOaTuZsoaK5xacaw5RhPfU
 github.com/cplieger/go/httpwire v1.0.0-dev.70/go.mod h1:YV3O5n61mQQFZBCsWUfZbDoFz2bbU9BfclsEUYimwlU=
 github.com/cplieger/go/jsonx v1.2.0-dev.10 h1:3mLJ1h7/MGUew6jfXtIIy0oohsqmNljXmKdDLeL8Ghs=
 github.com/cplieger/go/jsonx v1.2.0-dev.10/go.mod h1:5+WTZAvX44GBtyJNydDCw28Jh7D8DzBBlVMgIeuYty4=
+github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2 h1:ZvhEXUx5Krf5ban0/vYnMhex5dJKiNK8EfVx9hhYM7o=
+github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2/go.mod h1:n1s8YSEI8PI4imucD6C67iizXrGt7F0cVOffUtVTG/Q=
 github.com/cplieger/go/masked v1.1.0-dev.3 h1:nEwyyv7ZxVqFXgimG9qCwxwHGM3mRWK41TWwDehDd9U=
 github.com/cplieger/go/masked v1.1.0-dev.3/go.mod h1:N0eIef0pWyTxOuLGCA1z0aWB1XDMk7SFRePPF39R/eQ=
 github.com/cplieger/go/sealed/v2 v2.0.0-dev.11 h1:PsRcyo9E2zpZ1Cv23edbqWxzWyCjWaUMXp8XL1I/IhU=

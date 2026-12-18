@@ -44,10 +44,10 @@ func Owner() *httpwire.Owner {
 // ErrNewerBuild leads so an open's *ContractError that unwraps to a staging
 // callback's error answers newer, as OutageClass classes it; ErrCallback
 // follows so a declared function's error answers callback even when it
-// wraps a classed sentinel; ErrCommitUnknown precedes the classes because
-// the fence it raises also matches a classed sentinel. The classed
-// sentinels follow in OutageClass's order, ahead of the refusals, because
-// ErrUpgrade can wrap ErrNoSpace's *SpaceError.
+// wraps a classed sentinel; ErrCommitUnknown precedes the classes, since
+// its fence matches one. The classes follow in OutageClass's order,
+// ErrClosed first in its class so a closed store answers store_unavailable,
+// then the refusals, since ErrUpgrade can wrap ErrNoSpace's *SpaceError.
 var coded = []struct {
 	err    error
 	answer func(error, time.Time) *httpwire.Error
@@ -67,6 +67,7 @@ var coded = []struct {
 	{name: "ErrSequenceExhausted", err: bolttable.ErrSequenceExhausted, code: classCode(bolttable.ClassUnwritable)},
 	{name: "ErrUpgrade", err: bolttable.ErrUpgrade, code: classCode(bolttable.ClassUnwritable)},
 	{name: "ErrClosed", err: bolttable.ErrClosed, code: httpwire.CodeStoreUnavailable, answer: storeUnavailable},
+	{name: "ErrReadFault", err: bolttable.ErrReadFault, code: classCode(bolttable.ClassUnreadable)},
 	{name: "ErrCloseFailed", err: bolttable.ErrCloseFailed, code: classCode(bolttable.ClassUnreadable)},
 	{name: "ErrInternal", err: bolttable.ErrInternal, code: classCode(bolttable.ClassUnreadable)},
 	{name: "ErrNotFound", err: bolttable.ErrNotFound, code: httpwire.CodeNotFound},

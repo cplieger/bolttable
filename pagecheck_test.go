@@ -208,19 +208,21 @@ func TestPageChecks(t *testing.T) {
 	}
 }
 
+// readFailsAt fails one read touching byte at, the one after skip such
+// reads, so every other read is served.
 type readFailsAt struct {
 	b    []byte
 	at   int64
-	skip int // reads touching at that are served before the failing one
+	skip int
 	err  error
 }
 
 func (r *readFailsAt) ReadAt(p []byte, off int64) (int, error) {
-	if off <= r.at && r.at < off+int64(len(p)) {
-		if r.skip == 0 {
+	if r.skip >= 0 && off <= r.at && r.at < off+int64(len(p)) {
+		r.skip--
+		if r.skip < 0 {
 			return 0, r.err
 		}
-		r.skip--
 	}
 	return bytes.NewReader(r.b).ReadAt(p, off)
 }

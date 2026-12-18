@@ -150,7 +150,7 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 	var buf [pageHeaderSize + metaSize]byte
 	if size >= uint64(len(buf)) {
 		if err = readAt(r, buf[:], 0); err != nil {
-			return 0, false, metaReadError(0, err)
+			return 0, false, metaReadError("probing for meta", 0, err)
 		}
 		if m, valid := decodeMeta(buf[:]); valid {
 			return uint64(m.pageSize), true, nil
@@ -162,7 +162,7 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 			break
 		}
 		if err = readAt(r, buf[:], pos); err != nil {
-			return 0, false, metaReadError(pos, err)
+			return 0, false, metaReadError("probing for meta", pos, err)
 		}
 		if m, valid := decodeMeta(buf[:]); valid {
 			return uint64(m.pageSize), true, nil
@@ -171,8 +171,8 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 	return 0, false, nil
 }
 
-func metaReadError(off uint64, err error) error {
-	return fmt.Errorf("%w: %s: meta at byte %d: %w", ErrInvalidFile, checkRead, off, err)
+func metaReadError(what string, off uint64, err error) error {
+	return fmt.Errorf("%w: %s: %s at byte %d: %w", ErrInvalidFile, checkRead, what, off, err)
 }
 
 type rawMeta struct {
@@ -185,7 +185,7 @@ type rawMeta struct {
 func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool, error) {
 	buf := make([]byte, pageHeaderSize+metaSize)
 	if err := readAt(r, buf, off); err != nil {
-		return rawMeta{}, false, metaReadError(off, err)
+		return rawMeta{}, false, metaReadError("meta", off, err)
 	}
 	*read = metaRead{b: buf, off: off}
 	m, ok := decodeMeta(buf)

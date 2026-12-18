@@ -17,7 +17,10 @@ import (
 	"github.com/cplieger/bolttable/v2/internal/seam"
 )
 
-func init() { childActions["begin-fault"] = beginFaultChild }
+func init() {
+	childActions["read-begin-fault"] = readBeginFaultChild
+	childActions["write-begin-fault"] = writeBeginFaultChild
+}
 
 // faultAt makes the guarded engine body named site meet a memory fault
 // until restore is called or the test ends.
@@ -32,7 +35,6 @@ func faultAt(t *testing.T, site string) (restore func()) {
 	return restore
 }
 
-// faulted fails t unless err matches ErrReadFault and not ErrInvalidFile.
 func faulted(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrInvalidFile) {
@@ -55,7 +57,6 @@ func faultSchema(t *testing.T, widened bool) (*bolttable.Schema, *bolttable.Tabl
 	return s, users, pages
 }
 
-// openFault opens path under s with retention, closed when the test ends.
 func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *bolttable.DB {
 	t.Helper()
 	o := storeOptions()
@@ -68,7 +69,6 @@ func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *b
 	return db
 }
 
-// userStored reports whether users holds key k in db.
 func userStored(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], k uint64) bool {
 	t.Helper()
 	var found bool
@@ -90,6 +90,15 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		_, err = bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 		faulted(t, err)
 		restore()
+		t.Cleanup(bolttable.SetFaultHook(func(s string) {
+			if s == "library read" {
+				panic("an engine panic on a page it cannot use")
+			}
+		}))
+		if _, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions()); !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("an engine panic in the library read = %v, want ErrInvalidFile", err)
+		}
+		bolttable.SetFaultHook(nil)
 		closeDB(t, openStore(t, path))
 	})
 	t.Run("the birth's records", func(t *testing.T) {
@@ -107,6 +116,9 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		restore := faultAt(t, "upgrade")
 		_, err := bolttable.Open(t.Context(), path, wide, storeOptions())
 		faulted(t, err)
+		if !errors.Is(err, bolttable.ErrUpgrade) {
+			t.Errorf("a faulted upgrade = %v, want ErrUpgrade over the fault", err)
+		}
 		restore()
 		narrow, _, _ := faultSchema(t, false)
 		closeDB(t, openFault(t, path, narrow, 0))
@@ -197,26 +209,11 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		faultAt(t, "layout rewrite")
 		faulted(t, seam.RewriteLayout(lock, 0))
 	})
-	t.Run("a write rollback", func(t *testing.T) {
-		db := openStore(t, newStore(t))
-		t.Cleanup(bolttable.SetRollbackHook(func(func() error) error {
-			memoryFault()
-			return nil
-		}))
-		err := db.Update(t.Context(), func(*bolttable.Tx) error { return nil })
-		faulted(t, err)
-		if !errors.Is(err, bolttable.ErrCommit) {
-			t.Errorf("a no-write Update whose rollback faulted = %v, want ErrCommit", err)
-		}
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }); !errors.Is(err, bolttable.ErrWriteFenced) {
-			t.Errorf("the next Update = %v, want ErrWriteFenced", err)
-		}
-	})
 }
 
-// beginFaultChild opens path and meets a memory fault inside the engine's
-// begin of a read transaction, which ends the process.
-func beginFaultChild(path string) error {
+// readBeginFaultChild opens path and meets a memory fault in a View's
+// begin, outside any guard.
+func readBeginFaultChild(path string) error {
 	s, err := newStoreSchema()
 	if err != nil {
 		return err
@@ -233,25 +230,44 @@ func beginFaultChild(path string) error {
 	return fmt.Errorf("a View whose begin met a memory fault answered %v", err)
 }
 
+// writeBeginFaultChild meets a memory fault in the begin of a copy's
+// destination write, which runs inside the copy walk's guard.
+func writeBeginFaultChild(path string) error {
+	l, err := bolttable.TryLockPath(path)
+	if err != nil {
+		return err
+	}
+	bolttable.SetFaultHook(func(site string) {
+		if site == "write begin" {
+			memoryFault()
+		}
+	})
+	_, err = l.TakeCopy(context.Background(), gen)
+	return fmt.Errorf("a TakeCopy whose destination begin met a memory fault answered %v", err)
+}
+
 func TestBeginFaultEndsTheProcess(t *testing.T) {
 	path := newStore(t)
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), childEnv+"=begin-fault", childEnv+"_PATH="+path)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(stderr.String(), "unexpected fault address") {
-			t.Fatalf("the child answered %v: %s, want it ended by the fault", err, stderr.String())
+	for _, action := range []string{"read-begin-fault", "write-begin-fault"} {
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), childEnv+"="+action, childEnv+"_PATH="+path)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(time.Minute):
-		_ = cmd.Process.Kill()
-		t.Fatal("the child still runs a minute after the fault")
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(stderr.String(), "unexpected fault address") {
+				t.Fatalf("child %s answered %v: %s, want it ended by the fault", action, err, stderr.String())
+			}
+		case <-time.After(time.Minute):
+			_ = cmd.Process.Kill()
+			<-done
+			t.Fatalf("child %s still ran a minute after the fault", action)
+		}
 	}
 	failEngineOpen(t, func(string) error {
 		memoryFault()

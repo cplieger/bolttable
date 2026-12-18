@@ -348,11 +348,15 @@ func (h *handle) begin(writable bool) (*bbolt.Tx, error) {
 }
 
 // beginEngine begins a transaction of e with a memory fault left to end
-// the process: bbolt v1.5.1 reads the meta pages inside Begin under locks
-// a recovered panic leaves held, so every later begin and the close would
-// wait forever, and the next open's page check answers ErrReadFault.
+// the process, even under a guard: bbolt v1.5.1 reads the meta pages
+// inside Begin under locks a recovered panic leaves held, so later calls
+// and the close would wait forever. The next open's checks answer
+// ErrReadFault.
 func beginEngine(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(false))
+	if faultHook != nil && writable {
+		faultHook("write begin")
+	}
 	return e.Begin(writable)
 }
 

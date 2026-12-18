@@ -350,9 +350,9 @@ func (op *opening) birth(b *birth) (err error) {
 		if committed {
 			return
 		}
-		if rerr := rollbackEngine(tx); rerr != nil {
+		if pe := rollbackEngine(tx); pe != nil {
 			op.ws.abandoned.Store(true)
-			err = errors.Join(err, rerr)
+			err = errors.Join(err, pe)
 		}
 	}()
 	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
@@ -434,7 +434,10 @@ func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 		return engineFault("begin the planning read", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return guardFault("library read", func() error { return read(tx) })
+	_, err = guardRead(func() (struct{}, error) {
+		return struct{}{}, guardFault("library read", func() error { return read(tx) })
+	})
+	return err
 }
 
 // validate is the page validation and layout read through the locked

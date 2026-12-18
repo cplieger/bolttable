@@ -127,11 +127,11 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	}
 	w := &copyWriter{ctx: ctx, dst: e}
 	defer func() {
-		if rerr := w.rollback(); rerr != nil {
+		if pe := w.rollback(); pe != nil {
 			// The engine's close would wait forever on the writer lock the
-			// rollback left held.
+			// panic left held.
 			releaseEngineFile(f)
-			err = errors.Join(err, rerr)
+			err = errors.Join(err, pe)
 			return
 		}
 		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
@@ -297,9 +297,9 @@ func (w *copyWriter) commit() error {
 	return nil
 }
 
-// rollback rolls the open transaction back, if any, answering a rollback
-// that did not finish.
-func (w *copyWriter) rollback() error {
+// rollback rolls the open transaction back, if any, answering a panic in
+// the engine's rollback.
+func (w *copyWriter) rollback() *PanicError {
 	tx := w.tx
 	if tx == nil {
 		return nil

@@ -42,26 +42,38 @@ func rewriteLayout(lock any, offset int) (err error) {
 	if err != nil {
 		return err
 	}
-	abandoned, err := writeLayout(e, uint32(layout))
-	if abandoned {
-		// The engine's close would wait forever on the writer lock the
-		// rollback left held.
-		releaseEngineFile(f)
-		return err
-	}
-	if cerr := engineClose(e.Close); cerr != nil {
-		err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
-	}
-	return err
+	return writeLayout(e, f, uint32(layout))
 }
 
-// writeLayout writes the layout record in one write transaction of e;
-// abandoned reports a rollback that did not finish.
-func writeLayout(e *bbolt.DB, layout uint32) (abandoned bool, err error) {
+// writeLayout writes the layout record in one write transaction of e, which
+// runs on f, then closes e; after a rollback that panicked it releases f
+// instead, since the engine's close would wait forever on the writer lock
+// the panic left held.
+func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
+	abandoned := false
+	defer func() {
+		if abandoned {
+			releaseEngineFile(f)
+			return
+		}
+		if cerr := engineClose(e.Close); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
+		}
+	}()
 	tx, err := beginEngine(e, true)
 	if err != nil {
-		return false, engineCause(err)
+		return engineCause(err)
 	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		if pe := rollbackEngine(tx); pe != nil {
+			abandoned = true
+			err = errors.Join(err, pe)
+		}
+	}()
 	err = guardFault("layout rewrite", func() error {
 		lib := tx.Bucket(libraryBucket)
 		if lib == nil {
@@ -71,13 +83,9 @@ func writeLayout(e *bbolt.DB, layout uint32) (abandoned bool, err error) {
 	})
 	if err == nil {
 		err = commitEngine(tx)
+		committed = err == nil
 	}
-	if err != nil {
-		if rerr := rollbackEngine(tx); rerr != nil {
-			return true, errors.Join(err, rerr)
-		}
-	}
-	return false, err
+	return err
 }
 
 // markAbsent sets up no directory, so a copied fixture's tree stays as

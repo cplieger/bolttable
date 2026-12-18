@@ -36,13 +36,13 @@ func init() {
 			db := openStore(t, newStore(t))
 			return db.Update(t.Context(), func(*bolttable.Tx) error { return errors.New("app") })
 		}, ""},
-		outageClassCase{"memory fault in a commit's engine call", faultedCommit, damaged},
+		outageClassCase{"memory fault in a commit's engine call", faultedCommit, unwritable},
 	)
 	writeOutcomeCases = append(writeOutcomeCases, writeOutcomeCase{
 		name: "memory fault in a commit's engine call", err: faultedCommit, want: writeFault,
 		check: func(t *testing.T, err error) {
-			if !errors.Is(err, bolttable.ErrInvalidFile) || errors.Is(err, bolttable.ErrCommitUnknown) {
-				t.Errorf("%v: want ErrInvalidFile under ErrCommit, not ErrCommitUnknown", err)
+			if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrInvalidFile) || errors.Is(err, bolttable.ErrCommitUnknown) {
+				t.Errorf("%v: want ErrReadFault under ErrCommit, not ErrInvalidFile or ErrCommitUnknown", err)
 			}
 		},
 	})
@@ -288,11 +288,32 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 	})
 	t.Run("memory fault before the engine's Commit", func(t *testing.T) {
 		err := faultedCommit(t)
-		if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, bolttable.ErrInvalidFile) || errors.Is(err, bolttable.ErrCommitUnknown) {
-			t.Errorf("Update = %v, want ErrCommit and ErrInvalidFile and not ErrCommitUnknown", err)
+		if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrCommitUnknown) {
+			t.Errorf("Update = %v, want ErrCommit and ErrReadFault and not ErrCommitUnknown", err)
 		}
-		if class, ok := bolttable.OutageClass(err); !ok || class != damaged {
-			t.Errorf("OutageClass = %v, %v; want damaged", class, ok)
+		if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {
+			t.Errorf("OutageClass = %v, %v; want unwritable", class, ok)
+		}
+	})
+	t.Run("memory fault after the engine's Commit", func(t *testing.T) {
+		db := openStore(t, newStore(t))
+		restore := bolttable.SetCommitHook(func(commit func() error) error {
+			if err := commit(); err != nil {
+				return err
+			}
+			memoryFault()
+			return nil
+		})
+		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+		restore()
+		if !errors.Is(err, bolttable.ErrCommitUnknown) || !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrCommit) {
+			t.Errorf("Update = %v, want ErrCommitUnknown and ErrReadFault and not ErrCommit", err)
+		}
+		if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {
+			t.Errorf("OutageClass = %v, %v; want unwritable", class, ok)
+		}
+		if got := bolttable.WriteOutcome(err); got != writeFault {
+			t.Errorf("WriteOutcome = %v, want OutcomeWriteFault", got)
 		}
 	})
 	t.Run("cursor panic in a View", func(t *testing.T) {

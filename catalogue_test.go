@@ -52,6 +52,7 @@ var sentinels = []sentinelRow{
 	{"ErrInternal", bolttable.ErrInternal, unreadable, writeFault},
 	{"ErrLocked", bolttable.ErrLocked, "", refused},
 	{"ErrInvalidFile", bolttable.ErrInvalidFile, damaged, corruptRow},
+	{"ErrReadFault", bolttable.ErrReadFault, unreadable, writeFault},
 	{"ErrFileRefused", bolttable.ErrFileRefused, unwritable, writeFault},
 	{"ErrFormat", bolttable.ErrFormat, bolttable.ClassFormat, refused},
 	{"ErrCorrupt", bolttable.ErrCorrupt, damaged, corruptRow},

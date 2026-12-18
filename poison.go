@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"errors"
-	"fmt"
 	"runtime/debug"
 )
 
@@ -61,7 +60,7 @@ func (tx *Tx) mutate(do func() error) error {
 	return err
 }
 
-// guardMutation answers ErrInvalidFile for a memory fault in do, which
+// guardMutation answers ErrReadFault for a memory fault in do, which
 // reads the file's pages through the engine; any other panic is not the
 // file's and goes on to the caller.
 func guardMutation(do func() error) error {
@@ -71,7 +70,7 @@ func guardMutation(do func() error) error {
 		if !isFault(pe.Value) {
 			panic(pe.Value)
 		}
-		return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+		return pageFault()
 	}
 	return err
 }

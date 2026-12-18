@@ -36,7 +36,8 @@ var (
 // produces an answer appends its arms from its own test file's init
 // function.
 var outageClassCases = []outageClassCase{
-	{"memory fault in a commit", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrInvalidFile)), damaged},
+	{"read fault in a commit", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrReadFault)), unwritable},
+	{"read fault in a commit of unknown outcome", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommitUnknown, bolttable.ErrReadFault)), unwritable},
 	{"ErrCommit wrapping ErrFileRefused", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrFileRefused)), unwritable},
 	{"ErrUpgradeBlocked wrapping a callback", fixed(fmt.Errorf("%w: %w", bolttable.ErrUpgradeBlocked, indexCallback)), bolttable.ClassUpgradeBlocked},
 	{"closed after an unknown commit", fixed(&bolttable.ClosedError{Store: "app", Class: unwritable}), unreadable},

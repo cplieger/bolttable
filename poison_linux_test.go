@@ -256,7 +256,7 @@ var poisonCases = []poisonCase{
 		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrIncompatibleValue)()
 		return s.users.Put(tx, 2, &user{Name: "b"})
 	}},
-	{name: "ErrInvalidFile from a memory fault in a cursor", want: wantIs(bolttable.ErrInvalidFile), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+	{name: "ErrReadFault from a memory fault in a cursor", want: wantIs(bolttable.ErrReadFault), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		defer bolttable.SetCursorHook(memoryFault)()
 		return s.users.Put(tx, 2, &user{Name: "b"})
 	}},

@@ -187,9 +187,9 @@ func (h *handle) commit(p *physical, library bool) error {
 	} else {
 		p.rollback()
 		if h.metaCheck(attempted) == commitKnown {
-			err = commitFailure(ErrCommit, cause, true)
+			err = fmt.Errorf("%w: %w", ErrCommit, cause)
 		} else {
-			err = commitFailure(ErrCommitUnknown, cause, false)
+			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
 		}
 	}
 	ws.health.failed(err)
@@ -216,30 +216,21 @@ func commitEngine(tx *bbolt.Tx) error {
 }
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
-// reading a page answers ErrInvalidFile, any other panic its *PanicError,
+// reading a page answers ErrReadFault, any other panic its *PanicError,
 // and a returned error its engineCause.
 func guardCommit(commit func() error) error {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var err error
 	if pe := catch(func() { err = commit() }); pe != nil {
 		if isFault(pe.Value) {
-			return fmt.Errorf("%w: a memory fault reading a page", ErrInvalidFile)
+			return pageFault()
 		}
 		return enginePanic(pe)
 	}
 	return engineCause(err)
 }
 
-// commitFailure wraps cause, guardCommit's answer, under the commit
-// sentinel s. An ErrInvalidFile cause stays in the chain only under a
-// known failure, so an unknown outcome wraps exactly one commit sentinel
-// and classes unwritable.
-func commitFailure(s, cause error, known bool) error {
-	if !known && errors.Is(cause, ErrInvalidFile) {
-		return fmt.Errorf("%w: %v", s, cause)
-	}
-	return fmt.Errorf("%w: %w", s, cause)
-}
+func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }
 
 // isFault reports whether v is the runtime's error for a memory fault
 // under debug.SetPanicOnFault, the one panic value that carries the

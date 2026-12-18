@@ -113,8 +113,8 @@ func TestWriteHealthMemoryFaultCounts(t *testing.T) {
 		return nil
 	}))
 	err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
-	if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, bolttable.ErrInvalidFile) {
-		t.Fatalf("the faulted commit = %v, want ErrCommit and ErrInvalidFile", err)
+	if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, bolttable.ErrReadFault) {
+		t.Fatalf("the faulted commit = %v, want ErrCommit and ErrReadFault", err)
 	}
 	if r := db.WriteHealth().Record(); r.Failures != 1 || !r.Failing || r.Fenced {
 		t.Errorf("record = %+v, want one failure, unfenced", r)

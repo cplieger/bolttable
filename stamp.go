@@ -3,7 +3,6 @@ package bolttable
 import (
 	"encoding/binary"
 	"fmt"
-	"log/slog"
 	"math"
 	"time"
 
@@ -22,7 +21,8 @@ type lastStamp struct {
 }
 
 // readStampRecord decodes lib's stamp record; well is false for a record
-// present but not 8 bytes.
+// present but not 8 bytes, which reads as absent, so the next stamped
+// commit replaces it and stamped writes never stop on it.
 func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 	v := lib.Get(stampKeyName)
 	switch {
@@ -32,17 +32,6 @@ func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 		return lastStamp{}, false
 	}
 	return lastStamp{ms: int64(binary.BigEndian.Uint64(v)), ok: true}, true //nolint:gosec // the record is two's complement
-}
-
-// openStamp is a writable open's read of the stamp record at its planning
-// step: a record that is not 8 bytes is logged and held as absent, so the
-// next stamped commit replaces it and stamped writes never stop on it.
-func openStamp(tx *bbolt.Tx, l *slog.Logger) lastStamp {
-	last, well := readStampRecord(tx.Bucket(libraryBucket))
-	if !well {
-		eventStampRecordReplaced.log(l)
-	}
-	return last
 }
 
 // Stamp returns the commit stamp of the physical transaction tx runs in:

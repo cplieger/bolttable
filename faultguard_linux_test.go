@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -275,4 +277,79 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 	})
 	_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	faulted(t, err)
+}
+
+// panicHandler panics on every record whose message is msg.
+type panicHandler struct{ msg string }
+
+func (h panicHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h panicHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		panic(h)
+	}
+	return nil
+}
+
+func (h panicHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h panicHandler) WithGroup(string) slog.Handler      { return h }
+
+// panicValue answers the value f panicked with, nil when it returned.
+func panicValue(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+// An open logs what its library read found after the read, so a panic of
+// the app's log handler reaches the caller as it is, never as a verdict on
+// the file, and the open releases what it held.
+func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
+	stamped := func(t *testing.T) (string, *bolttable.Schema) {
+		f, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
+		closeDB(t, db)
+		return f.path, readSchema(t)
+	}
+	pending := func(t *testing.T) (string, *bolttable.Schema) {
+		path := createContract(t, clearable())
+		putJournalEntry(t, path, "app", "app.t", string(bolttable.ClearCodec))
+		return path, clearable().schema(t)
+	}
+	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
+		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
+		if err == nil {
+			err = db.Close(closeContext(t))
+		}
+		return err
+	}
+	readOnly := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
+		db, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: l})
+		if err == nil {
+			err = db.Close(closeContext(t))
+		}
+		return err
+	}
+	for _, arm := range []struct {
+		name, msg string
+		store     func(*testing.T) (string, *bolttable.Schema)
+		open      func(*testing.T, string, *bolttable.Schema, *slog.Logger) error
+	}{
+		{"Open replacing the stamp record", "bolttable.stamp.record_replaced", stamped, writable},
+		{"Open naming a pending reset", "bolttable.reset.pending", pending, writable},
+		{"OpenReadOnly naming a pending reset", "bolttable.reset.pending", pending, readOnly},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			// A collection would run a leaked descriptor's finalizer.
+			defer debug.SetGCPercent(debug.SetGCPercent(-1))
+			path, s := arm.store(t)
+			h := panicHandler{arm.msg}
+			var err error
+			if v := panicValue(func() { err = arm.open(t, path, s, slog.New(h)) }); v != h {
+				t.Errorf("the open with a log handler that panics = %v, panic %v; want the handler's panic", err, v)
+			}
+			if err := writable(t, path, s, slog.New(slog.DiscardHandler)); err != nil {
+				t.Errorf("the writable open after it = %v, want the store served", err)
+			}
+		})
+	}
 }

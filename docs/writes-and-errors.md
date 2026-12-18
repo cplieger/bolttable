@@ -40,7 +40,7 @@ A declared function's failure, an index extractor's error or panic for instance,
 
 An open whose library read meets a read fault returns no handle. When that read follows an upgrade or a new store's birth that committed, the next open finds the committed file.
 
-The engine's begin of a transaction ends the process on a read fault instead of answering `ErrReadFault`: it reads the meta pages while it holds the engine's own locks, and recovered there, the fault would leave later calls and the close waiting forever. So does its scan for free pages after a failed commit in a file that stores no freelist; this library always stores one, so only a file another tool wrote and no commit here rewrote can meet it. After the restart, the open's checks read the file again: a page they still cannot read answers `ErrReadFault`.
+The engine's begin of a transaction ends the process on a read fault instead of answering `ErrReadFault`: it reads the meta pages while it holds the engine's own locks, and recovered there, the fault would leave later calls and the close waiting forever. So does its scan for the free pages of a file that stores no freelist, which it runs in a goroutine of its own while it opens such a file. This library always stores one, and a writable open stores it for a file that had none, so only a file another tool wrote can meet it. After the restart, the open's checks read the file again: a page they still cannot read answers `ErrReadFault`.
 
 `ErrClosed` is matched by a `*ClosedError` and nothing else. The failure that closed a `Live` is read through `Live.Err`, never wrapped into the call's answer. A writer that runs on its own schedule reads `ErrClosed` as a skipped write.
 

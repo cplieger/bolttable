@@ -270,15 +270,16 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 	})
 }
 
-// logPending logs each pending entry of tx's journal once, as the open's
-// bolttable.reset.pending line, its table and reason named as s and this
-// package declare them. A damaged journal logs nothing here: the app's
+// pendingResets names each pending entry of tx's journal as the open's
+// bolttable.reset.pending line does: its table and reason as s and this
+// package declare them. A damaged journal names none here: the app's
 // PendingResets answers its *CorruptError.
-func logPending(tx *bbolt.Tx, s *Schema, l *slog.Logger) {
+func pendingResets(tx *bbolt.Tx, s *Schema) [][2]string {
 	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, s, [16]byte{}) })
 	if err != nil {
-		return
+		return nil
 	}
+	lines := make([][2]string, 0, len(entries))
 	for i := range entries {
 		e := &entries[i]
 		table, reason := unnamed, unnamed
@@ -288,7 +289,16 @@ func logPending(tx *bbolt.Tx, s *Schema, l *slog.Logger) {
 		if slices.Contains(journalReasons, e.Reason) {
 			reason = string(e.Reason)
 		}
-		eventResetPending.log(l, table, reason)
+		lines = append(lines, [2]string{table, reason})
+	}
+	return lines
+}
+
+// logPending logs each of lines, a pendingResets answer, once as the
+// open's bolttable.reset.pending line.
+func logPending(l *slog.Logger, lines [][2]string) {
+	for _, n := range lines {
+		eventResetPending.log(l, n[0], n[1])
 	}
 }
 

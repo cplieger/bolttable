@@ -377,9 +377,6 @@ func listCopies(livePath string) ([]Copy, error) {
 	return out, nil
 }
 
-// existingRoot opens the chain names below parent, creating none. It
-// answers a zero dirRoot only for a name absent at its first lookup: one
-// gone after it is refused, since only a confirmed absence is absent.
 func existingRoot(parent dirRoot, names ...string) (dirRoot, error) {
 	root := parent
 	for _, name := range names {

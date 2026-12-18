@@ -145,9 +145,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := open(t, path); !errors.Is(err, bolttable.ErrFormat) {
 			t.Errorf("open = %v, want ErrFormat", err)
 		}
-		restore := bolttable.SetServedLayout(bolttable.ServedLayout - 1)
-		err := open(t, path)
-		restore()
+		err := func() error { defer bolttable.SetServedLayout(bolttable.ServedLayout - 1)(); return open(t, path) }()
 		if err != nil {
 			t.Errorf("open by a build serving layout %d = %v, want nil", bolttable.ServedLayout-1, err)
 		}
@@ -216,9 +214,10 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		}
 		reader := descriptorsOn(t, path)
 		writes := 0
-		restore := bolttable.SetMetaWriteHook(func(int64, []byte) error { writes++; return syscall.EIO })
-		err = rewrite(t, path, 1)
-		restore()
+		err = func() error {
+			defer bolttable.SetMetaWriteHook(func(int64, []byte) error { writes++; return syscall.EIO })()
+			return rewrite(t, path, 1)
+		}()
 		if n := descriptorsOn(t, path); n != reader {
 			t.Errorf("%d descriptors on the file after the refused rewrite, want the reader's %d", n, reader)
 		}
@@ -246,9 +245,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 				before := read(t, path)
 				lock := held(t, path)
 				engines := engineOpens(t)
-				restore := arm(func() error { return syscall.EIO })
-				err := seam.RewriteLayout(lock, 1)
-				restore()
+				err := func() error { defer arm(func() error { return syscall.EIO })(); return seam.RewriteLayout(lock, 1) }()
 				wantMetaRefusal(t, err, syscall.EIO)
 				wantBytes(t, path, before)
 				if *engines != 0 || descriptorsOn(t, path) != 0 {
@@ -359,9 +356,10 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 					synced(t, filepath.Dir(path))
 				}
 				syncs := 0
-				restore := bolttable.SetSyncDir(func(string) error { syncs++; return nil })
-				err := rewrite(t, path, 1)
-				restore()
+				err := func() error {
+					defer bolttable.SetSyncDir(func(string) error { syncs++; return nil })()
+					return rewrite(t, path, 1)
+				}()
 				if n := descriptorsOn(t, privateOf(path)); n != 0 {
 					t.Errorf("%d descriptors left on the private directory, want 0", n)
 				}
@@ -444,19 +442,19 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		closeDB(t, db)
 		lock := held(t, path)
 		closes := 0
-		restoreClose := bolttable.SetCloseDescriptor(func(*os.File) { closes++ })
-		restore := bolttable.SetEngineOpen(func(p string, _ os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
-			f, err := o.OpenFile(p, os.O_RDWR, 0)
-			if err != nil {
-				t.Errorf("the engine could not take the checked descriptor: %v", err)
-			} else if err := f.Close(); err != nil {
-				t.Errorf("close of the checked descriptor = %v", err)
-			}
-			return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.EIO}
-		})
-		err = seam.RewriteLayout(lock, 1)
-		restore()
-		restoreClose()
+		err = func() error {
+			defer bolttable.SetCloseDescriptor(func(*os.File) { closes++ })()
+			defer bolttable.SetEngineOpen(func(p string, _ os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+				f, err := o.OpenFile(p, os.O_RDWR, 0)
+				if err != nil {
+					t.Errorf("the engine could not take the checked descriptor: %v", err)
+				} else if err := f.Close(); err != nil {
+					t.Errorf("close of the checked descriptor = %v", err)
+				}
+				return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.EIO}
+			})()
+			return seam.RewriteLayout(lock, 1)
+		}()
 		if !errors.Is(err, syscall.EIO) || !strings.Contains(fmt.Sprint(err), syscall.EIO.Error()) {
 			t.Errorf("RewriteLayout = %v, want EIO in its own words", err)
 		}
@@ -471,14 +469,15 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	t.Run("an engine close failing", func(t *testing.T) {
 		path := created(t)
 		lock := held(t, path)
-		restore := bolttable.SetEngineClose(func(closeEngine func() error) error {
-			if err := closeEngine(); err != nil {
-				return err
-			}
-			return &fs.PathError{Op: "close", Path: path, Err: syscall.EIO}
-		})
-		err := seam.RewriteLayout(lock, 1)
-		restore()
+		err := func() error {
+			defer bolttable.SetEngineClose(func(closeEngine func() error) error {
+				if err := closeEngine(); err != nil {
+					return err
+				}
+				return &fs.PathError{Op: "close", Path: path, Err: syscall.EIO}
+			})()
+			return seam.RewriteLayout(lock, 1)
+		}()
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, syscall.EIO) {
 			t.Errorf("RewriteLayout = %v, want ErrCloseFailed with EIO", err)
 		}
@@ -491,35 +490,29 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := rewrite(t, path, -int(bolttable.ServedLayout)-1); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("RewriteLayout = %v, want ErrMisuse", err)
 		}
-		restore := bolttable.SetServedLayout(math.MaxUint32)
-		err := rewrite(t, path, 1)
-		restore()
+		err := func() error { defer bolttable.SetServedLayout(math.MaxUint32)(); return rewrite(t, path, 1) }()
 		if !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("RewriteLayout past the top layout = %v, want ErrMisuse", err)
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)
 		}
-		for _, end := range []struct {
-			served, layout uint32
-			offset         int
-		}{
-			{bolttable.ServedLayout, 0, -int(bolttable.ServedLayout)},
-			{math.MaxUint32 - 1, math.MaxUint32, 1},
-		} {
+	})
+	for _, end := range []struct {
+		served, layout uint32
+		offset         int
+	}{
+		{bolttable.ServedLayout, 0, -int(bolttable.ServedLayout)},
+		{math.MaxUint32 - 1, math.MaxUint32, 1},
+	} {
+		t.Run(fmt.Sprintf("a rewrite to layout %d", end.layout), func(t *testing.T) {
 			path := created(t)
-			restore := bolttable.SetServedLayout(end.served)
-			err := rewrite(t, path, end.offset)
-			restore()
-			if err != nil {
-				t.Fatalf("RewriteLayout to layout %d = %v, want nil", end.layout, err)
+			if err := func() error { defer bolttable.SetServedLayout(end.served)(); return rewrite(t, path, end.offset) }(); err != nil {
+				t.Fatalf("RewriteLayout = %v, want nil", err)
 			}
-			restore = bolttable.SetServedLayout(end.layout)
-			err = open(t, path)
-			restore()
-			if err != nil {
+			if err := func() error { defer bolttable.SetServedLayout(end.layout)(); return open(t, path) }(); err != nil {
 				t.Errorf("open by a build serving layout %d = %v, want nil", end.layout, err)
 			}
-		}
-	})
+		})
+	}
 }

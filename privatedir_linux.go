@@ -64,8 +64,8 @@ func provenExisting(parent dirRoot, names ...string) error {
 	return nil
 }
 
-// provenIfPresent proves parent's directory name unless its lookup finds
-// it absent, the only answer that reads as absent.
+// provenIfPresent proves parent's directory name unless its first lookup
+// finds it absent: a name gone after that lookup is a refusal.
 func provenIfPresent(parent dirRoot, name string) (present bool, err error) {
 	if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
 		return false, nil

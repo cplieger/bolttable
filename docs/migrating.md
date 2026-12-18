@@ -4,10 +4,16 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## A commit the engine did not finish fences writes, and a rollback panic reaches its call
 
-A commit that a memory fault or a panic ended inside the engine still answers `ErrCommit`, and now also fences the open's writes until `Live.Reopen` or a new open, as an unknown commit does. The fence's `Cause` wraps that `ErrCommit`, and the `bolttable.fence.cause_dropped` log line can name the code `commit_interrupted`. A call whose engine rollback panicked answers that `*PanicError` joined with its own error. The members of a `Batch` attempt whose rollback after a failed member panicked answer `ErrCommit` joined with the panic where they answered `ErrWriteFenced`, and none runs again or alone: a member whose context ended answers its context's error joined with it, a member whose function panicked carries that panic too, and a member that called `runtime.Goexit` keeps its own `*PanicError`, now joined with it.
+A memory fault or a panic can end a commit inside the engine. When the meta pages show that the commit did not land, it still answers `ErrCommit`, and it now also fences the open's writes until `Live.Reopen` or a new open, as an unknown commit does. The fence's `Cause` wraps that `ErrCommit`, and the `bolttable.fence.cause_dropped` log line can name the code `commit_interrupted`.
+
+A call whose engine rollback panicked now answers that `*PanicError` joined with its own error.
+
+A `Batch` attempt whose rollback after a failed member panicked now ends at once, and no member runs again or alone. Its members answered `ErrWriteFenced`; now each answers `ErrCommit` joined with the panic. A member whose context ended answers its context's error joined with it. A member whose function panicked also carries that panic's `*PanicError`. A member that called `runtime.Goexit` keeps its own `*PanicError`, now joined with the panic.
 
 1. Where you retry a write after `ErrCommit`, handle a later `ErrWriteFenced` as you do after `ErrCommitUnknown`: reopen with `Live.Reopen`, or restart.
-2. Where a `Batch` caller matched `ErrWriteFenced` on a member's answer to learn that its group met a rollback panic, match `ErrCommit` (or the context's error) and find the `*PanicError` with `errors.As`. The next call still answers `ErrWriteFenced`.
+2. Where you compare a write's answer with `==` or switch on its type, match it with `errors.Is` or `errors.As`: the answer can now be a joined error.
+3. Where a `Batch` caller matched `ErrWriteFenced` on a member's answer to learn that its group met a rollback panic, match `ErrCommit` or the context's error, and find the `*PanicError` with `errors.As`. The next call still answers `ErrWriteFenced`.
+4. Where your `Batch` function panics and you read its `*PanicError` from the answer, recover it inside the function instead. The answer can hold two, your function's and the rollback's, in no fixed order, and one `errors.As` match finds only one of them.
 
 ## The work and mark calls refuse a Lock an open holds
 

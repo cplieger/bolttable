@@ -108,16 +108,18 @@ func startChild(t *testing.T, action, path string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || line != "ready\n" {
+		_ = stdin.Close()
+		werr := cmd.Wait() // stderr is complete only once the child has been waited for
+		t.Fatalf("child %s answered %q (%v), then %v: %s", action, line, err, werr, stderr.String())
+	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("child %s: %v: %s", action, err, stderr.String())
 		}
 	})
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil || line != "ready\n" {
-		t.Fatalf("child %s answered %q (%v): %s", action, line, err, stderr.String())
-	}
 }
 
 // snapshot reads every regular file under dir with its mode, and every

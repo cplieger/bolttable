@@ -110,7 +110,7 @@ var through = []struct {
 	{reflect.TypeFor[*bolttable.DrainError](), "wraps only the context's error, so it answers as that error does"},
 	{reflect.TypeFor[*bolttable.FileError](), "matches ErrFileRefused"},
 	{reflect.TypeFor[*bolttable.LayoutError](), "matches ErrNewerBuild"},
-	{reflect.TypeFor[*bolttable.PanicError](), "reaches a row only under or beside another answer, a *CallbackError, a commit sentinel, an ended context's error or a Goexit's own *PanicError, which answers it"},
+	{reflect.TypeFor[*bolttable.PanicError](), "matches no sentinel: the error it is wrapped by or joined with answers the row, and a panic alone answers internal_error"},
 	{reflect.TypeFor[*bolttable.SpaceError](), "matches ErrNoSpace"},
 	{reflect.TypeFor[*bolttable.WriteFenceError](), "matches ErrWriteFenced"},
 }

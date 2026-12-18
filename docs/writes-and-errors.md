@@ -21,7 +21,7 @@ Decide your own refusals before the first write. A transaction that has written 
 3. `fn` has no effect outside the transaction except through `AfterCommit`. A write on another file from a `Batch` member answers `ErrMisuse`, so a call that writes two files uses `Update`.
 4. A member whose `fn` fails, panics or poisons its `Tx` leaves the group. The rest run again, and it then runs alone.
 5. A commit failure is never rerun.
-6. When the engine's rollback after a failed member panics, no member of that attempt runs again or alone. Each answers `ErrCommit` joined with the panic, or its ended context's error joined with it, never its own error: its run read writes of members that never committed. The open is fenced.
+6. When the engine's rollback after a failed member panics, no member of that attempt runs again or alone, and none answers its own error, since its run read writes of members that never committed. Each answers `ErrCommit` joined with the rollback's `*PanicError`. A member whose context ended answers its context's error joined with it instead, and a member that called `runtime.Goexit` its own `*PanicError` joined with it. A member whose `fn` panicked also carries that panic's `*PanicError`. The open is fenced.
 
 An ID from `NextID` is provisional until its transaction commits. Quote it outside the transaction only from `AfterCommit`. On a `Uint64Key` table, an explicit key above the sequence raises it, so `NextID` never returns a stored key. Only `Uint64Key` itself does this. An app codec that embeds it raises nothing, and must declare its own format.
 
@@ -73,7 +73,9 @@ On another file, a read inside a write is allowed. A write inside a write is all
 
 ## The write fence
 
-A commit answered `ErrCommitUnknown` fences its open, and so does a commit answered `ErrCommit` that a memory fault or a panic ended inside the engine, or a rollback that panicked. A call whose rollback panicked answers that `*PanicError` joined with its own error. Every later call that would begin a write answers a `*WriteFenceError`, which matches `ErrWriteFenced`. After a failed remap reads are refused too. `DB.Err` and `Live.Err` report the fence, and `Live.Reopen` lifts it. `WriteHealth.Healthy` satisfies `health/v2`'s `Signal`, so register it once at start-up.
+Three failures fence an open. A commit answered `ErrCommitUnknown` fences it. A commit answered `ErrCommit` fences it when a memory fault or a panic ended the commit inside the engine and the meta pages show that it did not land. An engine rollback that panicked fences it too, and the call it belonged to answers that `*PanicError` joined with its own error.
+
+Every later call that would begin a write answers a `*WriteFenceError`, which matches `ErrWriteFenced`. Its `Cause` holds the failure that fenced the open. After a failed remap reads are refused too. `DB.Err` and `Live.Err` report the fence, and `Live.Reopen` lifts it. `WriteHealth.Healthy` satisfies `health/v2`'s `Signal`, so register it once at start-up.
 
 `bolttabletest.Faults.Commit` fails one run of a call, never a whole `Batch` group.
 

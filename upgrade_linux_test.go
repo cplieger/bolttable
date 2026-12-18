@@ -657,8 +657,8 @@ func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	werr := bolttable.WaitRetiredDeletion(ctx, db)
-	if !errors.Is(werr, bolttable.ErrWriteFenced) {
-		t.Fatalf("the deletion whose rollback panicked answered %v, want the fence", werr)
+	if !errors.Is(werr, failed) || errors.Is(werr, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(werr), []any{"engine rollback"}) {
+		t.Fatalf("the deletion whose rollback panicked stopped with %v, want its transaction's error joined once with the rollback's *PanicError", werr)
 	}
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)

@@ -26,8 +26,8 @@ type physical struct {
 	writes   int
 	keep     uint64 // the handle's, which logChange and logMark trim by
 	ended    bool
-	// interrupted is set when a fault or a panic ended the engine's Commit
-	// and the meta check read that it did not happen.
+	// interrupted: a fault or a panic ended the engine's Commit, which the
+	// meta check read as not committed.
 	interrupted bool
 	cleared     bool // a run's Tx.Clear moved buckets into the retired area
 	stamped     bool
@@ -213,8 +213,7 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine commits tx, through commitHook when a test set one;
-// recovered is guardCommit's.
+// commitEngine commits tx, through commitHook when a test set one.
 func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
 	if commitHook != nil {
 		return guardCommit(func() error { return commitHook(tx.Commit) })
@@ -224,8 +223,8 @@ func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
 // reading a page answers ErrReadFault, any other panic its *PanicError,
-// each with recovered set, since bbolt's own rollback never ran; a
-// returned error answers its engineCause.
+// and a returned error its engineCause. recovered reports that a fault or
+// a panic escaped commit.
 func guardCommit(commit func() error) (recovered bool, err error) {
 	faulted, pe := faultCatch(func() { err = commit() })
 	switch {

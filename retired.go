@@ -225,7 +225,9 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 
 // retiredAfter decides after one transaction of the deletion: true to run
 // the next, after a retry's pause when it failed, else the error it stops
-// with, nil when retired/ is gone.
+// with, the transaction's own, nil when retired/ is gone. A drain that
+// stops a failed deletion joins its *ClosedError, which resumeRetired
+// needs to restart it.
 func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
 	switch stop := db.maintenanceStop(); {
 	case err == nil && !finished:
@@ -234,7 +236,10 @@ func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error
 	case err == nil:
 		return false, nil
 	case stop != nil:
-		return false, stop
+		if _, drain := errors.AsType[*ClosedError](stop); drain && !errors.Is(err, ErrClosed) {
+			return false, errors.Join(err, stop)
+		}
+		return false, err
 	case *failures+1 < retiredFailures:
 		*failures++
 		eventRetiredRetried.log(db.writer.logger, errorType(err))

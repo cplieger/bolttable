@@ -13,9 +13,8 @@ import (
 // with the fault, fn's error matching it, or both joined. Else: fn's error,
 // ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
 // ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// ErrReentrant (a nesting on this handle or another file its doc lists), all
-// WriteOutcome's four outcomes, each joined with the *PanicError of an
-// engine rollback that panicked. A panic in fn rolls back and propagates.
+// ErrReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
+// panicking engine rollback joins its *PanicError; a panic in fn propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {

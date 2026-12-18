@@ -9,15 +9,13 @@ import (
 )
 
 // Batch is Update with concurrent calls grouped into one physical commit,
-// run at 1,000 calls or 10 ms after the first joined. fn may run more than
-// once, each run on a fresh Tx, and only the committed run's effects stay:
-// a member whose fn fails, panics or poisons its Tx leaves the group, the
-// rest run again, and it then runs alone as an Update. A commit failure is
-// never rerun, nor is an attempt whose rollback after a failed member
-// panicked: its members answer ErrCommit (ctx.Err() for an ended ctx)
-// joined with that panic. A ctx that ends before the commit stores nothing and
-// answers ctx.Err() with no solo run, unless its run was poisoned. Its
-// answers are Update's.
+// run at 1,000 calls or 10 ms after the first joined. fn may run again on a
+// fresh Tx; only the committed run's effects stay. A member whose fn fails,
+// panics or poisons its Tx leaves the group and runs alone; one whose ctx
+// ends first answers ctx.Err(), unless its run was poisoned. A commit
+// failure is never rerun, nor an attempt whose rollback after a failed
+// member panicked: each member answers ErrCommit (with its fn's panic, if
+// any), ctx.Err() or its Goexit's *PanicError, joined with that panic.
 func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Batch", fn)
 	if err != nil {
@@ -305,8 +303,7 @@ func (r *runner) fail(m *batchCall) {
 // that never committed, so no member's own error answers for the store.
 var errRolledBack = fmt.Errorf("%w: the rollback after a failed member panicked", ErrCommit)
 
-// rolledBack ends an attempt whose rollback after failed panicked with
-// pe: failed and every pending member answer at once, with no rerun.
+// rolledBack ends an attempt whose rollback after failed panicked with pe.
 func (r *runner) rolledBack(failed *batchCall, pe *PanicError) {
 	r.remove(failed)
 	failed.answer(rolledAnswer(failed, pe))
@@ -317,9 +314,8 @@ func (r *runner) rolledBack(failed *batchCall, pe *PanicError) {
 }
 
 // rolledAnswer is m's answer after its attempt's rollback panicked with
-// pe: ctx.Err() once its ctx ended, poisoned or not (Batch's own rule),
-// else errRolledBack beside its fn's panic if it had one; each joined
-// with pe.
+// pe. An ended ctx answers first, poisoned or not, so no poisoning answer
+// carries an error of the group run.
 func rolledAnswer(m *batchCall, pe *PanicError) error {
 	switch {
 	case m.ctx.Err() != nil:
@@ -358,9 +354,8 @@ func (r *runner) sendSolo() {
 
 // goexit is the runner's clean-up when a member's fn ended the runner's
 // goroutine through runtime.Goexit: the leaving member answers pe and
-// gets no solo run, and every other waiting member runs alone. When the
-// rollback panicked, the leaving member's pe joins that panic and the
-// others answer as rolledBack's do.
+// gets no solo run, and every other waiting member runs alone. A rollback
+// panic joins pe and answers the others as rolledBack's do.
 func (r *runner) goexit(pe *PanicError) {
 	var rolled *PanicError
 	if r.phys != nil {

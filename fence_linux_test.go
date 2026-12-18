@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
+	"go.etcd.io/bbolt"
 )
 
 // metaFault is a Faults.AfterMeta that fences every commit while armed,
@@ -362,8 +366,11 @@ func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
 		return tx.AfterCommit(func(context.Context) { ran.Store(true) })
 	})
 	restore()
-	if _, ok := errors.AsType[*bolttable.PanicError](err); !ok || !errors.Is(err, bolttable.ErrCommit) {
-		t.Errorf("Update = %v, want ErrCommit wrapping the rollback's *PanicError", err)
+	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+		t.Errorf("Update = %v, want ErrCommit joined once with the rollback's *PanicError", err)
+	}
+	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
+		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 	}
 	if got := bolttable.WriteOutcome(err); got != bolttable.OutcomeWriteFault {
 		t.Errorf("WriteOutcome = %v, want OutcomeWriteFault", got)
@@ -439,55 +446,84 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	closeDB(t, reopened)
 }
 
-// TestFenceKeepsTheFirstCause fails a commit whose rollback panics and
-// whose outcome the meta check cannot read: the rollback's panic fences
-// first, and the unknown commit's cause is logged and dropped.
+// TestFenceKeepsTheFirstCause fails a commit whose rollback panics: the
+// rollback's panic fences first, and the commit's own fence cause is
+// logged and dropped.
 func TestFenceKeepsTheFirstCause(t *testing.T) {
-	rec, logger := newRecorder()
-	o := storeOptions()
-	o.Logger = logger
-	db, users, path := callbackStoreAt(t, o)
-	lost := false
-	t.Cleanup(bolttable.SetBeginHook(func() error {
-		if lost {
-			return errors.New("no mapping")
-		}
-		return nil
-	}))
-	restoreCommit := bolttable.SetCommitHook(func(func() error) error {
-		lost = true
-		return errors.New("remap failed")
-	})
-	t.Cleanup(restoreCommit)
-	restoreRollback := bolttable.SetRollbackPanic()
-	t.Cleanup(restoreRollback)
-	err := db.Update(t.Context(), putRow(users, 1, 1))
-	restoreRollback()
-	restoreCommit()
-	lost = false
-	wantUnknown(t, "the commit", err)
-	fe := fenceOf(t, db)
-	if _, ok := errors.AsType[*bolttable.PanicError](fe.Cause); !ok {
-		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError, the first cause", fe.Cause)
+	for _, c := range []struct {
+		name    string
+		commit  func(func() error) error
+		lost    bool // the meta check cannot read the outcome
+		want    func(t *testing.T, err error)
+		dropped string
+	}{
+		{
+			name:    "an unknown commit",
+			commit:  func(func() error) error { return errors.New("remap failed") },
+			lost:    true,
+			want:    func(t *testing.T, err error) { wantUnknown(t, "the commit", err) },
+			dropped: "commit_unknown",
+		},
+		{
+			name:   "a commit the engine did not finish",
+			commit: func(func() error) error { panic("engine") },
+			want: func(t *testing.T, err error) {
+				wantInterrupted(t, "the commit", err, nil)
+				if vs := panicValues(err); !sameValues(vs, []any{"engine", "engine rollback"}) {
+					t.Errorf("the commit's panics = %v, want the engine's and the rollback's once each", vs)
+				}
+			},
+			dropped: "commit_interrupted",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec, logger := newRecorder()
+			o := storeOptions()
+			o.Logger = logger
+			db, users, path := callbackStoreAt(t, o)
+			var lost atomic.Bool
+			t.Cleanup(bolttable.SetBeginHook(func() error {
+				if lost.Load() {
+					return errors.New("no mapping")
+				}
+				return nil
+			}))
+			restoreCommit := bolttable.SetCommitHook(func(commit func() error) error {
+				lost.Store(c.lost)
+				return c.commit(commit)
+			})
+			t.Cleanup(restoreCommit)
+			restoreRollback := bolttable.SetRollbackPanic()
+			t.Cleanup(restoreRollback)
+			err := db.Update(t.Context(), putRow(users, 1, 1))
+			restoreRollback()
+			restoreCommit()
+			lost.Store(false)
+			c.want(t, err)
+			fe := fenceOf(t, db)
+			if pe, ok := errors.AsType[*bolttable.PanicError](fe.Cause); !ok || pe.Value != "engine rollback" {
+				t.Errorf("the fence's Cause = %v, want the rollback's *PanicError, the first cause", fe.Cause)
+			}
+			var dropped []string
+			for _, r := range rec.all() {
+				if r.Message == "bolttable.fence.cause_dropped" {
+					dropped = append(dropped, attrs(r)["code"].String())
+				}
+			}
+			if !slices.Equal(dropped, []string{c.dropped}) {
+				t.Errorf("cause_dropped lines carry codes %q, want one %s", dropped, c.dropped)
+			}
+			wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
+			if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+				t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+			}
+			reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+			if err != nil {
+				t.Fatalf("Open after the close = %v", err)
+			}
+			closeDB(t, reopened)
+		})
 	}
-	var dropped []string
-	for _, r := range rec.all() {
-		if r.Message == "bolttable.fence.cause_dropped" {
-			dropped = append(dropped, attrs(r)["code"].String())
-		}
-	}
-	if !slices.Equal(dropped, []string{"commit_unknown"}) {
-		t.Errorf("cause_dropped lines carry codes %q, want one commit_unknown", dropped)
-	}
-	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
-	}
-	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("Open after the close = %v", err)
-	}
-	closeDB(t, reopened)
 }
 
 func TestFencedCloseIsComplete(t *testing.T) {
@@ -775,6 +811,7 @@ func TestGapChangeShape(t *testing.T) {
 }
 
 func init() {
+	childActions["commit-interrupted-after-spill"] = commitInterruptedAfterSpill
 	commitUnknownCases = append(commitUnknownCases,
 		commitUnknownCase{name: "a known commit failure", unknown: false, err: func(t *testing.T) error {
 			db, users := callbackStore(t, storeOptions())
@@ -814,8 +851,8 @@ func init() {
 	}})
 }
 
-// interruptions end the engine's Commit before it finishes, each with the
-// sentinel its answer matches beside ErrCommit (nil: the *PanicError).
+// interruptions end the engine's Commit before it finishes; want is the
+// sentinel the answer matches beside ErrCommit, nil for the *PanicError.
 var interruptions = []struct {
 	name string
 	hook func(func() error) error
@@ -826,7 +863,7 @@ var interruptions = []struct {
 }
 
 // wantInterrupted fails the test unless err answers a commit the engine
-// did not finish: ErrCommit with the interruption, never ErrCommitUnknown.
+// did not finish.
 func wantInterrupted(t *testing.T, what string, err, want error) {
 	t.Helper()
 	_, panicked := errors.AsType[*bolttable.PanicError](err)
@@ -835,8 +872,8 @@ func wantInterrupted(t *testing.T, what string, err, want error) {
 	}
 }
 
-// wantInterruptedFence fails the test unless db's writes are fenced by a
-// commit the engine did not finish, with labels, while its reads go on.
+// wantInterruptedFence fails the test unless a commit the engine did not
+// finish fenced db's writes with labels.
 func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.Tx) error, labels []string) {
 	t.Helper()
 	wantFenced(t, "the next Update", db.Update(t.Context(), write))
@@ -846,8 +883,8 @@ func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.
 	}
 }
 
-// reopenWrites closes the fenced db, opens path again and writes: a new
-// open reads its freelist from the file, so the write strands no page.
+// reopenWrites fails the test unless a write after closing the fenced db
+// and opening path again commits and strands no page.
 func reopenWrites(t *testing.T, db *bolttable.DB, reopen func() *bolttable.DB, write func(*bolttable.Tx) error, path string) {
 	t.Helper()
 	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
@@ -879,14 +916,17 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			reopenWrites(t, db, func() *bolttable.DB { return openStore(t, path) }, putY, path)
 		})
 		t.Run("a Batch attempt's commit, "+in.name, func(t *testing.T) {
+			t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
 			path := newStore(t)
 			db := openStore(t, path)
 			restore := bolttable.SetCommitHook(in.hook)
 			t.Cleanup(restore)
-			ctx := bolttable.WithLabel(t.Context(), "member")
-			wantInterrupted(t, "the Batch member", db.Batch(ctx, func(tx *bolttable.Tx) error { return put(tx, "x") }), in.want)
+			ctxs := []context.Context{bolttable.WithLabel(t.Context(), "first"), bolttable.WithLabel(t.Context(), "second")}
+			for i, ch := range joinInOrder(t, db, ctxs, func(tx *bolttable.Tx) error { return put(tx, "a") }, func(tx *bolttable.Tx) error { return put(tx, "b") }) {
+				wantInterrupted(t, fmt.Sprintf("member %d", i), answer(t, ch, "a member"), in.want)
+			}
 			restore()
-			wantInterruptedFence(t, db, putY, []string{"member"})
+			wantInterruptedFence(t, db, putY, []string{"first", "second"})
 			reopenWrites(t, db, func() *bolttable.DB { return openStore(t, path) }, putY, path)
 		})
 		t.Run("the log trim's commit, "+in.name, func(t *testing.T) {
@@ -903,6 +943,40 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
 			reopenWrites(t, db, func() *bolttable.DB { return openRetention(t, path, s, 2) }, putRow(users, 9, 1), path)
 		})
+		t.Run("the retired area's commit, "+in.name, func(t *testing.T) {
+			s, users, pages := faultSchema(t, false)
+			path := newStore(t)
+			db := openFault(t, path, s, 0)
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
+				t.Fatal(err)
+			}
+			var armed atomic.Bool
+			restoreCommit := bolttable.SetCommitHook(func(commit func() error) error {
+				if armed.Load() {
+					return in.hook(commit)
+				}
+				return commit()
+			})
+			restoreArm := bolttable.SetRetiredTxFault(func() error { armed.Store(true); return nil })
+			restore := sync.OnceFunc(func() { restoreArm(); restoreCommit() })
+			t.Cleanup(restore)
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+				if err := bind(tx, time.Now()); err != nil {
+					return err
+				}
+				if err := tx.Clear(pages); err != nil {
+					return err
+				}
+				return ackAll(tx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := bolttable.WaitRetiredDeletion(t.Context(), db)
+			restore()
+			wantInterrupted(t, "the retired area's deletion", err, in.want)
+			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
+			reopenWrites(t, db, func() *bolttable.DB { return openFault(t, path, s, 0) }, putRow(users, 9, 1), path)
+		})
 	}
 	t.Run("a returned commit error fences nothing", func(t *testing.T) {
 		db := openStore(t, newStore(t))
@@ -916,4 +990,248 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			t.Errorf("the next Update = %v with the fence %v, want nil and no fence", err, db.Err())
 		}
 	})
+}
+
+// TestInterruptedCommitFenceWaitsForTheEarlierDelivery holds an earlier
+// commit's delivery while the next commit is interrupted inside the engine.
+func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
+	var seen changes
+	hold, inHold := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	o := storeOptions()
+	o.OnCommit = func(ctx context.Context, c bolttable.Change) {
+		if first.CompareAndSwap(false, true) {
+			close(inHold)
+			<-hold
+		}
+		seen.onCommit(ctx, c)
+	}
+	db, users, path := callbackStoreAt(t, o)
+	earlier := make(chan error, 1)
+	go func() { earlier <- db.Update(t.Context(), putRow(users, 1, 1)) }()
+	wait(t, inHold, "the earlier commit's blocking OnCommit")
+	published := make(chan struct{})
+	t.Cleanup(bolttable.SetLatchHook(func(step int) {
+		if step == 3 {
+			close(published)
+		}
+	}))
+	restore := bolttable.SetCommitHook(func(func() error) error { panic("engine") })
+	t.Cleanup(restore)
+	failed := make(chan error, 1)
+	go func() { failed <- db.Update(t.Context(), putRow(users, 2, 1)) }()
+	wait(t, published, "the published fence")
+	restore()
+	waiting := make(chan error, 1)
+	go func() { waiting <- db.Update(t.Context(), putRow(users, 3, 1)) }()
+	select {
+	case err := <-failed:
+		t.Fatalf("the interrupted commit answered %v before the earlier delivery ended", err)
+	case err := <-waiting:
+		t.Fatalf("a fenced writer answered %v before the earlier delivery ended", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(hold)
+	if err := answer(t, earlier, "the earlier commit"); err != nil {
+		t.Errorf("the earlier commit = %v, want nil", err)
+	}
+	wantInterrupted(t, "the interrupted commit", answer(t, failed, "the interrupted commit"), nil)
+	wantFenced(t, "the fenced writer", answer(t, waiting, "the fenced writer"))
+	got := seen.all()
+	if len(got) != 1 || got[0].Reserved != nil {
+		t.Fatalf("OnCommit received %+v, want the earlier commit's change alone and no gap", got)
+	}
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence alone", err)
+	}
+	var after changes
+	o.OnCommit = after.onCommit
+	s, users := storeTables(t)
+	again, err := bolttable.Open(t.Context(), path, s, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Update(t.Context(), putRow(users, 4, 1)); err != nil {
+		t.Fatalf("an Update after the reopen = %v", err)
+	}
+	closeDB(t, again)
+	if revs := after.revs(); !slices.Equal(revs, []uint64{got[0].Rev + 1}) {
+		t.Errorf("the write after the reopen took revisions %v, want %d, the one the interrupted commit never stored", revs, got[0].Rev+1)
+	}
+	wantNoStrandedPage(t, path)
+}
+
+// growPanics is an engine logger that panics where bbolt v1.5.1's Commit
+// reports a failed grow (tx.go, Commit): after the commit took pages from
+// the free list and before its own rollback reloads that list.
+type growPanics struct{ bbolt.Logger }
+
+func (l growPanics) Errorf(format string, v ...any) {
+	if strings.HasPrefix(format, "growing db size failed") {
+		panic("engine grow")
+	}
+	l.Logger.Errorf(format, v...)
+}
+
+func quietEngineLogger() bbolt.Logger {
+	return &bbolt.DefaultLogger{Logger: log.New(io.Discard, "", 0)}
+}
+
+// reusablePages answers the engine's free and pending pages, which a
+// commit may take.
+func reusablePages(e *bbolt.DB) int {
+	st := e.Stats()
+	return st.FreePageN + st.PendingPageN
+}
+
+// limitToSize limits the process's file size to path's size, which it
+// answers.
+func limitToSize(path string) (size int64, lift func() error, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	lift, err = limitFileSize(fi.Size())
+	return fi.Size(), lift, err
+}
+
+// strandsWithoutFence proves the fixture on a bare engine at path, opened
+// with the store's engine options: a commit that takes reusable pages and
+// then panics at the failed grow, rolled back through the public Rollback,
+// leaves pages that a later commit's freelist misses.
+func strandsWithoutFence(path string) error {
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{
+		Logger: growPanics{quietEngineLogger()}, PreLoadFreelist: true, FreelistType: bbolt.FreelistMapType, InitialMmapSize: 1 << 30,
+	})
+	if err != nil {
+		return err
+	}
+	if err := e.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("b"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("seed"), make([]byte, 64<<10))
+	}); err != nil {
+		return err
+	}
+	if err := e.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("b")).Put([]byte("seed"), []byte("s")) }); err != nil {
+		return err
+	}
+	before := reusablePages(e)
+	size, lift, err := limitToSize(path)
+	if err != nil {
+		return err
+	}
+	tx, err := e.Begin(true)
+	if err != nil {
+		return err
+	}
+	if err := tx.Bucket([]byte("b")).Put([]byte("big"), make([]byte, size+1<<20)); err != nil {
+		return err
+	}
+	pe := catchPanic(func() { _ = tx.Commit() })
+	_ = tx.Rollback()
+	if err := lift(); err != nil {
+		return err
+	}
+	if pe != "engine grow" {
+		return fmt.Errorf("the bare engine's commit panicked with %v, want the failed grow's", pe)
+	}
+	if after := reusablePages(e); after >= before {
+		return fmt.Errorf("the bare engine's interrupted commit took no reusable page: %d before, %d after", before, after)
+	}
+	if err := e.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("b")).Put([]byte("y"), []byte("y")) }); err != nil {
+		return err
+	}
+	if err := e.Close(); err != nil {
+		return err
+	}
+	errs, err := engineCheck(path)
+	if err != nil {
+		return err
+	}
+	if len(errs) == 0 {
+		return errors.New("the bare engine's write after the interrupted commit stranded no page: the fixture proves nothing")
+	}
+	return nil
+}
+
+// catchPanic runs f and answers the value it panicked with, nil for none.
+func catchPanic(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+// commitInterruptedAfterSpill runs in a child process: strandsWithoutFence
+// on a bare engine, then the same commit on the store at path, which must
+// answer ErrCommit with the panic and fence the open. The parent reopens
+// path and checks that a write strands no page.
+func commitInterruptedAfterSpill(path string) error {
+	if err := strandsWithoutFence(filepath.Join(filepath.Dir(path), "bare.db")); err != nil {
+		return err
+	}
+	var e *bbolt.DB
+	restore := bolttable.SetEngineOpen(func(p string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+		o.Logger = growPanics{quietEngineLogger()}
+		db, err := bbolt.Open(p, mode, o)
+		e = db
+		return db, err
+	})
+	defer restore()
+	ctx := context.Background()
+	s, err := newStoreSchema()
+	if err != nil {
+		return err
+	}
+	db, err := bolttable.Open(ctx, path, s, storeOptions())
+	if err != nil {
+		return err
+	}
+	for _, v := range [][]byte{make([]byte, 64<<10), []byte("s")} {
+		if err := db.Update(ctx, func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("seed"), v) }); err != nil {
+			return err
+		}
+	}
+	before := reusablePages(e)
+	size, lift, err := limitToSize(path)
+	if err != nil {
+		return err
+	}
+	err = db.Update(ctx, func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("big"), make([]byte, size+1<<20)) })
+	if lerr := lift(); lerr != nil {
+		return lerr
+	}
+	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) || !slices.Contains(panicValues(err), any("engine grow")) {
+		return fmt.Errorf("the commit interrupted after it took pages = %v, want ErrCommit with the engine's panic", err)
+	}
+	if after := reusablePages(e); after >= before {
+		return fmt.Errorf("the interrupted commit took no reusable page: %d before, %d after", before, after)
+	}
+	fe, ok := errors.AsType[*bolttable.WriteFenceError](db.Err())
+	if !ok || !errors.Is(fe.Cause, bolttable.ErrCommit) || errors.Is(fe.Cause, bolttable.ErrCommitUnknown) {
+		return fmt.Errorf("the open's fence = %v, want one caused by the interrupted commit", db.Err())
+	}
+	if err := db.Update(ctx, func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("y"), []byte("y")) }); !errors.Is(err, bolttable.ErrWriteFenced) {
+		return fmt.Errorf("the next Update = %v, want ErrWriteFenced", err)
+	}
+	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := db.Close(closeCtx); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
+		return fmt.Errorf("Close = %v, want the fence alone", err)
+	}
+	holdUntilStdinCloses()
+	return nil
+}
+
+func TestInterruptedCommitThatTookPagesStrandsNone(t *testing.T) {
+	path := newStore(t)
+	startChild(t, "commit-interrupted-after-spill", path)
+	db := openStore(t, path)
+	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }); err != nil {
+		t.Fatalf("an Update after the reopen = %v", err)
+	}
+	closeDB(t, db)
+	wantNoStrandedPage(t, path)
 }

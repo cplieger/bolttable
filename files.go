@@ -29,8 +29,8 @@ type FileCheck string
 // The checks a *FileError names.
 const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, open to others by its mode or access-control list, or on a filesystem whose access-control list cannot be read; or a copy that pruning could not remove
-	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file, not owned or too open; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, or changed between its check and its open; or a copy that pruning could not remove
+	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
 	FileReplace    FileCheck = "data file not replaced"       // a compaction's or storecmd's rename over the data path failed, or Install's name is missing from work/

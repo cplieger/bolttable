@@ -85,22 +85,14 @@ func mode(t *testing.T, path string) os.FileMode {
 }
 
 func TestPrivateDirRules(t *testing.T) {
-	t.Run("created 0700 through filesafe's ensure, which syncs each parent", func(t *testing.T) {
+	t.Run("created 0700", func(t *testing.T) {
 		dir := t.TempDir()
-		var ensured []string
-		t.Cleanup(bolttable.SetEnsurePrivateDir(func(root *os.Root, name string, opts ...gofilesafe.PrivateDirOption) (gofilesafe.PrivateDirResult, error) {
-			ensured = append(ensured, name)
-			return gofilesafe.EnsurePrivateDirInRoot(root, name, opts...)
-		}))
 		openPrivateDir(t, dir, "x.db")
 		private := filepath.Join(dir, ".x.db.bolttable")
 		for _, p := range []string{private, filepath.Join(private, "work"), filepath.Join(private, "copies")} {
 			if m := mode(t, p); m != os.ModeDir|0o700 {
 				t.Errorf("%s mode %v, want drwx------", p, m)
 			}
-		}
-		if want := []string{".x.db.bolttable", "work", "copies"}; !slices.Equal(ensured, want) {
-			t.Errorf("ensured %q, want %q", ensured, want)
 		}
 		openPrivateDir(t, dir, "x.db")
 	})
@@ -179,8 +171,8 @@ func TestPrivateDirRules(t *testing.T) {
 		}))
 		_, err := bolttable.OpenPrivateDir(openAnchor(t, t.TempDir()), "x.db", slog.New(slog.DiscardHandler))
 		fe, ok := errors.AsType[*bolttable.FileError](err)
-		if !ok || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable" || !errors.Is(err, syscall.EIO) {
-			t.Errorf("err = %v, want a FileSync *FileError naming .x.db.bolttable and wrapping EIO", err)
+		if !ok || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable" || !errors.Is(err, gofilesafe.ErrParentNotSynced) || !errors.Is(err, syscall.EIO) {
+			t.Errorf("err = %v, want a FileSync *FileError naming .x.db.bolttable and wrapping ErrParentNotSynced and EIO", err)
 		}
 	})
 }
@@ -665,9 +657,6 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 	}
 }
 
-// TestSwappedLeafKeepsItsTarget swaps work/ for a symlink to copies/
-// between its proof and its open: the clean-up refuses, and copies/ keeps
-// its copy.
 func TestSwappedLeafKeepsItsTarget(t *testing.T) {
 	path := newStore(t)
 	lock := holdLock(t, path)

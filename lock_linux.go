@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -87,12 +86,12 @@ func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) {
 // enforceMode is filesafe.EnforceMode; tests replace it.
 var enforceMode = filesafe.EnforceMode
 
-// ownerOnly makes the new file f owner-only and logs who else can still
-// reach it, named by file. A mode the filesystem did not store, or a chmod
-// it refused, is reported, never refused.
+// ownerOnly requests mode 0600 for the new file f and logs who else can
+// still reach it, named by file. A mode the filesystem did not store, or a
+// chmod it answered EPERM, is reported, never refused.
 func ownerOnly(l *slog.Logger, f *os.File, file string) error {
 	_, err := enforceMode(f, 0o600)
-	notStored := errors.Is(err, filesafe.ErrModeNotStored) || errors.Is(err, fs.ErrPermission)
+	notStored := errors.Is(err, filesafe.ErrModeNotStored) || errors.Is(err, unix.EPERM)
 	if err != nil && !notStored {
 		return err
 	}

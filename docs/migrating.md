@@ -4,18 +4,19 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## The private directory and the data file report who else can reach them
 
-No call refuses a store's files or folders any more because another user, a group or everyone can reach them, or because who can reach them cannot be read. Each call that opens one logs a `bolttable.file.reachable` warning instead, once for each file or folder it opened:
+No call refuses a store's files or folders any more because another user, a group or everyone can reach them. No call refuses them because who can reach them cannot be read, either. Each call logs a `bolttable.file.reachable` warning instead, once for each file or folder it opened that someone else can reach:
 
 - `file` is `data` (the data file), `install_mark`, `private_dir` (the private directory `.<name>.bolttable/`), `work` or `copies`.
-- `reach` names the principals that can reach it, as filesafe renders a reach, or starts `reach unproven` when the access list could not be read or decoded, or the owner-only mode was not stored or its chmod was refused.
+- `reach` names the classes of principal that can reach it: named users, named groups, the owning group, everyone, or the mode's group and other bits. It starts `reach unproven` when the access list could not be read or decoded, and when the filesystem did not store the owner-only mode bolttable set or answered its chmod with EPERM.
 
-The calls that log it: every writable open (`Open`, `Create`, `Live.Open`), `OpenReadOnly`, a copy's read of the live file (`Lock.TakeCopy`), the install mark's write (`Lock.MarkInstall`) and read (`Lock.InstallMark`), the layout rewrite of the test kit, `Copies`, `Lock.PruneCopies`, `Lock.ClearWork` and `Lock.ClearInstall`. `Create` and `Lock.MarkInstall` still request mode 0600 for the file they create, and the private directory, `work/` and `copies/` are still created owner-only with the access-control entries they inherit dropped where the filesystem allows. snapshot's offline commands create a part's missing parent folder the same way and log filesafe's private directory warning through `OfflineConfig.Logger`; the parts' leases log their warnings through `slog.Default`.
+The calls that log it are every writable open (`Open`, `Create`, `Live.Open`), `OpenReadOnly`, a copy's read of the live file (`Lock.TakeCopy`) and the install mark's write (`Lock.MarkInstall`) and read (`Lock.InstallMark`). So do `Lock.WorkFile`, `Lock.Install`, the layout rewrite of the test kit, `Copies`, `Lock.PruneCopies`, `Lock.ClearWork` and `Lock.ClearInstall`. `Create` and `Lock.MarkInstall` still request mode 0600 for the file they create. The private directory, `work/` and `copies/` are still created with mode 0700, with the access-control entries they inherit dropped where the filesystem allows. On a filesystem where that mode makes an inherited grant apply only to what is created later, such as OpenZFS with `aclmode=passthrough`, a new store under a folder with an inherited group grant logs no warning. snapshot's offline commands create a part's missing parent folder the same way and log filesafe's private directory warning through `OfflineConfig.Logger`. The parts' leases log their warnings through `slog.Default`.
 
-A symlink, an object of the wrong kind and one another user owns are still refused, and so is a private directory, `work/` or `copies/` that changed between its check and its open. A principal you let change entries in the private directory can change what the store publishes, installs and restores: bolttable reports that grant and does not defend against it.
+A symlink, an object of the wrong kind and one another user owns are still refused. So is a private directory, `work/` or `copies/` that changed between its check and its open. A principal you let change entries in the private directory can change what the store publishes, installs and restores. bolttable reports that grant and does not defend against it.
 
-1. Where an alert or a test waited for a `FilePrivateDir` or `FileData` refusal of a file or folder others can reach, watch for the `bolttable.file.reachable` warning instead.
-2. Where a log matcher waited for filesafe's private directory warning from a store's open, match `bolttable.file.reachable` with `file` set to `private_dir`, `work` or `copies`.
-3. Where you removed access-control entries from a store's folders for an earlier tag, you may leave them removed or restore them: bolttable needs neither.
+1. Where an alert or a test waited for a `FilePrivateDir`, `FileData` or `FileInstall` refusal of a file or folder others can reach, watch for the `bolttable.file.reachable` warning instead, with `file` set to `private_dir`, `work`, `copies`, `data` or `install_mark`.
+2. Where a log matcher waited for filesafe's private directory warning from a store's open, match `bolttable.file.reachable` instead.
+
+Access-control entries you removed from a store's folders for an earlier tag can stay removed or be restored: bolttable needs neither.
 
 ## A commit the engine did not finish fences writes, and a rollback panic reaches its call
 

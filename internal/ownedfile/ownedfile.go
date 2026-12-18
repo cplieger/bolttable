@@ -44,12 +44,9 @@ func (*Error) Is(target error) bool { return target == ErrRefused }
 // Unwrap returns Err.
 func (e *Error) Unwrap() error { return e.Err }
 
-// Open opens name, one base name in root's directory, with O_NOFOLLOW,
-// O_NONBLOCK and O_CLOEXEC added to flag, so any final symlink fails, and
-// requires a regular file owned by the effective uid; who else can reach
-// it is the caller's to report. A refusal answers an *Error naming the
-// check, a failed open the system's errno, a missing name matching
-// fs.ErrNotExist.
+// Open opens name, one base name in root's directory, refusing a symlink
+// there, and requires a regular file owned by the effective uid. A refusal
+// answers an *Error naming the check, a failed open the system's errno.
 func Open(root *os.Root, name string, flag int) (*os.File, error) {
 	return openOwned(root, name, flag)
 }

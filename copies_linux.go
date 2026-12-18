@@ -422,5 +422,5 @@ func existingDir(l *slog.Logger, parent dirRoot, name string) (dirRoot, error) {
 	if present, err := provenIfPresent(parent, name); err != nil || !present {
 		return dirRoot{}, err
 	}
-	return openProven(parent, name, l)
+	return openProven(parent, name, l, nil)
 }

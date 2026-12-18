@@ -87,13 +87,14 @@ var quiet = slog.New(slog.DiscardHandler)
 // filesafe proves and syncs parent for, and answers it opened through
 // openProven.
 func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
-	if _, err := ensurePrivateDir(parent.Root, name, filesafe.WithLogger(quiet)); err != nil {
+	res, err := ensurePrivateDir(parent.Root, name, filesafe.WithLogger(quiet))
+	if err != nil {
 		if errors.Is(err, filesafe.ErrParentNotSynced) {
 			return dirRoot{}, fileError(FileSync, parent.rel, err)
 		}
 		return dirRoot{}, fileError(FilePrivateDir, parent.path(name), err)
 	}
-	return openProven(parent, name, l)
+	return openProven(parent, name, l, res.Reach)
 }
 
 // dirOpenHook, when set by a test, runs with the path of each proven
@@ -101,10 +102,11 @@ func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 var dirOpenHook func(path string)
 
 // openProven opens parent's directory name, which the caller proved by
-// name, refusing a symlink there, requires the opened root to be the
-// directory the name held and proves it again through that root. Who else
-// can reach it is logged as a warning through l, never refused.
-func openProven(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
+// name, refusing a symlink there, and proves it again through the opened
+// root, since the name can change in between. Who else can reach it, or
+// created's reach when that read finds none, is logged through l, never
+// refused.
+func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.Reach) (dirRoot, error) {
 	path := parent.path(name)
 	seen, err := parent.Lstat(name)
 	if err == nil && seen.Mode()&fs.ModeSymlink != 0 {
@@ -125,14 +127,15 @@ func openProven(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 		_ = root.Close()
 		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
+	if reach == nil {
+		reach = created
+	}
 	if reach != nil {
 		eventFileReachable.log(l, dirFile(name), reach.String())
 	}
 	return root, nil
 }
 
-// provenRoot requires root to be the directory seen described and proves
-// it through root.
 func provenRoot(root dirRoot, seen fs.FileInfo) (*filesafe.Reach, error) {
 	opened, err := root.Stat(".")
 	if err != nil {
@@ -144,7 +147,6 @@ func provenRoot(root dirRoot, seen fs.FileInfo) (*filesafe.Reach, error) {
 	return filesafe.CheckDataDirInRoot(root.Root, ".")
 }
 
-// dirFile is the file a reach warning names for the directory name.
 func dirFile(name string) string {
 	if name == workDir || name == copiesDir {
 		return name

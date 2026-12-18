@@ -131,6 +131,10 @@ func (f poisonFixture) refusals() []struct {
 			_, err := bolttable.DefineCascadePrefix(f.tasks, f.jobs, "taken", nil, o)
 			return err
 		}},
+		{"a cascade with no parent", func() error {
+			_, err := bolttable.DefineCascadePrefix((*bolttable.Table[uint64, row])(nil), f.jobs, "taken", prefix, o)
+			return err
+		}},
 		{"a cascade with no child", func() error {
 			_, err := bolttable.DefineCascadePrefix(f.tasks, (*bolttable.Table[uint64, row])(nil), "taken", prefix, o)
 			return err
@@ -157,42 +161,75 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 			t.Errorf("Seal: %v", err)
 		}
 	})
-	t.Run("a declaration after the seal keeps nothing", func(t *testing.T) {
+	t.Run("a refused blob read keeps nothing", func(t *testing.T) {
 		f := newPoisonFixture(t)
+		_, _, err := bolttable.DecodeRemovedBlob(f.plain, bolttable.Removed{Table: "app.work.plain", Header: true})
+		wantMisuse(t, "DecodeRemovedBlob of a table Blobs does not encode", err)
 		if err := f.s.Seal(); err != nil {
-			t.Fatal(err)
-		}
-		first := f.refusals()[0].declare()
-		wantMisuse(t, "a declaration after the seal", first, "sealed")
-		for _, later := range f.laters() {
-			if err := later.declare(); !errors.Is(err, bolttable.ErrMisuse) || errors.Is(err, first) {
-				t.Errorf("%s after the seal: %v, want its own refusal", later.name, err)
-			}
+			t.Errorf("Seal after the refused blob read: %v, want nil", err)
 		}
 	})
+	for i, c := range newPoisonFixture(t).refusals() {
+		t.Run("after the seal, "+c.name+" keeps nothing", func(t *testing.T) {
+			f := newPoisonFixture(t)
+			if err := f.s.Seal(); err != nil {
+				t.Fatal(err)
+			}
+			first := f.refusals()[i].declare()
+			wantMisuse(t, c.name+" after the seal", first)
+			for _, later := range append(f.laters(), f.refusals()...) {
+				if err := later.declare(); !errors.Is(err, bolttable.ErrMisuse) || errors.Is(err, first) {
+					t.Errorf("%s after the seal: %v, want its own refusal", later.name, err)
+				}
+			}
+		})
+	}
 	for i, c := range newPoisonFixture(t).refusals() {
 		t.Run(c.name, func(t *testing.T) {
 			f := newPoisonFixture(t)
 			refusals := f.refusals()
 			refused := refusals[i].declare()
-			wantMisuse(t, refusals[i].name, refused)
-			for _, later := range append(f.laters(), refusals...) {
-				if err := later.declare(); !errors.Is(err, refused) || err.Error() != refused.Error() {
-					t.Errorf("%s after the refusal: %v, want the refusal %v", later.name, err, refused)
+			wantMisuse(t, c.name, refused)
+			same := func(what string, err error) {
+				t.Helper()
+				if !errors.Is(err, refused) || err.Error() != refused.Error() {
+					t.Errorf("%s: %v, want the refusal %v", what, err, refused)
 				}
 			}
-			if err := f.s.Seal(); !errors.Is(err, refused) {
-				t.Errorf("Seal: %v, want the refusal %v", err, refused)
+			declareAll := func(when string) {
+				t.Helper()
+				for _, later := range append(f.laters(), refusals...) {
+					same(later.name+" "+when, later.declare())
+				}
 			}
+			declareAll("before the seal")
 			dir := t.TempDir()
-			db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), f.s, storeOptions(), nil)
+			path := filepath.Join(dir, "x.db")
+			unnamed := storeOptions()
+			unnamed.Name = ""
+			db, err := bolttable.Open(t.Context(), path, f.s, unnamed)
 			closeIfOpen(t, db)
-			if !errors.Is(err, refused) {
-				t.Errorf("Create: %v, want the refusal %v", err, refused)
+			same("Open with a refused option, before any Seal", err)
+			db, err = bolttable.Create(t.Context(), path, f.s, storeOptions(), nil)
+			closeIfOpen(t, db)
+			same("Create", err)
+			live, err := bolttable.NewLive(t.Context(), path, f.s, storeOptions())
+			if live != nil {
+				t.Error("NewLive answered a Live")
+				_ = live.Close(closeContext(t))
 			}
+			same("NewLive", err)
+			read, err := bolttable.OpenReadOnly(t.Context(), path, f.s, bolttable.ReadOptions{})
+			if read != nil {
+				t.Error("OpenReadOnly answered a ReadDB")
+				_ = read.Close(closeContext(t))
+			}
+			same("OpenReadOnly", err)
+			same("Seal", f.s.Seal())
+			declareAll("after the seal")
 			entries, err := os.ReadDir(dir)
 			if err != nil || len(entries) != 0 {
-				t.Errorf("the refused Create left %v (%v)", entries, err)
+				t.Errorf("the refused opens left %v (%v)", entries, err)
 			}
 		})
 	}

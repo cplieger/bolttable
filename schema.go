@@ -10,10 +10,10 @@ import (
 
 // Schema is the set of declarations one file is opened with. Declarations
 // are made from one goroutine before Open; Open seals the schema and every
-// later declaration answers ErrMisuse. The first refused declaration is
-// kept: every later declaration, Seal and Open answer its error. After
-// sealing a Schema is immutable and backs any number of opens at once;
-// per-open state lives on the DB.
+// later declaration answers ErrMisuse. The first declaration refused before
+// the seal is kept: every later declaration, Seal and Open answer its error.
+// After sealing a Schema is immutable and backs any number of opens at
+// once; per-open state lives on the DB.
 type Schema struct {
 	ids        map[string]string // every namespace and table ID, to the declaration holding it
 	nsNames    map[string]bool
@@ -88,14 +88,26 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	return ns, nil
 }
 
-// refuse keeps err, a refused declaration of s, unless s is sealed, and
-// answers it; every declaration answers s.refused before its own checks,
-// so err is the first.
+// refuse keeps err unless s is sealed, and answers it. Every declaration
+// answers s.refused before its own checks, so err is the first refusal.
 func (s *Schema) refuse(err error) error {
 	if !s.sealed.Load() {
 		s.refused = err
 	}
 	return err
+}
+
+// declined answers err, a refused declaration of d's schema, through the
+// schema: its first refusal, else err, which it keeps. A nil d reaches no
+// schema.
+func declined(d *tableDef, err error) error {
+	switch {
+	case d == nil:
+		return err
+	case d.ns.schema.refused != nil:
+		return d.ns.schema.refused
+	}
+	return d.ns.schema.refuse(err)
 }
 
 func (s *Schema) checkNamespace(name, id string) string {
@@ -182,14 +194,11 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 }
 
 // Seal runs Open's sealing checks once and seals s, so a later declaration
-// answers ErrMisuse. It answers the schema's first refused declaration,
-// and otherwise ErrMisuse naming each refusal: a ClearGroup that is not a
-// declaration ID or holds a durable namespace's table, a cascade on a
-// cycle or from a clearable namespace's table into a durable one's, a
-// Removal declared twice on one table, and a Schema not made by NewSchema.
-// It is idempotent: a later call answers the first call's result, a
-// failing seal included. Open calls it, so a schema sealed early opens as
-// one Open seals.
+// answers ErrMisuse. It answers s's first refused declaration, else
+// ErrMisuse naming each rule the declarations break together (clear
+// groups, cascades, removals, blob tables) or a Schema not made by
+// NewSchema. A later call answers the first call's result. Open calls it,
+// so a schema sealed early opens as one Open seals.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)

@@ -98,15 +98,7 @@ func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
 	o CascadeOptions[PK, CK, CV],
 ) (*Cascade, error) {
 	if via == nil || via.def == nil {
-		err := fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name)
-		d := parent.table()
-		switch {
-		case d == nil:
-			return nil, err
-		case d.ns.schema.refused != nil:
-			return nil, d.ns.schema.refused
-		}
-		return nil, d.ns.schema.refuse(err)
+		return nil, declined(parent.table(), fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name))
 	}
 	return defineCascade(parent.table(), via.def.table, via.def, parent, &Table[CK, CV]{def: via.def.table}, name, prefix, o)
 }
@@ -115,7 +107,7 @@ func defineCascade[PK, CK, CV any](parent, child *tableDef, via *indexDef, paren
 	prefix func(PK) []byte, o CascadeOptions[PK, CK, CV],
 ) (*Cascade, error) {
 	if parent == nil {
-		return nil, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name)
+		return nil, declined(child, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
 	s := parent.ns.schema
 	switch {

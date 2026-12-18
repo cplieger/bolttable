@@ -1251,7 +1251,6 @@ func readFaultArms() []readAbsenceCase {
 	return arms
 }
 
-// readFaultArmsOf is one read failure's arm under each read.
 func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase {
 	arm := func(name string, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
 		return readAbsenceCase{name: fault + " under " + name, run: func(t *testing.T) readAnswer {

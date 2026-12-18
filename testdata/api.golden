@@ -147,8 +147,8 @@ var ErrReadFault = errors.New("bolttable: a page of the store file could not be 
     a memory fault; the open leaves the file as it found it. In a transaction:
     a memory fault while the engine reads a mapped page, which a read answers as
     its error, a mutation as a fault that poisons its transaction, and a commit
-    joined under ErrCommit. A retried call meets the fault again; only a reopen
-    reads the file again.
+    joined under ErrCommit or ErrCommitUnknown. The open store stays open;
+    only a reopen runs the page check again.
 
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
     ErrReentrant reports a call refused inside the transaction or callback it
@@ -1361,9 +1361,10 @@ func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     publishes it as the new name copies/old-<n>-<generation>, pruning nothing.
     generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z,
     else ErrMisuse. A live file that does not open answers the open's error,
-    and a space preflight shortfall a *SpaceError with Op "install"; neither
-    publishes anything. A DB of the path open under the Lock answers ErrMisuse,
-    checked before any open, as Install does.
+    a page it cannot read ErrReadFault, and a space preflight shortfall a
+    *SpaceError with Op "install"; none of them publishes anything. A DB of
+    the path open under the Lock answers ErrMisuse, checked before any open,
+    as Install does.
 
 func (l *Lock) WorkFile(kind string) (string, error)
     WorkFile creates or checks the path's private directory and its work/ and
@@ -1488,8 +1489,8 @@ type Outcome int
     the answer of Update or Batch. OutcomeWriteFault takes ErrCommit,
     ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted,
     ErrUpgrade, ErrReadFault, ErrInternal and ErrCloseFailed; OutcomeCorruptRow
-    takes ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused
-    takes every other error: a clean refusal, the caller's own error, a fault
+    takes ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused takes
+    every other error: a clean refusal, the caller's own error, another fault
     that poisoned the transaction before its commit, ErrClearUnacknowledged,
     ErrLocked and ErrClosed.
 

@@ -34,6 +34,15 @@ type craft struct {
 	pgid     uint64
 	// swap writes every meta field big-endian, as a big-endian host would.
 	swap bool
+	// ps is the page size; zero means craftPageSize.
+	ps int
+}
+
+func (c *craft) pageSize() int {
+	if c.ps == 0 {
+		return craftPageSize
+	}
+	return c.ps
 }
 
 // elem is one leaf element: a key and a value, or a sub-bucket whose value
@@ -59,7 +68,7 @@ func baseCraft() *craft {
 }
 
 func (c *craft) page(id uint64, flags uint16, count int, overflow uint32) []byte {
-	p := make([]byte, craftPageSize*(int(overflow)+1))
+	p := make([]byte, c.pageSize()*(int(overflow)+1))
 	le.PutUint64(p[0:], id)
 	le.PutUint16(p[8:], flags)
 	le.PutUint16(p[10:], uint16(count))
@@ -129,7 +138,7 @@ func bucketValue(root uint64, inline ...elem) []byte {
 }
 
 func (c *craft) meta(id, txid uint64) []byte {
-	p := make([]byte, craftPageSize)
+	p := make([]byte, c.pageSize())
 	le.PutUint64(p[0:], id)
 	le.PutUint16(p[8:], metaFlag)
 	var order binary.ByteOrder = le
@@ -139,7 +148,7 @@ func (c *craft) meta(id, txid uint64) []byte {
 	m := p[16:]
 	order.PutUint32(m[0:], 0xED0CDAED)
 	order.PutUint32(m[4:], 2)
-	order.PutUint32(m[8:], craftPageSize)
+	order.PutUint32(m[8:], uint32(c.pageSize()))
 	order.PutUint64(m[16:], c.root)
 	order.PutUint64(m[32:], c.freelist)
 	order.PutUint64(m[40:], c.pgid)
@@ -153,12 +162,13 @@ func (c *craft) meta(id, txid uint64) []byte {
 // bytes assembles the file: pgid pages, each placed page at its offset in
 // ascending order, so a page overwrites the tail of a lower page's span.
 func (c *craft) bytes() []byte {
-	b := make([]byte, int(c.pgid)*craftPageSize)
+	ps := c.pageSize()
+	b := make([]byte, int(c.pgid)*ps)
 	copy(b, c.meta(0, 4))
-	copy(b[craftPageSize:], c.meta(1, 5))
+	copy(b[ps:], c.meta(1, 5))
 	for _, id := range slices.Sorted(maps.Keys(c.pages)) {
-		if int(id)*craftPageSize < len(b) {
-			copy(b[int(id)*craftPageSize:], c.pages[id])
+		if int(id)*ps < len(b) {
+			copy(b[int(id)*ps:], c.pages[id])
 		}
 	}
 	return b

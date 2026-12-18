@@ -230,7 +230,6 @@ func guardCommit(commit func() error) error {
 	return engineCause(err)
 }
 
-// pageFault is the answer to a memory fault while the engine reads a page.
 func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }
 
 // isFault reports whether v is the runtime's error for a memory fault

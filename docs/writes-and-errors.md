@@ -36,7 +36,7 @@ A declared function's failure, an index extractor's error or panic for instance,
 
 `OutageClass` names why a file does not serve, for a recovery page or a log line. `WriteOutcome` classes a write's answer for an app's write helper.
 
-`ErrInvalidFile`, class `damaged`, means the file's bytes failed a check, so a backup is the way back. `ErrReadFault`, class `unreadable`, means a page of the file could not be read: the bytes were never judged. An open store meets the same fault on a retried call, and a reopen (`Live.Reopen` or a restart) reads the file again, answering `ErrInvalidFile` only if the bytes it then reads fail a check. A write that met a read fault is `OutcomeWriteFault`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`.
+`ErrInvalidFile`, class `damaged`, means the engine cannot use the file's bytes: they failed a check, or the engine panicked on a page it cannot use, so a backup is the way back. `ErrReadFault`, class `unreadable`, means a page of the file could not be read, so its bytes were never judged. An open store stays open, and a retried call may meet the same fault; a reopen (`Live.Reopen` or a restart) runs the page check again and answers `ErrInvalidFile` only if the bytes it then reads fail a check. A write that met a read fault is `OutcomeWriteFault`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`.
 
 `ErrClosed` is matched by a `*ClosedError` and nothing else. The failure that closed a `Live` is read through `Live.Err`, never wrapped into the call's answer. A writer that runs on its own schedule reads `ErrClosed` as a skipped write.
 

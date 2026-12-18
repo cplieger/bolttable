@@ -33,8 +33,6 @@ func checkFile(t *testing.T, b []byte) error {
 	return cerr
 }
 
-// readRefused requires err to match ErrReadFault and not ErrInvalidFile,
-// and to name the page read.
 func readRefused(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrInvalidFile) {
@@ -109,6 +107,25 @@ func TestWalkChecksPageIdentity(t *testing.T) {
 	}
 }
 
+// smallPages is a valid file of pgid 512-byte pages, a size bbolt opens
+// only when the file holds the 4 KiB it reads for the first meta page.
+func smallPages(pgid uint64) *craft {
+	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: pgid, ps: 512}
+	c.freelistPage(2, 0)
+	c.leaf(3, 0)
+	return c
+}
+
+// overflowPages is a valid file whose root branch reaches a leaf with
+// one overflow page.
+func overflowPages() *craft {
+	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 6}
+	c.freelistPage(2, 0)
+	c.branch(3, child{key: []byte("a"), page: 4})
+	c.leaf(4, 1, elem{key: []byte("a"), value: []byte("1")})
+	return c
+}
+
 // validPages is a small valid file: a freelist listing page 7, a root
 // leaf and a one-page overflow span at 4.
 func validPages() *craft {
@@ -154,6 +171,9 @@ var pageCheckCases = []pageCheckCase{
 		b := validPages().bytes()
 		return b[:len(b)-craftPageSize]
 	}, "file length", false},
+	{"small pages in a file shorter than the engine's first meta read", func() []byte { return smallPages(4).bytes() }, "meta check", false},
+	{"small pages in a file the engine's first meta read covers", func() []byte { return smallPages(8).bytes() }, "", true},
+	{"a root branch over an overflowed leaf", func() []byte { return overflowPages().bytes() }, "", true},
 	{"a freelist listing a page twice", func() []byte {
 		c := validPages()
 		c.freelistPage(2, 0, 7, 6, 7)
@@ -257,6 +277,7 @@ func TestPageReadFailureRefuses(t *testing.T) {
 		{"the freelist page's IDs", validPages().bytes(), 2*craftPageSize + 16, 1},
 		{"a reachable page's header", validPages().bytes(), 3 * craftPageSize, 0},
 		{"a reachable page's span", validPages().bytes(), 3 * craftPageSize, 1},
+		{"a reachable page's overflow page", overflowPages().bytes(), 5 * craftPageSize, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := &readFailsAt{b: c.b, at: c.at, skip: c.skip, err: &fs.PathError{Op: "read", Path: path, Err: syscall.EIO}}

@@ -4,10 +4,10 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## A page the store file cannot read answers `ErrReadFault`
 
-A page of the store file that cannot be read answers the new `ErrReadFault`, class `unreadable`, where it answered `ErrInvalidFile`, class `damaged`. That covers a read of the open's page check or of the engine's open that fails, and a memory fault while the engine reads the file in an open, a read, a mutation or a commit. `ErrInvalidFile` now means only bytes that failed a check (an empty file, the meta pages, the length, a page the engine would misread) or an engine panic that is no memory fault. `WriteOutcome` answers `OutcomeWriteFault` for a read fault, where it answered `OutcomeCorruptRow`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`, where a known one was class `damaged`.
+A page of the store file that cannot be read answers the new `ErrReadFault`, class `unreadable`, where it answered `ErrInvalidFile`, class `damaged`. That covers a read of the open's page check or of the engine's open that fails, and a memory fault while the engine reads the file in an open, a read, a mutation or a commit. `ErrInvalidFile` now means only bytes that failed a check (an empty file, the meta pages, the length, a page the engine would misread) or an engine panic that is no memory fault. `WriteOutcome` answers `OutcomeWriteFault` for a read fault, where it answered `OutcomeCorruptRow` outside a commit, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`, where a known one was class `damaged`.
 
 1. Where you match `ErrInvalidFile` or `ClassDamaged` to ask for a restore from a backup, handle `ErrReadFault` and `ClassUnreadable` apart: the bytes were not read, so check the log and the disk, then reopen (`Live.Reopen` or a restart), which reads the file again.
-2. Where a write helper treats `OutcomeCorruptRow` as a damaged row, expect a read fault under `OutcomeWriteFault` instead.
+2. Where a write helper treats `OutcomeCorruptRow` as a damaged row, send a read fault, now `OutcomeWriteFault`, down its storage-failure branch and keep the row.
 
 ## A journal entry's findings name what the reading build declares
 

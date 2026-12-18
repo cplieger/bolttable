@@ -87,7 +87,7 @@ func OutageClass(err error) (class Class, ok bool) {
 // ErrUpgrade, ErrReadFault, ErrInternal and ErrCloseFailed;
 // OutcomeCorruptRow takes ErrCorrupt, and ErrInvalidFile outside a commit;
 // OutcomeRefused takes every other error: a clean refusal, the caller's own
-// error, a fault that poisoned the transaction before its commit,
+// error, another fault that poisoned the transaction before its commit,
 // ErrClearUnacknowledged, ErrLocked and ErrClosed.
 type Outcome int
 

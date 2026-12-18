@@ -25,6 +25,7 @@ const (
 	bucketLeafFlag   = 0x01
 	bucketHeaderSize = 16
 	noFreelist       = ^uint64(0)
+	engineFirstMeta  = 0x1000 // the bytes bbolt's getPageSizeFromFirstMeta must read at 0
 )
 
 var le = binary.LittleEndian
@@ -145,11 +146,12 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 }
 
 // metaPageSize is bbolt's getPageSize without its host page size guess:
-// the first meta page's size, else that of the first valid meta found at
-// 1 KiB to 16 MiB, each probe inside size.
+// the first meta page's size in a file of at least engineFirstMeta bytes,
+// else that of the first valid meta found at 1 KiB to 16 MiB, each probe
+// inside size.
 func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err error) {
 	var buf [pageHeaderSize + metaSize]byte
-	if size >= uint64(len(buf)) {
+	if size >= engineFirstMeta {
 		if err = readAt(r, buf[:], 0); err != nil {
 			return 0, false, metaReadError("probing for meta", 0, err)
 		}

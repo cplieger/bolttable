@@ -140,8 +140,8 @@ var ErrInvalidFile = errors.New("bolttable: not a valid store file")
 // met a memory fault; the open leaves the file as it found it. In a
 // transaction: a memory fault while the engine reads a mapped page, which
 // a read answers as its error, a mutation as a fault that poisons its
-// transaction, and a commit joined under ErrCommit. A retried call meets
-// the fault again; only a reopen reads the file again.
+// transaction, and a commit joined under ErrCommit or ErrCommitUnknown.
+// The open store stays open; only a reopen runs the page check again.
 var ErrReadFault = errors.New("bolttable: a page of the store file could not be read")
 
 // ErrFileRefused matches a *FileError.

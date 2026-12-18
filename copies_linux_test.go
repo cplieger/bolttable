@@ -476,6 +476,13 @@ func stageStore(t *testing.T, l *bolttable.Lock, key string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stageAt(t, name, key)
+	return name
+}
+
+// stageAt writes a synced, closed store holding key at the new name.
+func stageAt(t *testing.T, name, key string) {
+	t.Helper()
 	src := newStore(t)
 	rawPut(t, src, key, "staged")
 	b, err := os.ReadFile(src)
@@ -495,7 +502,6 @@ func stageStore(t *testing.T, l *bolttable.Lock, key string) string {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return name
 }
 
 var workName = regexp.MustCompile(`^restore-[0-9a-f]{16}$`)
@@ -581,13 +587,17 @@ func TestLockInstall(t *testing.T) {
 	t.Run("a DB open under the Lock", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
+		staged, err := l.WorkFile("restore")
+		if err != nil {
+			t.Fatal(err)
+		}
 		o := storeOptions()
 		o.Lock = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		staged := stageStore(t, l, "new")
+		stageAt(t, staged, "new")
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
 		if err := l.Install(filepath.Base(staged)); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
@@ -1064,4 +1074,136 @@ func TestClearWorkUnderLease(t *testing.T) {
 	if err := l.ClearWork(); !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("ClearWork after Release = %v, want ErrMisuse", err)
 	}
+}
+
+func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(l *bolttable.Lock) error
+	}{
+		{"WorkFile", func(l *bolttable.Lock) error {
+			_, err := l.WorkFile("stage")
+			return err
+		}},
+		{"MarkInstall", func(l *bolttable.Lock) error { return l.MarkInstall([]byte("r")) }},
+		{"ClearInstall", (*bolttable.Lock).ClearInstall},
+		{"ClearWork", (*bolttable.Lock).ClearWork},
+	}
+	holders := []struct {
+		name string
+		hold func(t *testing.T, path string, l *bolttable.Lock)
+	}{
+		{"an open DB", holdWithDB},
+		{"a serving Live", func(t *testing.T, path string, l *bolttable.Lock) {
+			o := storeOptions()
+			o.Lock = l
+			if err := newLive(t, path, storeSchema(t), o).Open(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	refused := func(t *testing.T, name string, l *bolttable.Lock, call func(*bolttable.Lock) error) {
+		t.Helper()
+		opens, syncs := countTouches(t)
+		if err := call(l); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
+			t.Errorf("%s = %v after %d directory opens and %d syncs, want ErrMisuse and none", name, err, *opens, *syncs)
+		}
+	}
+	for _, h := range holders {
+		for _, c := range calls {
+			t.Run(c.name+" under "+h.name, func(t *testing.T) {
+				path := newStore(t)
+				l := holdLock(t, path)
+				h.hold(t, path, l)
+				plant(t, workOf(path), "restore-0123456789abcdef")
+				before := snapshot(t, filepath.Dir(path))
+				refused(t, c.name, l, c.call)
+				sameTree(t, filepath.Dir(path), before)
+			})
+		}
+	}
+	for _, c := range calls {
+		t.Run(c.name+" under an open DB whose private directory is gone", func(t *testing.T) {
+			path := newStore(t)
+			l := holdLock(t, path)
+			holdWithDB(t, path, l)
+			if err := os.RemoveAll(privateOf(path)); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, filepath.Dir(path))
+			refused(t, c.name, l, c.call)
+			sameTree(t, filepath.Dir(path), before)
+		})
+	}
+	t.Run("ClearInstall while a Live starts over a standing mark", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		if err := l.MarkInstall([]byte("r")); err != nil {
+			t.Fatal(err)
+		}
+		o := storeOptions()
+		o.Lock = l
+		lv, err := bolttable.NewLive(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lv.Close(closeContext(t)) })
+		kept := func(t *testing.T) {
+			t.Helper()
+			if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "r" {
+				t.Errorf("InstallMark = %q, %v, %v, want the mark kept", rec, ok, err)
+			}
+		}
+		during := false
+		t.Cleanup(bolttable.SetOpenStepHook(func(step string) error {
+			if step == "lease" {
+				during = true
+				refused(t, "ClearInstall during the Live's start-up", l, (*bolttable.Lock).ClearInstall)
+				kept(t)
+			}
+			return nil
+		}))
+		err = lv.Open(t.Context())
+		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FileInstall || !during {
+			t.Fatalf("Open over a standing mark = %v after the lease step ran %v, want a *FileError with FileInstall after it", err, during)
+		}
+		refused(t, "ClearInstall after the failed start-up", l, (*bolttable.Lock).ClearInstall)
+		kept(t)
+		if err := lv.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.ClearInstall(); err != nil {
+			t.Errorf("ClearInstall after the Live's Close = %v, want nil", err)
+		}
+		if _, ok, err := l.InstallMark(); err != nil || ok {
+			t.Errorf("InstallMark after ClearInstall = %v, %v, want no mark", ok, err)
+		}
+	})
+	t.Run("InstallMark and PruneCopies under an open DB", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path)
+		old := takeCopy(t, l, gen)
+		newest := takeCopy(t, l, gen)
+		holdWithDB(t, path, l)
+		if rec, ok, err := l.InstallMark(); err != nil || ok || rec != nil {
+			t.Errorf("InstallMark = %q, %v, %v, want no mark and nil", rec, ok, err)
+		}
+		if err := l.PruneCopies(1); err != nil {
+			t.Errorf("PruneCopies = %v, want nil", err)
+		}
+		if got, err := bolttable.Copies(path); err != nil || len(got) != 1 || got[0].N != newest.N || newest.N <= old.N {
+			t.Errorf("Copies after PruneCopies(1) = %+v, %v, want only copy %d (of %d and %d)", got, err, newest.N, old.N, newest.N)
+		}
+	})
+}
+
+func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
+	t.Helper()
+	o := storeOptions()
+	o.Lock = l
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeDB(t, db) })
 }

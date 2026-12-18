@@ -20,8 +20,8 @@ import (
 // installMark is the install mark's name in the private directory.
 const installMark = "install.mark"
 
-func (l *Lock) private(sole bool, fn func(p *privateDir, lg *slog.Logger) error) error {
-	return l.leased(sole, func(lg *slog.Logger) (*privateDir, error) {
+func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
+	return l.leased(true, func(lg *slog.Logger) (*privateDir, error) {
 		return openPrivateDir(l.anchor, filepath.Base(l.path), lg)
 	}, fn)
 }
@@ -29,8 +29,8 @@ func (l *Lock) private(sole bool, fn func(p *privateDir, lg *slog.Logger) error)
 // existing opens no child: each recovery call opens only those it uses,
 // so a call with nothing to do creates nothing, and a refused child
 // blocks no call that does not use it.
-func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
-	return l.leased(false, func(*slog.Logger) (*privateDir, error) {
+func (l *Lock) existing(sole bool, fn func(p *privateDir, lg *slog.Logger) error) error {
+	return l.leased(sole, func(*slog.Logger) (*privateDir, error) {
 		root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
 		if err != nil || root.Root == nil {
 			return nil, err
@@ -65,7 +65,7 @@ func (l *Lock) leased(sole bool, open func(lg *slog.Logger) (*privateDir, error)
 }
 
 func (l *Lock) workFile(kind string) (name string, err error) {
-	err = l.private(false, func(p *privateDir, _ *slog.Logger) error {
+	err = l.private(func(p *privateDir, _ *slog.Logger) error {
 		name = joinRoot(p.work.Root, freshWorkName(kind))
 		return nil
 	})
@@ -73,7 +73,7 @@ func (l *Lock) workFile(kind string) (name string, err error) {
 }
 
 func (l *Lock) install(base string) error {
-	return l.private(true, func(p *privateDir, lg *slog.Logger) error {
+	return l.private(func(p *privateDir, lg *slog.Logger) error {
 		fi, err := p.work.Lstat(base)
 		if err != nil {
 			return fileError(FileReplace, p.work.path(base), err)
@@ -87,7 +87,7 @@ func (l *Lock) install(base string) error {
 }
 
 func (l *Lock) markInstall(record []byte) error {
-	return l.private(false, func(p *privateDir, lg *slog.Logger) error {
+	return l.private(func(p *privateDir, lg *slog.Logger) error {
 		if _, err := p.root.Lstat(installMark); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
 				return fileError(FilePrivateDir, p.root.path(installMark), err)
@@ -131,7 +131,7 @@ func writeWorkFile(work dirRoot, name string, b []byte) error {
 }
 
 func (l *Lock) installMark() (record []byte, ok bool, err error) {
-	err = l.existing(func(p *privateDir, _ *slog.Logger) error {
+	err = l.existing(false, func(p *privateDir, _ *slog.Logger) error {
 		path := p.root.path(installMark)
 		f, oerr := ownedfile.Open(p.root.Root, installMark, os.O_RDONLY)
 		if errors.Is(oerr, fs.ErrNotExist) {
@@ -159,7 +159,7 @@ func (l *Lock) installMark() (record []byte, ok bool, err error) {
 }
 
 func (l *Lock) clearInstall() error {
-	return l.existing(func(p *privateDir, lg *slog.Logger) error {
+	return l.existing(true, func(p *privateDir, lg *slog.Logger) error {
 		path := p.root.path(installMark)
 		if _, err := p.root.Lstat(installMark); errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -177,7 +177,7 @@ func (l *Lock) clearInstall() error {
 }
 
 func (l *Lock) clearWork() error {
-	return l.existing(func(p *privateDir, lg *slog.Logger) error {
+	return l.existing(true, func(p *privateDir, lg *slog.Logger) error {
 		var err error
 		if p.work, err = existingRoot(p.root, workDir); err == nil {
 			p.copies, err = existingRoot(p.root, copiesDir)
@@ -204,7 +204,7 @@ func (p *privateDir) markStands() error {
 }
 
 func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err error) {
-	err = l.private(true, func(p *privateDir, lg *slog.Logger) error {
+	err = l.private(func(p *privateDir, lg *slog.Logger) error {
 		e, oerr := openSource(ctx, l.anchor, l.path, lg)
 		if oerr != nil {
 			return oerr
@@ -307,7 +307,7 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 }
 
 func (l *Lock) pruneCopies(keep int) error {
-	return l.existing(func(p *privateDir, _ *slog.Logger) error {
+	return l.existing(false, func(p *privateDir, _ *slog.Logger) error {
 		var err error
 		if p.copies, err = existingRoot(p.root, copiesDir); err != nil || p.copies.Root == nil {
 			return err

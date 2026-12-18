@@ -2,6 +2,12 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## The work and mark calls refuse a Lock an open holds
+
+`Lock.WorkFile`, `Lock.MarkInstall`, `Lock.ClearInstall` and `Lock.ClearWork` answer `ErrMisuse` while an open `DB` or a `Live` has adopted the `Lock`, as `Install` and `TakeCopy` do. The refusal comes before they open, create, sync or remove anything. An open under the `Lock` holds it while the open runs and serves, a staged open or a repair included. A `Live` holds it from `NewLive` to its terminal `Close`, whether or not its `Open` succeeded. `InstallMark` and `PruneCopies` still run.
+
+1. Where your code calls one of the four with a `Lock` that a `DB` or a `Live` of your own has adopted, make the call before that adoption or after it ends: after `DB.Close`, or after the `Live`'s terminal `Close`.
+
 ## A page the store file cannot read answers `ErrReadFault`
 
 A page of the store file that cannot be read answers the new `ErrReadFault`, class `unreadable`, where it answered `ErrInvalidFile`, class `damaged`. That covers a read of the open's page check or of the engine's open that fails, and a memory fault while the engine reads the file in an open, a read, a mutation or a commit. `ErrInvalidFile` now means only bytes that failed a check (an empty file, the meta pages, the length, a page the engine would misread) or an engine panic that is no memory fault. `WriteOutcome` answers `OutcomeWriteFault` for a read fault, where it answered `OutcomeCorruptRow` outside a commit, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`, where a known one was class `damaged`.

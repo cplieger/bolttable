@@ -48,7 +48,9 @@ func Copies(livePath string) ([]Copy, error) { return listCopies(livePath) }
 // WorkFile creates or checks the path's private directory and its work/
 // and answers the absolute path of a fresh name work/<kind>-<n>; it
 // creates no file. kind is 1 to 16 bytes of a-z, else ErrMisuse. A crash
-// leaves a file written there to the next writable open's clean-up.
+// leaves a file written there to the next writable open's clean-up. While
+// an open DB or a Live has adopted the Lock it answers ErrMisuse before
+// any open.
 func (l *Lock) WorkFile(kind string) (string, error) {
 	if !isKind(kind) {
 		return "", fmt.Errorf("%w: a work file's kind is 1 to 16 bytes of a-z", ErrMisuse)
@@ -58,8 +60,8 @@ func (l *Lock) WorkFile(kind string) (string, error) {
 
 // Install renames work/<base> over the lock's path, then syncs the parent
 // and, best-effort, work/. base is the base name of a path WorkFile gave,
-// holding a synced, closed store. A base of another form or a DB of the
-// path open under the Lock answers ErrMisuse before any open; a work/
+// holding a synced, closed store. A base of another form, or a Lock an
+// open DB or a Live has adopted, answers ErrMisuse before any open; a work/
 // entry that is no regular file answers ErrMisuse, and a base missing from
 // work/ a *FileError with FileReplace matching fs.ErrNotExist. None of
 // these renames anything. A failed parent sync answers its *FileError
@@ -77,7 +79,8 @@ func (l *Lock) Install(base string) error {
 // is durable, then publishes the mark as a new name, the private directory
 // synced. While a mark stands, every Open and Create of the path refuses
 // with a *FileError with FileInstall before its clean-up; a read-only open
-// is not refused. ErrMisuse when a mark already stands.
+// is not refused. ErrMisuse when a mark already stands, and before any
+// open while an open DB or a Live has adopted the Lock.
 func (l *Lock) MarkInstall(record []byte) error {
 	if len(record) > maxMarkRecord {
 		return fmt.Errorf("%w: an install mark's record is over 4 KiB", ErrMisuse)
@@ -92,14 +95,17 @@ func (l *Lock) InstallMark() (record []byte, ok bool, err error) { return l.inst
 
 // ClearInstall syncs the lock's parent directory, so every rename the
 // install made over the path is durable, then removes the mark and syncs
-// the private directory. With none it returns nil, syncing nothing.
+// the private directory. While an open DB or a Live has adopted the Lock
+// it answers ErrMisuse before any open; otherwise, with no mark, it
+// returns nil and syncs nothing.
 func (l *Lock) ClearInstall() error { return l.clearInstall() }
 
 // ClearWork removes every entry of the path's private directory's work/
 // and filesafe's temporaries at the top of the private directory and of
 // copies/, as a writable open's clean-up does, under the held lease; the
 // install mark and the copies are kept, and a directory that is not there
-// is not created.
+// is not created. While an open DB or a Live has adopted the Lock it
+// answers ErrMisuse before any open.
 func (l *Lock) ClearWork() error { return l.clearWork() }
 
 // TakeCopy copies the lock's live file, opened read-only under this
@@ -108,8 +114,8 @@ func (l *Lock) ClearWork() error { return l.clearWork() }
 // to 8 bytes of a-z, else ErrMisuse. A live file that does not open
 // answers the open's error, a page it cannot read ErrReadFault, and a
 // space preflight shortfall a *SpaceError with Op "install"; none of
-// them publishes anything. A DB of the path open under the Lock answers
-// ErrMisuse, checked before any open, as Install does.
+// them publishes anything. While an open DB or a Live has adopted the
+// Lock it answers ErrMisuse before any open.
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error) {
 	if !isGeneration(generation) {
 		return Copy{}, fmt.Errorf("%w: a copy's generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z", ErrMisuse)

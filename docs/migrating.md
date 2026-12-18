@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## A refused declaration poisons its schema
+
+A `*Schema` keeps the first declaration it refuses. Every later declaration on it, `Seal`, and every open of it answer that declaration's error, which wraps `ErrMisuse`, and declare nothing more. So an open of a schema with a refused declaration now answers that declaration's `ErrMisuse`.
+
+1. Check the error of every declaration: `Schema.Namespace`, `DefineTable`, `DefineIndex`, `DefineCounter`, `DefineIndexOnHeader`, `DefineCounterOnHeader`, `DefineCascadePrefix`, `DefineCascadeIndex` and `Table.Remove`. Once one is refused, build a new schema.
+2. Where a test makes several refused declarations, give each its own schema.
+
 ## `Options.Name` follows a grammar
 
 An `Options.Name` is now 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, and starts with a letter. `Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse any other name with an error that wraps `ErrMisuse` and names the field. An empty `Name` was refused before.

@@ -101,8 +101,12 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if ns == nil || ns.schema == nil {
 		return nil, fmt.Errorf("%w: table %q (ID %q): the namespace is nil or was not made by Schema.Namespace", ErrMisuse, name, o.ID)
 	}
+	s := ns.schema
+	if s.refused != nil {
+		return nil, s.refused
+	}
 	if r := ns.checkTable(prefix, name, o.ID); r != "" {
-		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
 	r := checkKeyCodec(k)
 	if r == "" {
@@ -112,7 +116,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 		r = fmt.Sprintf("MaxValue %d is outside 0 to %d bytes", o.MaxValue, bbolt.MaxValueSize)
 	}
 	if r != "" {
-		return nil, fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r)
+		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
 	_, blobs := any(v).(blobCodec)
 	d := &tableDef{
@@ -133,7 +137,6 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if c, ok := any(v).(jsonCodec[V]); ok {
 		d.dropped, d.built = c.dropped, c.built
 	}
-	s := ns.schema
 	s.tables = append(s.tables, d)
 	s.ids[d.id] = fmt.Sprintf("table %q of namespace %q", name, ns.id)
 	s.prefixes[prefix] = d

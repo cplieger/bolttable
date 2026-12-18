@@ -1761,10 +1761,12 @@ type ResetPolicy struct {
 type Schema struct {
 	// Has unexported fields.
 }
-    Schema is the set of declarations one file is opened with. Declarations are
-    made from one goroutine before Open; Open seals the schema and every later
-    declaration answers ErrMisuse. After sealing a Schema is immutable and backs
-    any number of opens at once; per-open state lives on the DB.
+    Schema is the set of declarations one file is opened with. Declarations
+    are made from one goroutine before Open; Open seals the schema and every
+    later declaration answers ErrMisuse. The first refused declaration is kept:
+    every later declaration, Seal and Open answer its error. After sealing a
+    Schema is immutable and backs any number of opens at once; per-open state
+    lives on the DB.
 
 func (s *Schema) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace s declares,
@@ -1781,7 +1783,8 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
 
 func (s *Schema) Seal() error
     Seal runs Open's sealing checks once and seals s, so a later declaration
-    answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is not a
+    answers ErrMisuse. It answers the schema's first refused declaration,
+    and otherwise ErrMisuse naming each refusal: a ClearGroup that is not a
     declaration ID or holds a durable namespace's table, a cascade on a cycle or
     from a clearable namespace's table into a durable one's, a Removal declared
     twice on one table, and a Schema not made by NewSchema. It is idempotent:

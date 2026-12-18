@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -51,9 +52,10 @@ func TestRemoveMisuse(t *testing.T) {
 	} {
 		s := mustSchema(t, "app")
 		tb := defineOpaque(t, mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"}), 1, "tasks", "app.tasks", bolttable.TableOptions{}, "")
-		wantMisuse(t, "Remove with "+c.name, tb.Remove(c.r), append([]string{`"app.tasks"`}, c.names...)...)
-		if err := s.Seal(); err != nil {
-			t.Errorf("%s: Seal after the refused Remove: %v, want it recorded nothing", c.name, err)
+		refused := tb.Remove(c.r)
+		wantMisuse(t, "Remove with "+c.name, refused, append([]string{`"app.tasks"`}, c.names...)...)
+		if err := s.Seal(); !errors.Is(err, refused) {
+			t.Errorf("%s: Seal after the refused Remove: %v, want the refusal %v", c.name, err, refused)
 		}
 	}
 

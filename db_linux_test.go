@@ -1006,3 +1006,34 @@ func TestViewAnswersAtOnce(t *testing.T) {
 		t.Errorf("View of a nil fn = %v, want ErrMisuse", err)
 	}
 }
+
+// wantNoStrandedPage fails the test unless bbolt's consistency check of
+// the closed store at path passes: pages a commit took and never stored,
+// left out of a freelist a later commit stored, read as unreachable
+// unfreed.
+func wantNoStrandedPage(t *testing.T, path string) {
+	t.Helper()
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		for err := range tx.Check() {
+			t.Errorf("Tx.Check: %v", err)
+		}
+		return nil
+	})
+}
+
+// panicValues are the Values of every *PanicError in err's tree.
+func panicValues(err error) []any {
+	var vs []any
+	if pe, ok := err.(*bolttable.PanicError); ok { //nolint:errorlint // the walk reads each node itself
+		vs = append(vs, pe.Value)
+	}
+	switch u := err.(type) { //nolint:errorlint // the walk reads each node itself
+	case interface{ Unwrap() error }:
+		vs = append(vs, panicValues(u.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			vs = append(vs, panicValues(e)...)
+		}
+	}
+	return vs
+}

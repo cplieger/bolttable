@@ -813,3 +813,107 @@ func init() {
 		return []error{err, fenced, fe, fe.Cause}, logged
 	}})
 }
+
+// interruptions end the engine's Commit before it finishes, each with the
+// sentinel its answer matches beside ErrCommit (nil: the *PanicError).
+var interruptions = []struct {
+	name string
+	hook func(func() error) error
+	want error
+}{
+	{"a panic", func(func() error) error { panic("engine") }, nil},
+	{"a memory fault", func(func() error) error { memoryFault(); return nil }, bolttable.ErrReadFault},
+}
+
+// wantInterrupted fails the test unless err answers a commit the engine
+// did not finish: ErrCommit with the interruption, never ErrCommitUnknown.
+func wantInterrupted(t *testing.T, what string, err, want error) {
+	t.Helper()
+	_, panicked := errors.AsType[*bolttable.PanicError](err)
+	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) || (want == nil && !panicked) || (want != nil && !errors.Is(err, want)) {
+		t.Errorf("%s = %v, want ErrCommit with the interruption and not ErrCommitUnknown", what, err)
+	}
+}
+
+// wantInterruptedFence fails the test unless db's writes are fenced by a
+// commit the engine did not finish, with labels, while its reads go on.
+func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.Tx) error, labels []string) {
+	t.Helper()
+	wantFenced(t, "the next Update", db.Update(t.Context(), write))
+	fe := fenceOf(t, db)
+	if !errors.Is(fe.Cause, bolttable.ErrCommit) || errors.Is(fe.Cause, bolttable.ErrCommitUnknown) || !slices.Equal(fe.Labels, labels) {
+		t.Errorf("the fence = Cause %v, Labels %q; want ErrCommit and %q", fe.Cause, fe.Labels, labels)
+	}
+}
+
+// reopenWrites closes the fenced db, opens path again and writes: a new
+// open reads its freelist from the file, so the write strands no page.
+func reopenWrites(t *testing.T, db *bolttable.DB, reopen func() *bolttable.DB, write func(*bolttable.Tx) error, path string) {
+	t.Helper()
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the fence alone", err)
+	}
+	again := reopen()
+	if err := again.Update(t.Context(), write); err != nil {
+		t.Fatalf("an Update after the reopen = %v", err)
+	}
+	closeDB(t, again)
+	wantNoStrandedPage(t, path)
+}
+
+func TestInterruptedCommitFencesWrites(t *testing.T) {
+	putY := func(tx *bolttable.Tx) error { return put(tx, "y") }
+	for _, in := range interruptions {
+		t.Run("an Update's commit, "+in.name, func(t *testing.T) {
+			path := newStore(t)
+			db := openStore(t, path)
+			restore := bolttable.SetCommitHook(in.hook)
+			t.Cleanup(restore)
+			ctx := bolttable.WithLabel(t.Context(), "interrupted")
+			wantInterrupted(t, "the Update", db.Update(ctx, func(tx *bolttable.Tx) error { return put(tx, "x") }), in.want)
+			restore()
+			wantInterruptedFence(t, db, putY, []string{"interrupted"})
+			if stored(t, db, "x") || stored(t, db, "y") {
+				t.Error("the interrupted commit or the fenced Update stored its key")
+			}
+			reopenWrites(t, db, func() *bolttable.DB { return openStore(t, path) }, putY, path)
+		})
+		t.Run("a Batch attempt's commit, "+in.name, func(t *testing.T) {
+			path := newStore(t)
+			db := openStore(t, path)
+			restore := bolttable.SetCommitHook(in.hook)
+			t.Cleanup(restore)
+			ctx := bolttable.WithLabel(t.Context(), "member")
+			wantInterrupted(t, "the Batch member", db.Batch(ctx, func(tx *bolttable.Tx) error { return put(tx, "x") }), in.want)
+			restore()
+			wantInterruptedFence(t, db, putY, []string{"member"})
+			reopenWrites(t, db, func() *bolttable.DB { return openStore(t, path) }, putY, path)
+		})
+		t.Run("the log trim's commit, "+in.name, func(t *testing.T) {
+			path, s, users := liveStore(t)
+			db := openRetention(t, path, s, 5)
+			commitRows(t, db, users, 6)
+			closeDB(t, db)
+			restore := bolttable.SetCommitHook(in.hook)
+			t.Cleanup(restore)
+			db = openRetention(t, path, s, 2)
+			err := bolttable.WaitLogTrim(db)
+			restore()
+			wantInterrupted(t, "the log trim", err, in.want)
+			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
+			reopenWrites(t, db, func() *bolttable.DB { return openRetention(t, path, s, 2) }, putRow(users, 9, 1), path)
+		})
+	}
+	t.Run("a returned commit error fences nothing", func(t *testing.T) {
+		db := openStore(t, newStore(t))
+		restore := bolttable.SetCommitHook(func(func() error) error { return errors.New("the commit failed") })
+		t.Cleanup(restore)
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }); !errors.Is(err, bolttable.ErrCommit) {
+			t.Errorf("the Update = %v, want ErrCommit", err)
+		}
+		restore()
+		if err := db.Update(t.Context(), putY); err != nil || db.Err() != nil {
+			t.Errorf("the next Update = %v with the fence %v, want nil and no fence", err, db.Err())
+		}
+	})
+}

@@ -267,9 +267,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		if stored(t, db, "x") {
 			t.Error("the failed commit stored its key")
 		}
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }); err != nil {
-			t.Errorf("the next Update = %v, want nil", err)
-		}
+		wantFenced(t, "the next Update", db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }))
 	})
 	t.Run("after the engine's Commit", func(t *testing.T) {
 		db := openStore(t, newStore(t))

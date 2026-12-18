@@ -295,7 +295,7 @@ func (w *copyWriter) commit() error {
 		return nil
 	}
 	w.commits++
-	if err := guardCommit(func() error {
+	if _, err := guardCommit(func() error {
 		if copyCommitHook != nil {
 			if err := copyCommitHook(w.commits); err != nil {
 				return err

@@ -301,9 +301,9 @@ func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 }
 
 // retiredTx is one library write transaction of the deletion, which finds
-// its keys inside itself, never from an earlier read. An unknown commit
-// fences the open and answers the fence's gap delivery for the caller to
-// run once it releases the writer.
+// its keys inside itself, never from an earlier read. A failed commit
+// goes to latchFailed, whose delivery it answers for the caller to run
+// once it releases the writer; the error joins a rollback's panic.
 func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if serr := db.maintenanceStop(); serr != nil {
 		return nil, 0, false, serr
@@ -312,7 +312,10 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if err != nil {
 		return nil, 0, false, err
 	}
-	defer p.rollback()
+	defer func() {
+		p.rollback()
+		err = p.answer(err)
+	}()
 	c := &retiredChunk{}
 	if ferr := guardFault("retired area", func() (rerr error) { finished, rerr = c.retire(p.tx.Bucket(libraryBucket)); return rerr }); ferr != nil {
 		return nil, c.keys, false, ferr
@@ -324,10 +327,7 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 		}
 	}
 	if err := db.handle.commit(p, true); err != nil {
-		if errors.Is(err, ErrCommitUnknown) {
-			return db.latchUnknown(nil, err), c.keys, false, err
-		}
-		return nil, c.keys, false, err
+		return db.latchFailed(p, err), c.keys, false, err
 	}
 	return nil, c.keys, finished, nil
 }

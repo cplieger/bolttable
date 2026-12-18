@@ -49,13 +49,15 @@ var ErrClosed = errors.New("bolttable: closed")
 
 var ErrCommit = errors.New("bolttable: commit failed")
     ErrCommit wraps a commit the engine failed before its meta write,
-    so nothing of the transaction is visible and the next commit may succeed;
-    a writable open whose meta pages could not be made durable; any failure
-    of Create's first commit, which nothing reads yet; and the rollback of a
-    transaction with no write that panicked, which fences the open. The cause
-    keeps its errnos and the engine sentinels' texts, and no path; a memory
-    fault reading a page also matches ErrReadFault. An open store's failed remap
-    answers ErrCommitUnknown instead, and ErrCommit never matches it.
+    so nothing of the transaction is visible and the next commit may succeed,
+    unless a memory fault or a panic ended the engine's Commit, which fences the
+    open's writes until a reopen; a writable open whose meta pages could not
+    be made durable; any failure of Create's first commit; a transaction with
+    no write and every member of a Batch attempt after a failed member whose
+    rollback panicked (that panic joined, the open fenced). The cause keeps its
+    errnos and the engine sentinels' texts, and no path; a memory fault reading
+    a page also matches ErrReadFault. An open store's failed remap answers
+    ErrCommitUnknown instead, and ErrCommit never matches it.
 
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
     ErrCommitUnknown reports a commit that failed at or after its meta write,
@@ -791,7 +793,9 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
     at 1,000 calls or 10 ms after the first joined. fn may run more than once,
     each run on a fresh Tx, and only the committed run's effects stay: a member
     whose fn fails, panics or poisons its Tx leaves the group, the rest run
-    again, and it then runs alone as an Update. A commit failure is never rerun.
+    again, and it then runs alone as an Update. A commit failure is never rerun,
+    nor is an attempt whose rollback after a failed member panicked: its members
+    answer ErrCommit (ctx.Err() for an ended ctx) joined with that panic.
     A ctx that ends before the commit stores nothing and answers ctx.Err() with
     no solo run, unless its run was poisoned. Its answers are Update's.
 
@@ -838,7 +842,8 @@ func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
     ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
     ErrReentrant (a nesting on this handle or another file its doc lists),
-    all WriteOutcome's four outcomes. A panic in fn rolls back and propagates.
+    all WriteOutcome's four outcomes, each joined with the *PanicError of an
+    engine rollback that panicked. A panic in fn rolls back and propagates.
 
 func (db *DB) UpgradeReport() UpgradeReport
     UpgradeReport returns what this open's upgrade did. The slices are copies.
@@ -2176,7 +2181,9 @@ type UpgradeReport struct {
 type WriteFenceError struct {
 	// Cause is the failure that fenced the open: an error wrapping
 	// ErrCommitUnknown, a failed remap's included (after it reads are
-	// refused too), or the *PanicError of an engine rollback.
+	// refused too); one wrapping ErrCommit, for a commit the engine did not
+	// finish after a memory fault or a panic inside it; or the *PanicError
+	// of an engine rollback.
 	Cause error
 	// At is when the fence latched.
 	At time.Time

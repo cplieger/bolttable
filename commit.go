@@ -18,7 +18,7 @@ type physical struct {
 	tx       *bbolt.Tx
 	last     *lastStamp
 	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
-	rolled   error             // that panic: an open answers it, a DB's fence carries it
+	rolled   *PanicError       // that panic: the call that owns p answers it, a DB's fence carries it
 	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
 	runs     []*Tx             // the runs that succeeded in this transaction, in join order
 	head     head              // the head as the last run reserved it, read once
@@ -26,9 +26,12 @@ type physical struct {
 	writes   int
 	keep     uint64 // the handle's, which logChange and logMark trim by
 	ended    bool
-	cleared  bool // a run's Tx.Clear moved buckets into the retired area
-	stamped  bool
-	headRead bool
+	// interrupted is set when a fault or a panic ended the engine's Commit
+	// and the meta check read that it did not happen.
+	interrupted bool
+	cleared     bool // a run's Tx.Clear moved buckets into the retired area
+	stamped     bool
+	headRead    bool
 }
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
@@ -81,16 +84,17 @@ func (db *DB) beginWrite() (*physical, error) {
 // whose flags the commit made durable, the open's last stamp, and the
 // commit's delivery appended to the chain, all before the caller releases
 // the writer and runs the delivery. A failed or unknown commit logs no
-// line, leaves the last stamp unchanged and delivers no run; an unknown
-// one latches the fence over its gap delivery.
+// line, leaves the last stamp unchanged and delivers no run; latchFailed
+// fences the open after an unknown or interrupted one. The caller joins
+// a rollback's panic into the answer (physical.answer).
 func (db *DB) commit(p *physical) (*delivery, error) {
 	if err := p.writeStamp(); err != nil {
 		p.rollback()
 		return db.writer.waiting(db), err
 	}
 	if err := db.handle.commit(p, false); err != nil {
-		if errors.Is(err, ErrCommitUnknown) {
-			return db.latchUnknown(p.runs, err), err
+		if d := db.latchFailed(p, err); d != nil {
+			return d, err
 		}
 		return db.writer.waiting(db), err
 	}
@@ -119,8 +123,9 @@ func (p *physical) rollback() {
 	}
 }
 
-// answer is err, a failure of p's open, joined with the engine rollback's
-// panic if there was one.
+// answer is err, the answer of the call that owns p, joined with the
+// engine rollback's panic if there was one: each owner joins it once, at
+// its final answer, and the fence never.
 func (p *physical) answer(err error) error {
 	if p.rolled != nil {
 		return errors.Join(err, p.rolled)
@@ -160,12 +165,12 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 // transaction with no engine write rolls back, records nothing and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
 // pages even when nothing changed (tx.go, commitFreelist); a panic in that
-// rollback answers ErrCommit wrapping its *PanicError.
+// rollback answers ErrCommit, beside which the caller joins the panic.
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
 		if p.rolled != nil {
-			return fmt.Errorf("%w: the rollback of a transaction with no write: %w", ErrCommit, p.rolled)
+			return fmt.Errorf("%w: the rollback of a transaction with no write panicked", ErrCommit)
 		}
 		return nil
 	}
@@ -175,7 +180,7 @@ func (h *handle) commit(p *physical, library bool) error {
 		ws.faults.BeforeMeta(a)
 	}
 	attempted := p.tx.ID()
-	cause := commitEngine(p.tx)
+	recovered, cause := commitEngine(p.tx)
 	var err error
 	if cause == nil {
 		p.ended = true
@@ -188,6 +193,7 @@ func (h *handle) commit(p *physical, library bool) error {
 		p.rollback()
 		if h.metaCheck(attempted) == commitKnown {
 			err = fmt.Errorf("%w: %w", ErrCommit, cause)
+			p.interrupted = recovered
 		} else {
 			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
 		}
@@ -207,8 +213,9 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine commits tx, through commitHook when a test set one.
-func commitEngine(tx *bbolt.Tx) error {
+// commitEngine commits tx, through commitHook when a test set one;
+// recovered is guardCommit's.
+func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
 	if commitHook != nil {
 		return guardCommit(func() error { return commitHook(tx.Commit) })
 	}
@@ -217,17 +224,17 @@ func commitEngine(tx *bbolt.Tx) error {
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
 // reading a page answers ErrReadFault, any other panic its *PanicError,
-// and a returned error its engineCause.
-func guardCommit(commit func() error) error {
-	var err error
+// each with recovered set, since bbolt's own rollback never ran; a
+// returned error answers its engineCause.
+func guardCommit(commit func() error) (recovered bool, err error) {
 	faulted, pe := faultCatch(func() { err = commit() })
 	switch {
 	case faulted:
-		return pageFault()
+		return true, pageFault()
 	case pe != nil:
-		return enginePanic(pe)
+		return true, enginePanic(pe)
 	}
-	return engineCause(err)
+	return false, engineCause(err)
 }
 
 func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }

@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## A commit the engine did not finish fences writes, and a rollback panic reaches its call
+
+A commit that a memory fault or a panic ended inside the engine still answers `ErrCommit`, and now also fences the open's writes until `Live.Reopen` or a new open, as an unknown commit does. The fence's `Cause` wraps that `ErrCommit`, and the `bolttable.fence.cause_dropped` log line can name the code `commit_interrupted`. A call whose engine rollback panicked answers that `*PanicError` joined with its own error. The members of a `Batch` attempt whose rollback after a failed member panicked answer `ErrCommit` joined with the panic where they answered `ErrWriteFenced`, and none runs again or alone: a member whose context ended answers its context's error joined with it, a member whose function panicked carries that panic too, and a member that called `runtime.Goexit` keeps its own `*PanicError`, now joined with it.
+
+1. Where you retry a write after `ErrCommit`, handle a later `ErrWriteFenced` as you do after `ErrCommitUnknown`: reopen with `Live.Reopen`, or restart.
+2. Where a `Batch` caller matched `ErrWriteFenced` on a member's answer to learn that its group met a rollback panic, match `ErrCommit` (or the context's error) and find the `*PanicError` with `errors.As`. The next call still answers `ErrWriteFenced`.
+
 ## The work and mark calls refuse a Lock an open holds
 
 `Lock.WorkFile`, `Lock.MarkInstall`, `Lock.ClearInstall` and `Lock.ClearWork` answer `ErrMisuse` while an open `DB` or a `Live` has adopted the `Lock`, as `Install` and `TakeCopy` do. The refusal comes before they open, create, sync or remove anything. An open under the `Lock` holds it while the open runs and serves, a staged open or a repair included. A `Live` holds it from `NewLive` to its terminal `Close`, whether or not its `Open` succeeded. `InstallMark` and `PruneCopies` still run.

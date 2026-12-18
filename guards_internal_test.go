@@ -23,7 +23,10 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 		run  func(t *testing.T) error
 		want error
 	}{
-		{"commit", func(*testing.T) error { return guardCommit(func() error { panic(nil) }) }, nil},
+		{"commit", func(*testing.T) error {
+			_, err := guardCommit(func() error { panic(nil) })
+			return err
+		}, nil},
 		{"read", func(*testing.T) error {
 			_, err := guardRead(func() (int, error) { panic(nil) })
 			return err

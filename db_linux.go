@@ -358,7 +358,7 @@ func (op *opening) birth(b *birth) (err error) {
 	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
 		return werr
 	}
-	if cerr := commitEngine(tx); cerr != nil {
+	if _, cerr := commitEngine(tx); cerr != nil {
 		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, cerr)
 	}
 	committed = true

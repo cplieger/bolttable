@@ -32,10 +32,12 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
 // ErrCommit wraps a commit the engine failed before its meta write, so
-// nothing of the transaction is visible and the next commit may succeed;
-// a writable open whose meta pages could not be made durable; any failure
-// of Create's first commit, which nothing reads yet; and the rollback of a
-// transaction with no write that panicked, which fences the open. The cause
+// nothing of the transaction is visible and the next commit may succeed,
+// unless a memory fault or a panic ended the engine's Commit, which fences
+// the open's writes until a reopen; a writable open whose meta pages could
+// not be made durable; any failure of Create's first commit; a transaction
+// with no write and every member of a Batch attempt after a failed member
+// whose rollback panicked (that panic joined, the open fenced). The cause
 // keeps its errnos and the engine sentinels' texts, and no path; a memory
 // fault reading a page also matches ErrReadFault. An open store's failed
 // remap answers ErrCommitUnknown instead, and ErrCommit never matches it.

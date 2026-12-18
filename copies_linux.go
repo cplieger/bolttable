@@ -299,7 +299,7 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 	if err != nil {
 		return nil, err
 	}
-	if err := checkReadOnly(ctx, f); err != nil {
+	if _, err := checkReadOnly(ctx, f); err != nil {
 		closeDescriptor(f)
 		return nil, err
 	}

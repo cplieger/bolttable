@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -88,6 +90,59 @@ func viewSpace(t *testing.T, db *bolttable.DB) (sp bolttable.Space, mark int64) 
 		mark = bolttable.TxMark(r)
 	})
 	return sp, mark
+}
+
+// viewer is a DB or a ReadDB.
+type viewer interface {
+	View(ctx context.Context, fn func(*bolttable.ReadTx) error) error
+}
+
+func TestSpacePageSizeIsTheFiles(t *testing.T) {
+	path := newStore(t)
+	size := 4 * os.Getpagesize()
+	repaged := path + ".repaged"
+	src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := bbolt.Open(repaged, 0o600, &bbolt.Options{PageSize: size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bbolt.Compact(dst, src, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(dst.Close(), src.Close(), os.Rename(repaged, path)); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := func(db viewer) int {
+		var sp bolttable.Space
+		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			sp, err = r.Space()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sp.PageSize
+	}
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pageSize(db); got != size {
+		t.Errorf("a writable open's PageSize = %d, want the file's %d", got, size)
+	}
+	closeDB(t, db)
+	ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pageSize(ro); got != size {
+		t.Errorf("a read-only open's PageSize = %d, want the file's %d", got, size)
+	}
+	if err := ro.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestSpaceReadsTheOpenFile(t *testing.T) {

@@ -25,7 +25,7 @@ type Space struct {
 type dataFile struct {
 	f        *os.File
 	path     string
-	pageSize int // the engine's, which the open validated in the meta page
+	pageSize int // the page check's, or newPageSize for a new file; Info() would take mapped page zero's address outside any guard
 }
 
 // Space measures the data file in r's transaction: the size of the

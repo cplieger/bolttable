@@ -441,11 +441,7 @@ func validate(f *os.File) (*checkedPages, error) {
 	if descriptorHook != nil {
 		descriptorHook("validated", f)
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fileError(FileData, "", err)
-	}
-	c, err := checkPages(f, fi.Size())
+	c, err := checkFile(f)
 	if err != nil {
 		return nil, err
 	}
@@ -454,6 +450,14 @@ func validate(f *os.File) (*checkedPages, error) {
 		return nil, err
 	}
 	return c, checkLayout(layout, ok)
+}
+
+func checkFile(f *os.File) (*checkedPages, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fileError(FileData, "", err)
+	}
+	return checkPages(f, fi.Size())
 }
 
 // openReadOnly applies the path rules, opens the anchor, then opens the

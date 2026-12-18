@@ -1,11 +1,11 @@
 package bolttable_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +18,27 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-func TestRewriteChangesWhatItNames(t *testing.T) {
-	rewrite := func(t *testing.T, path string, r seam.Rewriting) error {
+func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
+	held := func(t *testing.T, path string) *bolttable.Lock {
+		t.Helper()
+		lock, err := bolttable.TryLockPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := lock.Release(); err != nil {
+				t.Error(err)
+			}
+		})
+		return lock
+	}
+	release := func(t *testing.T, lock *bolttable.Lock) {
+		t.Helper()
+		if err := lock.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite := func(t *testing.T, path string, offset int) error {
 		t.Helper()
 		lock, err := bolttable.TryLockPath(path)
 		if err != nil {
@@ -30,18 +49,19 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		return seam.Rewrite(lock, r)
+		return seam.RewriteLayout(lock, offset)
 	}
-	created := func(t *testing.T) string {
+	createdWith := func(t *testing.T, s *bolttable.Schema) string {
 		t.Helper()
-		path := filepath.Join(t.TempDir(), "app.db")
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		path := tenantStore(t)
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
 		return path
 	}
+	created := func(t *testing.T) string { t.Helper(); return createdWith(t, storeSchema(t)) }
 	open := func(t *testing.T, path string) error {
 		t.Helper()
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
@@ -50,75 +70,98 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 		}
 		return err
 	}
-	t.Run("a layout above the build's", func(t *testing.T) {
-		path := created(t)
-		if err := rewrite(t, path, seam.Rewriting{Layout: 1}); err != nil {
+	wantStored := func(t *testing.T, err error, offset int) {
+		t.Helper()
+		le, ok := errors.AsType[*bolttable.LayoutError](err)
+		if !ok || int(le.Stored) != int(bolttable.ServedLayout)+offset || le.Served != bolttable.ServedLayout {
+			t.Errorf("open = %v, want a *LayoutError storing %d", err, int(bolttable.ServedLayout)+offset)
+		}
+	}
+	pathFree := func(t *testing.T, err error) {
+		t.Helper()
+		eachInTree(err, func(e error) { assertRendersNoTenant(t, e) })
+	}
+	engineOpens := func(t *testing.T) *int {
+		t.Helper()
+		n := 0
+		t.Cleanup(bolttable.SetEngineOpen(func(p string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			n++
+			return bbolt.Open(p, mode, o)
+		}))
+		return &n
+	}
+	read := func(t *testing.T, path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		le, ok := errors.AsType[*bolttable.LayoutError](open(t, path))
-		if !ok || le.Stored != bolttable.ServedLayout+1 || le.Served != bolttable.ServedLayout {
-			t.Errorf("open = %v, want a *LayoutError storing %d", le, bolttable.ServedLayout+1)
+		return b
+	}
+	t.Run("a layout above the build's, then the served one", func(t *testing.T) {
+		path := created(t)
+		if err := rewrite(t, path, 1); err != nil {
+			t.Fatal(err)
+		}
+		wantStored(t, open(t, path), 1)
+		if err := rewrite(t, path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := open(t, path); err != nil {
+			t.Errorf("open after offset 0 = %v, want nil", err)
 		}
 	})
 	t.Run("a layout below the build's", func(t *testing.T) {
 		path := created(t)
-		if err := rewrite(t, path, seam.Rewriting{Layout: -1}); err != nil {
+		if err := rewrite(t, path, -1); err != nil {
 			t.Fatal(err)
 		}
 		if err := open(t, path); !errors.Is(err, bolttable.ErrFormat) {
 			t.Errorf("open = %v, want ErrFormat", err)
 		}
-	})
-	t.Run("a blocked upgrade", func(t *testing.T) {
-		path := created(t)
-		for range 2 {
-			if err := rewrite(t, path, seam.Rewriting{Block: true}); err != nil {
-				t.Fatal(err)
-			}
-			err := open(t, path)
-			if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "the rebuild") {
-				t.Errorf("open = %v, want ErrUpgradeBlocked needing the rebuild", err)
-			}
+		restore := bolttable.SetServedLayout(bolttable.ServedLayout - 1)
+		err := open(t, path)
+		restore()
+		if err != nil {
+			t.Errorf("open by a build serving layout %d = %v, want nil", bolttable.ServedLayout-1, err)
 		}
 	})
-	t.Run("the zero value", func(t *testing.T) {
-		path := created(t)
-		before, err := os.ReadFile(path)
+	t.Run("a store with no table, rewritten twice", func(t *testing.T) {
+		s, err := bolttable.NewSchema("app")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rewrite(t, path, seam.Rewriting{}); err != nil {
+		if _, err := s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}); err != nil {
 			t.Fatal(err)
 		}
-		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
-			t.Errorf("the zero value changed the file (read error %v)", err)
-		}
-		if err := open(t, path); err != nil {
-			t.Errorf("open = %v, want nil", err)
+		path := createdWith(t, s)
+		for _, offset := range []int{1, 2} {
+			if err := rewrite(t, path, offset); err != nil {
+				t.Fatal(err)
+			}
+			_, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			wantStored(t, err, offset)
 		}
 	})
 	t.Run("a store held open", func(t *testing.T) {
 		path := created(t)
-		lock, err := bolttable.TryLockPath(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		lock := held(t, path)
 		o := storeOptions()
 		o.Lock = lock
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = seam.Rewrite(lock, seam.Rewriting{Layout: 1})
+		err = seam.RewriteLayout(lock, 1)
+		if rerr := lock.Release(); !errors.Is(rerr, bolttable.ErrMisuse) {
+			t.Errorf("Release beside the open DB after the refused rewrite = %v, want ErrMisuse", rerr)
+		}
 		closeDB(t, db)
-		if rerr := lock.Release(); rerr != nil {
-			t.Fatal(rerr)
-		}
 		if !errors.Is(err, bolttable.ErrLocked) {
-			t.Errorf("Rewrite = %v, want ErrLocked", err)
+			t.Errorf("RewriteLayout = %v, want ErrLocked", err)
 		}
-		if err := open(t, path); err != nil {
-			t.Errorf("open after the refused rewrite = %v, want nil", err)
+		if err := seam.RewriteLayout(lock, 1); err != nil {
+			t.Errorf("RewriteLayout after the DB closed = %v, want nil", err)
 		}
 	})
 	t.Run("a lease no longer held", func(t *testing.T) {
@@ -131,31 +174,66 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, l := range []any{lock, path, (*bolttable.Lock)(nil), &bolttable.Lock{}} {
-			if err := seam.Rewrite(l, seam.Rewriting{Layout: 1}); !errors.Is(err, bolttable.ErrMisuse) {
-				t.Errorf("Rewrite(%T) = %v, want ErrMisuse", l, err)
+			if err := seam.RewriteLayout(l, 1); !errors.Is(err, bolttable.ErrMisuse) {
+				t.Errorf("RewriteLayout(%T) = %v, want ErrMisuse", l, err)
 			}
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrites = %v, want nil", err)
 		}
 	})
-	t.Run("a store open read-only", func(t *testing.T) {
+	t.Run("a store open read-only, the meta write failing", func(t *testing.T) {
 		path := created(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = rewrite(t, path, seam.Rewriting{Layout: 1})
+		reader := descriptorsOn(t, path)
+		writes := 0
+		restore := bolttable.SetMetaWriteHook(func(int64, []byte) error { writes++; return syscall.EIO })
+		err = rewrite(t, path, 1)
+		restore()
+		if n := descriptorsOn(t, path); n != reader {
+			t.Errorf("%d descriptors on the file after the refused rewrite, want the reader's %d", n, reader)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		if cerr := db.Close(ctx); cerr != nil {
 			t.Fatal(cerr)
 		}
-		if !errors.Is(err, bolttable.ErrLocked) {
-			t.Errorf("Rewrite = %v beside a read-only open, want ErrLocked", err)
+		if !errors.Is(err, bolttable.ErrLocked) || writes != 0 {
+			t.Errorf("RewriteLayout = %v after %d meta writes beside a read-only open, want ErrLocked before any", err, writes)
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)
+		}
+	})
+	t.Run("a durable-meta step that fails", func(t *testing.T) {
+		for name, arm := range map[string]func(func() error) (restore func()){
+			"the meta write": func(fail func() error) func() {
+				return bolttable.SetMetaWriteHook(func(int64, []byte) error { return fail() })
+			},
+			"the data sync": bolttable.SetDataSyncHook,
+		} {
+			t.Run(name, func(t *testing.T) {
+				path := created(t)
+				before := read(t, path)
+				lock := held(t, path)
+				engines := engineOpens(t)
+				restore := arm(func() error { return syscall.EIO })
+				err := seam.RewriteLayout(lock, 1)
+				restore()
+				wantMetaRefusal(t, err, syscall.EIO)
+				wantBytes(t, path, before)
+				if *engines != 0 || descriptorsOn(t, path) != 0 {
+					t.Errorf("the refused rewrite opened the engine %d times and left %d descriptors, want 0 and 0", *engines, descriptorsOn(t, path))
+				}
+				if err := seam.RewriteLayout(lock, 1); err != nil {
+					t.Fatalf("RewriteLayout again under the same lease = %v, want nil", err)
+				}
+				release(t, lock)
+				wantStored(t, open(t, path), 1)
+			})
 		}
 	})
 	t.Run("a data path that is a link", func(t *testing.T) {
@@ -164,9 +242,9 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 		if err := os.Symlink(target, path); err != nil {
 			t.Fatal(err)
 		}
-		fe, ok := errors.AsType[*bolttable.FileError](rewrite(t, path, seam.Rewriting{Layout: 1}))
+		fe, ok := errors.AsType[*bolttable.FileError](rewrite(t, path, 1))
 		if !ok || fe.Check != bolttable.FileData {
-			t.Errorf("Rewrite = %v, want a *FileError for the data file", fe)
+			t.Errorf("RewriteLayout = %v, want a *FileError for the data file", fe)
 		}
 		if err := open(t, target); err != nil {
 			t.Errorf("open of the link's target = %v, want nil", err)
@@ -184,10 +262,7 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
-		lock, err := bolttable.TryLockPath(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		lock := held(t, path)
 		moved := filepath.Join(dir, "b")
 		if err := os.Rename(parent, moved); err != nil {
 			t.Fatal(err)
@@ -200,92 +275,151 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeDB(t, other)
-		err = seam.Rewrite(lock, seam.Rewriting{Layout: 1})
-		if rerr := lock.Release(); rerr != nil {
-			t.Fatal(rerr)
-		}
-		if err != nil {
+		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Fatal(err)
 		}
+		release(t, lock)
 		if err := open(t, path); err != nil {
 			t.Errorf("open of the store put at the path = %v, want nil", err)
 		}
-		if _, ok := errors.AsType[*bolttable.LayoutError](open(t, filepath.Join(moved, "app.db"))); !ok {
-			t.Error("open of the leased store = nil error, want a *LayoutError")
-		}
+		wantStored(t, open(t, filepath.Join(moved, "app.db")), 1)
 	})
-	t.Run("an empty file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "empty.db")
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
+	t.Run("a standing install mark", func(t *testing.T) {
+		path := created(t)
+		before := read(t, path)
+		lock := held(t, path)
+		if err := lock.MarkInstall([]byte("install")); err != nil {
 			t.Fatal(err)
 		}
-		if err := rewrite(t, path, seam.Rewriting{Layout: 1}); !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("Rewrite = %v, want ErrInvalidFile", err)
+		err := seam.RewriteLayout(lock, 1)
+		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FileInstall {
+			t.Errorf("RewriteLayout = %v, want a *FileError for the install mark", err)
 		}
-		if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
-			t.Errorf("Rewrite wrote the empty file (%v)", err)
+		pathFree(t, err)
+		wantBytes(t, path, before)
+		if rec, ok, err := lock.InstallMark(); err != nil || !ok || string(rec) != "install" {
+			t.Errorf("InstallMark after the refused rewrite = %q, %v, %v, want the mark kept", rec, ok, err)
+		}
+		if err := lock.ClearInstall(); err != nil {
+			t.Fatal(err)
+		}
+		if err := seam.RewriteLayout(lock, 1); err != nil {
+			t.Errorf("RewriteLayout after the mark cleared = %v, want nil", err)
+		}
+	})
+	t.Run("a copied store file, with no private directory", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "copy.db")
+		if err := os.WriteFile(path, read(t, created(t)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		syncs := 0
+		restore := bolttable.SetSyncDir(func(string) error { syncs++; return nil })
+		err := rewrite(t, path, 1)
+		restore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(privateOf(path)); !errors.Is(err, fs.ErrNotExist) || syncs != 0 {
+			t.Errorf("the rewrite made a private directory (%v) or synced %d directories, want neither", err, syncs)
+		}
+		wantStored(t, open(t, path), 1)
+	})
+	t.Run("a file the page check refuses", func(t *testing.T) {
+		truncated := created(t)
+		if err := os.Truncate(truncated, 8192); err != nil {
+			t.Fatal(err)
+		}
+		empty := filepath.Join(t.TempDir(), "empty.db")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		engines := engineOpens(t)
+		for _, path := range []string{truncated, empty} {
+			before := read(t, path)
+			if err := rewrite(t, path, 1); !errors.Is(err, bolttable.ErrInvalidFile) {
+				t.Errorf("RewriteLayout(%s) = %v, want ErrInvalidFile", filepath.Base(path), err)
+			}
+			wantBytes(t, path, before)
+			if n := descriptorsOn(t, path); n != 0 {
+				t.Errorf("%d descriptors left on %s, want 0", n, filepath.Base(path))
+			}
+		}
+		if *engines != 0 {
+			t.Errorf("the refused rewrites opened the engine %d times, want 0", *engines)
 		}
 	})
 	t.Run("a missing file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "absent.db")
-		if err := rewrite(t, path, seam.Rewriting{Layout: 1}); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("Rewrite = %v, want fs.ErrNotExist", err)
+		if err := rewrite(t, path, 1); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("RewriteLayout = %v, want fs.ErrNotExist", err)
 		}
 		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("Rewrite left a data file (%v)", err)
+			t.Errorf("RewriteLayout left a data file (%v)", err)
 		}
-	})
-	t.Run("a store with no table refuses Block", func(t *testing.T) {
-		s, err := bolttable.NewSchema("app")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "app.db")
-		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
-		err = rewrite(t, path, seam.Rewriting{Layout: 1, Block: true})
-		if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(fmt.Sprint(err), "the file stores no table") {
-			t.Errorf("Rewrite = %v, want ErrMisuse saying the file stores no table", err)
-		}
-		db, err = bolttable.Open(t.Context(), path, s, storeOptions())
-		if err != nil {
-			t.Fatalf("open after the refused rewrite = %v, want nil: the layout rolled back", err)
-		}
-		closeDB(t, db)
 	})
 	t.Run("an engine open failing on a short name", func(t *testing.T) {
 		// The file's one-letter name, e, occurs in EIO's own words, so a
 		// projection that cut the name out of the text would break them.
-		dir := t.TempDir()
-		path := filepath.Join(dir, "e")
+		path := filepath.Join(filepath.Dir(tenantStore(t)), "e")
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
+		lock := held(t, path)
+		closes := 0
+		restoreClose := bolttable.SetCloseDescriptor(func(*os.File) { closes++ })
 		restore := bolttable.SetEngineOpen(func(p string, _ os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
-			if f, err := o.OpenFile(p, os.O_RDWR, 0); err == nil {
-				_ = f.Close() // bbolt closes the file it took when its open fails
+			f, err := o.OpenFile(p, os.O_RDWR, 0)
+			if err != nil {
+				t.Errorf("the engine could not take the checked descriptor: %v", err)
+			} else if err := f.Close(); err != nil {
+				t.Errorf("close of the checked descriptor = %v", err)
 			}
 			return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.EIO}
 		})
-		defer restore()
-		err = rewrite(t, path, seam.Rewriting{Layout: 1})
-		text := fmt.Sprintf("%v %+v %#v", err, err, err)
-		if !errors.Is(err, syscall.EIO) || !strings.Contains(text, syscall.EIO.Error()) || strings.Contains(text, dir) {
-			t.Errorf("Rewrite = %q, want EIO in its own words naming no path", text)
+		err = seam.RewriteLayout(lock, 1)
+		restore()
+		restoreClose()
+		if !errors.Is(err, syscall.EIO) || !strings.Contains(fmt.Sprint(err), syscall.EIO.Error()) {
+			t.Errorf("RewriteLayout = %v, want EIO in its own words", err)
 		}
+		pathFree(t, err)
+		if closes != 0 {
+			t.Errorf("the library closed %d descriptors it had handed to the engine, want 0", closes)
+		}
+		if err := seam.RewriteLayout(lock, 1); err != nil {
+			t.Errorf("RewriteLayout again under the same lease = %v, want nil", err)
+		}
+	})
+	t.Run("an engine close failing", func(t *testing.T) {
+		path := created(t)
+		lock := held(t, path)
+		restore := bolttable.SetEngineClose(func(closeEngine func() error) error {
+			if err := closeEngine(); err != nil {
+				return err
+			}
+			return &fs.PathError{Op: "close", Path: path, Err: syscall.EIO}
+		})
+		err := seam.RewriteLayout(lock, 1)
+		restore()
+		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, syscall.EIO) {
+			t.Errorf("RewriteLayout = %v, want ErrCloseFailed with EIO", err)
+		}
+		pathFree(t, err)
+		release(t, lock)
+		wantStored(t, open(t, path), 1)
 	})
 	t.Run("a layout outside a uint32", func(t *testing.T) {
 		path := created(t)
-		if err := rewrite(t, path, seam.Rewriting{Layout: -int(bolttable.ServedLayout) - 1}); !errors.Is(err, bolttable.ErrMisuse) {
-			t.Errorf("Rewrite = %v, want ErrMisuse", err)
+		if err := rewrite(t, path, -int(bolttable.ServedLayout)-1); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("RewriteLayout = %v, want ErrMisuse", err)
+		}
+		restore := bolttable.SetServedLayout(math.MaxUint32)
+		err := rewrite(t, path, 1)
+		restore()
+		if !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("RewriteLayout past the top layout = %v, want ErrMisuse", err)
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)

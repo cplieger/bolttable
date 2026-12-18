@@ -1,8 +1,8 @@
 // Package seam holds the setters through which the test kits reach the
-// core's unexported test faults and rewrites, and the readers through
-// which bolttabletest's golden helpers call declared functions no exported
-// handle exposes. The core assigns each one when it is initialised;
-// nothing else assigns them.
+// core's unexported test faults and fixture rewrite, and the readers
+// through which bolttabletest's golden helpers call declared functions no
+// exported handle exposes. The core assigns each one when it is
+// initialised; nothing else assigns them.
 package seam
 
 import (
@@ -79,21 +79,10 @@ var SetFaults func(o any, f Faults)
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
 
-// Rewrite is assigned by the core, for the test kits' fixtures: it
-// applies r in one engine transaction to the stopped store file lock
-// leases, a held *bolttable.Lock, and answers ErrLocked while a DB or Live
-// runs under lock or another open holds the file. The core encodes every
-// record it changes.
-var Rewrite func(lock any, r Rewriting) error
-
-// Rewriting is what Rewrite changes; its zero value changes nothing.
-type Rewriting struct {
-	// Layout is added to the layout the build serves, and the sum stored
-	// as the file's layout; zero keeps the stored layout.
-	Layout int
-	// Block adds to the first table the file's manifests store a
-	// non-unique index no declaration can name, unless that table holds
-	// it, so an open declaring that table needs the index's rebuild, a
-	// step the build lacks, and answers ErrUpgradeBlocked.
-	Block bool
-}
+// RewriteLayout is assigned by the core, for the test kits' fixtures: it
+// stores the layout the build serves plus offset as the layout of the
+// stopped store file lock leases, a held *bolttable.Lock whose file name
+// is already durable. It answers ErrLocked while a DB or Live runs under
+// lock or another open holds the file, and a *bolttable.FileError with
+// FileInstall while the path's install mark stands.
+var RewriteLayout func(lock any, offset int) error

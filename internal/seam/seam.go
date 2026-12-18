@@ -79,11 +79,11 @@ var SetFaults func(o any, f Faults)
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
 
-// Rewrite is assigned by the core, for the test kits' fixtures of a
-// stopped store: it applies r in one engine transaction to the store file
-// lock leases, a held *bolttable.Lock, opened through the lease's
-// directory, answering ErrLocked while a DB runs under lock or another
-// open holds the file. The core encodes every record it changes.
+// Rewrite is assigned by the core, for the test kits' fixtures: it
+// applies r in one engine transaction to the stopped store file lock
+// leases, a held *bolttable.Lock, and answers ErrLocked while a DB or Live
+// runs under lock or another open holds the file. The core encodes every
+// record it changes.
 var Rewrite func(lock any, r Rewriting) error
 
 // Rewriting is what Rewrite changes; its zero value changes nothing.
@@ -93,7 +93,7 @@ type Rewriting struct {
 	Layout int
 	// Block adds to the first table the file's manifests store a
 	// non-unique index no declaration can name, unless that table holds
-	// it, so the build's open needs the index's rebuild, a step it lacks,
-	// and answers ErrUpgradeBlocked.
+	// it, so an open declaring that table needs the index's rebuild, a
+	// step the build lacks, and answers ErrUpgradeBlocked.
 	Block bool
 }

@@ -22,7 +22,7 @@ const blockedIndex = "_blocked"
 func rewrite(lock any, r seam.Rewriting) (err error) {
 	l, ok := lock.(*Lock)
 	if !ok || l == nil || l.anchor == nil {
-		return fmt.Errorf("%w: Rewrite: a %T is not a lease", ErrMisuse, lock)
+		return fmt.Errorf("%w: Rewrite needs a held *bolttable.Lock", ErrMisuse)
 	}
 	layout := int64(servedLayout) + int64(r.Layout)
 	if layout < 0 || layout > math.MaxUint32 {
@@ -36,15 +36,19 @@ func rewrite(lock any, r seam.Rewriting) (err error) {
 	if err != nil {
 		return err
 	}
-	if lerr := lockData(f, "", true); lerr != nil {
+	if perr := prepareRewrite(f, r != seam.Rewriting{}); perr != nil || r == (seam.Rewriting{}) {
 		closeDescriptor(f)
-		return lerr
+		return perr
 	}
 	e, err := startEngine(f, false, openLogger(nil, ""))
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, engineCause(e.Close())) }()
+	defer func() {
+		if cerr := e.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
+		}
+	}()
 	var changed error // change's own answer, which is path-free
 	err = e.Update(func(tx *bbolt.Tx) error {
 		changed = change(tx, r, layout)
@@ -54,6 +58,23 @@ func rewrite(lock any, r seam.Rewriting) (err error) {
 		return changed
 	}
 	return engineCause(err)
+}
+
+// prepareRewrite takes f's engine lock and checks its pages as an open
+// does, and for a rewrite that writes makes the meta pages durable first.
+func prepareRewrite(f *os.File, write bool) error {
+	if err := lockData(f, "", true); err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return fileError(FileData, "", err)
+	}
+	pages, err := checkPages(f, fi.Size())
+	if err != nil || !write {
+		return err
+	}
+	return durableMeta(f, pages)
 }
 
 func change(tx *bbolt.Tx, r seam.Rewriting, layout int64) error {

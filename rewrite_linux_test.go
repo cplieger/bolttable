@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -82,8 +83,15 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 	})
 	t.Run("the zero value", func(t *testing.T) {
 		path := created(t)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := rewrite(t, path, seam.Rewriting{}); err != nil {
 			t.Fatal(err)
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+			t.Errorf("the zero value changed the file (read error %v)", err)
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open = %v, want nil", err)
@@ -143,8 +151,8 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 		if cerr := db.Close(ctx); cerr != nil {
 			t.Fatal(cerr)
 		}
-		if err == nil {
-			t.Error("Rewrite = nil beside a read-only open, want the engine's refusal")
+		if !errors.Is(err, bolttable.ErrLocked) {
+			t.Errorf("Rewrite = %v beside a read-only open, want ErrLocked", err)
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)
@@ -165,8 +173,6 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 		}
 	})
 	t.Run("a store put at the path after the lease", func(t *testing.T) {
-		// The lease's directory is renamed and another store created at
-		// the leased path: the rewrite changes the leased file alone.
 		dir := t.TempDir()
 		parent := filepath.Join(dir, "a")
 		if err := os.Mkdir(parent, 0o700); err != nil {
@@ -208,6 +214,18 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Error("open of the leased store = nil error, want a *LayoutError")
 		}
 	})
+	t.Run("an empty file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "empty.db")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rewrite(t, path, seam.Rewriting{Layout: 1}); !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("Rewrite = %v, want ErrInvalidFile", err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
+			t.Errorf("Rewrite wrote the empty file (%v)", err)
+		}
+	})
 	t.Run("a missing file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "absent.db")
 		if err := rewrite(t, path, seam.Rewriting{Layout: 1}); !errors.Is(err, fs.ErrNotExist) {
@@ -231,14 +249,19 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
-		err = rewrite(t, path, seam.Rewriting{Block: true})
+		err = rewrite(t, path, seam.Rewriting{Layout: 1, Block: true})
 		if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(fmt.Sprint(err), "the file stores no table") {
 			t.Errorf("Rewrite = %v, want ErrMisuse saying the file stores no table", err)
 		}
+		db, err = bolttable.Open(t.Context(), path, s, storeOptions())
+		if err != nil {
+			t.Fatalf("open after the refused rewrite = %v, want nil: the layout rolled back", err)
+		}
+		closeDB(t, db)
 	})
 	t.Run("an engine open failing on a short name", func(t *testing.T) {
-		// A one-letter name occurs in any text, so only a projection that
-		// cuts no text keeps the errno's words whole.
+		// The file's one-letter name, e, occurs in EIO's own words, so a
+		// projection that cut the name out of the text would break them.
 		dir := t.TempDir()
 		path := filepath.Join(dir, "e")
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
@@ -246,7 +269,10 @@ func TestRewriteChangesWhatItNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
-		restore := bolttable.SetEngineOpen(func(p string, _ os.FileMode, _ *bbolt.Options) (*bbolt.DB, error) {
+		restore := bolttable.SetEngineOpen(func(p string, _ os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+			if f, err := o.OpenFile(p, os.O_RDWR, 0); err == nil {
+				_ = f.Close() // bbolt closes the file it took when its open fails
+			}
 			return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.EIO}
 		})
 		defer restore()

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -619,6 +620,38 @@ func TestDamagedStampRecordReplaced(t *testing.T) {
 	for _, r := range roRec.all() {
 		if r.Message == "bolttable.stamp.record_replaced" {
 			t.Error("a read-only open logged record_replaced")
+		}
+	}
+}
+
+func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
+	stored := storedPair().kind("app", true)
+	path := createContract(t, stored)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket(bolttable.LibraryBucket).Put([]byte("stamp"), make([]byte, 7))
+	})
+	refusing := storedPair().kind("app", false).with("app.t", func(d *ctable) { d.rev = "b" })
+	for _, arm := range []struct {
+		name    string
+		c       contract
+		refused bool
+	}{{"refused", refusing, true}, {"served", stored, false}} {
+		rec, logger := newRecorder()
+		db, err := bolttable.Open(t.Context(), path, arm.c.schema(t), bolttable.Options{Name: "app", Logger: logger})
+		if db != nil {
+			closeDB(t, db)
+		}
+		if _, ok := errors.AsType[*bolttable.ContractError](err); ok != arm.refused {
+			t.Fatalf("the %s open = %v", arm.name, err)
+		}
+		lines := 0
+		for _, r := range rec.all() {
+			if r.Message == "bolttable.stamp.record_replaced" {
+				lines++
+			}
+		}
+		if want := map[bool]int{true: 0, false: 1}[arm.refused]; lines != want {
+			t.Errorf("the %s open logged %d record_replaced lines, want %d", arm.name, lines, want)
 		}
 	}
 }

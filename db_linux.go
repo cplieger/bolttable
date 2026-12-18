@@ -381,11 +381,11 @@ func (op *opening) planningRead() error {
 		}
 		return err
 	})
-	if !stampWell {
-		eventStampRecordReplaced.log(op.logger)
-	}
 	if err != nil {
 		return err
+	}
+	if !stampWell {
+		eventStampRecordReplaced.log(op.logger)
 	}
 	if err := step(op.ctx, "library"); err != nil {
 		return err
@@ -415,8 +415,6 @@ func (op *opening) planningRead() error {
 	return op.readBack(p)
 }
 
-// readBack is the open's read after p's commit point: the entries it
-// wrote, whether the log is due a trim, and the pending resets it logs.
 func (op *opening) readBack(p *plan) error {
 	var pending [][2]string
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
@@ -427,8 +425,11 @@ func (op *opening) readBack(p *plan) error {
 		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
 		return derr
 	})
+	if err != nil {
+		return err
+	}
 	logPending(op.logger, pending)
-	return err
+	return nil
 }
 
 // upgradeFailed is err, a failure of the open's copy or commit point,
@@ -441,7 +442,8 @@ func upgradeFailed(err error) error {
 }
 
 // readLibrary runs read in one read transaction of e. read calls no app
-// code, the logger included: a panic in it answers ErrInvalidFile.
+// code, the logger included, so its guards never class an app's panic as
+// the file's.
 func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 	tx, err := beginEngine(e, false)
 	if err != nil {
@@ -534,12 +536,12 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, f *os.File, abs string, s *
 		}
 		return cerr
 	})
-	logPending(logger, pending)
-	if err == nil {
-		err = step(ctx, "library")
-	}
 	if err != nil {
 		return nil, err
+	}
+	logPending(logger, pending)
+	if serr := step(ctx, "library"); serr != nil {
+		return nil, serr
 	}
 	r := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
 	r.refused, r.damage, r.fp = refused, &logDamage{logger: logger}, fp

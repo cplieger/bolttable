@@ -136,13 +136,13 @@ var ErrLocked = errors.New("bolttable: store is locked by another holder")
 var ErrInvalidFile = errors.New("bolttable: not a valid store file")
 
 // ErrReadFault reports a page of the store file that could not be read. At
-// open: a page check or engine open read that failed or met a memory fault,
-// which leaves the file as it found it, or a memory fault in the open's
-// library reads. Later: a memory fault while the engine reads a mapped page,
-// which a read or write answers (a mutation's poisons its transaction) and a
-// commit joins under ErrCommit or ErrCommitUnknown; the store stays open. A
-// fault in the engine's begin of a transaction, or in its scan for the free
-// pages of a file that stores no freelist, ends the process instead.
+// open: a page check read that failed or met a memory fault, which leaves
+// the file as it found it, an engine open read that failed or faulted, or
+// a memory fault in the open's library reads. Later: a memory fault while
+// the engine reads a mapped page, which a read or write answers (a
+// mutation's poisons its transaction) and a commit joins under ErrCommit or
+// ErrCommitUnknown; the store stays open. A fault in the engine's begin of a
+// transaction or in its scan for free pages ends the process instead.
 var ErrReadFault = errors.New("bolttable: a page of the store file could not be read")
 
 // ErrFileRefused matches a *FileError.

@@ -21,8 +21,7 @@ type lastStamp struct {
 }
 
 // readStampRecord decodes lib's stamp record; well is false for a record
-// present but not 8 bytes, which reads as absent, so the next stamped
-// commit replaces it and stamped writes never stop on it.
+// present but not 8 bytes, which reads as absent.
 func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 	v := lib.Get(stampKeyName)
 	switch {

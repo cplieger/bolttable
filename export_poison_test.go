@@ -18,6 +18,14 @@ func SetCursorHook(f func()) (restore func()) {
 	return func() { cursorHook = prev }
 }
 
+// SetFaultHook runs f at the start of each guarded engine body with its
+// site's name.
+func SetFaultHook(f func(site string)) (restore func()) {
+	prev := faultHook
+	faultHook = f
+	return func() { faultHook = prev }
+}
+
 // RefusalCheckOn reports whether this build checks that no clean refusal
 // follows a write.
 func RefusalCheckOn() bool { return refusalCheck }

@@ -268,12 +268,17 @@ func (tx *Tx) clearAcknowledged() error {
 	if tx.clear == nil {
 		return nil
 	}
-	j := tx.phys.tx.Bucket(libraryBucket).Bucket(journalBucket)
 	var pending []string
-	for i, k := range tx.clear.keys {
-		if j != nil && j.Get(k) != nil {
-			pending = append(pending, tx.clear.tables[i])
+	if err := guardFault("clear acknowledgement", func() error {
+		j := tx.phys.tx.Bucket(libraryBucket).Bucket(journalBucket)
+		for i, k := range tx.clear.keys {
+			if j != nil && j.Get(k) != nil {
+				pending = append(pending, tx.clear.tables[i])
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if len(pending) > 0 {
 		return fmt.Errorf("%w: table %s", ErrClearUnacknowledged, strings.Join(pending, ", "))

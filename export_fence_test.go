@@ -8,6 +8,14 @@ func SetLatchHook(f func(step int)) (restore func()) {
 	return func() { latchHook = prev }
 }
 
+// SetRollbackHook runs f in place of every engine rollback of a write
+// transaction, given the engine's own, until restore is called.
+func SetRollbackHook(f func(rollback func() error) error) (restore func()) {
+	prev := rollbackHook
+	rollbackHook = f
+	return func() { rollbackHook = prev }
+}
+
 // SetRollbackPanicFirst makes every engine rollback of a write transaction
 // panic before it runs, leaving the engine's writer lock held, until
 // restore is called.

@@ -88,11 +88,13 @@ func (p *physical) writeStamp() error {
 		return nil
 	}
 	b := binary.BigEndian.AppendUint64(nil, uint64(p.stamp)) //nolint:gosec // the record is two's complement
-	if err := p.tx.Bucket(libraryBucket).Put(stampKeyName, b); err != nil {
-		return engineFault("write the stamp record", err)
-	}
-	p.writes++
-	return nil
+	return guardFault("stamp", func() error {
+		if err := p.tx.Bucket(libraryBucket).Put(stampKeyName, b); err != nil {
+			return engineFault("write the stamp record", err)
+		}
+		p.writes++
+		return nil
+	})
 }
 
 // StampHead returns the last commit stamp the file holds, as this

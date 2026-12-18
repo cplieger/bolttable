@@ -17,11 +17,11 @@ import (
 type physical struct {
 	tx       *bbolt.Tx
 	last     *lastStamp
-	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
-	rolled   error             // that panic: an open answers it, a DB's fence carries it
-	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
-	runs     []*Tx             // the runs that succeeded in this transaction, in join order
-	head     head              // the head as the last run reserved it, read once
+	panicked func(error) // abandons the engine when its rollback does not finish; a DB's also fences the open
+	rolled   error       // why: an open answers it, a DB's fence carries it
+	flagged  []driftFlag // the tables whose drift flags this transaction wrote, each once
+	runs     []*Tx       // the runs that succeeded in this transaction, in join order
+	head     head        // the head as the last run reserved it, read once
 	stamp    int64
 	writes   int
 	keep     uint64 // the handle's, which logChange and logMark trim by
@@ -61,9 +61,9 @@ func (h *handle) beginWrite() (*physical, error) {
 	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
 }
 
-// abandon marks h's engine abandoned after its rollback panicked: the
-// engine's close would wait forever on the writer lock the panic left held.
-func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
+// abandon marks h's engine abandoned after its rollback did not finish:
+// the engine's close would wait forever on the writer lock it left held.
+func (h *handle) abandon(error) { h.ws.abandoned.Store(true) }
 
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
@@ -106,16 +106,16 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 	return db.appendDelivery(p.runs), nil
 }
 
-// rollback rolls the engine transaction back once; a panic in the
-// engine's rollback goes to p.panicked and stays in p.rolled.
+// rollback rolls the engine transaction back once; a rollback that did
+// not finish goes to p.panicked and stays in p.rolled.
 func (p *physical) rollback() {
 	if p.ended {
 		return
 	}
 	p.ended = true
-	if pe := rollbackEngine(p.tx); pe != nil {
-		p.rolled = pe
-		p.panicked(pe)
+	if err := rollbackEngine(p.tx); err != nil {
+		p.rolled = err
+		p.panicked(err)
 	}
 }
 
@@ -128,15 +128,24 @@ func (p *physical) answer(err error) error {
 	return err
 }
 
-// rollbackEngine calls the engine's Rollback, answering a panic inside it.
-func rollbackEngine(tx *bbolt.Tx) *PanicError {
-	return enginePanic(catch(func() {
+// rollbackEngine calls the engine's Rollback, which rereads the freelist
+// page of a write transaction: nil, ErrReadFault for a memory fault inside
+// it, or the *PanicError of any other panic.
+func rollbackEngine(tx *bbolt.Tx) error {
+	faulted, pe := faultCatch(func() {
 		if rollbackHook != nil {
 			_ = rollbackHook(tx.Rollback)
 			return
 		}
 		_ = tx.Rollback()
-	}))
+	})
+	if faulted {
+		return pageFault()
+	}
+	if p := enginePanic(pe); p != nil {
+		return p
+	}
+	return nil
 }
 
 // enginePanic is pe, a panic the engine raised, with an error Value
@@ -219,18 +228,51 @@ func commitEngine(tx *bbolt.Tx) error {
 // reading a page answers ErrReadFault, any other panic its *PanicError,
 // and a returned error its engineCause.
 func guardCommit(commit func() error) error {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var err error
-	if pe := catch(func() { err = commit() }); pe != nil {
-		if isFault(pe.Value) {
-			return pageFault()
-		}
+	faulted, pe := faultCatch(func() { err = commit() })
+	switch {
+	case faulted:
+		return pageFault()
+	case pe != nil:
 		return enginePanic(pe)
 	}
 	return engineCause(err)
 }
 
 func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }
+
+// faultCatch runs f with a memory fault as a panic: faulted reports a
+// memory fault reading a page, pe any other panic that ended f.
+func faultCatch(f func()) (faulted bool, pe *PanicError) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	if pe = catch(f); pe != nil && isFault(pe.Value) {
+		return true, nil
+	}
+	return false, pe
+}
+
+// faultHook, nil outside tests, runs at the start of each guardFault body
+// with its site's name.
+var faultHook func(site string)
+
+// guardFault runs do, which makes engine calls: a memory fault in it
+// answers ErrReadFault, and any other panic goes on to the caller.
+func guardFault(site string, do func() error) error {
+	var err error
+	faulted, pe := faultCatch(func() {
+		if faultHook != nil {
+			faultHook(site)
+		}
+		err = do()
+	})
+	switch {
+	case faulted:
+		return pageFault()
+	case pe != nil:
+		panic(pe.Value)
+	}
+	return err
+}
 
 // isFault reports whether v is the runtime's error for a memory fault
 // under debug.SetPanicOnFault, the one panic value that carries the

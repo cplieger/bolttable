@@ -820,7 +820,7 @@ func commitPoint(h *handle, p *plan) (err error) {
 		ph.rollback()
 		err = ph.answer(err)
 	}()
-	if err := p.write(ph); err != nil {
+	if err := guardFault("upgrade", func() error { return p.write(ph) }); err != nil {
 		return err
 	}
 	ph.writes++

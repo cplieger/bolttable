@@ -1,9 +1,6 @@
 package bolttable
 
-import (
-	"errors"
-	"runtime/debug"
-)
+import "errors"
 
 // Test seams, off outside tests: refusalCheck panics when a clean refusal
 // follows a write, cursorHook runs inside each mutation's engine read of
@@ -47,7 +44,7 @@ func (tx *Tx) mutate(do func() error) error {
 	}
 	tx.mutated = true
 	before := tx.phys.writes
-	err := guardMutation(do)
+	err := guardFault("mutation", do)
 	if r, ok := errors.AsType[refusal](err); ok {
 		if refusalCheck && tx.phys.writes != before {
 			panic("bolttable: a clean refusal followed a write")
@@ -56,21 +53,6 @@ func (tx *Tx) mutate(do func() error) error {
 	}
 	if err != nil {
 		tx.fault = err
-	}
-	return err
-}
-
-// guardMutation answers ErrReadFault for a memory fault in do, which
-// reads the file's pages through the engine; any other panic is not the
-// file's and goes on to the caller.
-func guardMutation(do func() error) error {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	var err error
-	if pe := catch(func() { err = do() }); pe != nil {
-		if !isFault(pe.Value) {
-			panic(pe.Value)
-		}
-		return pageFault()
 	}
 	return err
 }

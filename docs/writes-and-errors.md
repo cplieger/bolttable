@@ -38,6 +38,8 @@ A declared function's failure, an index extractor's error or panic for instance,
 
 `ErrInvalidFile`, class `damaged`, means the engine cannot use the file's bytes: they failed a check, or the engine panicked on a page it cannot use, so a backup is the way back. `ErrReadFault`, class `unreadable`, means a page of the file could not be read, so its bytes were never judged. An open store stays open, and a retried call may meet the same fault; a reopen (`Live.Reopen` or a restart) runs the page check again and answers `ErrInvalidFile` only if the bytes it then reads fail a check. A write that met a read fault is `OutcomeWriteFault`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`.
 
+Two engine steps end the process on a read fault instead of answering `ErrReadFault`: the engine's begin of a transaction, which reads the meta pages while it holds the engine's own locks, and its scan for free pages when it opens a file that stores no freelist (this library always stores one). Recovered there, the fault would leave every later call and the close waiting forever. After the restart, the open's page check reads the file again: a page it still cannot read answers `ErrReadFault`.
+
 `ErrClosed` is matched by a `*ClosedError` and nothing else. The failure that closed a `Live` is read through `Live.Err`, never wrapped into the call's answer. A writer that runs on its own schedule reads `ErrClosed` as a skipped write.
 
 `ErrCommit` and `ErrCommitUnknown` are two outcomes, and neither ever matches the other. `ErrCommit` means nothing is visible. `ErrCommitUnknown` means the commit may be visible and durable. A failed remap of the file's mapping inside a commit is an unknown commit.

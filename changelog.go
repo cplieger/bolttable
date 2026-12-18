@@ -83,8 +83,8 @@ func readHead(tx *bbolt.Tx) (head, error) {
 // head once per physical transaction.
 func (p *physical) reserve() (uint64, error) {
 	if !p.headRead {
-		h, err := readHead(p.tx)
-		if err != nil {
+		var h head
+		if err := guardFault("change log head", func() (err error) { h, err = readHead(p.tx); return err }); err != nil {
 			return 0, err
 		}
 		p.head, p.headRead = h, true
@@ -98,21 +98,23 @@ func (p *physical) reserve() (uint64, error) {
 // logChange writes c's kind-0 entry, moves the head to c.Rev and runs
 // the commit's trim.
 func (p *physical) logChange(c *Change) error {
-	lib := p.tx.Bucket(libraryBucket)
-	lb, err := lib.CreateBucketIfNotExists(logBucket)
-	if err != nil {
-		return engineFault("create the change log", err)
-	}
-	if err := lb.Put(revKey(c.Rev), encodeEntry(c)); err != nil {
-		return engineFault("write a change-log entry", err)
-	}
-	b := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(make([]byte, 0, 16), c.Rev), p.head.lastMark)
-	if err := lib.Put(headKeyName, b); err != nil {
-		return engineFault("write the head record", err)
-	}
-	p.writes += 2
-	p.head.rev = c.Rev
-	return p.trimFirst(lb, c.Rev)
+	return guardFault("change log", func() error {
+		lib := p.tx.Bucket(libraryBucket)
+		lb, err := lib.CreateBucketIfNotExists(logBucket)
+		if err != nil {
+			return engineFault("create the change log", err)
+		}
+		if err := lb.Put(revKey(c.Rev), encodeEntry(c)); err != nil {
+			return engineFault("write a change-log entry", err)
+		}
+		b := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(make([]byte, 0, 16), c.Rev), p.head.lastMark)
+		if err := lib.Put(headKeyName, b); err != nil {
+			return engineFault("write the head record", err)
+		}
+		p.writes += 2
+		p.head.rev = c.Rev
+		return p.trimFirst(lb, c.Rev)
+	})
 }
 
 // trimFirst is the commit's trim after p logged rev: the first stored

@@ -31,14 +31,15 @@ type birth struct {
 	schema *Schema
 	init   func(*Tx) error
 	before beforeCommitFunc
-	data   *dataFile // the work/ file the birth writes
-	keep   uint64    // Options.retention, which the logged birth trims by
+	data   *dataFile      // the work/ file the birth writes
+	keep   uint64         // Options.retention, which the logged birth trims by
+	fp     fingerprintKey // the one records wrote
 }
 
 // write runs the birth of the store at path in tx, which the caller
 // commits or rolls back; init's Tx context is ctx with a marker of no open.
 func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
-	if err := b.records(tx); err != nil {
+	if err := guardFault("birth records", func() error { return b.records(tx) }); err != nil {
 		return err
 	}
 	if b.init == nil {
@@ -46,7 +47,7 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	}
 	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx, keep: b.keep}, b.schema)
 	t.run.birth, t.run.removals = true, b.before != nil
-	t.read.data = b.data
+	t.read.data, t.read.fp = b.data, b.fp
 	defer t.read.end()
 	initErr := runInit(b.init, t)
 	t.read.end()
@@ -62,9 +63,11 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 // records writes the schema's own records: the library bucket's, then
 // every namespace's manifest and buckets.
 func (b *birth) records(tx *bbolt.Tx) error {
-	if _, err := newFingerprintKey(tx); err != nil {
-		return err
+	fp, ferr := newFingerprintKey(tx)
+	if ferr != nil {
+		return ferr
 	}
+	b.fp = fp
 	lib := tx.Bucket(libraryBucket)
 	if err := b.libraryRecords(lib); err != nil {
 		return err

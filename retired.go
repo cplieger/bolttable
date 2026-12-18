@@ -314,8 +314,8 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	}
 	defer p.rollback()
 	c := &retiredChunk{}
-	if finished, err = c.retire(p.tx.Bucket(libraryBucket)); err != nil {
-		return nil, c.keys, false, err
+	if ferr := guardFault("retired area", func() (rerr error) { finished, rerr = c.retire(p.tx.Bucket(libraryBucket)); return rerr }); ferr != nil {
+		return nil, c.keys, false, ferr
 	}
 	p.writes = c.writes
 	if retiredTxFault != nil {

@@ -41,7 +41,7 @@ var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 // names the operation in a *SpaceError. Every failure discards the
 // pending file.
 func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string, lg *slog.Logger) (string, error) {
-	read, err := src.Begin(false)
+	read, err := beginEngine(src, false)
 	if err != nil {
 		return "", engineFault("begin the copy's read", err)
 	}
@@ -127,11 +127,11 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	}
 	w := &copyWriter{ctx: ctx, dst: e}
 	defer func() {
-		if pe := w.rollback(); pe != nil {
+		if rerr := w.rollback(); rerr != nil {
 			// The engine's close would wait forever on the writer lock the
-			// panic left held.
+			// rollback left held.
 			releaseEngineFile(f)
-			err = errors.Join(err, pe)
+			err = errors.Join(err, rerr)
 			return
 		}
 		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
@@ -251,7 +251,7 @@ func (w *copyWriter) room(n int) error {
 		if err := w.ctx.Err(); err != nil {
 			return err
 		}
-		tx, err := w.dst.Begin(true)
+		tx, err := beginEngine(w.dst, true)
 		if err != nil {
 			return engineCause(err)
 		}
@@ -297,9 +297,9 @@ func (w *copyWriter) commit() error {
 	return nil
 }
 
-// rollback rolls the open transaction back, if any, answering a panic in
-// the engine's rollback.
-func (w *copyWriter) rollback() *PanicError {
+// rollback rolls the open transaction back, if any, answering a rollback
+// that did not finish.
+func (w *copyWriter) rollback() error {
 	tx := w.tx
 	if tx == nil {
 		return nil

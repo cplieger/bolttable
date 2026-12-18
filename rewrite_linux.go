@@ -42,18 +42,42 @@ func rewriteLayout(lock any, offset int) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if cerr := engineClose(e.Close); cerr != nil {
-			err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
-		}
-	}()
-	return engineCause(e.Update(func(tx *bbolt.Tx) error {
+	abandoned, err := writeLayout(e, uint32(layout))
+	if abandoned {
+		// The engine's close would wait forever on the writer lock the
+		// rollback left held.
+		releaseEngineFile(f)
+		return err
+	}
+	if cerr := engineClose(e.Close); cerr != nil {
+		err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
+	}
+	return err
+}
+
+// writeLayout writes the layout record in one write transaction of e;
+// abandoned reports a rollback that did not finish.
+func writeLayout(e *bbolt.DB, layout uint32) (abandoned bool, err error) {
+	tx, err := beginEngine(e, true)
+	if err != nil {
+		return false, engineCause(err)
+	}
+	err = guardFault("layout rewrite", func() error {
 		lib := tx.Bucket(libraryBucket)
 		if lib == nil {
 			return &CorruptError{Namespace: libraryName, What: CorruptRecord}
 		}
-		return lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, uint32(layout))) //nolint:gosec // G115: rewriteLayout checks that layout fits a uint32
-	}))
+		return engineCause(lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, layout)))
+	})
+	if err == nil {
+		err = commitEngine(tx)
+	}
+	if err != nil {
+		if rerr := rollbackEngine(tx); rerr != nil {
+			return true, errors.Join(err, rerr)
+		}
+	}
+	return false, err
 }
 
 // markAbsent sets up no directory, so a copied fixture's tree stays as

@@ -53,11 +53,11 @@ func GoldenKeys[K any](t testing.TB, c bolttable.KeyCodec[K], path string, cases
 // GoldenValues pins the forms a value codec emits. For each case it
 // compares the value's encoding with the bytes the file records, then
 // checks that the recorded bytes decode to the case's value
-// (reflect.DeepEqual). Under the revision the file records, a changed
-// encoding or decoding fails and is never rewritten; under a changed
-// revision UPDATE_GOLDEN=1 rewrites the file. A decoder that learns to read
-// another form while Append's bytes stay the same passes with the file
-// unchanged.
+// (reflect.DeepEqual), so under JSON a Canonical type's case is canonical.
+// Under the revision the file records, a changed encoding or decoding
+// fails and is never rewritten; under a changed revision UPDATE_GOLDEN=1
+// rewrites the file. A decoder that learns to read another form while
+// Append's bytes stay the same passes with the file unchanged.
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V) {
 	t.Helper()
 	GoldenValuesEqual(t, c, path, cases, func(a, b V) bool { return reflect.DeepEqual(a, b) })

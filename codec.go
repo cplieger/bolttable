@@ -71,8 +71,10 @@ type JSONOptions struct {
 // interface member's numbers as json.Number, so a rewrite never rounds
 // one, and refuses data after the value.
 func JSON[V any](o JSONOptions) Codec[V] {
-	w, err := walkJSON(reflect.TypeFor[V]())
-	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped)}
+	t := reflect.TypeFor[V]()
+	w, err := walkJSON(t)
+	_, canonical := any(*new(V)).(Canonical[V])
+	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped), canonical: canonical && t.Kind() != reflect.Pointer}
 	if err == nil {
 		c.built = w.built()
 		c.desc = newDescriptor(w.members)
@@ -80,20 +82,34 @@ func JSON[V any](o JSONOptions) Codec[V] {
 	return c
 }
 
+// Canonical is a value type with one canonical form per meaning, which
+// JSON[V] encodes. Canonical returns a new value and never mutates the
+// receiver's memory, nor a slice, map or pointer the receiver reaches.
+// JSON detects it only in the method set of a V that is neither a pointer
+// nor an interface type; a Canonical declared on *V is not detected.
+type Canonical[V any] interface {
+	Canonical() V
+}
+
 // jsonCodec is JSON's codec; revision is the app's part of its revision.
 type jsonCodec[V any] struct {
-	descErr  error
-	built    map[string]builtMember
-	revision string
-	desc     Descriptor
-	dropped  []Dropped
+	descErr   error
+	built     map[string]builtMember
+	revision  string
+	desc      Descriptor
+	dropped   []Dropped
+	canonical bool
 }
 
 func (jsonCodec[V]) Format() string       { return "bolttable.json" }
 func (c jsonCodec[V]) Revision() string   { return c.revision + "+j1" }
 func (c jsonCodec[V]) Schema() Descriptor { return c.desc }
 
-func (jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
+func (c jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
+	if c.canonical && v != nil {
+		w := any(*v).(Canonical[V]).Canonical() //nolint:errcheck // JSON sets canonical only when V implements Canonical[V]
+		v = &w
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err

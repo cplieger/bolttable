@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -284,5 +285,78 @@ func TestJSONCodec(t *testing.T) {
 	}
 	if !errors.Is(defineValue(t, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a+b"})), bolttable.ErrMisuse) {
 		t.Error("a JSON codec whose declared revision holds + was accepted")
+	}
+}
+
+// tagSet is a set held as a slice, so every order of its tags means the
+// same set.
+type tagSet struct {
+	Tags []string `json:"tags"`
+}
+
+func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
+
+type pointerSet struct {
+	Tags []string `json:"tags"`
+}
+
+func (s *pointerSet) Canonical() pointerSet {
+	return pointerSet{Tags: slices.Sorted(slices.Values(s.Tags))}
+}
+
+type tagRow struct {
+	Tags []string `json:"tags"`
+}
+
+type privateTags struct{ tags []string }
+
+func (s *privateTags) MarshalJSON() ([]byte, error) { return json.Marshal(s.tags) }
+
+func (s privateTags) Canonical() privateTags {
+	return privateTags{tags: slices.Sorted(slices.Values(s.tags))}
+}
+
+func (r tagRow) Canonical() *tagRow { return &tagRow{Tags: slices.Sorted(slices.Values(r.Tags))} }
+
+var (
+	_ bolttable.Canonical[tagSet]  = tagSet{}
+	_ bolttable.Canonical[*tagRow] = (*tagRow)(nil)
+)
+
+func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
+	var nilRow *tagRow
+	for _, c := range []struct {
+		name   string
+		append func() ([]byte, error)
+		want   string
+	}{
+		{"a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, &tagSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["a","b"]}`},
+		{"a value type whose pointer has the JSON form", func() ([]byte, error) {
+			return bolttable.JSON[privateTags](bolttable.JSONOptions{}).Append(nil, &privateTags{tags: []string{"b", "a"}})
+		}, `["a","b"]`},
+		{"a Canonical declared on the pointer", func() ([]byte, error) {
+			return bolttable.JSON[pointerSet](bolttable.JSONOptions{}).Append(nil, &pointerSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["b","a"]}`},
+		{"a pointer type", func() ([]byte, error) {
+			v := &tagRow{Tags: []string{"b", "a"}}
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &v)
+		}, `{"tags":["b","a"]}`},
+		{"a nil value of a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil value of a plain type", func() ([]byte, error) {
+			return bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil row of a pointer type", func() ([]byte, error) {
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &nilRow)
+		}, "null"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if b, err := c.append(); string(b) != c.want || err != nil {
+				t.Errorf("Append = %q, %v; want %s and no error", b, err, c.want)
+			}
+		})
 	}
 }

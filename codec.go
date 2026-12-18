@@ -63,7 +63,7 @@ type JSONOptions struct {
 }
 
 // JSON returns a Codec over encoding/json with format "bolttable.json",
-// which encodes v.Canonical() in place of *v when V implements Canonical.
+// which encodes v.Canonical() in place of *v when it detects Canonical on V.
 // It describes V's type graph when called; DefineTable refuses it with
 // ErrMisuse when V holds a channel, function or complex number, a field
 // with the string option or a malformed tag name, a map key or interface
@@ -71,9 +71,10 @@ type JSONOptions struct {
 // text form that does not implement SchemaDescriber. Decode reads an
 // interface member's numbers as json.Number and refuses trailing data.
 func JSON[V any](o JSONOptions) Codec[V] {
-	w, err := walkJSON(reflect.TypeFor[V]())
+	t := reflect.TypeFor[V]()
+	w, err := walkJSON(t)
 	_, canonical := any(*new(V)).(Canonical[V])
-	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped), canonical: canonical}
+	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped), canonical: canonical && t.Kind() != reflect.Pointer}
 	if err == nil {
 		c.built = w.built()
 		c.desc = newDescriptor(w.members)
@@ -84,10 +85,9 @@ func JSON[V any](o JSONOptions) Codec[V] {
 // Canonical is a value type with one canonical form per meaning, which
 // JSON[V] encodes. Canonical returns a new value and never mutates the
 // receiver's memory, nor a slice, map or pointer the receiver reaches.
-// V implements it with a value receiver; a Canonical declared on *V is
-// not detected. A change to what it returns changes an emitted form, so
-// it takes a new JSONOptions.Revision. A GoldenValues case of such a V is
-// written in canonical form, since its recorded bytes decode to the case.
+// JSON detects it only on a V that is neither a pointer nor an interface
+// type, so through a value receiver; a Canonical declared on *V is not
+// detected.
 type Canonical[V any] interface {
 	Canonical() V
 }

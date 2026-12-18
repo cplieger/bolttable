@@ -512,13 +512,11 @@ type CallbackPanic struct {
 type Canonical[V any] interface {
 	Canonical() V
 }
-    Canonical is a value type with one canonical form per meaning,
-    which JSON[V] encodes. Canonical returns a new value and never mutates
-    the receiver's memory, nor a slice, map or pointer the receiver reaches.
-    V implements it with a value receiver; a Canonical declared on *V is not
-    detected. A change to what it returns changes an emitted form, so it takes
-    a new JSONOptions.Revision. A GoldenValues case of such a V is written in
-    canonical form, since its recorded bytes decode to the case.
+    Canonical is a value type with one canonical form per meaning, which JSON[V]
+    encodes. Canonical returns a new value and never mutates the receiver's
+    memory, nor a slice, map or pointer the receiver reaches. JSON detects it
+    only on a V that is neither a pointer nor an interface type, so through a
+    value receiver; a Canonical declared on *V is not detected.
 
 type Cascade struct {
 	// Has unexported fields.
@@ -669,8 +667,8 @@ type Codec[V any] interface {
     use.
 
 func JSON[V any](o JSONOptions) Codec[V]
-    JSON returns a Codec over encoding/json with format "bolttable.json",
-    which encodes v.Canonical() in place of *v when V implements Canonical. It
+    JSON returns a Codec over encoding/json with format "bolttable.json", which
+    encodes v.Canonical() in place of *v when it detects Canonical on V. It
     describes V's type graph when called; DefineTable refuses it with ErrMisuse
     when V holds a channel, function or complex number, a field with the string
     option or a malformed tag name, a map key or interface encoding/json cannot
@@ -2309,13 +2307,13 @@ what changed and the regeneration command.
 FUNCTIONS
 
 func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
-    CheckCanonical checks V's Canonical method over cases, each a list of
-    values of one meaning. For every value, the call leaves the value's own
-    encoding/json bytes as they were before it, and JSON[V] encodes the answer
+    CheckCanonical checks V's Canonical method over cases, each a list of values
+    of one meaning. For every value, the call leaves the value as encoding/json
+    sees it through a pointer, as JSON[V] does, and JSON[V] encodes the answer
     and the answer's Canonical() to the same bytes (idempotent by encoding).
     Every value of one case encodes to the same bytes, and values of different
-    cases encode to different bytes; that failure names both case indexes and
-    never a value.
+    cases encode to different bytes, so a Canonical that merges two meanings
+    fails, naming both case indexes and never a value.
 
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,
@@ -2355,12 +2353,13 @@ func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, P
 
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
     GoldenValues pins the forms a value codec emits. For each case it compares
-    the value's encoding with the bytes the file records, then checks that the
-    recorded bytes decode to the case's value (reflect.DeepEqual). Under the
-    revision the file records, a changed encoding or decoding fails and is never
-    rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
-    A decoder that learns to read another form while Append's bytes stay the
-    same passes with the file unchanged.
+    the value's encoding with the bytes the file records, then checks that
+    the recorded bytes decode to the case's value (reflect.DeepEqual),
+    so a Canonical type's case is in canonical form. Under the revision the
+    file records, a changed encoding or decoding fails and is never rewritten;
+    under a changed revision UPDATE_GOLDEN=1 rewrites the file. A decoder that
+    learns to read another form while Append's bytes stay the same passes with
+    the file unchanged.
 
 func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type

@@ -8,35 +8,23 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// pointerSet declares Canonical on its pointer, which JSON does not detect.
-type pointerSet struct {
-	Tags []string `json:"tags"`
-}
-
-func (s *pointerSet) Canonical() pointerSet {
-	return pointerSet{Tags: slices.Sorted(slices.Values(s.Tags))}
-}
-
 func TestCanonicalValuesStoreOneEncoding(t *testing.T) {
 	var sets *bolttable.Table[uint64, tagSet]
-	var pointers *bolttable.Table[uint64, pointerSet]
 	db, path := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
 		sets, err = bolttable.DefineTable(ns, 'c', "sets", bolttable.Uint64Key{}, bolttable.JSON[tagSet](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.sets"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		pointers, err = bolttable.DefineTable(ns, 'p', "pointers", bolttable.Uint64Key{}, bolttable.JSON[pointerSet](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pointers"})
-		if err != nil {
-			t.Fatal(err)
-		}
 	})
 	first, second := tagSet{Tags: []string{"b", "a"}}, tagSet{Tags: []string{"a", "b"}}
-	mustPutIn(t, db, sets, 1, first)
-	mustPutIn(t, db, sets, 2, second)
+	if err := update(t, db, func(tx *bolttable.Tx) error { return sets.Put(tx, 1, &first) }); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
 	if want := []string{"b", "a"}; !slices.Equal(first.Tags, want) {
 		t.Errorf("Put changed the caller's value to %q, want %q", first.Tags, want)
 	}
+	mustPutIn(t, db, sets, 2, second)
 	want := []byte(`{"tags":["a","b"]}`)
 	for _, k := range []uint64{1, 2} {
 		if v, ok := storedRow(t, db, sets, u64(k)); !ok || !bytes.Equal(v, want) {
@@ -52,11 +40,6 @@ func TestCanonicalValuesStoreOneEncoding(t *testing.T) {
 		t.Errorf("a Put of the non-canonical form %q over its stored meaning: %d engine Commit calls, bucket writes %q, transaction ID %d; want none and %d",
 			first.Tags,
 			n, *writes, servedID(t, db), before)
-	}
-
-	mustPutIn(t, db, pointers, 1, pointerSet{Tags: []string{"b", "a"}})
-	if v, _ := storedRow(t, db, pointers, u64(1)); !bytes.Equal(v, []byte(`{"tags":["b","a"]}`)) {
-		t.Errorf("a Canonical on the pointer was detected: the row stored %q", v)
 	}
 	wantClean(t, db)
 }

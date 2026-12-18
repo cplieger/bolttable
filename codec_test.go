@@ -296,13 +296,56 @@ type tagSet struct {
 
 func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
 
-var _ bolttable.Canonical[tagSet] = tagSet{}
+type pointerSet struct {
+	Tags []string `json:"tags"`
+}
 
-func TestJSONAppendsANilValueAsNull(t *testing.T) {
-	if b, err := bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil); string(b) != "null" || err != nil {
-		t.Errorf("a Canonical type's Append(nil, nil) = %q, %v; want null and no error", b, err)
-	}
-	if b, err := bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil); string(b) != "null" || err != nil {
-		t.Errorf("a plain type's Append(nil, nil) = %q, %v; want null and no error", b, err)
+func (s *pointerSet) Canonical() pointerSet {
+	return pointerSet{Tags: slices.Sorted(slices.Values(s.Tags))}
+}
+
+type tagRow struct {
+	Tags []string `json:"tags"`
+}
+
+func (r tagRow) Canonical() *tagRow { return &tagRow{Tags: slices.Sorted(slices.Values(r.Tags))} }
+
+var (
+	_ bolttable.Canonical[tagSet]  = tagSet{}
+	_ bolttable.Canonical[*tagRow] = (*tagRow)(nil)
+)
+
+func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
+	var nilRow *tagRow
+	for _, c := range []struct {
+		name   string
+		append func() ([]byte, error)
+		want   string
+	}{
+		{"a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, &tagSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["a","b"]}`},
+		{"a Canonical declared on the pointer", func() ([]byte, error) {
+			return bolttable.JSON[pointerSet](bolttable.JSONOptions{}).Append(nil, &pointerSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["b","a"]}`},
+		{"a pointer type", func() ([]byte, error) {
+			v := &tagRow{Tags: []string{"b", "a"}}
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &v)
+		}, `{"tags":["b","a"]}`},
+		{"a nil value of a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil value of a plain type", func() ([]byte, error) {
+			return bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil row of a pointer type", func() ([]byte, error) {
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &nilRow)
+		}, "null"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if b, err := c.append(); string(b) != c.want || err != nil {
+				t.Errorf("Append = %q, %v; want %s and no error", b, err, c.want)
+			}
+		})
 	}
 }

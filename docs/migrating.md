@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## `Options.Name` follows a grammar
+
+`Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse an `Options.Name` that is not 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, starting with a letter, with an error wrapping `ErrMisuse` that names the field. An empty `Name` was refused before, and still is.
+
+1. Check each `Options.Name` you set against the rule, the ones in your tests included, and rename any that breaks it.
+2. Where you match a renamed store's `*ClosedError` `Store`, its `store_unavailable` detail or its log lines' `part`, match the new name.
+
 ## A journal entry's findings name what the reading build declares
 
 The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored index, counter, cascade or codec, and its revision, only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint, and a descriptor format reads as stored. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's `Namespace`, `Table`, `Cause` and `At`, read as stored. An entry an earlier tag wrote stored each finding's `Declaration` as text, which now reads `[*]`. An earlier tag does not read an entry this one writes: its `PendingResets` answers a `*CorruptError` for it.

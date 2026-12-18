@@ -253,6 +253,10 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 		field string
 	}{
 		{"empty Name", func(o *bolttable.Options) { o.Name = "" }, "Name"},
+		{"Name of 65 bytes", func(o *bolttable.Options) { o.Name = "a" + strings.Repeat("b", 64) }, "Name"},
+		{"Name with an upper-case letter", func(o *bolttable.Options) { o.Name = "App" }, "Name"},
+		{"Name with a leading digit", func(o *bolttable.Options) { o.Name = "1app" }, "Name"},
+		{"Name holding a colon", func(o *bolttable.Options) { o.Name = "app:1" }, "Name"},
 		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
 		{"negative Retention", func(o *bolttable.Options) { o.Retention = -1 }, "Retention"},
 	} {
@@ -288,6 +292,16 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 				}
 			})
 		}
+	}
+	for _, name := range []string{"product", "accounts", "settings", "a", "a0._-" + strings.Repeat("z", 59)} {
+		o := storeOptions()
+		o.Name = name
+		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
+		if err != nil {
+			t.Errorf("Create with Name %q: %v", name, err)
+			continue
+		}
+		closeDB(t, db)
 	}
 }
 

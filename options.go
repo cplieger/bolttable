@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -53,8 +54,9 @@ type Options struct {
 	// internal/seam.
 	faults seam.Faults
 
-	// Name is the store's part name, carried by every *ClosedError;
-	// required.
+	// Name is the store's part name, carried by every *ClosedError and
+	// log line: 1 to 64 bytes of lowercase ASCII letters, digits, '.',
+	// '-' and '_', starting with a letter.
 	Name string
 
 	// Reset configures the copies an open takes before it deletes or
@@ -99,8 +101,8 @@ type ReadOptions struct {
 // handles, so the value copy is deep.
 func (o *Options) accepted() (Options, error) {
 	switch {
-	case o.Name == "":
-		return Options{}, fmt.Errorf("%w: Options.Name is required", ErrMisuse)
+	case !validName(o.Name):
+		return Options{}, fmt.Errorf("%w: Options.Name is 1 to 64 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter", ErrMisuse)
 	case o.LockWait < 0:
 		return Options{}, fmt.Errorf("%w: Options.LockWait is negative", ErrMisuse)
 	case o.Reset.Keep < 0:
@@ -109,6 +111,10 @@ func (o *Options) accepted() (Options, error) {
 		return Options{}, fmt.Errorf("%w: Options.Retention is negative", ErrMisuse)
 	}
 	return *o, nil
+}
+
+func validName(name string) bool {
+	return name != "" && len(name) <= 64 && 'a' <= name[0] && name[0] <= 'z' && strings.IndexFunc(name, notFormatChar) < 0
 }
 
 // defaultRetention is the change log's Retention when Options.Retention

@@ -25,7 +25,7 @@ type Space struct {
 type dataFile struct {
 	f        *os.File
 	path     string
-	pageSize int // the engine's, which the open validated in the meta page
+	pageSize int // the page check's, or newPageSize for a new file: bbolt v1.5.1's Info() (db.go) loads mapped page zero outside any guard
 }
 
 // Space measures the data file in r's transaction: the size of the

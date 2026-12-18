@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -88,6 +90,69 @@ func viewSpace(t *testing.T, db *bolttable.DB) (sp bolttable.Space, mark int64) 
 		mark = bolttable.TxMark(r)
 	})
 	return sp, mark
+}
+
+// viewer is a DB or a ReadDB.
+type viewer interface {
+	View(ctx context.Context, fn func(*bolttable.ReadTx) error) error
+}
+
+func TestSpacePageSizeIsTheFiles(t *testing.T) {
+	path := newStore(t)
+	size := 4 * os.Getpagesize()
+	repaged := path + ".repaged"
+	repage := func() error {
+		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		dst, err := bbolt.Open(repaged, 0o600, &bbolt.Options{PageSize: size})
+		if err != nil {
+			return errors.Join(err, src.Close())
+		}
+		if err := errors.Join(bbolt.Compact(dst, src, 0), dst.Close(), src.Close()); err != nil {
+			return err
+		}
+		return os.Rename(repaged, path)
+	}
+	if err := repage(); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := func(t *testing.T, db viewer) int {
+		var sp bolttable.Space
+		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			var err error
+			sp, err = r.Space()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sp.PageSize
+	}
+	t.Run("a writable open", func(t *testing.T) {
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeDB(t, db)
+		if got := pageSize(t, db); got != size {
+			t.Errorf("PageSize = %d, want the file's %d", got, size)
+		}
+	})
+	t.Run("a read-only open", func(t *testing.T) {
+		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := ro.Close(closeContext(t)); err != nil {
+				t.Error(err)
+			}
+		}()
+		if got := pageSize(t, ro); got != size {
+			t.Errorf("PageSize = %d, want the file's %d", got, size)
+		}
+	})
 }
 
 func TestSpaceReadsTheOpenFile(t *testing.T) {

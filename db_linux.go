@@ -36,6 +36,7 @@ type opening struct {
 	opts    Options
 	last    lastStamp      // the stamp record the planning step read
 	fp      fingerprintKey // the file's, which the planning step read
+	pgSize  int            // the engine's page size
 	owned   bool
 	retired bool // retired/ holds something after the commit point
 	logTrim bool // the log holds an entry at or below head − retention after the commit point
@@ -127,7 +128,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		db.admitRetired()
 		db.admitLogTrim()
 	}
-	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.engine.Info().PageSize}
+	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.pgSize}
 	return db
 }
 
@@ -221,7 +222,7 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "durable-meta"); err != nil {
 		return err
 	}
-	return op.startEngine(f)
+	return op.startEngine(f, pages.pageSize())
 }
 
 // The durable-meta step's page write and its sync, which tests replace
@@ -254,13 +255,13 @@ func metaNotDurable(err error) error {
 	return &FileError{Check: FileData, step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
 }
 
-func (op *opening) startEngine(f *os.File) error {
+func (op *opening) startEngine(f *os.File, pageSize int) error {
 	op.file = nil // startEngine owns f on every exit
 	e, err := startEngine(f, false, op.logger)
 	if err != nil {
 		return err
 	}
-	op.engine, op.ef = e, f
+	op.engine, op.ef, op.pgSize = e, f, pageSize
 	return step(op.ctx, "engine")
 }
 
@@ -314,10 +315,10 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	if err := step(op.ctx, "work-file"); err != nil {
 		return false, err
 	}
-	if err := op.startEngine(f); err != nil {
+	if err := op.startEngine(f, newPageSize); err != nil {
 		return false, err
 	}
-	b.data = &dataFile{f: f, path: joinRoot(op.priv.work.Root, name), pageSize: op.engine.Info().PageSize}
+	b.data = &dataFile{f: f, path: joinRoot(op.priv.work.Root, name), pageSize: newPageSize}
 	if err := op.birth(b); err != nil {
 		return false, err
 	}
@@ -499,7 +500,8 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		return nil, err
 	}
 	logger := openLogger(o.Logger, "")
-	if cerr := checkReadOnly(ctx, f); cerr != nil {
+	pages, cerr := checkReadOnly(ctx, f)
+	if cerr != nil {
 		closeDescriptor(f)
 		return nil, cerr
 	}
@@ -507,13 +509,13 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	return serveReadOnly(ctx, e, f, abs, s, logger)
+	return serveReadOnly(ctx, e, &dataFile{f: f, path: abs, pageSize: pages.pageSize()}, s, logger)
 }
 
-// serveReadOnly reads the library of e, the read-only engine on f, and
-// answers the ReadDB it serves; on every other way out, a log handler's
-// panic included, it closes e.
-func serveReadOnly(ctx context.Context, e *bbolt.DB, f *os.File, abs string, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
+// serveReadOnly reads the library of e, the read-only engine on data's
+// file, and answers the ReadDB it serves; on every other way out, a log
+// handler's panic included, it closes e.
+func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
 	defer func() {
 		if db == nil {
 			_ = engineClose(e.Close)
@@ -543,24 +545,25 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, f *os.File, abs string, s *
 	if serr := step(ctx, "library"); serr != nil {
 		return nil, serr
 	}
-	r := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
+	r := &ReadDB{handle: newHandle(e, s, data.path, "", 0)}
 	r.refused, r.damage, r.fp = refused, &logDamage{logger: logger}, fp
-	r.data = &dataFile{f: f, path: abs, pageSize: e.Info().PageSize}
+	r.data = data
 	_, _ = rand.Read(r.epoch[:])
 	return r, nil
 }
 
 // checkReadOnly takes the shared engine lock on f and validates its pages
 // and layout.
-func checkReadOnly(ctx context.Context, f *os.File) error {
+func checkReadOnly(ctx context.Context, f *os.File) (*checkedPages, error) {
 	if err := lockData(f, "", false); err != nil {
-		return err
+		return nil, err
 	}
 	if err := step(ctx, "data-file"); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := validate(f); err != nil {
-		return err
+	pages, err := validate(f)
+	if err != nil {
+		return nil, err
 	}
-	return step(ctx, "pages")
+	return pages, step(ctx, "pages")
 }

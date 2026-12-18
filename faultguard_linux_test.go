@@ -16,11 +16,14 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/internal/seam"
+	"go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 func init() {
 	childActions["read-begin-fault"] = readBeginFaultChild
 	childActions["write-begin-fault"] = writeBeginFaultChild
+	childActions["page-zero-unreadable"] = pageZeroUnreadableChild
 }
 
 // faultAt makes the guarded engine body named site meet a memory fault
@@ -276,6 +279,50 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 	})
 	_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	faulted(t, err)
+}
+
+// pageZeroUnreadableChild opens path read-only with page zero of the
+// engine's mapping made unreadable once the library read is done.
+func pageZeroUnreadableChild(path string) error {
+	var e *bbolt.DB
+	protected := false
+	bolttable.SetEngineOpen(func(p string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
+		db, err := bbolt.Open(p, mode, o)
+		e = db
+		return db, err
+	})
+	bolttable.SetOpenStepHook(func(step string) error {
+		if step != "library" {
+			return nil
+		}
+		if _, _, errno := unix.Syscall(unix.SYS_MPROTECT, e.Info().Data, uintptr(os.Getpagesize()), unix.PROT_NONE); errno != 0 {
+			return errno
+		}
+		protected = true
+		return nil
+	})
+	s, err := newStoreSchema()
+	if err != nil {
+		return err
+	}
+	if _, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{}); err != nil {
+		return err
+	}
+	if !protected {
+		return errors.New("the open served without its library step: page zero was never made unreadable")
+	}
+	return nil
+}
+
+func TestReadOnlyOpenReadsNoPageZeroAfterItsLibraryRead(t *testing.T) {
+	path := newStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = append(os.Environ(), childEnv+"=page-zero-unreadable", childEnv+"_PATH="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("a read-only open whose page zero turned unreadable after its library read answered %v: %s", err, out)
+	}
 }
 
 type panicHandler struct{ msg string }

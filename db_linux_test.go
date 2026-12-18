@@ -423,7 +423,7 @@ func wantFixedOptions(t *testing.T, what string, o bbolt.Options, readOnly bool)
 	t.Helper()
 	if o.NoSync || o.NoGrowSync || o.NoFreelistSync || !o.PreLoadFreelist || o.FreelistType != bbolt.FreelistMapType ||
 		o.InitialMmapSize != 1<<30 || o.Timeout != time.Nanosecond || o.OpenFile == nil || o.MaxSize != 0 || o.Mlock ||
-		o.PageSize != 0 || o.ReadOnly != readOnly || o.Logger != nil || o.MmapFlags != 0 || o.NoStatistics {
+		o.PageSize != os.Getpagesize() || o.ReadOnly != readOnly || o.Logger != nil || o.MmapFlags != 0 || o.NoStatistics {
 		t.Errorf("%s: engine options %s, want the fixed options with ReadOnly %v", what, o.String(), readOnly)
 	}
 }

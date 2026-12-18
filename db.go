@@ -386,10 +386,14 @@ var engineNoSync atomic.Bool
 
 func init() { nosync.Set = engineNoSync.Store }
 
-// engineOptions are the fixed options of every engine open: every
-// sync on unless the red control is set, the persisted hashmap freelist preloaded, a 1 GiB initial
-// mapping, and OpenFile handing back f, the descriptor the open validated
-// and locked, once. bbolt v1.5.1 asks again only from Tx.WriteTo with
+// newPageSize is the page size of a file the engine creates, given to it
+// explicitly: bbolt v1.5.1's default is the same (internal/common/types.go,
+// DefaultPageSize).
+var newPageSize = os.Getpagesize()
+
+// engineOptions are the fixed options of every engine open. OpenFile
+// hands back f, the descriptor the open validated and locked, once:
+// bbolt v1.5.1 asks again only from Tx.WriteTo with
 // WriteFlag and from Tx.CopyFile, which the library never calls, so a
 // second call is a library defect and never reopens the live file.
 func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
@@ -401,6 +405,7 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 		FreelistType:    bbolt.FreelistMapType,
 		ReadOnly:        readOnly,
 		InitialMmapSize: 1 << 30,
+		PageSize:        newPageSize,
 		OpenFile: func(string, int, os.FileMode) (*os.File, error) {
 			if handed.Swap(true) {
 				eventEngineFileReopened.log(l)

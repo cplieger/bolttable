@@ -1792,10 +1792,13 @@ type ResetPolicy struct {
 type Schema struct {
 	// Has unexported fields.
 }
-    Schema is the set of declarations one file is opened with. Declarations are
-    made from one goroutine before Open; Open seals the schema and every later
-    declaration answers ErrMisuse. After sealing a Schema is immutable and backs
-    any number of opens at once; per-open state lives on the DB.
+    Schema is the set of declarations one file is opened with, made by
+    NewSchema. Declarations are made on one goroutine before the first seal
+    (Seal, Declarations or an open), and every later declaration answers
+    ErrMisuse. The first declaration refused before the seal is kept: every
+    later declaration, Seal and open answer its error. After sealing a Schema is
+    immutable and backs any number of opens at once; per-open state lives on the
+    DB.
 
 func (s *Schema) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace s declares,
@@ -1811,13 +1814,10 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
     together. Any other declaration answers ErrMisuse, naming it and the rule.
 
 func (s *Schema) Seal() error
-    Seal runs Open's sealing checks once and seals s, so a later declaration
-    answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is not a
-    declaration ID or holds a durable namespace's table, a cascade on a cycle or
-    from a clearable namespace's table into a durable one's, a Removal declared
-    twice on one table, and a Schema not made by NewSchema. It is idempotent:
-    a later call answers the first call's result, a failing seal included.
-    Open calls it, so a schema sealed early opens as one Open seals.
+    Seal seals s once and answers that result at every call: s's first refused
+    declaration, else ErrMisuse naming each rule the declarations break together
+    (clear groups, cascades, removals, blob tables) or a Schema not made by
+    NewSchema, else nil.
 
 func (s *Schema) Table(t TableRef) (TableInfo, bool)
     Table answers t's description and true when t is declared in s, and false

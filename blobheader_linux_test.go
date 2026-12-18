@@ -43,17 +43,22 @@ func TestHeaderVariantNeedsBlobsCodec(t *testing.T) {
 		{headerLookalike{}, "an app codec whose bytes parse as a header"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var tb *bolttable.Table[[]byte, bolttable.Blob]
-			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-				var err error
-				if tb, err = bolttable.DefineTable(ns, 'j', "lookalike", bolttable.BytesKey{}, c.codec, bolttable.TableOptions{ID: "app.lookalike"}); err != nil {
+			lookalike := func(t *testing.T, ns *bolttable.Namespace) *bolttable.Table[[]byte, bolttable.Blob] {
+				tb, err := bolttable.DefineTable(ns, 'j', "lookalike", bolttable.BytesKey{}, c.codec, bolttable.TableOptions{ID: "app.lookalike"})
+				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = bolttable.DefineIndexOnHeader(tb, "by_size", bolttable.IndexOptions{Revision: "a"}, sizeEntries)
-				wantMisuse(t, "DefineIndexOnHeader", err)
-				_, err = bolttable.DefineCounterOnHeader(tb, "bytes", bolttable.CounterOptions{Revision: "a"}, func([]byte, bolttable.BlobHeader) (int64, error) { return 1, nil })
-				wantMisuse(t, "DefineCounterOnHeader", err)
-			})
+				return tb
+			}
+			fresh := func(t *testing.T) *bolttable.Table[[]byte, bolttable.Blob] {
+				return lookalike(t, mustNamespace(t, mustSchema(t, "app"), "app", bolttable.NamespaceOptions{ID: "app"}))
+			}
+			_, err := bolttable.DefineIndexOnHeader(fresh(t), "by_size", bolttable.IndexOptions{Revision: "a"}, sizeEntries)
+			wantMisuse(t, "DefineIndexOnHeader", err)
+			_, err = bolttable.DefineCounterOnHeader(fresh(t), "bytes", bolttable.CounterOptions{Revision: "a"}, func([]byte, bolttable.BlobHeader) (int64, error) { return 1, nil })
+			wantMisuse(t, "DefineCounterOnHeader", err)
+			var tb *bolttable.Table[[]byte, bolttable.Blob]
+			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) { tb = lookalike(t, ns) })
 			k := []byte("k")
 			if err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, k, &bolttable.Blob{Base: blobBase, Data: []byte("p")}) }); err != nil {
 				t.Fatal(err)
@@ -65,7 +70,7 @@ func TestHeaderVariantNeedsBlobsCodec(t *testing.T) {
 				wantMisuse(t, "ScanBlobHeaders", err)
 			})
 			header := bolttable.EncodeBlobHeader(bolttable.BlobHeader{Base: blobBase, Size: 1})
-			_, _, err := bolttable.DecodeRemovedBlob(tb, bolttable.Removed{Table: "app.lookalike", Key: k, Old: header, Header: true})
+			_, _, err = bolttable.DecodeRemovedBlob(tb, bolttable.Removed{Table: "app.lookalike", Key: k, Old: header, Header: true})
 			wantMisuse(t, "DecodeRemovedBlob", err)
 		})
 	}

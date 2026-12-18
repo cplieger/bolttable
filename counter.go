@@ -59,8 +59,12 @@ func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHe
 	if d == nil {
 		return nil, fmt.Errorf("%w: counter %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
 	}
+	s := d.ns.schema
+	if err := s.refuse(nil); err != nil {
+		return nil, err
+	}
 	if r := d.checkCounter(name, o.Revision, nilFn); r != "" {
-		return nil, fmt.Errorf("%w: counter %q of table %q: %s", ErrMisuse, name, d.id, r)
+		return nil, s.refuse(fmt.Errorf("%w: counter %q of table %q: %s", ErrMisuse, name, d.id, r))
 	}
 	c := &counterDef{table: d, name: name, revision: o.Revision, fn: fn, onHeader: onHeader}
 	d.counters = append(d.counters, c)

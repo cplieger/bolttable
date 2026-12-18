@@ -30,8 +30,8 @@ func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 // so a call with nothing to do creates nothing, and a refused child
 // blocks no call that does not use it.
 func (l *Lock) existing(sole bool, fn func(p *privateDir, lg *slog.Logger) error) error {
-	return l.leased(sole, func(*slog.Logger) (*privateDir, error) {
-		root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
+	return l.leased(sole, func(lg *slog.Logger) (*privateDir, error) {
+		root, err := existingRoot(lg, dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
 		if err != nil || root.Root == nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (l *Lock) installMark() (record []byte, ok bool, err error) {
 			return fileError(FileInstall, path, oerr)
 		}
 		defer func() { _ = f.Close() }()
-		warnReach(lg, f, "install_mark")
+		warnReach(lg, f, "install_mark", false)
 		var rerr error
 		record, rerr = io.ReadAll(io.LimitReader(f, maxMarkRecord+1))
 		switch {
@@ -180,8 +180,8 @@ func (l *Lock) clearInstall() error {
 func (l *Lock) clearWork() error {
 	return l.existing(true, func(p *privateDir, lg *slog.Logger) error {
 		var err error
-		if p.work, err = existingRoot(p.root, workDir); err == nil {
-			p.copies, err = existingRoot(p.root, copiesDir)
+		if p.work, err = existingRoot(lg, p.root, workDir); err == nil {
+			p.copies, err = existingRoot(lg, p.root, copiesDir)
 		}
 		if err != nil {
 			return err
@@ -308,9 +308,9 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 }
 
 func (l *Lock) pruneCopies(keep int) error {
-	return l.existing(false, func(p *privateDir, _ *slog.Logger) error {
+	return l.existing(false, func(p *privateDir, lg *slog.Logger) error {
 		var err error
-		if p.copies, err = existingRoot(p.root, copiesDir); err != nil || p.copies.Root == nil {
+		if p.copies, err = existingRoot(lg, p.root, copiesDir); err != nil || p.copies.Root == nil {
 			return err
 		}
 		return prune(p.copies, keep)
@@ -380,7 +380,7 @@ func listCopies(livePath string) ([]Copy, error) {
 		return nil, fileError(FileData, "", err)
 	}
 	defer func() { _ = anchor.Close() }()
-	copies, err := existingRoot(dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
+	copies, err := existingRoot(openLogger(nil, ""), dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
 	if err != nil || copies.Root == nil {
 		return nil, err
 	}
@@ -403,10 +403,10 @@ func listCopies(livePath string) ([]Copy, error) {
 	return out, nil
 }
 
-func existingRoot(parent dirRoot, names ...string) (dirRoot, error) {
+func existingRoot(l *slog.Logger, parent dirRoot, names ...string) (dirRoot, error) {
 	root := parent
 	for _, name := range names {
-		next, err := existingDir(root, name)
+		next, err := existingDir(l, root, name)
 		if root.Root != parent.Root {
 			_ = root.Close()
 		}
@@ -418,9 +418,9 @@ func existingRoot(parent dirRoot, names ...string) (dirRoot, error) {
 	return root, nil
 }
 
-func existingDir(parent dirRoot, name string) (dirRoot, error) {
+func existingDir(l *slog.Logger, parent dirRoot, name string) (dirRoot, error) {
 	if present, err := provenIfPresent(parent, name); err != nil || !present {
 		return dirRoot{}, err
 	}
-	return openProven(parent, name)
+	return openProven(parent, name, l)
 }

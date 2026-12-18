@@ -18,8 +18,8 @@ var keptLists = []struct{ file, list, pkg string }{
 }
 
 // TestKeptSentinelsAreComplete fails when a dependency bump adds a sentinel
-// a kept list lacks. A sentinel its package marks Deprecated is never
-// returned, so no list keeps it.
+// a kept list lacks. A sentinel its package documents as Deprecated is
+// left out.
 func TestKeptSentinelsAreComplete(t *testing.T) {
 	for _, k := range keptLists {
 		t.Run(k.list, func(t *testing.T) {
@@ -116,7 +116,6 @@ func packageVars(f *ast.File) []*ast.ValueSpec {
 	return specs
 }
 
-// deprecated reports whether doc holds a "Deprecated:" paragraph.
 func deprecated(doc *ast.CommentGroup) bool {
 	return doc != nil && slices.ContainsFunc(strings.Split(doc.Text(), "\n\n"), func(p string) bool { return strings.HasPrefix(p, "Deprecated:") })
 }

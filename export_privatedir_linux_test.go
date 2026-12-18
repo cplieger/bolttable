@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // PrivateDir is an open private directory's three roots.
@@ -76,6 +78,14 @@ func SetDirOpenHook(f func(path string)) (restore func()) {
 	prev := dirOpenHook
 	dirOpenHook = f
 	return func() { dirOpenHook = prev }
+}
+
+// SetEnsurePrivateDir replaces the private directory ensure with f, until
+// restore.
+func SetEnsurePrivateDir(f func(*os.Root, string, ...filesafe.PrivateDirOption) (filesafe.PrivateDirResult, error)) (restore func()) {
+	prev := ensurePrivateDir
+	ensurePrivateDir = f
+	return func() { ensurePrivateDir = prev }
 }
 
 // OpenDataFile opens the data file name in dir for reading and writing.

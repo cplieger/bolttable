@@ -69,8 +69,9 @@ type OfflinePart struct {
 // OfflineConfig is what storecmd runs the engine on, and what the running
 // app's Snapshot exports with.
 type OfflineConfig struct {
-	// Logger receives every command's events, snapshot's and the core's.
-	// nil is slog.Default.
+	// Logger receives every command's events, snapshot's and the core's,
+	// but for the parts' leases, which log through slog.Default. nil is
+	// slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
 	// Accounts.Schema.

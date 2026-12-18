@@ -4,14 +4,18 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## The private directory and the data file report who else can reach them
 
-A writable open no longer refuses the private directory `.<name>.bolttable/`, its `work/` or its `copies/` when its mode or an access-control entry lets another user, a group or everyone in, or when its access-control list cannot be read. It creates each one owner-only where the filesystem allows, dropping the access-control entries a new one inherits, and filesafe logs who else can reach one as a warning through the open's logger.
+No call refuses a store's files or folders any more because another user, a group or everyone can reach them, or because who can reach them cannot be read. Each call that opens one logs a `bolttable.file.reachable` warning instead, once for each file or folder it opened:
 
-The data file is no longer refused when its mode has group or other bits, at an open, an `OpenReadOnly` or a copy's read of the live file, and neither is the install mark. A new data file or install mark whose owner-only mode the filesystem did not store is no longer refused when it is created. Each case is logged as `bolttable.file.reachable`, whose `file` names the data file or the install mark and whose `reach` names who else can reach it.
+- `file` is `data` (the data file), `install_mark`, `private_dir` (the private directory `.<name>.bolttable/`), `work` or `copies`.
+- `reach` names the principals that can reach it, as filesafe renders a reach, or starts `reach unproven` when the access list could not be read or decoded, or the owner-only mode was not stored or its chmod was refused.
 
-A symlink, an object of the wrong kind and one another user owns are still refused. The earlier section that asked you to remove access-control entries is gone, since nothing it asked for is needed now.
+The calls that log it: every writable open (`Open`, `Create`, `Live.Open`), `OpenReadOnly`, a copy's read of the live file (`Lock.TakeCopy`), the install mark's write (`Lock.MarkInstall`) and read (`Lock.InstallMark`), the layout rewrite of the test kit, `Copies`, `Lock.PruneCopies`, `Lock.ClearWork` and `Lock.ClearInstall`. `Create` and `Lock.MarkInstall` still request mode 0600 for the file they create, and the private directory, `work/` and `copies/` are still created owner-only with the access-control entries they inherit dropped where the filesystem allows. snapshot's offline commands create a part's missing parent folder the same way and log filesafe's private directory warning through `OfflineConfig.Logger`; the parts' leases log their warnings through `slog.Default`.
 
-1. Where you removed access-control entries from a store's folders for an earlier tag, leave them as they are or restore them: bolttable needs neither.
-2. Where an alert or a test waited for a `FilePrivateDir` or `FileData` refusal of a folder or file others can reach, watch for the `bolttable.file.reachable` warning and filesafe's private directory warning instead.
+A symlink, an object of the wrong kind and one another user owns are still refused, and so is a private directory, `work/` or `copies/` that changed between its check and its open. A principal you let change entries in the private directory can change what the store publishes, installs and restores: bolttable reports that grant and does not defend against it.
+
+1. Where an alert or a test waited for a `FilePrivateDir` or `FileData` refusal of a file or folder others can reach, watch for the `bolttable.file.reachable` warning instead.
+2. Where a log matcher waited for filesafe's private directory warning from a store's open, match `bolttable.file.reachable` with `file` set to `private_dir`, `work` or `copies`.
+3. Where you removed access-control entries from a store's folders for an earlier tag, you may leave them removed or restore them: bolttable needs neither.
 
 ## A commit the engine did not finish fences writes, and a rollback panic reaches its call
 

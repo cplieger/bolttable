@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -66,16 +67,16 @@ func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File
 		}
 		return nil, fileError(FileData, "", err)
 	}
-	warnReach(l, f, "data")
+	warnReach(l, f, "data", false)
 	return f, nil
 }
 
 // warnReach logs who besides its owner can reach the file f is open on,
-// named by file, as a warning, never a refusal; a reach it cannot read is
-// logged as unproven.
-func warnReach(l *slog.Logger, f *os.File, file string) {
+// named by file, as a warning, never a refusal; a reach it cannot read,
+// or none beside a mode not stored, is logged as unproven.
+func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) {
 	reach, err := filesafe.ReachOf(f)
-	if err != nil {
+	if err != nil || (reach == nil && notStored) {
 		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	}
 	if reach != nil {
@@ -86,15 +87,17 @@ func warnReach(l *slog.Logger, f *os.File, file string) {
 // enforceMode is filesafe.EnforceMode; tests replace it.
 var enforceMode = filesafe.EnforceMode
 
-// ownerOnly makes the new file f owner-only. A mode the filesystem did
-// not store is logged as f's reach, named by file, never refused.
+// ownerOnly makes the new file f owner-only and logs who else can still
+// reach it, named by file. A mode the filesystem did not store, or a chmod
+// it refused, is reported, never refused.
 func ownerOnly(l *slog.Logger, f *os.File, file string) error {
 	_, err := enforceMode(f, 0o600)
-	if errors.Is(err, filesafe.ErrModeNotStored) {
-		warnReach(l, f, file)
-		return nil
+	notStored := errors.Is(err, filesafe.ErrModeNotStored) || errors.Is(err, fs.ErrPermission)
+	if err != nil && !notStored {
+		return err
 	}
-	return err
+	warnReach(l, f, file, notStored)
+	return nil
 }
 
 // releaseEngineFile unlocks and closes f, the descriptor an abandoned

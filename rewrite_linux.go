@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -27,10 +28,11 @@ func rewriteLayout(lock any, offset int) (err error) {
 		return aerr
 	}
 	defer l.unadopt()
-	if merr := markAbsent(l.anchor, filepath.Base(l.path)); merr != nil {
+	lg := openLogger(nil, "")
+	if merr := markAbsent(lg, l.anchor, filepath.Base(l.path)); merr != nil {
 		return merr
 	}
-	f, err := openDataFile(l.anchor, filepath.Base(l.path), os.O_RDWR, openLogger(nil, ""))
+	f, err := openDataFile(l.anchor, filepath.Base(l.path), os.O_RDWR, lg)
 	if err != nil {
 		return err
 	}
@@ -90,8 +92,8 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 
 // markAbsent sets up no directory, so a copied fixture's tree stays as
 // it was copied.
-func markAbsent(anchor *os.Root, base string) error {
-	root, err := existingRoot(dataDir(anchor), privateDirName(base))
+func markAbsent(l *slog.Logger, anchor *os.Root, base string) error {
+	root, err := existingRoot(l, dataDir(anchor), privateDirName(base))
 	if err != nil || root.Root == nil {
 		return err
 	}

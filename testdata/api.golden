@@ -523,6 +523,15 @@ type CallbackPanic struct {
     CallbackPanic reports a panic recovered from an OnCommit or AfterCommit
     function. The commit it belongs to has succeeded.
 
+type Canonical[V any] interface {
+	Canonical() V
+}
+    Canonical is a value type with one canonical form per meaning, which JSON[V]
+    encodes. Canonical returns a new value and never mutates the receiver's
+    memory, nor a slice, map or pointer the receiver reaches. JSON detects it
+    only in the method set of a V that is neither a pointer nor an interface
+    type; a Canonical declared on *V is not detected.
+
 type Cascade struct {
 	// Has unexported fields.
 }
@@ -2321,6 +2330,16 @@ what changed and the regeneration command.
 
 FUNCTIONS
 
+func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
+    CheckCanonical checks V's Canonical method over cases, each a list of
+    values of one meaning; V is neither a pointer nor an interface type,
+    as JSON requires to detect it. For every value, the call leaves the value
+    as encoding/json sees it through a pointer, and JSON[V] stores the answer's
+    encoding for the value and for the answer (idempotent by encoding). Every
+    value of one case encodes to the same bytes, and values of different cases
+    encode to different bytes, so a Canonical that merges two meanings fails,
+    naming both case indexes and never a value.
+
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,
     at a quiescent boundary: it admits no further call (each answers ErrClosed),
@@ -2360,11 +2379,12 @@ func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, P
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
     GoldenValues pins the forms a value codec emits. For each case it compares
     the value's encoding with the bytes the file records, then checks that the
-    recorded bytes decode to the case's value (reflect.DeepEqual). Under the
-    revision the file records, a changed encoding or decoding fails and is never
-    rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
-    A decoder that learns to read another form while Append's bytes stay the
-    same passes with the file unchanged.
+    recorded bytes decode to the case's value (reflect.DeepEqual), so under JSON
+    a Canonical type's case is canonical. Under the revision the file records,
+    a changed encoding or decoding fails and is never rewritten; under a
+    changed revision UPDATE_GOLDEN=1 rewrites the file. A decoder that learns
+    to read another form while Append's bytes stay the same passes with the file
+    unchanged.
 
 func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type

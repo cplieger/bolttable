@@ -328,6 +328,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		restore := bolttable.SetDataSyncHook(func() error { return syscall.EIO })
+		t.Cleanup(restore)
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		restore()
 		closeIfOpen(t, db)

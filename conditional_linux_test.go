@@ -127,6 +127,7 @@ func TestConditionalConflictLeavesNoTrace(t *testing.T) {
 			err := update(t, f.db, func(tx *bolttable.Tx) error {
 				fp = bolttable.Fingerprint(tx.Read(), u64(c.key))
 				restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+				t.Cleanup(restore)
 				answer = c.call(f, tx)
 				restore()
 				if tx.Err() != nil {

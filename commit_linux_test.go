@@ -226,6 +226,7 @@ func testLostMapping(t *testing.T) {
 		lost = true
 		return errors.New("remap failed")
 	})
+	t.Cleanup(restore)
 	err := db.Update(t.Context(), putRow(users, 1, 1))
 	restore()
 	wantUnknown(t, "the commit", err)
@@ -256,6 +257,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 	t.Run("before the engine's Commit", func(t *testing.T) {
 		db := openStore(t, newStore(t))
 		restore := bolttable.SetCommitHook(func(func() error) error { panic("engine") })
+		t.Cleanup(restore)
 		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
 		restore()
 		pe, ok := errors.AsType[*bolttable.PanicError](err)
@@ -277,6 +279,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 			}
 			panic("engine")
 		})
+		t.Cleanup(restore)
 		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
 		restore()
 		if !errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrCommit) {

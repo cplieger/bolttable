@@ -543,6 +543,7 @@ func wantClearRefused(t *testing.T, db *bolttable.DB, path string, tables map[st
 		}
 		var writes []string
 		restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+		t.Cleanup(restore)
 		refusal = tx.Clear(tables["app.t"])
 		restore()
 		if len(writes) != 0 {

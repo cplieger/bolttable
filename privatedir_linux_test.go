@@ -515,6 +515,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x.db")
 		restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", path) })
+		t.Cleanup(restore)
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
@@ -663,6 +664,7 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 
 	syncs := recordSyncs(t)
 	restore := bolttabletest.SkipPublicationSyncs()
+	t.Cleanup(restore)
 	publishAll(t)
 	restore()
 	if got := syncs.synced(); len(got) != 0 {

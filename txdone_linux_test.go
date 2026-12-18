@@ -84,6 +84,7 @@ func TestTxUseAfterReturn(t *testing.T) {
 			before := servedID(t, f.db)
 			var writes []string
 			restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+			t.Cleanup(restore)
 			err := c.call(f, kept, keptRead)
 			restore()
 			if !errors.Is(err, bolttable.ErrTxDone) {

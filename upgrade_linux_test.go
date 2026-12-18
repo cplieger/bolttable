@@ -201,6 +201,7 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 				t.Error(err)
 			}
 		})
+		t.Cleanup(restore)
 		_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 		restore()
 		var fe *bolttable.FileError
@@ -225,6 +226,7 @@ func TestPreflightRefuses(t *testing.T) {
 	putRows(t, path, "app", "app.t", manyRows(100))
 	before := rowsBytes(t, path, "app", "app.t")
 	restore := bolttable.SetFreeSpace(func(string) (int64, error) { return 1, nil })
+	t.Cleanup(restore)
 	_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	restore()
 	var se *bolttable.SpaceError
@@ -680,6 +682,7 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	rec := &retiredTxs{release: make(chan struct{})}
 	rec.hold.Store(true)
 	restore := bolttable.SetRetiredTxHook(rec.record)
+	t.Cleanup(restore)
 	f := &metaFault{}
 	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
 	if err != nil {

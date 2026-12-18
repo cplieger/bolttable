@@ -721,6 +721,7 @@ func TestGoldenCounterFindsAWrongTotal(t *testing.T) {
 	}
 	t.Setenv("UPDATE_GOLDEN", "")
 	restore := bolttable.SkipDeleteTotals(1)
+	t.Cleanup(restore)
 	got := recordFailures(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, sum, path, cases) })
 	restore()
 	if !slices.ContainsFunc(got, func(s string) bool {

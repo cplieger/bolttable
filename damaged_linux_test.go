@@ -483,6 +483,7 @@ func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
 	beforeTotal := storedTotal(t, f.db, f.count)
 	var writes []string
 	restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+	t.Cleanup(restore)
 	for _, k := range []uint64{2, 1, 99} {
 		if deleted, err := deleteDamaged(t, f.db, f.users, k); err != nil || deleted {
 			t.Errorf("DeleteDamaged(%d) = %v, %v, want false, nil", k, deleted, err)

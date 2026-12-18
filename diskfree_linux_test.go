@@ -59,6 +59,7 @@ func TestDiskFreeReadsFilesystem(t *testing.T) {
 	t.Run("the filesystem", func(t *testing.T) {
 		f := newFixture(t)
 		asked, restore := bolttable.CountFreeSpace()
+		t.Cleanup(restore)
 		n, err := f.db.DiskFree()
 		restore()
 		if err != nil || n <= 0 {
@@ -219,6 +220,7 @@ func TestFilesystemAtReadsFilesystem(t *testing.T) {
 				*st = unix.Statfs_t{Type: c.magic, Bsize: 4096, Bavail: 3}
 				return nil
 			})
+			t.Cleanup(restore)
 			fs, err := bolttable.FilesystemAt(d)
 			restore()
 			if err != nil || fs != (bolttable.Filesystem{Free: 3 * 4096, Type: c.name, Enforced: c.enforced}) {

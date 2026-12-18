@@ -350,6 +350,7 @@ func TestLaterMutationsAnswerThePoison(t *testing.T) {
 				fault := s.users.Put(tx, 2, nil)
 				var writes []string
 				restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+				t.Cleanup(restore)
 				err := m.call(s, tx)
 				restore()
 				if err != fault { //nolint:errorlint // the identical error value
@@ -431,6 +432,7 @@ func TestCleanRefusalsLeaveNoTrace(t *testing.T) {
 			err := update(t, s.db, func(tx *bolttable.Tx) error {
 				var writes []string
 				restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
+				t.Cleanup(restore)
 				refusal = c.refuse(s, tx)
 				restore()
 				if len(writes) != 0 {

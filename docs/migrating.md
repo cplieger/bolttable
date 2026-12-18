@@ -7,7 +7,7 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 A `*Schema` keeps the first declaration it refuses before it is sealed: every later declaration on it and `Seal` answer that declaration's error, which wraps `ErrMisuse`, and the schema takes no more declarations. So an open of a schema with a refused declaration now answers that declaration's `ErrMisuse`.
 
 1. Handle the error of every declaration: `Schema.Namespace`, `DefineTable`, `DefineIndex`, `DefineCounter`, `DefineIndexOnHeader`, `DefineCounterOnHeader`, `DefineCascadePrefix`, `DefineCascadeIndex` and `Table.Remove`.
-2. To try again after a declaration refused before the seal, build a new schema.
+2. To try again after a refusal the schema kept, build a new schema.
 3. Where a test makes several refused declarations, give each its own schema.
 
 ## `Options.Name` follows a grammar

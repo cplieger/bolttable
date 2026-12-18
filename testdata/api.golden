@@ -1761,12 +1761,13 @@ type ResetPolicy struct {
 type Schema struct {
 	// Has unexported fields.
 }
-    Schema is the set of declarations one file is opened with. Declarations are
-    made on one goroutine before the first seal (Seal, Declarations or an open),
-    and every later declaration answers ErrMisuse. The first declaration refused
-    before the seal is kept: every later declaration, Seal and open answer its
-    error. After sealing a Schema is immutable and backs any number of opens at
-    once; per-open state lives on the DB.
+    Schema is the set of declarations one file is opened with, made by
+    NewSchema. Declarations are made on one goroutine before the first seal
+    (Seal, Declarations or an open), and every later declaration answers
+    ErrMisuse. The first declaration refused before the seal is kept: every
+    later declaration, Seal and open answer its error. After sealing a Schema is
+    immutable and backs any number of opens at once; per-open state lives on the
+    DB.
 
 func (s *Schema) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace s declares,

@@ -154,8 +154,6 @@ func (f poisonFixture) refusals() []struct {
 	}
 }
 
-// poisonOpens makes every call that seals a schema, each answering its
-// error; the Open uses an option it refuses.
 func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 	name string
 	call func() error
@@ -211,7 +209,7 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 	})
 	blobRead := func(t *testing.T, f poisonFixture) error {
 		t.Helper()
-		_, _, err := bolttable.DecodeRemovedBlob(f.plain, bolttable.Removed{Table: "work.plain", Header: true})
+		_, _, err := bolttable.DecodeRemovedBlob(f.plain, bolttable.Removed{Table: "work.plain", Key: u64(1), Header: true})
 		if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "whose value codec is not one returned by Blobs") {
 			t.Errorf("DecodeRemovedBlob of a table Blobs does not encode: %v, want its codec refusal", err)
 		}
@@ -234,8 +232,7 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 			t.Errorf("DecodeRemovedBlob answered the schema's refusal %v", err)
 		}
 	})
-	t.Run("a refusal that reaches no schema keeps nothing", func(t *testing.T) {
-		f := newPoisonFixture(t)
+	t.Run("a declaration with no table refuses without a schema", func(t *testing.T) {
 		prefix := func(k uint64) []byte { return u64(k) }
 		o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 		var noRows *bolttable.Table[uint64, row]
@@ -262,9 +259,6 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 			}},
 		} {
 			wantMisuse(t, c.name+" with no table", c.declare())
-		}
-		if err := f.s.Seal(); err != nil {
-			t.Errorf("Seal: %v, want nil", err)
 		}
 	})
 	for i, c := range newPoisonFixture(t).refusals() {

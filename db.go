@@ -47,7 +47,8 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 }
 
 // admitOpen checks the options before it seals a clean schema, so a refused
-// option leaves the schema unsealed for the caller to correct and open again.
+// option leaves a clean schema unsealed for the caller to correct and open
+// again.
 func admitOpen(s *Schema, o *Options) (Options, error) {
 	if !hostLittleEndian() {
 		return Options{}, errBigEndian

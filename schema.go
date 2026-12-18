@@ -8,12 +8,13 @@ import (
 	"sync/atomic"
 )
 
-// Schema is the set of declarations one file is opened with. Declarations
-// are made on one goroutine before the first seal (Seal, Declarations or an
-// open), and every later declaration answers ErrMisuse. The first
-// declaration refused before the seal is kept: every later declaration,
-// Seal and open answer its error. After sealing a Schema is immutable and
-// backs any number of opens at once; per-open state lives on the DB.
+// Schema is the set of declarations one file is opened with, made by
+// NewSchema. Declarations are made on one goroutine before the first seal
+// (Seal, Declarations or an open), and every later declaration answers
+// ErrMisuse. The first declaration refused before the seal is kept: every
+// later declaration, Seal and open answer its error. After sealing a Schema
+// is immutable and backs any number of opens at once; per-open state lives
+// on the DB.
 type Schema struct {
 	ids        map[string]string // every namespace and table ID, to the declaration holding it
 	nsNames    map[string]bool
@@ -88,8 +89,8 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	return ns, nil
 }
 
-// refuse answers the first refused declaration, which s keeps; once sealed,
-// s keeps nothing, since it backs concurrent opens.
+// A sealed schema backs concurrent opens, so refuse records no new refusal
+// once s is sealed.
 func (s *Schema) refuse(err error) error {
 	if s.refused != nil {
 		return s.refused

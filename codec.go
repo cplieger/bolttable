@@ -62,14 +62,14 @@ type JSONOptions struct {
 	Dropped []Dropped
 }
 
-// JSON returns a Codec over encoding/json with format "bolttable.json",
-// which encodes v.Canonical() in place of *v when it detects Canonical on V.
+// JSON returns a Codec over encoding/json with format "bolttable.json".
 // It describes V's type graph when called; DefineTable refuses it with
 // ErrMisuse when V holds a channel, function or complex number, a field
 // with the string option or a malformed tag name, a map key or interface
 // encoding/json cannot write and read back, or a type with its own JSON or
 // text form that does not implement SchemaDescriber. Decode reads an
-// interface member's numbers as json.Number and refuses trailing data.
+// interface member's numbers as json.Number, so a rewrite never rounds
+// one, and refuses data after the value.
 func JSON[V any](o JSONOptions) Codec[V] {
 	t := reflect.TypeFor[V]()
 	w, err := walkJSON(t)

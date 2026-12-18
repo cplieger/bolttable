@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## `Options.Name` follows a grammar
+
+An `Options.Name` is now 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, and starts with a letter. `Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse any other name with an error that wraps `ErrMisuse` and names the field. An empty `Name` was refused before.
+
+1. Replace each `Options.Name` that breaks the rule, in your tests too.
+2. Where you match a store's name in a `*ClosedError`'s `Store`, a `store_unavailable` detail or a log line's `part`, match the new name.
+
 ## The offline key file reports who else can reach it
 
 `snapshot.OpenOffline` no longer refuses a key file that another user, a group or everyone can reach. The sealing library logs a `sealed.file.reachable` warning instead, with `file` (`key_file` or `key_dir`) and `reach`, and no path. That line, and every other line of the key file's open, goes to `OfflineConfig.Logger`, as snapshot's and the core's lines do; a nil `Logger` is `slog.Default`. A symlink, an object of the wrong kind and a key file another user owns are still refused with `sealed.ErrUnsafeKeyFile`. This tag builds on sealed/v2 v2.0.0-dev.13 and filesafe v1.3.0-dev.16, whose own migrating notes apply.

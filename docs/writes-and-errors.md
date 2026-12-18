@@ -99,7 +99,7 @@ Inside a write transaction, `Scan` seeks again after each call of `fn`, so `fn` 
 | --- | --- |
 | `Options.Logger` | `slog.Default()` |
 | `Options.LockWait` | zero: the open tries the lease once |
-| `Options.Name` | required |
+| `Options.Name` | required: 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, starting with a letter |
 | `Batch` group | 1,000 calls or 10 ms |
 | `Scan`'s context check | before the first row and every 256 rows |
 

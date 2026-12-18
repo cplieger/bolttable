@@ -642,8 +642,8 @@ func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
 			closeDB(t, db)
 		}
 		_, contract := errors.AsType[*bolttable.ContractError](err)
-		if served := db != nil && err == nil; served == arm.refused || contract != arm.refused {
-			t.Fatalf("the %s open: served %v, error %v", arm.name, served, err)
+		if handle := db != nil; handle == arm.refused || (err == nil) == arm.refused || contract != arm.refused {
+			t.Fatalf("the %s open: a handle %v, error %v", arm.name, handle, err)
 		}
 		lines := 0
 		for _, r := range rec.all() {

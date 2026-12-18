@@ -500,16 +500,25 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)
 		}
-		for _, layout := range []uint32{0, math.MaxUint32} {
+		for _, end := range []struct {
+			served, layout uint32
+			offset         int
+		}{
+			{bolttable.ServedLayout, 0, -int(bolttable.ServedLayout)},
+			{math.MaxUint32 - 1, math.MaxUint32, 1},
+		} {
 			path := created(t)
-			if err := rewrite(t, path, int(layout)-int(bolttable.ServedLayout)); err != nil {
-				t.Fatalf("RewriteLayout to layout %d = %v, want nil", layout, err)
-			}
-			restore := bolttable.SetServedLayout(layout)
-			err := open(t, path)
+			restore := bolttable.SetServedLayout(end.served)
+			err := rewrite(t, path, end.offset)
 			restore()
 			if err != nil {
-				t.Errorf("open by a build serving layout %d = %v, want nil", layout, err)
+				t.Fatalf("RewriteLayout to layout %d = %v, want nil", end.layout, err)
+			}
+			restore = bolttable.SetServedLayout(end.layout)
+			err = open(t, path)
+			restore()
+			if err != nil {
+				t.Errorf("open by a build serving layout %d = %v, want nil", end.layout, err)
 			}
 		}
 	})

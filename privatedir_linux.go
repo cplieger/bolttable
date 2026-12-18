@@ -57,14 +57,23 @@ func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, 
 // any is created, so a refusal changes nothing.
 func provenExisting(parent dirRoot, names ...string) error {
 	for _, name := range names {
-		if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
-			return fileError(FilePrivateDir, parent.path(name), err)
+		if _, err := provenIfPresent(parent, name); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// provenIfPresent proves parent's directory name unless its lookup finds
+// it absent, the only answer that reads as absent.
+func provenIfPresent(parent dirRoot, name string) (present bool, err error) {
+	if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+		return true, fileError(FilePrivateDir, parent.path(name), err)
+	}
+	return true, nil
 }
 
 // provenDir creates or keeps the directory name inside parent, proves it,

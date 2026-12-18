@@ -70,6 +70,14 @@ func SetPublishHook(f func(to string)) (restore func()) {
 	return func() { publishHook = prev }
 }
 
+// SetDirOpenHook calls f with the path of each proven directory, relative
+// to the data file's directory, just before it is opened.
+func SetDirOpenHook(f func(path string)) (restore func()) {
+	prev := dirOpenHook
+	dirOpenHook = f
+	return func() { dirOpenHook = prev }
+}
+
 // OpenDataFile opens the data file name in dir for reading and writing.
 func OpenDataFile(dir *os.Root, name string) (*os.File, error) {
 	return openDataFile(dir, name, os.O_RDWR)

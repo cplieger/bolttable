@@ -57,18 +57,27 @@ func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, 
 // any is created, so a refusal changes nothing.
 func provenExisting(parent dirRoot, names ...string) error {
 	for _, name := range names {
-		if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
-			return fileError(FilePrivateDir, parent.path(name), err)
+		if _, err := provenIfPresent(parent, name); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+// provenIfPresent proves parent's directory name unless its first lookup
+// finds it absent: a name gone after that lookup is a refusal.
+func provenIfPresent(parent dirRoot, name string) (present bool, err error) {
+	if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+		return true, fileError(FilePrivateDir, parent.path(name), err)
+	}
+	return true, nil
+}
+
 // provenDir creates or keeps the directory name inside parent, proves it,
-// syncs parent and answers it opened as a root, proven again through it.
+// syncs parent and answers it opened through openProven.
 func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 	path := parent.path(name)
 	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -79,6 +88,21 @@ func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 	}
 	if err := publicationSync(parent, l); err != nil {
 		return dirRoot{}, err
+	}
+	return openProven(parent, name)
+}
+
+// dirOpenHook, when set by a test, runs with the path of each proven
+// directory just before it is opened.
+var dirOpenHook func(path string)
+
+// openProven opens parent's directory name, which the caller proved by
+// name, and proves it again through the opened root, since the name can
+// change in between.
+func openProven(parent dirRoot, name string) (dirRoot, error) {
+	path := parent.path(name)
+	if dirOpenHook != nil {
+		dirOpenHook(path)
 	}
 	root, err := parent.openRoot(name)
 	if err != nil {

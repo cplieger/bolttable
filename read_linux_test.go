@@ -1234,15 +1234,32 @@ func TestReadsRefuseAnotherSchemasDeclarations(t *testing.T) {
 }
 
 // readFaultArms are TestReadErrorsNeverBecomeAbsence's injected read
-// failures: an engine panic inside each read's engine access.
+// failures inside each read's engine access: an engine panic, which
+// answers ErrInvalidFile, and a memory fault, which answers ErrReadFault.
 func readFaultArms() []readAbsenceCase {
+	var arms []readAbsenceCase
+	for _, fault := range []struct {
+		name   string
+		inject func()
+		want   error
+	}{
+		{"an engine panic", func() { panic("injected engine fault") }, bolttable.ErrInvalidFile},
+		{"a memory fault", memoryFault, bolttable.ErrReadFault},
+	} {
+		arms = append(arms, readFaultArmsOf(fault.name, fault.inject, fault.want)...)
+	}
+	return arms
+}
+
+// readFaultArmsOf is one read failure's arm under each read.
+func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase {
 	arm := func(name string, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
-		return readAbsenceCase{name: "an engine fault under " + name, run: func(t *testing.T) readAnswer {
+		return readAbsenceCase{name: fault + " under " + name, run: func(t *testing.T) readAnswer {
 			f := seeded(t)
-			t.Cleanup(bolttable.SetEngineReadFault(func() { panic("injected engine fault") }))
+			t.Cleanup(bolttable.SetEngineReadFault(inject))
 			got := read(t, f)
-			if !errors.Is(got.err, bolttable.ErrInvalidFile) {
-				t.Errorf("%v, want ErrInvalidFile", got.err)
+			if !errors.Is(got.err, want) {
+				t.Errorf("%v, want %v", got.err, want)
 			}
 			return got
 		}}

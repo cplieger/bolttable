@@ -93,7 +93,7 @@ var freeSentinels = []error{
 	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
 	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
-	ErrLocked, ErrInvalidFile, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
+	ErrLocked, ErrInvalidFile, ErrReadFault, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
 	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
 	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, errFileAskedAgain,
 	ownedfile.ErrRefused,

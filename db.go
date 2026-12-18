@@ -402,9 +402,10 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 
 // startEngine opens the engine on f with the fixed options, and owns f
 // from the call on. A failed open has closed f when the engine took it; a
-// panic or memory fault while the engine reads the file is ErrInvalidFile,
-// f then closed here, since the engine answered no handle, and so is f
-// when the engine's open ends the goroutine.
+// memory fault while the engine reads the file is ErrReadFault and any
+// other panic ErrInvalidFile, f then closed here, since the engine
+// answered no handle, and so is f when the engine's open ends the
+// goroutine.
 func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	o := engineOptions(f, readOnly, l)
 	if engineOptionsHook != nil {
@@ -423,6 +424,9 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	ended = true
 	if pe != nil {
 		closeDescriptor(f)
+		if isFault(pe.Value) {
+			return nil, pageFault()
+		}
 		return nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
 	}
 	if err != nil {
@@ -431,13 +435,18 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	return e, nil
 }
 
-// engineOpenError translates the engine's open error at the boundary: a
-// meta the engine rejects is an invalid file, any other engine error a
-// defect; an OS error stays in the chain as engineCause projects it.
+// engineOpenError translates the engine's open error at the boundary. The
+// engine opens only a file that passed the page check just before, or one
+// whose meta pages it wrote itself, so ErrInvalid, no meta page it could
+// read and accept, is a read it failed; a meta it rejects otherwise is an
+// invalid file, any other engine error a defect, and an OS error stays in
+// the chain as engineCause projects it.
 func engineOpenError(err error) error {
 	switch {
-	case errors.Is(err, bolterrors.ErrInvalid), errors.Is(err, bolterrors.ErrVersionMismatch),
-		errors.Is(err, bolterrors.ErrChecksum), errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
+	case errors.Is(err, bolterrors.ErrInvalid):
+		return fmt.Errorf("%w: %w", ErrReadFault, engineCause(err))
+	case errors.Is(err, bolterrors.ErrVersionMismatch), errors.Is(err, bolterrors.ErrChecksum),
+		errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
 		return fmt.Errorf("%w: %w", ErrInvalidFile, engineCause(err))
 	case isEngineError(err):
 		return engineFault("open the engine", err)

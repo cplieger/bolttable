@@ -35,8 +35,8 @@ var writeOutcomeCases = []writeOutcomeCase{
 		want: writeFault,
 	},
 	{
-		name: "memory fault in a commit",
-		err:  fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrInvalidFile)),
+		name: "read fault in a commit",
+		err:  fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrReadFault)),
 		want: writeFault,
 	},
 	{

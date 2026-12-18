@@ -106,10 +106,10 @@ func (l *Lock) ClearWork() error { return l.clearWork() }
 // Lock, and publishes it as the new name copies/old-<n>-<generation>,
 // pruning nothing. generation is 32 lowercase hex digits, a hyphen and 1
 // to 8 bytes of a-z, else ErrMisuse. A live file that does not open
-// (ErrInvalidFile, ErrFormat, *LayoutError) answers that error, and a
-// space preflight shortfall a *SpaceError with Op "install"; neither
-// publishes anything. A DB of the path open under the Lock answers
-// ErrMisuse, checked before any open, as Install does.
+// answers the open's error, and a space preflight shortfall a *SpaceError
+// with Op "install"; neither publishes anything. A DB of the path open
+// under the Lock answers ErrMisuse, checked before any open, as Install
+// does.
 func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error) {
 	if !isGeneration(generation) {
 		return Copy{}, fmt.Errorf("%w: a copy's generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z", ErrMisuse)

@@ -72,7 +72,8 @@ type metaRead struct {
 // checkPages validates the size bytes of r before the engine maps them:
 // the meta page bbolt would choose, the length it records, the freelist
 // page, and every page reachable from the chosen meta. A file that fails
-// answers ErrInvalidFile naming the check; r is only read.
+// a check answers ErrInvalidFile naming it, and a read that fails
+// ErrReadFault; r is only read.
 func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 	if size < 0 {
 		return nil, invalidFile(checkLength, "negative size")
@@ -172,7 +173,11 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 }
 
 func metaReadError(what string, off uint64, err error) error {
-	return fmt.Errorf("%w: %s: %s at byte %d: %w", ErrInvalidFile, checkRead, what, off, err)
+	return fmt.Errorf("%w: %s: %s at byte %d: %w", ErrReadFault, checkRead, what, off, err)
+}
+
+func pageReadError(id uint64, err error) error {
+	return fmt.Errorf("%w: %s: page %d: %w", ErrReadFault, checkRead, id, err)
 }
 
 type rawMeta struct {
@@ -230,7 +235,7 @@ func readFreelist(r io.ReaderAt, m fileMeta) (freelist, error) {
 	var hdr [pageHeaderSize + 8]byte
 	at := m.freelist * m.pageSize
 	if err := readAt(r, hdr[:], at); err != nil {
-		return freelist{}, fmt.Errorf("%w: %s: page %d: %w", ErrInvalidFile, checkRead, m.freelist, err)
+		return freelist{}, pageReadError(m.freelist, err)
 	}
 	if id := le.Uint64(hdr[0:]); id != m.freelist {
 		return freelist{}, invalidFile(faultPageID, "freelist page %d names page %d", m.freelist, id)
@@ -252,7 +257,7 @@ func readFreelist(r io.ReaderAt, m fileMeta) (freelist, error) {
 	}
 	raw := make([]byte, 8*count)
 	if err := readAt(r, raw, at+pageHeaderSize+8*first); err != nil {
-		return freelist{}, fmt.Errorf("%w: %s: page %d: %w", ErrInvalidFile, checkRead, m.freelist, err)
+		return freelist{}, pageReadError(m.freelist, err)
 	}
 	fl := freelist{ids: make([]uint64, count), first: m.freelist, last: m.freelist + overflow}
 	for i := range fl.ids {
@@ -343,7 +348,7 @@ func (c *checkedPages) checkPage(id uint64, fl freelist, seen []uint64, stack []
 	}
 	var hdr [pageHeaderSize]byte
 	if err := readAt(c.r, hdr[:], id*c.meta.pageSize); err != nil {
-		return nil, fmt.Errorf("%w: %s: page %d: %w", ErrInvalidFile, checkRead, id, err)
+		return nil, pageReadError(id, err)
 	}
 	if got := le.Uint64(hdr[:]); got != id {
 		return nil, invalidFile(faultPageID, "page %d names page %d", id, got)
@@ -378,7 +383,7 @@ func (c *checkedPages) readPage(id uint64) ([]byte, error) { return c.readSpan(i
 func (c *checkedPages) readSpan(id, overflow uint64) ([]byte, error) {
 	page := make([]byte, (overflow+1)*c.meta.pageSize)
 	if err := readAt(c.r, page, id*c.meta.pageSize); err != nil {
-		return nil, fmt.Errorf("%w: %s: page %d: %w", ErrInvalidFile, checkRead, id, err)
+		return nil, pageReadError(id, err)
 	}
 	return page, nil
 }

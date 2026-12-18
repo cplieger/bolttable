@@ -462,19 +462,29 @@ var pathFreeFailures = []failure{
 	{"a page read that fails", syscall.EIO, func(t *testing.T, path string) error {
 		b := validPages().bytes()
 		_, err := bolttable.CheckPages(failingReader{bytes.NewReader(b), 2 * craftPageSize, path}, int64(len(b)))
-		if !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("err = %v, want ErrInvalidFile", err)
+		if !errors.Is(err, bolttable.ErrReadFault) {
+			t.Errorf("err = %v, want ErrReadFault", err)
 		}
 		return err
 	}},
-	{"Open whose engine rejects the meta", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+	{"Open whose engine reads no meta", bolttable.ErrReadFault, func(t *testing.T, path string) error {
 		createAt(t, path)
 		failEngineOpen(t, func(string) error { return bolterrors.ErrInvalid })
+		return openTenant(t, path)
+	}},
+	{"Open whose engine rejects the meta's checksum", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(string) error { return bolterrors.ErrChecksum })
 		return openTenant(t, path)
 	}},
 	{"OpenReadOnly whose engine panics reading the file", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
 		createAt(t, path)
 		failEngineOpen(t, func(string) error { panic("a fault reading the file") })
+		return readTenant(t, path)
+	}},
+	{"OpenReadOnly whose engine meets a memory fault", bolttable.ErrReadFault, func(t *testing.T, path string) error {
+		createAt(t, path)
+		failEngineOpen(t, func(string) error { memoryFault(); return nil })
 		return readTenant(t, path)
 	}},
 	{"Open whose engine fails to stat the file", syscall.EIO, func(t *testing.T, path string) error {
@@ -491,7 +501,7 @@ var pathFreeFailures = []failure{
 		})
 		return openTenant(t, path)
 	}},
-	{"Open whose engine rejects the meta in text naming the file", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
+	{"Open whose engine reads no meta, in text naming the file", bolttable.ErrReadFault, func(t *testing.T, path string) error {
 		createAt(t, path)
 		failEngineOpen(t, func(p string) error { return fmt.Errorf("%w: %s/./app.db", bolterrors.ErrInvalid, filepath.Dir(p)) })
 		err := openTenant(t, path)

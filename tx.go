@@ -85,19 +85,19 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 }
 
 // guardRead runs read, which makes only engine calls and copies, and
-// answers ErrInvalidFile for a panic or memory fault in it: the engine
-// panics on a page it cannot read, such as one of no valid type.
+// answers ErrReadFault for a memory fault in it and ErrInvalidFile for
+// any other panic: the engine panics on a page it cannot use, such as one
+// of no valid type.
 func guardRead[T any](read func() (T, error)) (T, error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var v T
 	var err error
 	if pe := catch(func() { v, err = read() }); pe != nil {
-		what := "the engine panicked reading a page"
-		if isFault(pe.Value) {
-			what = "a memory fault reading a page"
-		}
 		var zero T
-		return zero, fmt.Errorf("%w: %s", ErrInvalidFile, what)
+		if isFault(pe.Value) {
+			return zero, pageFault()
+		}
+		return zero, fmt.Errorf("%w: the engine panicked reading a page", ErrInvalidFile)
 	}
 	return v, err
 }

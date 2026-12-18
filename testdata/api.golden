@@ -48,14 +48,14 @@ var ErrClosed = errors.New("bolttable: closed")
     a storage fault.
 
 var ErrCommit = errors.New("bolttable: commit failed")
-    ErrCommit wraps a commit the engine failed before its meta write, so nothing
-    of the transaction is visible and the next commit may succeed; a writable
-    open whose meta pages could not be made durable; any failure of Create's
-    first commit, which nothing reads yet; and the rollback of a transaction
-    with no write that panicked, which fences the open. The cause keeps its
-    errnos and the engine sentinels' texts, and no path; a memory fault reading
-    a page also matches ErrInvalidFile. An open store's failed remap answers
-    ErrCommitUnknown instead, and ErrCommit never matches it.
+    ErrCommit wraps a commit the engine failed before its meta write,
+    so nothing of the transaction is visible and the next commit may succeed;
+    a writable open whose meta pages could not be made durable; any failure
+    of Create's first commit, which nothing reads yet; and the rollback of a
+    transaction with no write that panicked, which fences the open. The cause
+    keeps its errnos and the engine sentinels' texts, and no path; a memory
+    fault reading a page also matches ErrReadFault. An open store's failed remap
+    answers ErrCommitUnknown instead, and ErrCommit never matches it.
 
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
     ErrCommitUnknown reports a commit that failed at or after its meta write,
@@ -102,11 +102,10 @@ var ErrInternal = errors.New("bolttable: internal error")
 var ErrInvalidFile = errors.New("bolttable: not a valid store file")
     ErrInvalidFile reports a data file whose bytes the engine cannot use safely.
     At open: an empty file, meta pages that fail their checks, a length shorter
-    than the meta records, or a freelist page the engine would misread;
-    the open leaves the file exactly as it found it. In a transaction: a memory
-    fault while the engine reads a page, which a read answers as its error,
-    a mutation as a fault that poisons its transaction, and a commit joined
-    under ErrCommit.
+    than the meta records, or a page the engine would misread; the open leaves
+    the file exactly as it found it. At open or in a read: an engine panic
+    reading the file that is no memory fault, such as on a page of no valid
+    type.
 
 var ErrLocked = errors.New("bolttable: store is locked by another holder")
     ErrLocked reports a store path another holder has: the exclusive lease on
@@ -141,6 +140,15 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 var ErrNotFound = errors.New("bolttable: row not found")
     ErrNotFound is the clean refusal of UpdateExisting, which found no row;
     its answer is wrapped the way ErrExists's is.
+
+var ErrReadFault = errors.New("bolttable: a page of the store file could not be read")
+    ErrReadFault reports a page of the store file that could not be read. At
+    open: a read of the page check, or of the engine's open, that failed or met
+    a memory fault; the open leaves the file as it found it. In a transaction:
+    a memory fault while the engine reads a mapped page, which a read answers as
+    its error, a mutation as a fault that poisons its transaction, and a commit
+    joined under ErrCommit. A retried call meets the fault again; only a reopen
+    reads the file again.
 
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
     ErrReentrant reports a call refused inside the transaction or callback it
@@ -1352,11 +1360,10 @@ func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     TakeCopy copies the lock's live file, opened read-only under this Lock, and
     publishes it as the new name copies/old-<n>-<generation>, pruning nothing.
     generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z,
-    else ErrMisuse. A live file that does not open (ErrInvalidFile, ErrFormat,
-    *LayoutError) answers that error, and a space preflight shortfall a
-    *SpaceError with Op "install"; neither publishes anything. A DB of the path
-    open under the Lock answers ErrMisuse, checked before any open, as Install
-    does.
+    else ErrMisuse. A live file that does not open answers the open's error,
+    and a space preflight shortfall a *SpaceError with Op "install"; neither
+    publishes anything. A DB of the path open under the Lock answers ErrMisuse,
+    checked before any open, as Install does.
 
 func (l *Lock) WorkFile(kind string) (string, error)
     WorkFile creates or checks the path's private directory and its work/ and
@@ -1480,11 +1487,11 @@ type Outcome int
     Outcome is one of the four outcomes of a write, as WriteOutcome classes
     the answer of Update or Batch. OutcomeWriteFault takes ErrCommit,
     ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted,
-    ErrUpgrade, ErrInternal and ErrCloseFailed; OutcomeCorruptRow takes
-    ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused takes every
-    other error: a clean refusal, the caller's own error, a fault that poisoned
-    the transaction before its commit, ErrClearUnacknowledged, ErrLocked and
-    ErrClosed.
+    ErrUpgrade, ErrReadFault, ErrInternal and ErrCloseFailed; OutcomeCorruptRow
+    takes ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused
+    takes every other error: a clean refusal, the caller's own error, a fault
+    that poisoned the transaction before its commit, ErrClearUnacknowledged,
+    ErrLocked and ErrClosed.
 
 const (
 	OutcomeCommitted  Outcome = iota // err is nil

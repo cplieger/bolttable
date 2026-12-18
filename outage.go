@@ -29,7 +29,7 @@ var outageClasses = [...]struct {
 	{ClassUnwritable, []error{
 		ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted, ErrUpgrade,
 	}},
-	{ClassUnreadable, []error{ErrClosed, ErrCloseFailed, ErrInternal}},
+	{ClassUnreadable, []error{ErrReadFault, ErrClosed, ErrCloseFailed, ErrInternal}},
 }
 
 // Values lists the classes in the order OutageClass checks them, for a wire
@@ -84,11 +84,11 @@ func OutageClass(err error) (class Class, ok bool) {
 // Outcome is one of the four outcomes of a write, as WriteOutcome classes
 // the answer of Update or Batch. OutcomeWriteFault takes ErrCommit,
 // ErrCommitUnknown, ErrWriteFenced, ErrFileRefused, ErrSequenceExhausted,
-// ErrUpgrade, ErrInternal and ErrCloseFailed; OutcomeCorruptRow takes
-// ErrCorrupt, and ErrInvalidFile outside a commit; OutcomeRefused takes
-// every other error: a clean refusal, the caller's own error, a fault that
-// poisoned the transaction before its commit, ErrClearUnacknowledged,
-// ErrLocked and ErrClosed.
+// ErrUpgrade, ErrReadFault, ErrInternal and ErrCloseFailed;
+// OutcomeCorruptRow takes ErrCorrupt, and ErrInvalidFile outside a commit;
+// OutcomeRefused takes every other error: a clean refusal, the caller's own
+// error, a fault that poisoned the transaction before its commit,
+// ErrClearUnacknowledged, ErrLocked and ErrClosed.
 type Outcome int
 
 // The outcomes of a write.
@@ -102,7 +102,7 @@ const (
 // writeFaults are the sentinels of OutcomeWriteFault.
 var writeFaults = []error{
 	ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused,
-	ErrSequenceExhausted, ErrUpgrade, ErrInternal, ErrCloseFailed,
+	ErrSequenceExhausted, ErrUpgrade, ErrReadFault, ErrInternal, ErrCloseFailed,
 }
 
 // WriteOutcome classes the answer of an Update or a Batch call for the one

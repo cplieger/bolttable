@@ -37,7 +37,7 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 // of Create's first commit, which nothing reads yet; and the rollback of a
 // transaction with no write that panicked, which fences the open. The cause
 // keeps its errnos and the engine sentinels' texts, and no path; a memory
-// fault reading a page also matches ErrInvalidFile. An open store's failed
+// fault reading a page also matches ErrReadFault. An open store's failed
 // remap answers ErrCommitUnknown instead, and ErrCommit never matches it.
 var ErrCommit = errors.New("bolttable: commit failed")
 
@@ -129,12 +129,20 @@ var ErrLocked = errors.New("bolttable: store is locked by another holder")
 
 // ErrInvalidFile reports a data file whose bytes the engine cannot use
 // safely. At open: an empty file, meta pages that fail their checks, a
-// length shorter than the meta records, or a freelist page the engine
-// would misread; the open leaves the file exactly as it found it. In a
-// transaction: a memory fault while the engine reads a page, which a
-// read answers as its error, a mutation as a fault that poisons its
-// transaction, and a commit joined under ErrCommit.
+// length shorter than the meta records, or a page the engine would
+// misread; the open leaves the file exactly as it found it. At open or in
+// a read: an engine panic reading the file that is no memory fault, such
+// as on a page of no valid type.
 var ErrInvalidFile = errors.New("bolttable: not a valid store file")
+
+// ErrReadFault reports a page of the store file that could not be read. At
+// open: a read of the page check, or of the engine's open, that failed or
+// met a memory fault; the open leaves the file as it found it. In a
+// transaction: a memory fault while the engine reads a mapped page, which
+// a read answers as its error, a mutation as a fault that poisons its
+// transaction, and a commit joined under ErrCommit. A retried call meets
+// the fault again; only a reopen reads the file again.
+var ErrReadFault = errors.New("bolttable: a page of the store file could not be read")
 
 // ErrFileRefused matches a *FileError.
 var ErrFileRefused = errors.New("bolttable: store file refused")

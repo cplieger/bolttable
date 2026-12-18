@@ -261,7 +261,7 @@ func TestV1FileIsFormat(t *testing.T) {
 			t.Errorf("the /v1 file changed (%v)", err)
 		}
 	})
-	t.Run("beside a /v2 file", func(t *testing.T) {
+	t.Run("beside a v2 file", func(t *testing.T) {
 		path := newStore(t)
 		dir := filepath.Dir(path)
 		if err := os.WriteFile(filepath.Join(dir, "v1.db"), fixture, 0o600); err != nil {

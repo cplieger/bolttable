@@ -784,6 +784,7 @@ func TestCodecBufferOwnership(t *testing.T) {
 		} {
 			var copies []string
 			restore := bolttable.SetCodecCopyRecorder(func(which string) { copies = append(copies, which) })
+			t.Cleanup(restore)
 			err := c.put(t)
 			restore()
 			if err != nil {

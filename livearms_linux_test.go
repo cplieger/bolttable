@@ -141,6 +141,7 @@ func liveEntryPoints(t *testing.T, cases []entryPointCase) {
 		<-unhold
 		return commit()
 	})
+	t.Cleanup(restore)
 	committed := make(chan error, 1)
 	go func() { committed <- l.Update(t.Context(), putRow(users, 1, 1)) }()
 	<-held

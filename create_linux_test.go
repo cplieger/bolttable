@@ -137,6 +137,7 @@ func TestCreateInit(t *testing.T) {
 			}
 			return nil
 		})
+		t.Cleanup(restore)
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
@@ -395,6 +396,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 			defer s.mu.Unlock()
 			s.fail[dir] = cause
 		})
+		t.Cleanup(restore)
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)

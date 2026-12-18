@@ -58,13 +58,18 @@ func (l *Lock) WorkFile(kind string) (string, error) {
 
 // Install renames work/<base> over the lock's path, then syncs the parent
 // and, best-effort, work/. base is the base name of a path WorkFile gave,
-// never a path, holding a synced, closed store. A base of another form, a
-// work/ entry that is no regular file, or a DB of the path open under the
-// Lock answers ErrMisuse, and a base work/ does not hold a *FileError with
-// FileReplace matching fs.ErrNotExist; neither renames anything. A failed
-// parent sync answers its *FileError after the rename: the installed file
-// stands at the path.
-func (l *Lock) Install(base string) error { return l.install(base) }
+// holding a synced, closed store. A base of another form or a DB of the
+// path open under the Lock answers ErrMisuse before any open; a work/
+// entry that is no regular file answers ErrMisuse, and a base missing from
+// work/ a *FileError with FileReplace matching fs.ErrNotExist. None of
+// these renames anything. A failed parent sync answers its *FileError
+// after the rename, with the installed file at the path.
+func (l *Lock) Install(base string) error {
+	if !isWorkName(base) {
+		return fmt.Errorf("%w: Install takes the base name of a path WorkFile gave", ErrMisuse)
+	}
+	return l.install(base)
+}
 
 // MarkInstall writes record, at most 4 KiB, as the path's install mark,
 // install.mark in its private directory, creating or checking that
@@ -81,17 +86,20 @@ func (l *Lock) MarkInstall(record []byte) error {
 }
 
 // InstallMark answers the standing mark's record; ok is false with none.
-// It opens the mark through the opened-handle check.
+// It creates and syncs no directory, and a mark the opened-handle check
+// refuses answers a *FileError with FileInstall.
 func (l *Lock) InstallMark() (record []byte, ok bool, err error) { return l.installMark() }
 
 // ClearInstall syncs the lock's parent directory, so every rename the
 // install made over the path is durable, then removes the mark and syncs
-// the private directory. With none it returns nil.
+// the private directory. With none it returns nil, syncing nothing.
 func (l *Lock) ClearInstall() error { return l.clearInstall() }
 
-// ClearWork removes every entry of the path's private directory's work/,
-// as a writable open's clean-up does, under the held lease; the install
-// mark and copies/ are kept.
+// ClearWork removes every entry of the path's private directory's work/
+// and filesafe's temporaries at the top of the private directory and of
+// copies/, as a writable open's clean-up does, under the held lease; the
+// install mark and the copies are kept, and a directory that is not there
+// is not created.
 func (l *Lock) ClearWork() error { return l.clearWork() }
 
 // TakeCopy copies the lock's live file, opened read-only under this
@@ -111,7 +119,8 @@ func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error) {
 
 // PruneCopies prunes copies/ to the keep highest numbers of either kind
 // (zero means 1; a negative keep answers ErrMisuse), removing no name
-// that does not parse exactly as a copy's.
+// that does not parse exactly as a copy's; with no copies/ it does
+// nothing.
 func (l *Lock) PruneCopies(keep int) error {
 	if keep < 0 {
 		return fmt.Errorf("%w: PruneCopies' keep is negative", ErrMisuse)
@@ -127,6 +136,13 @@ var errMarkTooLarge = errors.New("the record is over 4 KiB")
 
 // isKind reports whether kind is 1 to 16 bytes of a-z.
 func isKind(kind string) bool { return isLower(kind, 16) }
+
+// isWorkName matches the names freshWorkName draws, so Install takes
+// every name WorkFile gives.
+func isWorkName(base string) bool {
+	kind, n, ok := strings.Cut(base, "-")
+	return ok && isKind(kind) && len(n) == 16 && isHex(n)
+}
 
 // isLower reports whether s is 1 to n bytes of a-z.
 func isLower(s string, n int) bool {
@@ -145,10 +161,11 @@ func isLower(s string, n int) bool {
 // and 1 to 8 bytes of a-z.
 func isGeneration(g string) bool {
 	id, part, ok := strings.Cut(g, "-")
-	if !ok || len(id) != 32 || !isLower(part, 8) {
-		return false
-	}
-	for _, c := range []byte(id) {
+	return ok && len(id) == 32 && isHex(id) && isLower(part, 8)
+}
+
+func isHex(s string) bool {
+	for _, c := range []byte(s) {
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}

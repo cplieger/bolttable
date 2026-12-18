@@ -678,6 +678,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			_ = close()
 			return cause
 		})
+		t.Cleanup(restore)
 		err := db.Close(closeContext(t))
 		restore()
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, cause) {

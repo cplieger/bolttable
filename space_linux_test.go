@@ -36,6 +36,7 @@ func holdCommit(t *testing.T, f *fixture) (release func()) {
 		<-released
 		return commit()
 	})
+	t.Cleanup(restore)
 	committed := make(chan error, 1)
 	go func() {
 		committed <- update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) })

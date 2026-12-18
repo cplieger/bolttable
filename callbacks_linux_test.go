@@ -471,6 +471,7 @@ func TestNoCallbacksForFailedRuns(t *testing.T) {
 	}
 	injected := errors.New("injected before the meta write")
 	restore := bolttable.SetCommitHook(func(func() error) error { return injected })
+	t.Cleanup(restore)
 	err := db.Update(t.Context(), afterCommit(users, 5, count))
 	restore()
 	if !errors.Is(err, bolttable.ErrCommit) {

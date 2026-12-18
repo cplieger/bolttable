@@ -357,6 +357,7 @@ func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
 	db, _ := callbackStore(t, storeOptions())
 	var ran atomic.Bool
 	restore := bolttable.SetRollbackPanic()
+	t.Cleanup(restore)
 	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		return tx.AfterCommit(func(context.Context) { ran.Store(true) })
 	})
@@ -387,6 +388,7 @@ func TestEnginePanicHoldsNoPath(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			db, users := callbackStore(t, storeOptions())
 			restore := c.arm()
+			t.Cleanup(restore)
 			err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 				if c.write {
 					return users.Put(tx, 1, &row{N: 1})
@@ -410,6 +412,7 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	db, users, path := callbackStoreAt(t, storeOptions())
 	appErr := errors.New("app")
 	restore := bolttable.SetRollbackPanic()
+	t.Cleanup(restore)
 	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		_ = users.Put(tx, 1, &row{N: 1})
 		return appErr
@@ -455,7 +458,9 @@ func TestFenceKeepsTheFirstCause(t *testing.T) {
 		lost = true
 		return errors.New("remap failed")
 	})
+	t.Cleanup(restoreCommit)
 	restoreRollback := bolttable.SetRollbackPanic()
+	t.Cleanup(restoreRollback)
 	err := db.Update(t.Context(), putRow(users, 1, 1))
 	restoreRollback()
 	restoreCommit()

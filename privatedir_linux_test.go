@@ -515,6 +515,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x.db")
 		restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", path) })
+		t.Cleanup(restore)
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
@@ -583,7 +584,7 @@ func TestReplaceSyncsBothDirectories(t *testing.T) {
 		holdsNew(t, dir)
 	})
 
-	t.Run("a failed work/ sync is logged and refuses nothing", func(t *testing.T) {
+	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
 		dir, pd, anchor, from := setup(t)
 		syncs := recordSyncs(t)
 		syncs.fail[filepath.Join(dir, ".x.db.bolttable", "work")] = syscall.EIO
@@ -663,6 +664,7 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 
 	syncs := recordSyncs(t)
 	restore := bolttabletest.SkipPublicationSyncs()
+	t.Cleanup(restore)
 	publishAll(t)
 	restore()
 	if got := syncs.synced(); len(got) != 0 {

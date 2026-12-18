@@ -782,6 +782,7 @@ func TestClearIsOneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore := bolttable.SetCommitHook(func(func() error) error { return errors.New("the clear's commit fails") })
+	t.Cleanup(restore)
 	err = openContract(t, path, revised(cl, "app.t", "b"))
 	restore()
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {

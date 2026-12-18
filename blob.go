@@ -16,7 +16,7 @@ func DefineIndexOnHeader[K any](t *Table[K, Blob], name string, o IndexOptions,
 	entries func(k K, h BlobHeader) ([]Entry, error),
 ) (*Index[K, Blob], error) {
 	if err := needBlobs(t.table(), "DefineIndexOnHeader", name); err != nil {
-		return nil, err
+		return nil, declined(t.table(), err)
 	}
 	return defineIndex(t, name, o, true, entries == nil, func(k, v any) ([]Entry, error) {
 		kk, _ := k.(K)
@@ -32,7 +32,7 @@ func DefineCounterOnHeader[K any](t *Table[K, Blob], name string, o CounterOptio
 	weight func(k K, h BlobHeader) (int64, error),
 ) (*Counter[K, Blob], error) {
 	if err := needBlobs(t.table(), "DefineCounterOnHeader", name); err != nil {
-		return nil, err
+		return nil, declined(t.table(), err)
 	}
 	return defineCounter(t, name, o, true, weight == nil, func(k, v any) (int64, error) {
 		kk, _ := k.(K)
@@ -46,10 +46,8 @@ func needBlobs(d *tableDef, call, name string) error {
 	switch {
 	case d == nil:
 		return fmt.Errorf("%w: %s %q: the table is nil or was not made by DefineTable", ErrMisuse, call, name)
-	case d.ns.schema.refused != nil:
-		return d.ns.schema.refused
 	case !d.blobs:
-		return d.ns.schema.refuse(fmt.Errorf("%w: %s on table %s, whose value codec is not one returned by Blobs", ErrMisuse, call, d.qualified()))
+		return fmt.Errorf("%w: %s on table %s, whose value codec is not one returned by Blobs", ErrMisuse, call, d.qualified())
 	}
 	return nil
 }

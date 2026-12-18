@@ -285,6 +285,7 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 // engine's mapping made unreadable once the library read is done.
 func pageZeroUnreadableChild(path string) error {
 	var e *bbolt.DB
+	protected := false
 	bolttable.SetEngineOpen(func(p string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 		db, err := bbolt.Open(p, mode, o)
 		e = db
@@ -297,22 +298,30 @@ func pageZeroUnreadableChild(path string) error {
 		if _, _, errno := unix.Syscall(unix.SYS_MPROTECT, e.Info().Data, uintptr(os.Getpagesize()), unix.PROT_NONE); errno != 0 {
 			return errno
 		}
+		protected = true
 		return nil
 	})
 	s, err := newStoreSchema()
 	if err != nil {
 		return err
 	}
-	_, err = bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
-	return err
+	if _, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{}); err != nil {
+		return err
+	}
+	if !protected {
+		return errors.New("the open served without its library step: page zero was never made unreadable")
+	}
+	return nil
 }
 
-func TestReadOnlyOpenReadsNoPageAfterItsLibraryRead(t *testing.T) {
+func TestReadOnlyOpenReadsNoPageZeroAfterItsLibraryRead(t *testing.T) {
 	path := newStore(t)
-	cmd := exec.Command(os.Args[0])
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=page-zero-unreadable", childEnv+"_PATH="+path)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("a read-only open whose page zero turned unreadable after its library read ended: %v: %s", err, out)
+		t.Fatalf("a read-only open whose page zero turned unreadable after its library read answered %v: %s", err, out)
 	}
 }
 

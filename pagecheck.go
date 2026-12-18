@@ -380,8 +380,7 @@ func (c *checkedPages) checkPage(id uint64, fl freelist, seen []uint64, stack []
 
 func (c *checkedPages) readPage(id uint64) ([]byte, error) { return c.readSpan(id, 0) }
 
-// pageSize is the page size the meta page records.
-func (c *checkedPages) pageSize() int { return int(c.meta.pageSize) } //nolint:gosec // G115: a meta page records it in 32 bits
+func (c *checkedPages) pageSize() int { return int(c.meta.pageSize) } //nolint:gosec // G115: a meta page records it in 32 bits, which an int holds on the 64-bit Linux this library targets
 
 // readSpan reads page id and its overflow pages, which lie below the
 // high-water mark and so inside the file.

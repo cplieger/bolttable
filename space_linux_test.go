@@ -101,23 +101,27 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	path := newStore(t)
 	size := 4 * os.Getpagesize()
 	repaged := path + ".repaged"
-	src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
-	if err != nil {
+	repage := func() error {
+		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		dst, err := bbolt.Open(repaged, 0o600, &bbolt.Options{PageSize: size})
+		if err != nil {
+			return errors.Join(err, src.Close())
+		}
+		if err := errors.Join(bbolt.Compact(dst, src, 0), dst.Close(), src.Close()); err != nil {
+			return err
+		}
+		return os.Rename(repaged, path)
+	}
+	if err := repage(); err != nil {
 		t.Fatal(err)
 	}
-	dst, err := bbolt.Open(repaged, 0o600, &bbolt.Options{PageSize: size})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bbolt.Compact(dst, src, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(dst.Close(), src.Close(), os.Rename(repaged, path)); err != nil {
-		t.Fatal(err)
-	}
-	pageSize := func(db viewer) int {
+	pageSize := func(t *testing.T, db viewer) int {
 		var sp bolttable.Space
 		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			var err error
 			sp, err = r.Space()
 			return err
 		}); err != nil {
@@ -125,24 +129,30 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 		}
 		return sp.PageSize
 	}
-	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := pageSize(db); got != size {
-		t.Errorf("a writable open's PageSize = %d, want the file's %d", got, size)
-	}
-	closeDB(t, db)
-	ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := pageSize(ro); got != size {
-		t.Errorf("a read-only open's PageSize = %d, want the file's %d", got, size)
-	}
-	if err := ro.Close(closeContext(t)); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("a writable open", func(t *testing.T) {
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeDB(t, db)
+		if got := pageSize(t, db); got != size {
+			t.Errorf("PageSize = %d, want the file's %d", got, size)
+		}
+	})
+	t.Run("a read-only open", func(t *testing.T) {
+		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := ro.Close(closeContext(t)); err != nil {
+				t.Error(err)
+			}
+		}()
+		if got := pageSize(t, ro); got != size {
+			t.Errorf("PageSize = %d, want the file's %d", got, size)
+		}
+	})
 }
 
 func TestSpaceReadsTheOpenFile(t *testing.T) {

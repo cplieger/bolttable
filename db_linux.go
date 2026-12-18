@@ -255,7 +255,6 @@ func metaNotDurable(err error) error {
 	return &FileError{Check: FileData, step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
 }
 
-// startEngine opens the engine on f, whose page size is pageSize.
 func (op *opening) startEngine(f *os.File, pageSize int) error {
 	op.file = nil // startEngine owns f on every exit
 	e, err := startEngine(f, false, op.logger)

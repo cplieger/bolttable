@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,10 @@ var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
 	_, err := pf.Commit(ctx)
 	return err
 }
+
+// errCopyEnded stops a copy's walk whose context is done; writeCopy
+// answers the context's error in its place.
+var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
 // The library bucket's keys of an upgrade or a clear in progress, which
 // no copy holds.
@@ -125,7 +130,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	if err != nil {
 		return spaceError(err)
 	}
-	w := &copyWriter{ctx: ctx, dst: e}
+	w := &copyWriter{done: ctx.Done(), dst: e}
 	defer func() {
 		if pe := w.rollback(); pe != nil {
 			// The engine's close would wait forever on the writer lock the
@@ -139,6 +144,9 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 		}
 	}()
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
+	if errors.Is(err, errCopyEnded) {
+		err = cmp.Or(ctx.Err(), err)
+	}
 	if err == nil {
 		err = w.commit()
 	}
@@ -159,8 +167,10 @@ func spaceError(err error) error {
 }
 
 // copyWriter writes a copy in transactions of at most copyCommitBytes.
+// done is the copy's context's Done: the walk runs under guardRead, which
+// would answer a panic of the caller's ctx.Err as ErrInvalidFile.
 type copyWriter struct {
-	ctx     context.Context
+	done    <-chan struct{}
 	dst     *bbolt.DB
 	tx      *bbolt.Tx
 	commits int
@@ -248,8 +258,10 @@ func (w *copyWriter) room(n int) error {
 		}
 	}
 	if w.tx == nil {
-		if err := w.ctx.Err(); err != nil {
-			return err
+		select {
+		case <-w.done:
+			return errCopyEnded
+		default:
 		}
 		tx, err := beginEngine(w.dst, true)
 		if err != nil {

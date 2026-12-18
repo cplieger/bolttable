@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1036,6 +1037,75 @@ func TestTakeCopyGeneration(t *testing.T) {
 			})
 		}
 	})
+}
+
+// endingContext is a context whose Done closes at end; Err then answers
+// context.Canceled, or panics with the context when panics is set.
+type endingContext struct {
+	context.Context
+	done   chan struct{}
+	panics bool
+}
+
+func (c *endingContext) Done() <-chan struct{} { return c.done }
+
+func (c *endingContext) Err() error {
+	select {
+	case <-c.done:
+		if c.panics {
+			panic(c)
+		}
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func TestTakeCopyEndsWithItsContext(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		panics bool
+	}{{"an Err that answers context.Canceled", false}, {"an Err that panics", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			path := newStore(t)
+			// Over one commit of the copy, so its walk begins a second
+			// transaction after the first commit.
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				v := make([]byte, 1<<20)
+				for k := range uint64(20) {
+					if err := usersRows(tx).Put(rowKey(k), v); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			l := holdLock(t, path)
+			ctx := &endingContext{Context: context.Background(), done: make(chan struct{}), panics: c.panics}
+			commits := 0
+			t.Cleanup(bolttable.SetCopyCommitHook(func(n int) error {
+				if commits = n; n == 1 {
+					close(ctx.done)
+				}
+				return nil
+			}))
+			var err error
+			v := panicValue(func() { _, err = l.TakeCopy(ctx, gen) })
+			wantPanic, wantErr := any(nil), context.Canceled
+			if c.panics {
+				wantPanic, wantErr = ctx, nil
+			}
+			if v != wantPanic || !errors.Is(err, wantErr) {
+				t.Errorf("TakeCopy = %v, panic %v; want %v, panic %v", err, v, wantErr, wantPanic)
+			}
+			if commits != 1 {
+				t.Errorf("the copy made %d commits, want none after the one that ended its context", commits)
+			}
+			if n := names(t, copiesOf(path)); len(n) != 0 {
+				t.Errorf("copies/ holds %v after the context ended", n)
+			}
+			wantEmptyWork(t, path)
+		})
+	}
 }
 
 func TestClearWorkUnderLease(t *testing.T) {

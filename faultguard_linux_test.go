@@ -280,7 +280,7 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 
 type panicHandler struct{ msg string }
 
-func (h panicHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (panicHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h panicHandler) Handle(_ context.Context, r slog.Record) error {
 	if r.Message == h.msg {

@@ -37,7 +37,7 @@ jobs:
   crash:
     permissions:
       contents: read
-    uses: cplieger/ci/.github/workflows/crash-suite.yaml@30cdae29c66b973017367491f397958faa2fe61f # v3.70.1
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@4eff240c3ffe8c0d136bda363efbccbd770b7faf # v3.70.2
     with:
       # The red controls run as one job. Each seed is recorded once, and its
       # crash points are split across parallel jobs that each apply the

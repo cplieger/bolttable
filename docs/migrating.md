@@ -4,9 +4,9 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## The work and mark calls refuse a Lock an open holds
 
-`Lock.WorkFile`, `Lock.MarkInstall`, `Lock.ClearInstall` and `Lock.ClearWork` answer `ErrMisuse` while an open `DB` or a `Live` holds the `Lock`, as `Install` and `TakeCopy` do, before they open, create, sync or remove anything. Every open under the `Lock` holds it while it runs, a staged open or a repair included, and a `Live` holds a `Lock` it adopted until its terminal `Close`, whether or not its open succeeded. `InstallMark` and `PruneCopies` still run.
+`Lock.WorkFile`, `Lock.MarkInstall`, `Lock.ClearInstall` and `Lock.ClearWork` answer `ErrMisuse` while an open `DB` or a `Live` has adopted the `Lock`, as `Install` and `TakeCopy` do. The refusal comes before they open, create, sync or remove anything. An open under the `Lock` holds it while the open runs and serves, a staged open or a repair included. A `Live` holds it from `NewLive` to its terminal `Close`, whether or not its `Open` succeeded. `InstallMark` and `PruneCopies` still run.
 
-1. Where your code calls one of the four with a `Lock` that an open `DB` or a `Live` of your own holds, close that open first, or take the call out of the serving path.
+1. Where your code calls one of the four with a `Lock` that a `DB` or a `Live` of your own has adopted, make the call before that adoption or after it ends: after `DB.Close`, or after the `Live`'s terminal `Close`.
 
 ## A page the store file cannot read answers `ErrReadFault`
 

@@ -1311,25 +1311,27 @@ type Lock struct {
 func (l *Lock) ClearInstall() error
     ClearInstall syncs the lock's parent directory, so every rename the install
     made over the path is durable, then removes the mark and syncs the private
-    directory. With none it returns nil, syncing nothing. An open DB or a Live
-    holding the Lock answers ErrMisuse before any open.
+    directory. While an open DB or a Live has adopted the Lock it answers
+    ErrMisuse before any open; otherwise, with no mark, it returns nil and syncs
+    nothing.
 
 func (l *Lock) ClearWork() error
     ClearWork removes every entry of the path's private directory's work/ and
     filesafe's temporaries at the top of the private directory and of copies/,
     as a writable open's clean-up does, under the held lease; the install mark
     and the copies are kept, and a directory that is not there is not created.
-    An open DB or a Live holding the Lock answers ErrMisuse before any open.
+    While an open DB or a Live has adopted the Lock it answers ErrMisuse before
+    any open.
 
 func (l *Lock) Install(base string) error
     Install renames work/<base> over the lock's path, then syncs the parent and,
-    best-effort, work/. base is the base name of a path WorkFile gave,
-    holding a synced, closed store. A base of another form, or an open DB or
-    a Live holding the Lock, answers ErrMisuse before any open; a work/ entry
-    that is no regular file answers ErrMisuse, and a base missing from work/ a
-    *FileError with FileReplace matching fs.ErrNotExist. None of these renames
-    anything. A failed parent sync answers its *FileError after the rename,
-    with the installed file at the path.
+    best-effort, work/. base is the base name of a path WorkFile gave, holding a
+    synced, closed store. A base of another form, or a Lock an open DB or a Live
+    has adopted, answers ErrMisuse before any open; a work/ entry that is no
+    regular file answers ErrMisuse, and a base missing from work/ a *FileError
+    with FileReplace matching fs.ErrNotExist. None of these renames anything.
+    A failed parent sync answers its *FileError after the rename, with the
+    installed file at the path.
 
 func (l *Lock) InstallMark() (record []byte, ok bool, err error)
     InstallMark answers the standing mark's record; ok is false with none. It
@@ -1344,7 +1346,7 @@ func (l *Lock) MarkInstall(record []byte) error
     a mark stands, every Open and Create of the path refuses with a *FileError
     with FileInstall before its clean-up; a read-only open is not refused.
     ErrMisuse when a mark already stands, and before any open while an open DB
-    or a Live holds the Lock.
+    or a Live has adopted the Lock.
 
 func (l *Lock) PruneCopies(keep int) error
     PruneCopies prunes copies/ to the keep highest numbers of either kind (zero
@@ -1365,15 +1367,15 @@ func (l *Lock) TakeCopy(ctx context.Context, generation string) (Copy, error)
     generation is 32 lowercase hex digits, a hyphen and 1 to 8 bytes of a-z,
     else ErrMisuse. A live file that does not open answers the open's error,
     a page it cannot read ErrReadFault, and a space preflight shortfall a
-    *SpaceError with Op "install"; none of them publishes anything. An open DB
-    or a Live holding the Lock answers ErrMisuse before any open.
+    *SpaceError with Op "install"; none of them publishes anything. While an
+    open DB or a Live has adopted the Lock it answers ErrMisuse before any open.
 
 func (l *Lock) WorkFile(kind string) (string, error)
     WorkFile creates or checks the path's private directory and its work/ and
     answers the absolute path of a fresh name work/<kind>-<n>; it creates no
     file. kind is 1 to 16 bytes of a-z, else ErrMisuse. A crash leaves a file
-    written there to the next writable open's clean-up. An open DB or a Live
-    holding the Lock answers ErrMisuse before any open.
+    written there to the next writable open's clean-up. While an open DB or a
+    Live has adopted the Lock it answers ErrMisuse before any open.
 
 type Namespace struct {
 	// Has unexported fields.

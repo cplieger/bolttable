@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 
 	"github.com/cplieger/bolttable/v2/internal/ownedfile"
@@ -21,11 +20,8 @@ import (
 // installMark is the install mark's name in the private directory.
 const installMark = "install.mark"
 
-// workFileName matches a base name WorkFile gives.
-var workFileName = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{16}$`)
-
-func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
-	return l.leased(func(lg *slog.Logger) (*privateDir, error) {
+func (l *Lock) private(sole bool, fn func(p *privateDir, lg *slog.Logger) error) error {
+	return l.leased(sole, func(lg *slog.Logger) (*privateDir, error) {
 		return openPrivateDir(l.anchor, filepath.Base(l.path), lg)
 	}, fn)
 }
@@ -34,7 +30,7 @@ func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 // so a call with nothing to do creates nothing, and a refused child
 // blocks no call that does not use it.
 func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
-	return l.leased(func(*slog.Logger) (*privateDir, error) {
+	return l.leased(false, func(*slog.Logger) (*privateDir, error) {
 		root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
 		if err != nil || root.Root == nil {
 			return nil, err
@@ -44,12 +40,16 @@ func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
 }
 
 // leased holds the Lock's mutex until every root fn ran over is closed,
-// so Release and an adopting open never meet a root still open.
-func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) (err error) {
+// so Release and an adopting open never meet a root still open. sole
+// refuses an adopted Lock before open runs.
+func (l *Lock) leased(sole bool, open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) (err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.released || l.anchor == nil {
+	switch {
+	case l.released || l.anchor == nil:
 		return fmt.Errorf("%w: the Lock is released", ErrMisuse)
+	case sole && l.adopted:
+		return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
 	}
 	lg := openLogger(nil, "")
 	p, err := open(lg)
@@ -65,7 +65,7 @@ func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p
 }
 
 func (l *Lock) workFile(kind string) (name string, err error) {
-	err = l.private(func(p *privateDir, _ *slog.Logger) error {
+	err = l.private(false, func(p *privateDir, _ *slog.Logger) error {
 		name = joinRoot(p.work.Root, freshWorkName(kind))
 		return nil
 	})
@@ -73,13 +73,7 @@ func (l *Lock) workFile(kind string) (name string, err error) {
 }
 
 func (l *Lock) install(base string) error {
-	return l.private(func(p *privateDir, lg *slog.Logger) error {
-		if l.adopted {
-			return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
-		}
-		if !workFileName.MatchString(base) {
-			return fmt.Errorf("%w: Install takes the base name of a path WorkFile gave", ErrMisuse)
-		}
+	return l.private(true, func(p *privateDir, lg *slog.Logger) error {
 		fi, err := p.work.Lstat(base)
 		if err != nil {
 			return fileError(FileReplace, p.work.path(base), err)
@@ -93,7 +87,7 @@ func (l *Lock) install(base string) error {
 }
 
 func (l *Lock) markInstall(record []byte) error {
-	return l.private(func(p *privateDir, lg *slog.Logger) error {
+	return l.private(false, func(p *privateDir, lg *slog.Logger) error {
 		if _, err := p.root.Lstat(installMark); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
 				return fileError(FilePrivateDir, p.root.path(installMark), err)
@@ -210,10 +204,7 @@ func (p *privateDir) markStands() error {
 }
 
 func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err error) {
-	err = l.private(func(p *privateDir, lg *slog.Logger) error {
-		if l.adopted {
-			return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
-		}
+	err = l.private(true, func(p *privateDir, lg *slog.Logger) error {
 		e, oerr := openSource(ctx, l.anchor, l.path, lg)
 		if oerr != nil {
 			return oerr

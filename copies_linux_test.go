@@ -115,6 +115,14 @@ func wantEmptyWork(t *testing.T, path string) {
 	}
 }
 
+func countTouches(t *testing.T) (opens, syncs *int) {
+	t.Helper()
+	opens, syncs = new(int), new(int)
+	t.Cleanup(bolttable.SetDirOpenHook(func(string) { *opens++ }))
+	t.Cleanup(bolttable.SetSyncDir(func(string) error { *syncs++; return nil }))
+	return opens, syncs
+}
+
 func TestCopyNamesAreNumbered(t *testing.T) {
 	t.Run("names that do not parse are skipped and kept", func(t *testing.T) {
 		path := newStore(t)
@@ -542,10 +550,15 @@ func TestLockInstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshot(t, filepath.Dir(path))
-		for _, name := range []string{staged, "notes", filepath.Join(workOf(path), "notes"), "y.db", "../" + filepath.Base(staged), filepath.Base(dir), ""} {
-			if err := l.Install(name); !errors.Is(err, bolttable.ErrMisuse) {
-				t.Errorf("Install(%q) = %v, want ErrMisuse", name, err)
+		opens, syncs := countTouches(t)
+		for _, name := range []string{staged, "notes", filepath.Join(workOf(path), "notes"), "y.db", "../" + filepath.Base(staged), "", "restore-0123456789abcde", "restore-0123456789abcdef0", "restore-0123456789ABCDEF", "restore-0123456789abcdeg", strings.Repeat("a", 17) + "-0123456789abcdef"} {
+			*opens, *syncs = 0, 0
+			if err := l.Install(name); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
+				t.Errorf("Install(%q) = %v after %d directory opens and %d syncs, want ErrMisuse and none", name, err, *opens, *syncs)
 			}
+		}
+		if err := l.Install(filepath.Base(dir)); !errors.Is(err, bolttable.ErrMisuse) {
+			t.Errorf("Install of a directory = %v, want ErrMisuse", err)
 		}
 		sameTree(t, filepath.Dir(path), before)
 	})
@@ -576,8 +589,9 @@ func TestLockInstall(t *testing.T) {
 		}
 		staged := stageStore(t, l, "new")
 		before := snapshot(t, filepath.Dir(path))
-		if err := l.Install(filepath.Base(staged)); !errors.Is(err, bolttable.ErrMisuse) {
-			t.Errorf("Install under an open DB = %v, want ErrMisuse", err)
+		opens, syncs := countTouches(t)
+		if err := l.Install(filepath.Base(staged)); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
+			t.Errorf("Install under an open DB = %v after %d directory opens and %d syncs, want ErrMisuse and none", err, *opens, *syncs)
 		}
 		sameTree(t, filepath.Dir(path), before)
 		closeDB(t, db)
@@ -846,8 +860,9 @@ func TestTakeCopyGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshot(t, filepath.Dir(path))
-		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) {
-			t.Errorf("TakeCopy under an open DB = %v, want ErrMisuse", err)
+		opens, syncs := countTouches(t)
+		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
+			t.Errorf("TakeCopy under an open DB = %v after %d directory opens and %d syncs, want ErrMisuse and none", err, *opens, *syncs)
 		}
 		sameTree(t, filepath.Dir(path), before)
 		wantEmptyWork(t, path)

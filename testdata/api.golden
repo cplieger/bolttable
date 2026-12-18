@@ -1313,17 +1313,18 @@ func (l *Lock) ClearWork() error
 
 func (l *Lock) Install(base string) error
     Install renames work/<base> over the lock's path, then syncs the parent and,
-    best-effort, work/. base is the base name of a path WorkFile gave, never a
-    path, holding a synced, closed store. A base of another form, a work/ entry
-    that is no regular file, or a DB of the path open under the Lock answers
-    ErrMisuse, and a base work/ does not hold a *FileError with FileReplace
-    matching fs.ErrNotExist; neither renames anything. A failed parent sync
-    answers its *FileError after the rename: the installed file stands at the
-    path.
+    best-effort, work/. base is the base name of a path WorkFile gave, holding
+    a synced, closed store. A base of another form or a DB of the path open
+    under the Lock answers ErrMisuse before any open; a work/ entry that is no
+    regular file answers ErrMisuse, and a base missing from work/ a *FileError
+    with FileReplace matching fs.ErrNotExist. None of these renames anything.
+    A failed parent sync answers its *FileError after the rename, with the
+    installed file at the path.
 
 func (l *Lock) InstallMark() (record []byte, ok bool, err error)
-    InstallMark answers the standing mark's record; ok is false with none.
-    It creates and syncs no directory.
+    InstallMark answers the standing mark's record; ok is false with none. It
+    creates and syncs no directory, and a mark the opened-handle check refuses
+    answers a *FileError with FileInstall.
 
 func (l *Lock) MarkInstall(record []byte) error
     MarkInstall writes record, at most 4 KiB, as the path's install mark,

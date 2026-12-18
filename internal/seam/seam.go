@@ -1,7 +1,8 @@
-// Package seam holds the setters through which bolttabletest reaches the
-// core's unexported test faults, and the readers through which its golden
-// helpers call declared functions no exported handle exposes. The core
-// assigns each one when it is initialised; nothing else assigns them.
+// Package seam holds the setters through which the test kits reach the
+// core's unexported test faults and rewrites, and the readers through
+// which bolttabletest's golden helpers call declared functions no exported
+// handle exposes. The core assigns each one when it is initialised;
+// nothing else assigns them.
 package seam
 
 import (
@@ -77,3 +78,22 @@ var SetFaults func(o any, f Faults)
 // the calls in flight; an error names what was still in flight or why h
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
+
+// Rewrite is assigned by the core, for the test kits' fixtures of a
+// stopped store: it applies r in one engine transaction to the store file
+// lock leases, a held *bolttable.Lock, opened through the lease's
+// directory, answering ErrLocked while a DB runs under lock or another
+// open holds the file. The core encodes every record it changes.
+var Rewrite func(lock any, r Rewriting) error
+
+// Rewriting is what Rewrite changes; its zero value changes nothing.
+type Rewriting struct {
+	// Layout is added to the layout the build serves, and the sum stored
+	// as the file's layout; zero keeps the stored layout.
+	Layout int
+	// Block adds to the first table the file's manifests store a
+	// non-unique index no declaration can name, unless that table holds
+	// it, so the build's open needs the index's rebuild, a step it lacks,
+	// and answers ErrUpgradeBlocked.
+	Block bool
+}

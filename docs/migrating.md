@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## A refused declaration poisons its schema
+
+A `*Schema` keeps the first declaration it refuses. Every later declaration on it, `Seal`, and every open of it answer that declaration's error, which wraps `ErrMisuse`, and declare nothing more. So an open of a schema with a refused declaration now answers that declaration's `ErrMisuse`.
+
+1. Check the error of every declaration: `Schema.Namespace`, `DefineTable`, `DefineIndex`, `DefineCounter`, `DefineIndexOnHeader`, `DefineCounterOnHeader`, `DefineCascadePrefix`, `DefineCascadeIndex` and `Table.Remove`. Once one is refused, build a new schema.
+2. Where a test makes several refused declarations, give each its own schema.
+
 ## A journal entry's findings name what the reading build declares
 
 The reset journal stores what each finding names, not its text. A journal entry's `Findings`, read through `PendingResets`, `Report.PendingResets` or `UpgradeReport.Cleared`, name a stored index, counter, cascade or codec, and its revision, only where the reading build declares it at that place, as errors do, and read `[*]` elsewhere; a member name the reading build does not declare there reads as its fingerprint, and a descriptor format reads as stored. So one entry can read differently under two builds. Each finding's `Reason` and `Keys`, and the entry's `Namespace`, `Table`, `Cause` and `At`, read as stored. An entry an earlier tag wrote stored each finding's `Declaration` as text, which now reads `[*]`. An earlier tag does not read an entry this one writes: its `PendingResets` answers a `*CorruptError` for it.

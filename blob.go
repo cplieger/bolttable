@@ -46,8 +46,10 @@ func needBlobs(d *tableDef, call, name string) error {
 	switch {
 	case d == nil:
 		return fmt.Errorf("%w: %s %q: the table is nil or was not made by DefineTable", ErrMisuse, call, name)
+	case d.ns.schema.refused != nil:
+		return d.ns.schema.refused
 	case !d.blobs:
-		return fmt.Errorf("%w: %s on table %s, whose value codec is not one returned by Blobs", ErrMisuse, call, d.qualified())
+		return d.ns.schema.refuse(fmt.Errorf("%w: %s on table %s, whose value codec is not one returned by Blobs", ErrMisuse, call, d.qualified()))
 	}
 	return nil
 }

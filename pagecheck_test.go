@@ -208,8 +208,8 @@ func TestPageChecks(t *testing.T) {
 	}
 }
 
-// readFailsAt fails one read touching byte at, the one after skip such
-// reads, so every other read is served.
+// readFailsAt fails one read only: a failing reread could mask a probe
+// whose error the check ignored.
 type readFailsAt struct {
 	b    []byte
 	at   int64

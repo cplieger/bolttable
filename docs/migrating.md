@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## `Options.Name` follows a grammar
+
+An `Options.Name` is now 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, and starts with a letter. `Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse any other name with an error that wraps `ErrMisuse` and names the field. An empty `Name` was refused before.
+
+1. Replace each `Options.Name` that breaks the rule, in your tests too.
+2. Where you match a store's name in a `*ClosedError`'s `Store`, a `store_unavailable` detail or a log line's `part`, match the new name.
+
 ## LockPath, TryLockPath and Copies take a logger
 
 `LockPath`, `TryLockPath` and `Copies` take the logger their events go to. The calls of a `Lock` write to the logger it was taken with. That covers `WorkFile`, `Install`, `MarkInstall`, `InstallMark`, `ClearInstall`, `ClearWork`, `TakeCopy` and `PruneCopies`, and the engine opens they make. An open that adopts the `Lock` still writes to its own `Options.Logger`. snapshot's `OfflineConfig.Logger` now also receives the events of the parts' leases.

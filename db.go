@@ -46,11 +46,15 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	return openReadOnly(ctx, path, s, o)
 }
 
-// admitOpen runs the checks every writable open makes before anything is
-// touched: the host, the schema's seal and the options, which it copies.
+// admitOpen checks the options before it seals a clean schema, so a refused
+// option leaves a clean schema unsealed for the caller to correct and open
+// again.
 func admitOpen(s *Schema, o *Options) (Options, error) {
 	if !hostLittleEndian() {
 		return Options{}, errBigEndian
+	}
+	if s != nil && s.refuse(nil) != nil {
+		return Options{}, s.Seal()
 	}
 	accepted, err := o.accepted()
 	if err != nil {

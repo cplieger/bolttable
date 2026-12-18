@@ -24,49 +24,43 @@ const installMark = "install.mark"
 // workFileName matches a base name WorkFile gives.
 var workFileName = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{16}$`)
 
-// private runs fn under the Lock's mutex, while the lease is held, over
-// the path's private directory, created or proven as a writable open
-// does. The mutex keeps Release and an adopting open out until fn returns.
+// private runs fn over the path's private directory, created or proven
+// as a writable open does.
 func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
+	return l.leased(func(lg *slog.Logger) (*privateDir, error) {
+		return openPrivateDir(l.anchor, filepath.Base(l.path), lg)
+	}, fn)
+}
+
+// existing runs fn over the path's private directory only if it exists,
+// creating and syncing nothing, so a call with nothing to do changes
+// nothing; fn opens the children it needs with existingRoot.
+func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
+	return l.leased(func(*slog.Logger) (*privateDir, error) {
+		root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
+		if err != nil || root.Root == nil {
+			return nil, err
+		}
+		return &privateDir{root: root}, nil
+	}, fn)
+}
+
+// leased runs fn under the Lock's mutex, while the lease is held, over the
+// private directory open answers, then closes every root it holds; with
+// none fn does not run. The mutex keeps Release and an adopting open out
+// until fn returns.
+func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.released || l.anchor == nil {
 		return fmt.Errorf("%w: the Lock is released", ErrMisuse)
 	}
 	lg := openLogger(nil, "")
-	p, err := openPrivateDir(l.anchor, filepath.Base(l.path), lg)
-	if err != nil {
+	p, err := open(lg)
+	if err != nil || p == nil {
 		return err
 	}
 	err = fn(p, lg)
-	if cerr := p.close(); err == nil && cerr != nil {
-		err = fileError(FilePrivateDir, p.root.rel, cerr)
-	}
-	return err
-}
-
-// existing runs fn as private does, over the private directory and those
-// of work/ and copies/ that exist, each proven as provenDir proves it,
-// without private's set-up, which creates and syncs them: a call with
-// nothing to read or remove must change nothing. With no private directory
-// fn does not run.
-func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.released || l.anchor == nil {
-		return fmt.Errorf("%w: the Lock is released", ErrMisuse)
-	}
-	root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
-	if err != nil || root.Root == nil {
-		return err
-	}
-	p := &privateDir{root: root}
-	if p.work, err = existingRoot(root, workDir); err == nil {
-		p.copies, err = existingRoot(root, copiesDir)
-	}
-	if err == nil {
-		err = fn(p, openLogger(nil, ""))
-	}
 	if cerr := p.close(); err == nil && cerr != nil {
 		err = fileError(FilePrivateDir, p.root.rel, cerr)
 	}
@@ -192,7 +186,16 @@ func (l *Lock) clearInstall() error {
 }
 
 func (l *Lock) clearWork() error {
-	return l.existing(func(p *privateDir, lg *slog.Logger) error { return p.clean(lg) })
+	return l.existing(func(p *privateDir, lg *slog.Logger) error {
+		var err error
+		if p.work, err = existingRoot(p.root, workDir); err == nil {
+			p.copies, err = existingRoot(p.root, copiesDir)
+		}
+		if err != nil {
+			return err
+		}
+		return p.clean(lg)
+	})
 }
 
 // markStands refuses a writable open while the install mark
@@ -317,8 +320,9 @@ func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logg
 
 func (l *Lock) pruneCopies(keep int) error {
 	return l.existing(func(p *privateDir, _ *slog.Logger) error {
-		if p.copies.Root == nil {
-			return nil
+		var err error
+		if p.copies, err = existingRoot(p.root, copiesDir); err != nil || p.copies.Root == nil {
+			return err
 		}
 		return prune(p.copies, keep)
 	})

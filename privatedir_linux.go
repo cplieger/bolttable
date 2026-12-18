@@ -13,10 +13,9 @@ import (
 )
 
 // privateDir is a store's private directory .<base>.bolttable and its
-// work/ and copies/ directories, each opened as a root openPrivateDir or
-// Lock.existing proved; existing leaves a child it does not find unset.
-// Every operation inside them goes through these roots, so no name leaves
-// them.
+// work/ and copies/ as opened roots every operation inside them goes
+// through, so no name leaves them. A child a recovery call does not find
+// stays unset.
 type privateDir struct {
 	root, work, copies dirRoot
 }

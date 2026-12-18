@@ -158,9 +158,8 @@ func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options
 			deleted, err = 0, cerr
 		}
 	}()
-	err = db.Update(ctx, func(tx *Tx) (err error) {
-		deleted, err = tx.deleteUnparsable(d)
-		return err
+	err = db.Update(ctx, func(tx *Tx) error {
+		return guardFault("row repair", func() (err error) { deleted, err = tx.deleteUnparsable(d); return err })
 	})
 	if err != nil {
 		return 0, err

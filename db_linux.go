@@ -34,7 +34,8 @@ type opening struct {
 	base    string
 	copy    string // the path of the copy the open took, if any
 	opts    Options
-	last    lastStamp // the stamp record the planning step read
+	last    lastStamp      // the stamp record the planning step read
+	fp      fingerprintKey // the file's, which the planning step read
 	owned   bool
 	retired bool // retired/ holds something after the commit point
 	logTrim bool // the log holds an entry at or below head − retention after the commit point
@@ -102,7 +103,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
 		cause: OpenStart,
 	}}
-	db.epoch = epoch
+	db.epoch, db.fp = epoch, op.fp
 	if as.live != nil {
 		db.cause = as.cause
 	}
@@ -340,7 +341,7 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 // its rollback abandons the engine, whose close would wait on the writer
 // lock the panic left held.
 func (op *opening) birth(b *birth) (err error) {
-	tx, err := op.engine.Begin(true)
+	tx, err := beginEngine(op.engine, true)
 	if err != nil {
 		return engineFault("begin the birth transaction", err)
 	}
@@ -369,10 +370,12 @@ func (op *opening) birth(b *birth) (err error) {
 // the commit point.
 func (op *opening) planningRead() error {
 	var p *plan
+	stampWell := true
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
 		manifests, err := checkLibrary(tx, op.schema)
 		if err == nil {
-			op.last = openStamp(tx, op.logger)
+			op.fp = fileKey(tx)
+			op.last, stampWell = readStampRecord(tx.Bucket(libraryBucket))
 			op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
@@ -380,6 +383,9 @@ func (op *opening) planningRead() error {
 	})
 	if err != nil {
 		return err
+	}
+	if !stampWell {
+		eventStampRecordReplaced.log(op.logger)
 	}
 	if err := step(op.ctx, "library"); err != nil {
 		return err
@@ -406,14 +412,24 @@ func (op *opening) planningRead() error {
 	if cpErr != nil {
 		return upgradeFailed(cpErr)
 	}
-	return readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
-		logPending(tx, op.schema, op.logger)
+	return op.readBack(p)
+}
+
+func (op *opening) readBack(p *plan) error {
+	var pending [][2]string
+	err := readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
+		pending = pendingResets(tx, op.schema)
 		if op.cleared, derr = p.clearedEntries(tx, op.schema); derr != nil {
 			return derr
 		}
 		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
 		return derr
 	})
+	if err != nil {
+		return err
+	}
+	logPending(op.logger, pending)
+	return nil
 }
 
 // upgradeFailed is err, a failure of the open's copy or commit point,
@@ -425,14 +441,19 @@ func upgradeFailed(err error) error {
 	return fmt.Errorf("%w: %w", ErrUpgrade, err)
 }
 
-// readLibrary runs read in one read transaction of e.
+// readLibrary runs read in one read transaction of e. read calls no app
+// code, the logger included, so its guards never class an app's panic as
+// the file's.
 func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
-	tx, err := e.Begin(false)
+	tx, err := beginEngine(e, false)
 	if err != nil {
 		return engineFault("begin the planning read", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return read(tx)
+	_, err = guardRead(func() (struct{}, error) {
+		return struct{}{}, guardFault("library read", func() error { return read(tx) })
+	})
+	return err
 }
 
 // validate is the page validation and layout read through the locked
@@ -486,32 +507,47 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err != nil {
 		return nil, err
 	}
+	return serveReadOnly(ctx, e, f, abs, s, logger)
+}
+
+// serveReadOnly reads the library of e, the read-only engine on f, and
+// answers the ReadDB it serves; on every other way out, a log handler's
+// panic included, it closes e.
+func serveReadOnly(ctx context.Context, e *bbolt.DB, f *os.File, abs string, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
+	defer func() {
+		if db == nil {
+			_ = engineClose(e.Close)
+		}
+	}()
+	if serr := step(ctx, "engine"); serr != nil {
+		return nil, serr
+	}
 	var refused func(*tableDef) (bool, error)
-	err = step(ctx, "engine")
-	if err == nil {
-		err = readLibrary(e, func(tx *bbolt.Tx) error {
-			manifests, cerr := checkLibrary(tx, s)
-			if cerr == nil {
-				refused, cerr = readOnlyRefusals(tx, s, manifests)
-			}
-			if cerr == nil {
-				logPending(tx, s, logger)
-			}
-			return cerr
-		})
-	}
-	if err == nil {
-		err = step(ctx, "library")
-	}
+	var fp fingerprintKey
+	var pending [][2]string
+	err = readLibrary(e, func(tx *bbolt.Tx) error {
+		manifests, cerr := checkLibrary(tx, s)
+		if cerr == nil {
+			fp = fileKey(tx)
+			refused, cerr = readOnlyRefusals(tx, s, manifests)
+		}
+		if cerr == nil {
+			pending = pendingResets(tx, s)
+		}
+		return cerr
+	})
 	if err != nil {
-		_ = engineClose(e.Close)
 		return nil, err
 	}
-	db := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
-	db.refused, db.damage = refused, &logDamage{logger: logger}
-	db.data = &dataFile{f: f, path: abs, pageSize: e.Info().PageSize}
-	_, _ = rand.Read(db.epoch[:])
-	return db, nil
+	logPending(logger, pending)
+	if serr := step(ctx, "library"); serr != nil {
+		return nil, serr
+	}
+	r := &ReadDB{handle: newHandle(e, s, abs, "", 0)}
+	r.refused, r.damage, r.fp = refused, &logDamage{logger: logger}, fp
+	r.data = &dataFile{f: f, path: abs, pageSize: e.Info().PageSize}
+	_, _ = rand.Read(r.epoch[:])
+	return r, nil
 }
 
 // checkReadOnly takes the shared engine lock on f and validates its pages

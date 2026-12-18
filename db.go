@@ -159,8 +159,9 @@ type handle struct {
 	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
 	data     *dataFile
 	name     string
-	epoch    [16]byte // the open's, drawn as it begins
-	keep     uint64   // Options.retention, which each logged revision trims by; 0 on a read-only open, which logs none
+	epoch    [16]byte       // the open's, drawn as it begins
+	fp       fingerprintKey // the file's, read by the open's library read
+	keep     uint64         // Options.retention, which each logged revision trims by; 0 on a read-only open, which logs none
 	mu       sync.Mutex
 	draining bool
 	closed   bool
@@ -242,7 +243,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 		return h.beginFailure("begin a read transaction", err)
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
-	r.epoch = h.epoch
+	r.epoch, r.fp = h.epoch, h.fp
 	r.refused, r.damage, r.data = h.refused, h.damage, h.data
 	defer func() {
 		r.end()
@@ -343,7 +344,20 @@ func (h *handle) begin(writable bool) (*bbolt.Tx, error) {
 			return nil, err
 		}
 	}
-	return h.engine.Begin(writable)
+	return beginEngine(h.engine, writable)
+}
+
+// beginEngine begins a transaction of e with a memory fault left to end
+// the process, even under a guard: bbolt v1.5.1 reads the meta pages
+// inside Begin under locks a recovered panic leaves held, so later calls
+// and the close would wait forever. The next open's checks answer
+// ErrReadFault.
+func beginEngine(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(false))
+	if faultHook != nil && writable {
+		faultHook("write begin")
+	}
+	return e.Begin(writable)
 }
 
 // engineClose closes an engine; tests replace it.
@@ -411,7 +425,6 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	if engineOptionsHook != nil {
 		engineOptionsHook(*o)
 	}
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var e *bbolt.DB
 	var err error
 	ended := false
@@ -420,13 +433,14 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 			closeDescriptor(f)
 		}
 	}()
-	pe := catch(func() { e, err = engineOpen(f.Name(), 0o600, o) })
+	faulted, pe := faultCatch(func() { e, err = engineOpen(f.Name(), 0o600, o) })
 	ended = true
-	if pe != nil {
+	switch {
+	case faulted:
 		closeDescriptor(f)
-		if isFault(pe.Value) {
-			return nil, pageFault()
-		}
+		return nil, pageFault()
+	case pe != nil:
+		closeDescriptor(f)
 		return nil, fmt.Errorf("%w: the engine panicked reading the file", ErrInvalidFile)
 	}
 	if err != nil {

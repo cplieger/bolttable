@@ -89,6 +89,6 @@ func openReport(db *DB) (Report, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	r := newReadTx(context.Background(), tx, db.schema)
-	r.epoch, r.data = db.epoch, db.data
+	r.epoch, r.data, r.fp = db.epoch, db.data, db.fp
 	return db.buildReport(r)
 }

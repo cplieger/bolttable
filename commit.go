@@ -219,18 +219,51 @@ func commitEngine(tx *bbolt.Tx) error {
 // reading a page answers ErrReadFault, any other panic its *PanicError,
 // and a returned error its engineCause.
 func guardCommit(commit func() error) error {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var err error
-	if pe := catch(func() { err = commit() }); pe != nil {
-		if isFault(pe.Value) {
-			return pageFault()
-		}
+	faulted, pe := faultCatch(func() { err = commit() })
+	switch {
+	case faulted:
+		return pageFault()
+	case pe != nil:
 		return enginePanic(pe)
 	}
 	return engineCause(err)
 }
 
 func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }
+
+// faultCatch runs f with a memory fault as a panic: faulted reports a
+// memory fault reading a page, pe any other panic that ended f.
+func faultCatch(f func()) (faulted bool, pe *PanicError) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	if pe = catch(f); pe != nil && isFault(pe.Value) {
+		return true, nil
+	}
+	return false, pe
+}
+
+// faultHook, nil outside tests, runs at the start of each guardFault body
+// with its site's name.
+var faultHook func(site string)
+
+// guardFault runs do, which makes engine calls: a memory fault in it
+// answers ErrReadFault, and any other panic goes on to the caller.
+func guardFault(site string, do func() error) error {
+	var err error
+	faulted, pe := faultCatch(func() {
+		if faultHook != nil {
+			faultHook(site)
+		}
+		err = do()
+	})
+	switch {
+	case faulted:
+		return pageFault()
+	case pe != nil:
+		panic(pe.Value)
+	}
+	return err
+}
 
 // isFault reports whether v is the runtime's error for a memory fault
 // under debug.SetPanicOnFault, the one panic value that carries the

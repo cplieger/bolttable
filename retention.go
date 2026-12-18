@@ -163,7 +163,7 @@ func (db *DB) logTrimTx() (*delivery, logTrimTx, error) {
 	}
 	defer p.rollback()
 	c := logTrimTx{id: p.tx.ID()}
-	if err := c.trim(p.tx, db.keep); err != nil {
+	if err := guardFault("log trim", func() error { return c.trim(p.tx, db.keep) }); err != nil {
 		return nil, logTrimTx{}, err
 	}
 	p.writes = c.keys

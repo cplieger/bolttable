@@ -36,7 +36,7 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 					err = errPanicked
 				}
 			}()
-			err = guardMutation(func() error { panic(nil) })
+			err = guardFault("mutation", func() error { panic(nil) })
 			returned = true
 			return err
 		}, errPanicked},

@@ -296,14 +296,7 @@ func (w *rowWrite) fingerprint() string {
 }
 
 // fingerprint answers key's fingerprint under the file's fingerprint key.
-func (r *ReadTx) fingerprint(key []byte) string {
-	var k fingerprintKey
-	lib := r.tx.Bucket(libraryBucket)
-	if lib == nil || copy(k[:], lib.Get(fpKeyName)) != len(k) {
-		return ""
-	}
-	return k.of(key)
-}
+func (r *ReadTx) fingerprint(key []byte) string { return r.fp.of(key) }
 
 // run reads the stored row, decodes it and skips a write that changes
 // nothing; a delete plans its cascade closure whole before the first

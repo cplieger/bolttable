@@ -1,7 +1,5 @@
 package bolttable
 
-import "runtime/debug"
-
 // commitOutcome is the meta check's answer for a failed Commit.
 type commitOutcome int
 
@@ -35,7 +33,6 @@ func classifyMeta(served, attempted int) commitOutcome {
 }
 
 func (h *handle) servedID() (int, bool) {
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	id, ok := 0, false
 	if pe := catch(func() {
 		tx, err := h.begin(false)

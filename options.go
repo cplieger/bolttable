@@ -54,9 +54,8 @@ type Options struct {
 	// internal/seam.
 	faults seam.Faults
 
-	// Name is the store's part name, carried by every *ClosedError and
-	// log line: 1 to 64 bytes of lowercase ASCII letters, digits, '.',
-	// '-' and '_', starting with a letter.
+	// Name is the store's part name, required: 1 to 64 bytes of lowercase
+	// ASCII letters, digits, '.', '-' and '_', starting with a letter.
 	Name string
 
 	// Reset configures the copies an open takes before it deletes or

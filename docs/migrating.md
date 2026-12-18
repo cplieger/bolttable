@@ -4,10 +4,10 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## `Options.Name` follows a grammar
 
-`Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse an `Options.Name` that is not 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, starting with a letter, with an error wrapping `ErrMisuse` that names the field. An empty `Name` was refused before, and still is.
+An `Options.Name` is now 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `-` and `_`, and starts with a letter. `Open`, `Create`, `NewLive` and `DeleteUnparsableRows` refuse any other name with an error that wraps `ErrMisuse` and names the field. An empty `Name` was refused before.
 
-1. Check each `Options.Name` you set against the rule, the ones in your tests included, and rename any that breaks it.
-2. Where you match a renamed store's `*ClosedError` `Store`, its `store_unavailable` detail or its log lines' `part`, match the new name.
+1. Replace each `Options.Name` that breaks the rule, in your tests too.
+2. Where you match a store's name in a `*ClosedError`'s `Store`, a `store_unavailable` detail or a log line's `part`, match the new name.
 
 ## A journal entry's findings name what the reading build declares
 

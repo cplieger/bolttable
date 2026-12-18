@@ -1440,9 +1440,8 @@ type Options struct {
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
-	// Name is the store's part name, carried by every *ClosedError and
-	// log line: 1 to 64 bytes of lowercase ASCII letters, digits, '.',
-	// '-' and '_', starting with a letter.
+	// Name is the store's part name, required: 1 to 64 bytes of lowercase
+	// ASCII letters, digits, '.', '-' and '_', starting with a letter.
 	Name string
 
 	// Reset configures the copies an open takes before it deletes or

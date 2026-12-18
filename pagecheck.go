@@ -104,10 +104,15 @@ func readAt(r io.ReaderAt, buf []byte, off uint64) error {
 
 // chosenMeta follows bbolt's open: the page size from the first valid meta
 // page, then the valid meta of the two at that size with the higher txid.
-// It also answers the bytes it read of both meta pages.
+// It also answers the bytes it read of both meta pages. A failed read
+// refuses: the engine reads both meta pages again, so a page this check
+// could not read must never stand as a damaged one.
 func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	var reads [2]metaRead
-	ps, ok := metaPageSize(r, size)
+	ps, ok, err := metaPageSize(r, size)
+	if err != nil {
+		return fileMeta{}, reads, err
+	}
 	if !ok {
 		return fileMeta{}, reads, invalidFile(checkMeta, "no valid meta page")
 	}
@@ -117,8 +122,14 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	if size < 2*ps {
 		return fileMeta{}, reads, invalidFile(checkMeta, "file of %d bytes holds no second meta page of %d bytes", size, ps)
 	}
-	m0, ok0 := readMetaAt(r, 0, &reads[0])
-	m1, ok1 := readMetaAt(r, ps, &reads[1])
+	m0, ok0, err := readMetaAt(r, 0, &reads[0])
+	if err != nil {
+		return fileMeta{}, reads, err
+	}
+	m1, ok1, err := readMetaAt(r, ps, &reads[1])
+	if err != nil {
+		return fileMeta{}, reads, err
+	}
 	a, okA, b, okB := m0, ok0, m1, ok1
 	if m1.txid > m0.txid {
 		a, okA, b, okB = m1, ok1, m0, ok0
@@ -134,12 +145,15 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 
 // metaPageSize is bbolt's getPageSize without its host page size guess:
 // the first meta page's size, else that of the first valid meta found at
-// 1 KiB to 16 MiB.
-func metaPageSize(r io.ReaderAt, size uint64) (uint64, bool) {
+// 1 KiB to 16 MiB, each probe inside size.
+func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err error) {
 	var buf [pageHeaderSize + metaSize]byte
-	if readAt(r, buf[:], 0) == nil {
-		if m, ok := decodeMeta(buf[:]); ok {
-			return uint64(m.pageSize), true
+	if size >= uint64(len(buf)) {
+		if err = readAt(r, buf[:], 0); err != nil {
+			return 0, false, metaReadError(0, err)
+		}
+		if m, valid := decodeMeta(buf[:]); valid {
+			return uint64(m.pageSize), true, nil
 		}
 	}
 	for i := range maxMetaPageSearch {
@@ -147,13 +161,18 @@ func metaPageSize(r io.ReaderAt, size uint64) (uint64, bool) {
 		if pos+1024 >= size {
 			break
 		}
-		if readAt(r, buf[:], pos) == nil {
-			if m, ok := decodeMeta(buf[:]); ok {
-				return uint64(m.pageSize), true
-			}
+		if err = readAt(r, buf[:], pos); err != nil {
+			return 0, false, metaReadError(pos, err)
+		}
+		if m, valid := decodeMeta(buf[:]); valid {
+			return uint64(m.pageSize), true, nil
 		}
 	}
-	return 0, false
+	return 0, false, nil
+}
+
+func metaReadError(off uint64, err error) error {
+	return fmt.Errorf("%w: %s: meta at byte %d: %w", ErrInvalidFile, checkRead, off, err)
 }
 
 type rawMeta struct {
@@ -163,13 +182,14 @@ type rawMeta struct {
 
 // readMetaAt decodes the meta page at off and keeps the bytes it read in
 // read.
-func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool) {
+func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool, error) {
 	buf := make([]byte, pageHeaderSize+metaSize)
-	if readAt(r, buf, off) != nil {
-		return rawMeta{}, false
+	if err := readAt(r, buf, off); err != nil {
+		return rawMeta{}, false, metaReadError(off, err)
 	}
 	*read = metaRead{b: buf, off: off}
-	return decodeMeta(buf)
+	m, ok := decodeMeta(buf)
+	return m, ok, nil
 }
 
 // decodeMeta reads the meta in page and reports whether bbolt's Validate

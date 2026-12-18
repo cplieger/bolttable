@@ -15,13 +15,12 @@ type Check string
 
 // The checks Open refuses by.
 const (
-	CheckBaseName Check = "base name"      // the name is not one base name
-	CheckSymlink  Check = "symlink"        // the final name is a symlink
-	CheckRegular  Check = "regular file"   // not a regular file
-	CheckOwner    Check = "owner"          // not owned by the effective uid
-	CheckMode     Check = "group or other" // group or other permission bits set
-	checkFstat    Check = "fstat"          // the descriptor could not be read
-	checkBlocking Check = "blocking mode"  // O_NONBLOCK could not be cleared
+	CheckBaseName Check = "base name"     // the name is not one base name
+	CheckSymlink  Check = "symlink"       // the final name is a symlink
+	CheckRegular  Check = "regular file"  // not a regular file
+	CheckOwner    Check = "owner"         // not owned by the effective uid
+	checkFstat    Check = "fstat"         // the descriptor could not be read
+	checkBlocking Check = "blocking mode" // O_NONBLOCK could not be cleared
 )
 
 // Error is a refusal: the check that refused. It carries no path and no
@@ -49,8 +48,8 @@ func (e *Error) Unwrap() error { return e.Err }
 // the descriptor of root.Open(".") and O_NOFOLLOW, O_NONBLOCK and
 // O_CLOEXEC added to flag, so any final symlink, one inside the root
 // included (which os.Root follows), fails. It fstats the descriptor and
-// requires a regular file owned by the process's effective uid with no
-// group or other permission bits, then clears O_NONBLOCK. A refusal closes
+// requires a regular file owned by the process's effective uid, then
+// clears O_NONBLOCK; who else its mode lets in is the caller's to report. A refusal closes
 // what it opened and answers an *Error naming the check; a failed open
 // answers the system's errno, a missing name matching fs.ErrNotExist.
 func Open(root *os.Root, name string, flag int) (*os.File, error) {

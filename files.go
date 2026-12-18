@@ -111,7 +111,6 @@ var reasons = []struct {
 	{filesafe.ErrNotRegular, "not a regular file"},
 	{filesafe.ErrNotDirectory, "not a directory"},
 	{filesafe.ErrNotOwned, "not owned by the effective uid"},
-	{filesafe.ErrModeTooOpen, "mode grants group or other access"},
 	{filesafe.ErrModeNotStored, "the filesystem did not store the mode"},
 	{filesafe.ErrLeaseHeld, "lease held by another holder"},
 	{filesafe.ErrRaced, "changed between the check and the open"},
@@ -123,7 +122,6 @@ var ownedReasons = map[ownedfile.Check]string{
 	ownedfile.CheckSymlink: "a symlink",
 	ownedfile.CheckRegular: "not a regular file",
 	ownedfile.CheckOwner:   "not owned by the effective uid",
-	ownedfile.CheckMode:    "mode grants group or other access",
 }
 
 // laterReasons are fixed phrases for the causes an errno names better.

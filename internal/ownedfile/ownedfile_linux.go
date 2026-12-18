@@ -56,8 +56,6 @@ func checked(fd int, path string) (*os.File, error) {
 		refusal = &Error{Check: CheckRegular}
 	case st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid is never negative
 		refusal = &Error{Check: CheckOwner}
-	case st.Mode&0o077 != 0:
-		refusal = &Error{Check: CheckMode}
 	default:
 		if err := syscall.SetNonblock(fd, false); err != nil {
 			refusal = &Error{Check: checkBlocking, Err: err}

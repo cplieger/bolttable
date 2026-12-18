@@ -135,11 +135,6 @@ var refusals = []refusal{
 		plantSymlink(t, path)
 		return openTenant(t, path)
 	}},
-	{"Open of a data file open to others", bolttable.FileData, "", func(t *testing.T, path string) error {
-		createAt(t, path)
-		chmod(t, path, 0o644)
-		return openTenant(t, path)
-	}},
 	{"OpenReadOnly of a fifo", bolttable.FileData, "", func(t *testing.T, path string) error {
 		if err := syscall.Mkfifo(path, 0o600); err != nil {
 			t.Fatal(err)
@@ -157,9 +152,14 @@ var refusals = []refusal{
 		releaseIfHeld(t, l)
 		return err
 	}},
-	{"Open beside a private directory open to others", bolttable.FilePrivateDir, private, func(t *testing.T, path string) error {
+	{"Open beside a private directory that is a symlink", bolttable.FilePrivateDir, private, func(t *testing.T, path string) error {
 		createAt(t, path)
-		chmod(t, privateOf(path), 0o755)
+		if err := os.RemoveAll(privateOf(path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), privateOf(path)); err != nil {
+			t.Fatal(err)
+		}
 		return openTenant(t, path)
 	}},
 	{"Open beside a work entry that is a file", bolttable.FilePrivateDir, private + "/work", func(t *testing.T, path string) error {
@@ -182,9 +182,15 @@ var refusals = []refusal{
 		}
 		return createTenant(t, path)
 	}},
-	{"Copies beside a copies directory open to others", bolttable.FilePrivateDir, private + "/copies", func(t *testing.T, path string) error {
+	{"Copies beside a copies entry that is a file", bolttable.FilePrivateDir, private + "/copies", func(t *testing.T, path string) error {
 		createAt(t, path)
-		chmod(t, filepath.Join(privateOf(path), "copies"), 0o755)
+		copies := filepath.Join(privateOf(path), "copies")
+		if err := os.Remove(copies); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(copies, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		_, err := bolttable.Copies(path)
 		return err
 	}},
@@ -287,14 +293,19 @@ func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing")
+	notDir := filepath.Join(dir, "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reachErr := func(_ *gofilesafe.Reach, err error) error { return err }
 	_, writeErr := gofilesafe.WriteFile(t.Context(), filepath.Join(missing, "f"), []byte("x"))
 	for _, c := range []struct {
 		name string
 		err  error
 		want error
 	}{
-		{"a private directory open to others", gofilesafe.CheckPrivateDir(dir), gofilesafe.ErrModeTooOpen},
-		{"a missing private directory", gofilesafe.CheckPrivateDir(missing), fs.ErrNotExist},
+		{"a data directory that is a file", reachErr(gofilesafe.CheckDataDir(notDir)), gofilesafe.ErrNotDirectory},
+		{"a missing data directory", reachErr(gofilesafe.CheckDataDir(missing)), fs.ErrNotExist},
 		{"a write into a missing directory", writeErr, fs.ErrNotExist},
 	} {
 		t.Run(c.name, func(t *testing.T) {

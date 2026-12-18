@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,11 +38,11 @@ func (r *recordingOps) recorded() []string {
 	return slices.Clone(r.calls)
 }
 
-func (r *recordingOps) makeParent(dir string) error {
+func (r *recordingOps) makeParent(dir string, l *slog.Logger) error {
 	if err := r.record("makeParent " + dir); err != nil {
 		return err
 	}
-	return r.real.makeParent(dir)
+	return r.real.makeParent(dir, l)
 }
 
 func (r *recordingOps) tryLock(path string) (*bolttable.Lock, error) {

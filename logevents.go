@@ -27,6 +27,7 @@ const (
 	eventRetiredRetried
 	eventRetiredStopped
 	eventChangelogDamaged
+	eventFileReachable
 	eventCount
 )
 
@@ -64,6 +65,7 @@ var logEvents = [eventCount]logEventRow{
 	eventRetiredRetried:       {name: "bolttable.retired.retried", level: slog.LevelWarn, fields: []string{fieldErrorType}},
 	eventRetiredStopped:       {name: "bolttable.retired.stopped", level: slog.LevelError, fields: []string{fieldErrorType}},
 	eventChangelogDamaged:     {name: "bolttable.changelog.damaged", level: slog.LevelWarn, fields: []string{fieldRev}},
+	eventFileReachable:        {name: "bolttable.file.reachable", level: slog.LevelWarn, fields: []string{"file", "reach"}},
 }
 
 // log writes the event with one value per field, in the table's order.

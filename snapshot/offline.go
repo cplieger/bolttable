@@ -206,7 +206,7 @@ func (o *Offline) Close() error {
 func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	for _, part := range Parts() {
 		path := filepath.Clean(c.part(part).Path)
-		if err := ops.makeParent(filepath.Dir(path)); err != nil {
+		if err := ops.makeParent(filepath.Dir(path), c.Logger); err != nil {
 			return fmt.Errorf("snapshot: lease %s: %w", part, pathfree.Free(err, nil, nil))
 		}
 		l, err := ops.tryLock(path)

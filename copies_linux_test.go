@@ -404,7 +404,12 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 	t.Run("ClearWork with copies refused after work opened", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
-		chmod(t, copiesOf(path), 0o755)
+		if err := os.Remove(copiesOf(path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), copiesOf(path)); err != nil {
+			t.Fatal(err)
+		}
 		fileErr(t, l.ClearWork(), bolttable.FilePrivateDir, filepath.Join(".x.db.bolttable", "copies"))
 		for _, d := range []string{privateOf(path), workOf(path), copiesOf(path)} {
 			if n := descriptorsOn(t, d); n != 0 {

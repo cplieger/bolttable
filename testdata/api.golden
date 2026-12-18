@@ -2514,10 +2514,10 @@ func Open(root *os.Root, name string, flag int) (*os.File, error)
     descriptor of root.Open(".") and O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC added
     to flag, so any final symlink, one inside the root included (which os.Root
     follows), fails. It fstats the descriptor and requires a regular file owned
-    by the process's effective uid with no group or other permission bits,
-    then clears O_NONBLOCK. A refusal closes what it opened and answers an
-    *Error naming the check; a failed open answers the system's errno, a missing
-    name matching fs.ErrNotExist.
+    by the process's effective uid, then clears O_NONBLOCK; who else its mode
+    lets in is the caller's to report. A refusal closes what it opened and
+    answers an *Error naming the check; a failed open answers the system's
+    errno, a missing name matching fs.ErrNotExist.
 
 
 TYPES
@@ -2526,11 +2526,10 @@ type Check string
     Check names what a refusal found.
 
 const (
-	CheckBaseName Check = "base name"      // the name is not one base name
-	CheckSymlink  Check = "symlink"        // the final name is a symlink
-	CheckRegular  Check = "regular file"   // not a regular file
-	CheckOwner    Check = "owner"          // not owned by the effective uid
-	CheckMode     Check = "group or other" // group or other permission bits set
+	CheckBaseName Check = "base name"    // the name is not one base name
+	CheckSymlink  Check = "symlink"      // the final name is a symlink
+	CheckRegular  Check = "regular file" // not a regular file
+	CheckOwner    Check = "owner"        // not owned by the effective uid
 
 )
     The checks Open refuses by.

@@ -484,14 +484,6 @@ func TestDataFileOwnerOnly(t *testing.T) {
 		plant func(t *testing.T, path string)
 		want  error
 	}{
-		{"mode 0644", func(t *testing.T, path string) {
-			if err := os.WriteFile(path, []byte("rows"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}, nil},
 		{"fifo", func(t *testing.T, path string) {
 			if err := syscall.Mkfifo(path, 0o600); err != nil {
 				t.Fatal(err)

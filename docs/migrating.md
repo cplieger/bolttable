@@ -2,6 +2,17 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## The private directory and the data file report who else can reach them
+
+A writable open no longer refuses the private directory `.<name>.bolttable/`, its `work/` or its `copies/` when its mode or an access-control entry lets another user, a group or everyone in, or when its access-control list cannot be read. It creates each one owner-only where the filesystem allows, dropping the access-control entries a new one inherits, and filesafe logs who else can reach one as a warning through the open's logger.
+
+The data file is no longer refused when its mode has group or other bits, at an open, an `OpenReadOnly` or a copy's read of the live file, and neither is the install mark. A new data file or install mark whose owner-only mode the filesystem did not store is no longer refused when it is created. Each case is logged as `bolttable.file.reachable`, whose `file` names the data file or the install mark and whose `reach` names who else can reach it.
+
+A symlink, an object of the wrong kind and one another user owns are still refused. The earlier section that asked you to remove access-control entries is gone, since nothing it asked for is needed now.
+
+1. Where you removed access-control entries from a store's folders for an earlier tag, leave them as they are or restore them: bolttable needs neither.
+2. Where an alert or a test waited for a `FilePrivateDir` or `FileData` refusal of a folder or file others can reach, watch for the `bolttable.file.reachable` warning and filesafe's private directory warning instead.
+
 ## A commit the engine did not finish fences writes, and a rollback panic reaches its call
 
 A memory fault or a panic can end a commit inside the engine. When the meta pages show that the commit did not land, it still answers `ErrCommit`, and it now also fences the open's writes until `Live.Reopen` or a new open, as an unknown commit does. The fence's `Cause` wraps that `ErrCommit`, and the `bolttable.fence.cause_dropped` log line can name the code `commit_interrupted`.
@@ -48,14 +59,6 @@ The reset journal stores what each finding names, not its text. A journal entry'
 
 1. Replace `len(r.UndeclaredSealed)` with `r.UndeclaredSealed`. A table that holds no rows now counts too.
 2. Where you printed the names, print the count, and drop any handling of each listed table: the report names none.
-
-## The private directory refuses access-control grants
-
-bolttable builds on filesafe v1.3.0-dev.7. A writable open refuses the private directory `.<name>.bolttable/`, its `work/` and its `copies/` with a `*FileError` whose check is `FilePrivateDir` when an access-control entry grants another user, a group or everyone any permission beyond read-attributes, read-named-attributes, read-ACL and synchronize, or when the filesystem's access-control list cannot be read, besides the mode checks it made before. `Copies` checks the private directory and its `copies/` the same way.
-
-1. Before upgrading, list the access-control entries of each store's private directory, its `work/` and its `copies/` (`getfacl`, or `nfs4xdr_getfacl` on OpenZFS). Remove each entry that grants another user, a group or everyone a permission beyond those four, and keep the entries that grant only them.
-2. List the inheritable entries of the directory that holds the store, which a new private directory inherits, and of each private directory, which a new `work/` or `copies/` inherits. Remove each one that would grant another user, a group or everyone a permission beyond those four, and keep the others.
-3. If a store's filesystem has an access-control list that cannot be read, move the store to a local filesystem whose list can be read: every writable open there is refused.
 
 ## The lease takes a lock file others can read
 

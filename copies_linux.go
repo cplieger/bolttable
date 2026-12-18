@@ -98,7 +98,7 @@ func (l *Lock) markInstall(record []byte) error {
 			return err
 		}
 		name := freshWorkName("mark")
-		if err := writeWorkFile(p.work, name, record); err != nil {
+		if err := writeWorkFile(p.work, name, record, lg); err != nil {
 			_ = p.work.Remove(name)
 			return err
 		}
@@ -108,13 +108,13 @@ func (l *Lock) markInstall(record []byte) error {
 
 // writeWorkFile writes b to the new owner-only file name in work and
 // syncs it.
-func writeWorkFile(work dirRoot, name string, b []byte) error {
+func writeWorkFile(work dirRoot, name string, b []byte, lg *slog.Logger) error {
 	path := work.path(name)
 	f, err := work.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fileError(FilePrivateDir, path, err)
 	}
-	_, err = filesafe.EnforceMode(f, 0o600)
+	err = ownerOnly(lg, f, "install_mark")
 	if err == nil {
 		_, err = f.Write(b)
 	}
@@ -131,7 +131,7 @@ func writeWorkFile(work dirRoot, name string, b []byte) error {
 }
 
 func (l *Lock) installMark() (record []byte, ok bool, err error) {
-	err = l.existing(false, func(p *privateDir, _ *slog.Logger) error {
+	err = l.existing(false, func(p *privateDir, lg *slog.Logger) error {
 		path := p.root.path(installMark)
 		f, oerr := ownedfile.Open(p.root.Root, installMark, os.O_RDONLY)
 		if errors.Is(oerr, fs.ErrNotExist) {
@@ -141,6 +141,7 @@ func (l *Lock) installMark() (record []byte, ok bool, err error) {
 			return fileError(FileInstall, path, oerr)
 		}
 		defer func() { _ = f.Close() }()
+		warnReach(lg, f, "install_mark")
 		var rerr error
 		record, rerr = io.ReadAll(io.LimitReader(f, maxMarkRecord+1))
 		switch {
@@ -295,7 +296,7 @@ func nextCopyNumber(copies dirRoot) (int, error) {
 // then the engine.
 // A Lock carries no Schema, so no planning read runs.
 func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logger) (*bbolt.DB, error) {
-	f, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY)
+	f, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY, lg)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -108,14 +109,6 @@ func TestPrivateDirRules(t *testing.T) {
 		root  bool
 		plant func(t *testing.T, private string)
 	}{
-		{"a directory with group write", false, func(t *testing.T, private string) {
-			if err := os.Mkdir(private, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(private, 0o770); err != nil {
-				t.Fatal(err)
-			}
-		}},
 		{"a symlink", false, func(t *testing.T, private string) {
 			if err := os.Symlink(t.TempDir(), private); err != nil {
 				t.Fatal(err)
@@ -123,14 +116,6 @@ func TestPrivateDirRules(t *testing.T) {
 		}},
 		{"a file", false, func(t *testing.T, private string) {
 			if err := os.WriteFile(private, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"work with group write", false, func(t *testing.T, private string) {
-			if err := os.MkdirAll(filepath.Join(private, "work"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Join(private, "work"), 0o770); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -154,7 +139,7 @@ func TestPrivateDirRules(t *testing.T) {
 	for _, c := range refusals {
 		t.Run("refuses "+c.name, func(t *testing.T) {
 			if c.root && os.Geteuid() != 0 {
-				t.Skip("runs as root; the group-write arm is its unprivileged witness")
+				t.Skip("runs as root; the symlink arm is its unprivileged witness")
 			}
 			dir := t.TempDir()
 			private := filepath.Join(dir, ".x.db.bolttable")
@@ -181,6 +166,40 @@ func TestPrivateDirRules(t *testing.T) {
 				}
 			}
 			sameTree(t, dir, before)
+		})
+	}
+
+	for _, sub := range []string{"", "work"} {
+		t.Run("reports a group-writable directory: ."+sub, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, ".x.db.bolttable", sub)
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			rec, logger := newRecorder()
+			if _, err := bolttable.OpenPrivateDir(openAnchor(t, dir), "x.db", logger); err != nil {
+				t.Fatalf("OpenPrivateDir = %v, want nil: who else can reach it is reported, never refused", err)
+			}
+			n := 0
+			for _, r := range rec.all() {
+				if r.Level == slog.LevelWarn && strings.HasPrefix(r.Message, "filesafe: private") {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%d private directory warnings, want 1", n)
+			}
+			if m := mode(t, target); m != os.ModeDir|0o770 {
+				t.Errorf("mode %v, want the found 0770 kept", m)
+			}
+			db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
+			if err != nil {
+				t.Fatalf("Create beside it = %v, want nil", err)
+			}
+			closeDB(t, db)
 		})
 	}
 

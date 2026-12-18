@@ -205,6 +205,24 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
+	t.Run("a marker its group can read: installed, the marker cleared", func(t *testing.T) {
+		c := validConfig(t)
+		a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
+		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
+		plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+		plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
+		for _, path := range []string{c.Accounts.Path, c.Product.Path} {
+			if err := os.Chmod(markPath(path), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o := openOffline(t, c)
+		wantFinished(t, o, false, OpRestore, PartAccounts, PartProduct)
+		wantFile(t, c.Accounts.Path, "new accounts")
+		wantFile(t, c.Product.Path, "new product")
+		wantAbsent(t, markPath(c.Accounts.Path))
+		wantAbsent(t, markPath(c.Product.Path))
+	})
 	t.Run("the finish calls no part's Op", func(t *testing.T) {
 		c := validConfig(t)
 		calls := 0
@@ -305,11 +323,6 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		}, nil, nil},
 		{"a copy over 4 KiB", validMark, nil, func(t *testing.T, mark string) {
 			if err := os.WriteFile(mark, bytes.Repeat([]byte{'{'}, 4<<10+1), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"a copy group can read", validMark, nil, func(t *testing.T, mark string) {
-			if err := os.Chmod(mark, 0o640); err != nil {
 				t.Fatal(err)
 			}
 		}},

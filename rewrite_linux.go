@@ -30,7 +30,7 @@ func rewriteLayout(lock any, offset int) (err error) {
 	if merr := markAbsent(l.anchor, filepath.Base(l.path)); merr != nil {
 		return merr
 	}
-	f, err := openDataFile(l.anchor, filepath.Base(l.path), os.O_RDWR)
+	f, err := openDataFile(l.anchor, filepath.Base(l.path), os.O_RDWR, openLogger(nil, ""))
 	if err != nil {
 		return err
 	}

@@ -80,7 +80,7 @@ func SetDirOpenHook(f func(path string)) (restore func()) {
 
 // OpenDataFile opens the data file name in dir for reading and writing.
 func OpenDataFile(dir *os.Root, name string) (*os.File, error) {
-	return openDataFile(dir, name, os.O_RDWR)
+	return openDataFile(dir, name, os.O_RDWR, openLogger(nil, ""))
 }
 
 // SetRemoveWorkEntry makes the clean-up's removal of each work/ entry call

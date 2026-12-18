@@ -98,6 +98,32 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		}
 		return b
 	}
+	synced := func(t *testing.T, path string) {
+		t.Helper()
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// published writes b as a new file at path and makes its name durable,
+	// as RewriteLayout's caller must.
+	published := func(t *testing.T, path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		synced(t, path)
+		synced(t, filepath.Dir(path))
+	}
+	markRel := func(path string) string {
+		return filepath.Join(bolttable.PrivateDirName(filepath.Base(path)), "install.mark")
+	}
 	t.Run("a layout above the build's, then the served one", func(t *testing.T) {
 		path := created(t)
 		if err := rewrite(t, path, 1); err != nil {
@@ -275,10 +301,18 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeDB(t, other)
+		// Only the store put at the path has a mark, so a lookup by name
+		// would refuse the rewrite.
+		if err := underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("other")) }); err != nil {
+			t.Fatal(err)
+		}
 		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Fatal(err)
 		}
 		release(t, lock)
+		if err := underLock(t, path, func(l *bolttable.Lock) error { return l.ClearInstall() }); err != nil {
+			t.Fatal(err)
+		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open of the store put at the path = %v, want nil", err)
 		}
@@ -292,8 +326,14 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := seam.RewriteLayout(lock, 1)
-		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FileInstall {
-			t.Errorf("RewriteLayout = %v, want a *FileError for the install mark", err)
+		if n := descriptorsOn(t, privateOf(path)); n != 0 {
+			t.Errorf("%d descriptors left on the private directory, want 0", n)
+		}
+		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FileInstall || fe.Path() != markRel(path) {
+			t.Errorf("RewriteLayout = %v, want a *FileError for the install mark at %s", err, markRel(path))
+		}
+		if err != nil && strings.Contains(err.Error(), markRel(path)) {
+			t.Errorf("RewriteLayout's text %q names the mark's path", err)
 		}
 		pathFree(t, err)
 		wantBytes(t, path, before)
@@ -307,22 +347,58 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Errorf("RewriteLayout after the mark cleared = %v, want nil", err)
 		}
 	})
-	t.Run("a copied store file, with no private directory", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "copy.db")
-		if err := os.WriteFile(path, read(t, created(t)), 0o600); err != nil {
-			t.Fatal(err)
+	t.Run("a copied store file", func(t *testing.T) {
+		for name, private := range map[string]bool{"with no private directory": false, "beside an empty private directory": true} {
+			t.Run(name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "copy.db")
+				published(t, path, read(t, created(t)))
+				if private {
+					if err := os.Mkdir(privateOf(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					synced(t, filepath.Dir(path))
+				}
+				syncs := 0
+				restore := bolttable.SetSyncDir(func(string) error { syncs++; return nil })
+				err := rewrite(t, path, 1)
+				restore()
+				if n := descriptorsOn(t, privateOf(path)); n != 0 {
+					t.Errorf("%d descriptors left on the private directory, want 0", n)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if syncs != 0 {
+					t.Errorf("the rewrite synced %d directories, want 0", syncs)
+				}
+				entries, err := os.ReadDir(privateOf(path))
+				switch {
+				case !private && !errors.Is(err, fs.ErrNotExist):
+					t.Errorf("the rewrite made a private directory (%v), want none", err)
+				case private && (err != nil || len(entries) != 0):
+					t.Errorf("the private directory holds %v (%v) after the rewrite, want it empty", entries, err)
+				}
+				wantStored(t, open(t, path), 1)
+			})
 		}
-		syncs := 0
-		restore := bolttable.SetSyncDir(func(string) error { syncs++; return nil })
-		err := rewrite(t, path, 1)
-		restore()
-		if err != nil {
-			t.Fatal(err)
+	})
+	t.Run("a private directory gone after its check", func(t *testing.T) {
+		path := created(t)
+		before := read(t, path)
+		lock := held(t, path)
+		t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
+			if rel == bolttable.PrivateDirName(filepath.Base(path)) {
+				if err := os.RemoveAll(privateOf(path)); err != nil {
+					t.Error(err)
+				}
+			}
+		}))
+		err := seam.RewriteLayout(lock, 1)
+		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir {
+			t.Errorf("RewriteLayout = %v, want a *FileError for the private directory", err)
 		}
-		if _, err := os.Lstat(privateOf(path)); !errors.Is(err, fs.ErrNotExist) || syncs != 0 {
-			t.Errorf("the rewrite made a private directory (%v) or synced %d directories, want neither", err, syncs)
-		}
-		wantStored(t, open(t, path), 1)
+		pathFree(t, err)
+		wantBytes(t, path, before)
 	})
 	t.Run("a file the page check refuses", func(t *testing.T) {
 		truncated := created(t)
@@ -423,6 +499,18 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		}
 		if err := open(t, path); err != nil {
 			t.Errorf("open after the refused rewrite = %v, want nil", err)
+		}
+		for _, layout := range []uint32{0, math.MaxUint32} {
+			path := created(t)
+			if err := rewrite(t, path, int(layout)-int(bolttable.ServedLayout)); err != nil {
+				t.Fatalf("RewriteLayout to layout %d = %v, want nil", layout, err)
+			}
+			restore := bolttable.SetServedLayout(layout)
+			err := open(t, path)
+			restore()
+			if err != nil {
+				t.Errorf("open by a build serving layout %d = %v, want nil", layout, err)
+			}
 		}
 	})
 }

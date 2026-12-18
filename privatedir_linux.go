@@ -68,7 +68,7 @@ func provenExisting(parent dirRoot, names ...string) error {
 }
 
 // provenDir creates or keeps the directory name inside parent, proves it,
-// syncs parent and answers it opened as a root, proven again through it.
+// syncs parent and answers it opened through openProven.
 func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 	path := parent.path(name)
 	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -79,6 +79,21 @@ func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 	}
 	if err := publicationSync(parent, l); err != nil {
 		return dirRoot{}, err
+	}
+	return openProven(parent, name)
+}
+
+// dirOpenHook, when set by a test, runs with the path of each proven
+// directory just before it is opened.
+var dirOpenHook func(path string)
+
+// openProven opens parent's directory name, which the caller proved by
+// name, and proves it again through the opened root, since the name can
+// change in between.
+func openProven(parent dirRoot, name string) (dirRoot, error) {
+	path := parent.path(name)
+	if dirOpenHook != nil {
+		dirOpenHook(path)
 	}
 	root, err := parent.openRoot(name)
 	if err != nil {

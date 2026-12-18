@@ -378,26 +378,30 @@ func listCopies(livePath string) ([]Copy, error) {
 }
 
 // existingRoot opens the chain of directories names below parent, each
-// proven owner-only and no symlink, creating none; a missing one answers
-// a zero dirRoot.
+// proven as provenDir proves it, creating none. A name the first lookup
+// finds missing answers a zero dirRoot; one that goes missing after that
+// lookup is a refusal, since only a confirmed absence is absent.
 func existingRoot(parent dirRoot, names ...string) (dirRoot, error) {
 	root := parent
 	for _, name := range names {
-		err := filesafe.CheckPrivateDirInRoot(root.Root, name)
-		var next dirRoot
-		if err == nil {
-			next, err = root.openRoot(name)
-		}
+		next, err := existingDir(root, name)
 		if root.Root != parent.Root {
 			_ = root.Close()
 		}
-		if errors.Is(err, fs.ErrNotExist) {
-			return dirRoot{}, nil
-		}
-		if err != nil {
-			return dirRoot{}, fileError(FilePrivateDir, root.path(name), err)
+		if err != nil || next.Root == nil {
+			return dirRoot{}, err
 		}
 		root = next
 	}
 	return root, nil
+}
+
+func existingDir(parent dirRoot, name string) (dirRoot, error) {
+	if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return dirRoot{}, nil
+	}
+	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+		return dirRoot{}, fileError(FilePrivateDir, parent.path(name), err)
+	}
+	return openProven(parent, name)
 }

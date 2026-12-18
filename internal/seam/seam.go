@@ -1,8 +1,8 @@
-// Package seam holds the setters through which the test kits reach the
-// core's unexported test faults and fixture rewrite, and the readers
-// through which bolttabletest's golden helpers call declared functions no
-// exported handle exposes. The core assigns each one when it is
-// initialised; nothing else assigns them.
+// Package seam holds the test hooks through which the test kits reach the
+// core's unexported test faults and fixture rewrite, and the declaration
+// readers through which bolttabletest's golden helpers call declared
+// functions no exported handle exposes. The core assigns each one when it
+// is initialised, RewriteLayout on Linux only; nothing else assigns them.
 package seam
 
 import (
@@ -79,10 +79,11 @@ var SetFaults func(o any, f Faults)
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
 
-// RewriteLayout is assigned by the core, for the test kits' fixtures: it
-// stores the layout the build serves plus offset as the layout of the
-// stopped store file lock leases, a held *bolttable.Lock whose file name
-// is already durable. It answers ErrLocked while a DB or Live runs under
-// lock or another open holds the file, and a *bolttable.FileError with
-// FileInstall while the path's install mark stands.
+// RewriteLayout is assigned by the core on Linux, for the test kits'
+// fixtures: it stores the layout the build serves plus offset as the
+// layout of the stopped store file that lock, a held *bolttable.Lock,
+// leases. The caller has made the store file's name durable first. It
+// answers ErrLocked while a DB or Live runs under lock or another open
+// holds the file, and a *bolttable.FileError with FileInstall while the
+// path's install mark stands.
 var RewriteLayout func(lock any, offset int) error

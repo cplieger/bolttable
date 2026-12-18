@@ -56,9 +56,8 @@ func rewriteLayout(lock any, offset int) (err error) {
 	}))
 }
 
-// markAbsent is the writable open's install-mark refusal over the private
-// directory only if it exists: a fixture rewrite creates and syncs no
-// directory.
+// markAbsent sets up no directory, so a copied fixture's tree stays as
+// it was copied.
 func markAbsent(anchor *os.Root, base string) error {
 	root, err := existingRoot(dataDir(anchor), privateDirName(base))
 	if err != nil || root.Root == nil {

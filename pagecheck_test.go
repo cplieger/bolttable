@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -202,6 +204,54 @@ func TestPageChecks(t *testing.T) {
 				return
 			}
 			refusedNaming(t, err, c.check)
+		})
+	}
+}
+
+// readFailsAt fails one read only: a failing reread could mask a probe
+// whose error the check ignored.
+type readFailsAt struct {
+	b    []byte
+	at   int64
+	skip int
+	err  error
+}
+
+func (r *readFailsAt) ReadAt(p []byte, off int64) (int, error) {
+	if r.skip >= 0 && off <= r.at && r.at < off+int64(len(p)) {
+		r.skip--
+		if r.skip < 0 {
+			return 0, r.err
+		}
+	}
+	return bytes.NewReader(r.b).ReadAt(p, off)
+}
+
+func TestMetaReadFailureRefuses(t *testing.T) {
+	damagedFirst := validPages().bytes()
+	damagedFirst[16+56]++
+	const path = "/s3cr3t-tenant/app.db"
+	for _, c := range []struct {
+		name string
+		b    []byte
+		at   int64
+		skip int
+	}{
+		{"the first meta page", validPages().bytes(), 0, 0},
+		{"the first meta page read again after the page size", validPages().bytes(), 0, 1},
+		{"the second meta page", validPages().bytes(), craftPageSize, 0},
+		{"the page size search after a damaged first meta", damagedFirst, 1024, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &readFailsAt{b: c.b, at: c.at, skip: c.skip, err: &fs.PathError{Op: "read", Path: path, Err: syscall.EIO}}
+			_, err := bolttable.CheckPages(r, int64(len(c.b)))
+			refusedNaming(t, err, "page read")
+			if !errors.Is(err, syscall.EIO) {
+				t.Errorf("err = %v, want the read's EIO", err)
+			}
+			if _, ok := errors.AsType[*fs.PathError](err); ok || strings.Contains(fmt.Sprintf("%+v", err), path) {
+				t.Errorf("err = %+v, want the errno without the read's path", err)
+			}
 		})
 	}
 }

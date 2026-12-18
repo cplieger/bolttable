@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 )
 
 // sanitisedAway are the library bucket's keys no copy holds.
@@ -340,4 +342,58 @@ func TestInlineRowsCheckedBeforeCopy(t *testing.T) {
 		}
 		wantEmptyWork(t, path)
 	})
+}
+
+// TestEngineDescriptorsCloseOnExec checks FD_CLOEXEC at each handoff of a
+// descriptor to the engine, so a child process another goroutine starts
+// never inherits a store file or its engine lock.
+func TestEngineDescriptorsCloseOnExec(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T) string
+		act   func(t *testing.T, path string) []string // the files handed, in order
+	}{
+		{"Create", func(t *testing.T) string { return filepath.Join(t.TempDir(), "x.db") }, func(t *testing.T, path string) []string {
+			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeDB(t, db)
+			return []string{path}
+		}},
+		{"Open", newStore, func(t *testing.T, path string) []string {
+			closeDB(t, openStore(t, path))
+			return []string{path}
+		}},
+		{"TakeCopy", newStore, func(t *testing.T, path string) []string {
+			return []string{path, takeCopy(t, holdLock(t, path), gen).Path}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := c.setup(t)
+			var handed []os.FileInfo
+			t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
+				if event != "handed" {
+					return
+				}
+				if flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+					t.Errorf("handoff %d has no close-on-exec (flags %#x, %v)", len(handed), flags, err)
+				}
+				fi, err := f.Stat()
+				if err != nil {
+					t.Error(err)
+				}
+				handed = append(handed, fi)
+			}))
+			want := c.act(t, path)
+			if len(handed) != len(want) {
+				t.Fatalf("%d handoffs, want %d", len(handed), len(want))
+			}
+			for i, p := range want {
+				if fi, err := os.Stat(p); err != nil || handed[i] == nil || !os.SameFile(handed[i], fi) {
+					t.Errorf("handoff %d is not the file at %s (%v)", i, filepath.Base(p), err)
+				}
+			}
+		})
+	}
 }

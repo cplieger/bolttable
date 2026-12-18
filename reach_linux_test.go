@@ -15,10 +15,6 @@ import (
 	gofilesafe "github.com/cplieger/go/filesafe"
 )
 
-func init() {
-	eventRows["bolttable.file.reachable"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"file", "reach"}}
-}
-
 func reachLines(t *testing.T, rec *recorder, dir string) map[string][]string {
 	t.Helper()
 	got := map[string][]string{}

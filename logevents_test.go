@@ -12,9 +12,11 @@ import (
 
 // eventRows is the log-event table of package bolttable: each event's
 // level and its fields beyond part. A unit that lands an event appends its
-// row from its own test file's init function.
+// row from its own test file's init function, in a file with no build
+// constraint, since the package declares every event on every OS.
 var eventRows = map[string]bolttable.LogEventRow{
 	"bolttable.entry.left":       {Level: slog.LevelWarn, Fields: []string{"code"}},
+	"bolttable.file.reachable":   {Level: slog.LevelWarn, Fields: []string{"file", "reach"}},
 	"bolttable.work.sync_failed": {Level: slog.LevelWarn, Fields: []string{"error_type"}},
 }
 

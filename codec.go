@@ -85,9 +85,8 @@ func JSON[V any](o JSONOptions) Codec[V] {
 // Canonical is a value type with one canonical form per meaning, which
 // JSON[V] encodes. Canonical returns a new value and never mutates the
 // receiver's memory, nor a slice, map or pointer the receiver reaches.
-// JSON detects it only on a V that is neither a pointer nor an interface
-// type, so through a value receiver; a Canonical declared on *V is not
-// detected.
+// JSON detects it only in the method set of a V that is neither a pointer
+// nor an interface type; a Canonical declared on *V is not detected.
 type Canonical[V any] interface {
 	Canonical() V
 }

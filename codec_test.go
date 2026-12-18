@@ -308,6 +308,14 @@ type tagRow struct {
 	Tags []string `json:"tags"`
 }
 
+type privateTags struct{ tags []string }
+
+func (s *privateTags) MarshalJSON() ([]byte, error) { return json.Marshal(s.tags) }
+
+func (s privateTags) Canonical() privateTags {
+	return privateTags{tags: slices.Sorted(slices.Values(s.tags))}
+}
+
 func (r tagRow) Canonical() *tagRow { return &tagRow{Tags: slices.Sorted(slices.Values(r.Tags))} }
 
 var (
@@ -325,6 +333,9 @@ func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
 		{"a value type", func() ([]byte, error) {
 			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, &tagSet{Tags: []string{"b", "a"}})
 		}, `{"tags":["a","b"]}`},
+		{"a value type whose pointer has the JSON form", func() ([]byte, error) {
+			return bolttable.JSON[privateTags](bolttable.JSONOptions{}).Append(nil, &privateTags{tags: []string{"b", "a"}})
+		}, `["a","b"]`},
 		{"a Canonical declared on the pointer", func() ([]byte, error) {
 			return bolttable.JSON[pointerSet](bolttable.JSONOptions{}).Append(nil, &pointerSet{Tags: []string{"b", "a"}})
 		}, `{"tags":["b","a"]}`},

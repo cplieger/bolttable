@@ -24,17 +24,15 @@ const installMark = "install.mark"
 // workFileName matches a base name WorkFile gives.
 var workFileName = regexp.MustCompile(`^[a-z]{1,16}-[0-9a-f]{16}$`)
 
-// private runs fn over the path's private directory, created or proven
-// as a writable open does.
 func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 	return l.leased(func(lg *slog.Logger) (*privateDir, error) {
 		return openPrivateDir(l.anchor, filepath.Base(l.path), lg)
 	}, fn)
 }
 
-// existing runs fn over the path's private directory only if it exists,
-// creating and syncing nothing, so a call with nothing to do changes
-// nothing; fn opens the children it needs with existingRoot.
+// existing opens no child: each recovery call opens only those it uses,
+// so a call with nothing to do creates nothing, and a refused child
+// blocks no call that does not use it.
 func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
 	return l.leased(func(*slog.Logger) (*privateDir, error) {
 		root, err := existingRoot(dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
@@ -45,11 +43,9 @@ func (l *Lock) existing(fn func(p *privateDir, lg *slog.Logger) error) error {
 	}, fn)
 }
 
-// leased runs fn under the Lock's mutex, while the lease is held, over the
-// private directory open answers, then closes every root it holds; with
-// none fn does not run. The mutex keeps Release and an adopting open out
-// until fn returns.
-func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) error {
+// leased holds the Lock's mutex until every root fn ran over is closed,
+// so Release and an adopting open never meet a root still open.
+func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) (err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.released || l.anchor == nil {
@@ -60,11 +56,12 @@ func (l *Lock) leased(open func(lg *slog.Logger) (*privateDir, error), fn func(p
 	if err != nil || p == nil {
 		return err
 	}
-	err = fn(p, lg)
-	if cerr := p.close(); err == nil && cerr != nil {
-		err = fileError(FilePrivateDir, p.root.rel, cerr)
-	}
-	return err
+	defer func() {
+		if cerr := p.close(); err == nil && cerr != nil {
+			err = fileError(FilePrivateDir, p.root.rel, cerr)
+		}
+	}()
+	return fn(p, lg)
 }
 
 func (l *Lock) workFile(kind string) (name string, err error) {

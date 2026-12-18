@@ -308,28 +308,28 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 	for _, child := range []struct {
 		name  string
 		spoil func(t *testing.T, dir string)
-		want  string
+		mode  fs.FileMode // the child's mode after the call; 0 for absent
 	}{
 		{"missing", func(t *testing.T, dir string) {
 			if err := os.Remove(dir); err != nil {
 				t.Fatal(err)
 			}
-		}, ""},
-		{"refused", func(t *testing.T, dir string) { chmod(t, dir, 0o755) }, "drwxr-xr-x"},
+		}, 0},
+		{"refused", func(t *testing.T, dir string) { chmod(t, dir, 0o755) }, fs.ModeDir | 0o755},
 	} {
 		wantChild := func(t *testing.T, dir string) {
 			t.Helper()
-			got := ""
-			if fi, err := os.Lstat(dir); err == nil {
-				got = fi.Mode().String()
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
-			if got != child.want {
-				t.Errorf("%s is %q, want %q", filepath.Base(dir), got, child.want)
+			fi, err := os.Lstat(dir)
+			switch {
+			case child.mode == 0 && !errors.Is(err, fs.ErrNotExist):
+				t.Errorf("%s: %v, want it absent", filepath.Base(dir), err)
+			case child.mode != 0 && err != nil:
+				t.Errorf("%s: %v, want it kept", filepath.Base(dir), err)
+			case child.mode != 0 && fi.Mode() != child.mode:
+				t.Errorf("%s has mode %v, want %v", filepath.Base(dir), fi.Mode(), child.mode)
 			}
 		}
-		t.Run("a standing mark with work/ and copies/ "+child.name, func(t *testing.T) {
+		t.Run("a standing mark with work and copies "+child.name, func(t *testing.T) {
 			path := newStore(t)
 			l := holdLock(t, path)
 			if err := l.MarkInstall([]byte("r")); err != nil {
@@ -351,7 +351,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 			wantChild(t, workOf(path))
 			wantChild(t, copiesOf(path))
 		})
-		t.Run("PruneCopies with work/ "+child.name, func(t *testing.T) {
+		t.Run("PruneCopies with work "+child.name, func(t *testing.T) {
 			path := newStore(t)
 			l := holdLock(t, path)
 			plant(t, copiesOf(path), "old-1")
@@ -366,7 +366,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 			wantChild(t, workOf(path))
 		})
 	}
-	t.Run("ClearWork with no work/", func(t *testing.T) {
+	t.Run("ClearWork with no work directory", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		if err := os.Remove(workOf(path)); err != nil {
@@ -392,7 +392,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 			t.Errorf("work/ is there (%v), want it left absent", err)
 		}
 	})
-	t.Run("ClearWork with copies/ refused after work/ opened", func(t *testing.T) {
+	t.Run("ClearWork with copies refused after work opened", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		chmod(t, copiesOf(path), 0o755)
@@ -549,7 +549,7 @@ func TestLockInstall(t *testing.T) {
 		}
 		sameTree(t, filepath.Dir(path), before)
 	})
-	t.Run("a name work/ does not hold", func(t *testing.T) {
+	t.Run("a name work does not hold", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		stageStore(t, l, "new")
@@ -637,7 +637,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 		}
 		readsKey(t, path, "new", "staged")
 	})
-	t.Run("a failed work/ sync is logged and refuses nothing", func(t *testing.T) {
+	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path)
 		name := stageStore(t, l, "new")

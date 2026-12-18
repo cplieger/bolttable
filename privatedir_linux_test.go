@@ -583,7 +583,7 @@ func TestReplaceSyncsBothDirectories(t *testing.T) {
 		holdsNew(t, dir)
 	})
 
-	t.Run("a failed work/ sync is logged and refuses nothing", func(t *testing.T) {
+	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
 		dir, pd, anchor, from := setup(t)
 		syncs := recordSyncs(t)
 		syncs.fail[filepath.Join(dir, ".x.db.bolttable", "work")] = syscall.EIO

@@ -12,10 +12,9 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// privateDir is a store's private directory .<base>.bolttable and its
-// work/ and copies/ as opened roots every operation inside them goes
-// through, so no name leaves them. A child a recovery call does not find
-// stays unset.
+// privateDir holds a store's private directory .<base>.bolttable and its
+// work/ and copies/ as opened roots, so no name leaves them; a recovery
+// call can leave either child unset.
 type privateDir struct {
 	root, work, copies dirRoot
 }

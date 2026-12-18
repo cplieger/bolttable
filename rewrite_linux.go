@@ -82,7 +82,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		return engineCause(lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, layout)))
 	})
 	if err == nil {
-		err = commitEngine(tx)
+		_, err = commitEngine(tx)
 		committed = err == nil
 	}
 	return err

@@ -2,18 +2,20 @@ package bolttable
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"time"
 )
 
 // Batch is Update with concurrent calls grouped into one physical commit,
-// run at 1,000 calls or 10 ms after the first joined. fn may run more than
-// once, each run on a fresh Tx, and only the committed run's effects stay:
-// a member whose fn fails, panics or poisons its Tx leaves the group, the
-// rest run again, and it then runs alone as an Update. A commit failure is
-// never rerun. A ctx that ends before the commit stores nothing and
-// answers ctx.Err() with no solo run, unless its run was poisoned. Its
-// answers are Update's.
+// run at 1,000 calls or 10 ms after the first joined. fn may run again on a
+// fresh Tx; only the committed run's effects stay. A member whose fn fails,
+// panics or poisons its Tx leaves the group and runs alone; one whose ctx
+// ends first answers ctx.Err(), unless its run was poisoned. A commit
+// failure is never rerun, nor an attempt whose rollback after a failed
+// member panicked: each member answers ErrCommit (with its fn's panic, if
+// any), ctx.Err() or its Goexit's *PanicError, joined with that panic.
 func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Batch", fn)
 	if err != nil {
@@ -80,6 +82,7 @@ type batchCall struct {
 	done     chan struct{}
 	wait     <-chan struct{} // the delivery a poisoning answer returns after, nil for none
 	fence    *fence          // the fence the runner found, which the call answers under its own ctx
+	panicked *PanicError     // its fn's panic in its last run
 	solo     bool
 	poisoned bool
 }
@@ -228,10 +231,15 @@ func (r *runner) runAll() {
 		}
 		if failed != nil {
 			p.rollback()
+			if p.rolled != nil {
+				r.rolledBack(failed, p.rolled)
+				break
+			}
 			r.fail(failed)
 			continue
 		}
 		d, err := r.db.commit(p)
+		err = p.answer(err)
 		r.release()
 		d.then = func() {
 			r.answerPending(err)
@@ -290,6 +298,34 @@ func (r *runner) fail(m *batchCall) {
 	r.solo = append(r.solo, m)
 }
 
+// errRolledBack answers the members of an attempt whose rollback after a
+// failed member panicked: their group run read staged writes of members
+// that never committed, so no member's own error answers for the store.
+var errRolledBack = fmt.Errorf("%w: the rollback after a failed member panicked", ErrCommit)
+
+// rolledBack ends an attempt whose rollback after failed panicked with pe.
+func (r *runner) rolledBack(failed *batchCall, pe *PanicError) {
+	r.remove(failed)
+	failed.answer(rolledAnswer(failed, pe))
+	for _, m := range r.pending {
+		m.answer(rolledAnswer(m, pe))
+	}
+	r.pending = nil
+}
+
+// rolledAnswer is m's answer after its attempt's rollback panicked with
+// pe. An ended ctx answers first, poisoned or not, so no poisoning answer
+// carries an error of the group run.
+func rolledAnswer(m *batchCall, pe *PanicError) error {
+	switch {
+	case m.ctx.Err() != nil:
+		return errors.Join(m.ctx.Err(), pe)
+	case m.panicked != nil:
+		return errors.Join(errRolledBack, m.panicked, pe)
+	}
+	return errors.Join(errRolledBack, pe)
+}
+
 func (r *runner) remove(m *batchCall) {
 	r.pending = slices.DeleteFunc(r.pending, func(x *batchCall) bool { return x == m })
 }
@@ -318,18 +354,26 @@ func (r *runner) sendSolo() {
 
 // goexit is the runner's clean-up when a member's fn ended the runner's
 // goroutine through runtime.Goexit: the leaving member answers pe and
-// gets no solo run, and every other waiting member runs alone.
+// gets no solo run, and every other waiting member runs alone. A rollback
+// panic joins pe and answers the others as rolledBack's do.
 func (r *runner) goexit(pe *PanicError) {
+	var rolled *PanicError
 	if r.phys != nil {
 		r.phys.rollback()
+		rolled = r.phys.rolled
 	}
 	r.release()
 	for _, m := range r.pending {
-		if m == r.current {
+		switch {
+		case m == r.current && rolled != nil:
+			m.answer(errors.Join(pe, rolled))
+		case m == r.current:
 			m.answer(pe)
-			continue
+		case rolled != nil:
+			m.answer(rolledAnswer(m, rolled))
+		default:
+			r.solo = append(r.solo, m)
 		}
-		r.solo = append(r.solo, m)
 	}
 	r.pending = nil
 	r.sendSolo()
@@ -338,7 +382,8 @@ func (r *runner) goexit(pe *PanicError) {
 // runMember runs m's fn in its own Tx over the group's transaction and
 // reports whether it failed. A panic is a failure, logged once since the
 // member's solo run may succeed and hide it, and repeated by that run in
-// its caller's goroutine; a Goexit passes on to the runner's clean-up.
+// its caller's goroutine, or kept for rolledAnswer when the attempt's
+// rollback panics; a Goexit passes on to the runner's clean-up.
 func (r *runner) runMember(m *batchCall) bool {
 	t := r.db.newRun(m.ctx, r.phys, true)
 	defer t.read.end()
@@ -352,6 +397,7 @@ func (r *runner) runMember(m *batchCall) bool {
 		err = t.answer(err)
 	}); pe != nil {
 		eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), pe.Trace)
+		m.panicked = pe
 		return true
 	}
 	m.poisoned, m.runErr = t.fault != nil, err

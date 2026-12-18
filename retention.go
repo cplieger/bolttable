@@ -150,28 +150,28 @@ type logTrimTx struct {
 // keys inside itself: from the first stored key up through the head it
 // reads less the retention, lowest first, so a crash between transactions
 // leaves the log contiguous. It checks the stop again under the writer,
-// since a fence can latch while it waits. An unknown commit fences the
-// open and answers the fence's gap delivery for the caller to run once it
-// releases the writer.
-func (db *DB) logTrimTx() (*delivery, logTrimTx, error) {
-	if err := db.maintenanceStop(); err != nil {
-		return nil, logTrimTx{}, err
+// since a fence can latch while it waits. A failed commit goes to
+// latchFailed, whose delivery it answers for the caller to run once it
+// releases the writer; the error joins a rollback's panic.
+func (db *DB) logTrimTx() (_ *delivery, _ logTrimTx, err error) {
+	if serr := db.maintenanceStop(); serr != nil {
+		return nil, logTrimTx{}, serr
 	}
 	p, err := db.beginWrite()
 	if err != nil {
 		return nil, logTrimTx{}, err
 	}
-	defer p.rollback()
+	defer func() {
+		p.rollback()
+		err = p.answer(err)
+	}()
 	c := logTrimTx{id: p.tx.ID()}
 	if err := guardFault("log trim", func() error { return c.trim(p.tx, db.keep) }); err != nil {
 		return nil, logTrimTx{}, err
 	}
 	p.writes = c.keys
 	if err := db.handle.commit(p, true); err != nil {
-		if errors.Is(err, ErrCommitUnknown) {
-			return db.latchUnknown(nil, err), logTrimTx{}, err
-		}
-		return nil, logTrimTx{}, err
+		return db.latchFailed(p, err), logTrimTx{}, err
 	}
 	return nil, c, nil
 }

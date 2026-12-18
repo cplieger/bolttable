@@ -32,13 +32,13 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 var ErrReentrant = errors.New("bolttable: call refused inside the transaction or callback it runs in")
 
 // ErrCommit wraps a commit the engine failed before its meta write, so
-// nothing of the transaction is visible and the next commit may succeed;
-// a writable open whose meta pages could not be made durable; any failure
-// of Create's first commit, which nothing reads yet; and the rollback of a
-// transaction with no write that panicked, which fences the open. The cause
-// keeps its errnos and the engine sentinels' texts, and no path; a memory
-// fault reading a page also matches ErrReadFault. An open store's failed
-// remap answers ErrCommitUnknown instead, and ErrCommit never matches it.
+// nothing of it is visible: the next commit may succeed, unless a fault or
+// a panic ended the engine's Commit, which fences the open's writes. It also
+// wraps a writable open's failure to make its meta pages durable, any
+// failure of Create's first commit, and a panicking rollback of a write-free
+// transaction or of a Batch attempt after a failed member. The cause keeps
+// its errnos and the engine's texts but no path; a page's memory fault also
+// matches ErrReadFault. A failed remap answers ErrCommitUnknown, never this.
 var ErrCommit = errors.New("bolttable: commit failed")
 
 // ErrCommitUnknown reports a commit that failed at or after its meta
@@ -50,10 +50,11 @@ var ErrCommit = errors.New("bolttable: commit failed")
 // never matches ErrCommit.
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
 
-// ErrWriteFenced reports an open that refuses writes after a commit
-// whose outcome on disk is unknown (a failed remap among them), until
-// it is reopened. ErrWriteFenced and a *WriteFenceError never match
-// ErrClosed, ErrCommit or ErrCommitUnknown.
+// ErrWriteFenced reports an open that refuses writes until it is reopened,
+// after a commit whose outcome is unknown, a commit the engine did not
+// finish, or a rollback that panicked (WriteFenceError.Cause holds which).
+// ErrWriteFenced and a *WriteFenceError never match ErrClosed, ErrCommit or
+// ErrCommitUnknown.
 var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failure")
 
 // ErrFormat reports a file that is not a /v2 bolttable file: no library

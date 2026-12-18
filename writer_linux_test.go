@@ -779,3 +779,44 @@ func TestCloseWaitsForWritesInFlight(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
+	errApp := errors.New("app")
+	putX := func(tx *bolttable.Tx) error { return put(tx, "x") }
+	for _, c := range []struct {
+		name string
+		arm  func(t *testing.T) // installs the case's fault; nil for none
+		fn   func(cancel context.CancelFunc) func(*bolttable.Tx) error
+		want error
+	}{
+		{"fn's error", nil, func(context.CancelFunc) func(*bolttable.Tx) error {
+			return func(*bolttable.Tx) error { return errApp }
+		}, errApp},
+		{"a context that ended after the run", nil, func(cancel context.CancelFunc) func(*bolttable.Tx) error {
+			return func(tx *bolttable.Tx) error { cancel(); return put(tx, "x") }
+		}, context.Canceled},
+		{"a failed engine commit", func(t *testing.T) {
+			t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return errors.New("the commit failed") }))
+		}, func(context.CancelFunc) func(*bolttable.Tx) error { return putX }, bolttable.ErrCommit},
+		{"a stamp write that failed", func(t *testing.T) { faultAt(t, "stamp") }, func(context.CancelFunc) func(*bolttable.Tx) error {
+			return stampedPut("x")
+		}, bolttable.ErrReadFault},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := openStore(t, newStore(t))
+			if c.arm != nil {
+				c.arm(t)
+			}
+			restore := bolttable.SetRollbackPanicWith("engine rollback")
+			t.Cleanup(restore)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := db.Update(ctx, c.fn(cancel))
+			restore()
+			if !errors.Is(err, c.want) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+				t.Errorf("Update = %v, want %v joined once with the rollback's *PanicError", err, c.want)
+			}
+			wantFenced(t, "the next Update", db.Update(t.Context(), putX))
+		})
+	}
+}

@@ -225,7 +225,9 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 
 // retiredAfter decides after one transaction of the deletion: true to run
 // the next, after a retry's pause when it failed, else the error it stops
-// with, nil when retired/ is gone.
+// with, the transaction's own, nil when retired/ is gone. A drain that
+// stops a failed deletion joins its *ClosedError, which resumeRetired
+// needs to restart it.
 func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
 	switch stop := db.maintenanceStop(); {
 	case err == nil && !finished:
@@ -234,7 +236,10 @@ func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error
 	case err == nil:
 		return false, nil
 	case stop != nil:
-		return false, stop
+		if _, drain := errors.AsType[*ClosedError](stop); drain && !errors.Is(err, ErrClosed) {
+			return false, errors.Join(err, stop)
+		}
+		return false, err
 	case *failures+1 < retiredFailures:
 		*failures++
 		eventRetiredRetried.log(db.writer.logger, errorType(err))
@@ -301,9 +306,9 @@ func (db *DB) retiredChunk() (keys int, finished bool, err error) {
 }
 
 // retiredTx is one library write transaction of the deletion, which finds
-// its keys inside itself, never from an earlier read. An unknown commit
-// fences the open and answers the fence's gap delivery for the caller to
-// run once it releases the writer.
+// its keys inside itself, never from an earlier read. A failed commit
+// goes to latchFailed, whose delivery it answers for the caller to run
+// once it releases the writer; the error joins a rollback's panic.
 func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if serr := db.maintenanceStop(); serr != nil {
 		return nil, 0, false, serr
@@ -312,7 +317,10 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if err != nil {
 		return nil, 0, false, err
 	}
-	defer p.rollback()
+	defer func() {
+		p.rollback()
+		err = p.answer(err)
+	}()
 	c := &retiredChunk{}
 	if ferr := guardFault("retired area", func() (rerr error) { finished, rerr = c.retire(p.tx.Bucket(libraryBucket)); return rerr }); ferr != nil {
 		return nil, c.keys, false, ferr
@@ -324,10 +332,7 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 		}
 	}
 	if err := db.handle.commit(p, true); err != nil {
-		if errors.Is(err, ErrCommitUnknown) {
-			return db.latchUnknown(nil, err), c.keys, false, err
-		}
-		return nil, c.keys, false, err
+		return db.latchFailed(p, err), c.keys, false, err
 	}
 	return nil, c.keys, finished, nil
 }

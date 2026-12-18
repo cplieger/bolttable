@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1005,4 +1006,66 @@ func TestViewAnswersAtOnce(t *testing.T) {
 	if err := db.View(t.Context(), nil); !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("View of a nil fn = %v, want ErrMisuse", err)
 	}
+}
+
+// wantNoStrandedPage fails the test unless bbolt's consistency check of
+// the closed store at path passes: pages a commit took and never stored,
+// left out of a freelist a later commit stored, read as unreachable
+// unfreed.
+func wantNoStrandedPage(t *testing.T, path string) {
+	t.Helper()
+	errs, err := engineCheck(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range errs {
+		t.Errorf("Tx.Check: %v", err)
+	}
+}
+
+// engineCheck answers what bbolt's consistency check finds in the closed
+// file at path.
+func engineCheck(path string) (found []error, err error) {
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, e.Close()) }()
+	err = e.View(func(tx *bbolt.Tx) error {
+		for cerr := range tx.Check() {
+			found = append(found, cerr)
+		}
+		return nil
+	})
+	return found, err
+}
+
+// sameValues reports whether got and want hold the same values, each as
+// often, in any order.
+func sameValues(got, want []any) bool {
+	count := func(vs []any) map[any]int {
+		m := map[any]int{}
+		for _, v := range vs {
+			m[v]++
+		}
+		return m
+	}
+	return maps.Equal(count(got), count(want))
+}
+
+// panicValues are the Values of every *PanicError in err's tree.
+func panicValues(err error) []any {
+	var vs []any
+	if pe, ok := err.(*bolttable.PanicError); ok { //nolint:errorlint // the walk reads each node itself
+		vs = append(vs, pe.Value)
+	}
+	switch u := err.(type) { //nolint:errorlint // the walk reads each node itself
+	case interface{ Unwrap() error }:
+		vs = append(vs, panicValues(u.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			vs = append(vs, panicValues(e)...)
+		}
+	}
+	return vs
 }

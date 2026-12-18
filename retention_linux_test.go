@@ -428,8 +428,8 @@ func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 	t.Cleanup(restore)
 	db = openRetention(t, path, s, 2)
-	if err := bolttable.WaitLogTrim(db); err == nil {
-		t.Fatal("the trim whose rollback panicked finished, want it stopped")
+	if err := bolttable.WaitLogTrim(db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+		t.Fatalf("the trim whose rollback panicked stopped with %v, want ErrCommit joined once with the rollback's *PanicError", err)
 	}
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)

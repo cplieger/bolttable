@@ -68,6 +68,8 @@ API: [`Open`][Open] never creates a file. A missing data file answers a [`*FileE
 
 API: [`ErrCommit`][errors] means nothing of the commit is visible, so the app keeps running. [`ErrCommitUnknown`][errors] means the commit may have landed, and it is the one store error an app exits on, as [`WriteOutcome`][WriteOutcome] says. Its open is fenced, and every later write on it answers [`ErrWriteFenced`][errors] until the file is reopened. Before it exits, the app answers the failed call as an outcome it cannot confirm, never as a refusal, so a client checks the result before it sends a create again. The exit is a function the app's tests replace, so a test that sets `AfterMeta` in [`bolttabletest.Faults`][Faults] sees it called and the test binary keeps running. **The deployment's restart policy MUST restart with no retry limit,** such as Docker's `unless-stopped` or `always` with the [backoff Docker documents][docker-restart], because a capped policy leaves the app down for good after its last retry.
 
+A fence can also follow a known failure. A commit that a memory fault or a panic ended inside the engine answers [`ErrCommit`][errors] and fences the open, and so does an engine rollback that panicked. Nothing of that commit is visible, so the app need not exit: when a later write answers [`ErrWriteFenced`][errors], it reopens the store with `Live.Reopen`, or restarts, before it writes again.
+
 ## Effects after commit
 
 **A side effect of a write MUST run only after the write commits.** An effect that runs inside the transaction can act on a write that then rolls back.

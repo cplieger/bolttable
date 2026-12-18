@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -595,21 +597,165 @@ func TestBatchAllMembersFailDoesNotCommit(t *testing.T) {
 	})
 }
 
-func TestBatchRollbackPanicFencesTheGroup(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-	f := seeded(t)
-	restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
-	t.Cleanup(restore)
-	b := bolttable.FormingMembers(f.db)
-	e := goBatch(t.Context(), f.db, func(*bolttable.Tx) error { return errMemberFails })
-	eventually(t, "the erring member", func() bool { return bolttable.FormingMembers(f.db) == b+1 })
-	x := goBatch(t.Context(), f.db, func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "x"}) })
-	wantFenced(t, "the erring member's solo run", answer(t, e, "the erring member"))
-	wantFenced(t, "the member left after the rollback panicked", answer(t, x, "the member left"))
-	if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+// wantRolledBack fails the test unless err answers a member of an attempt
+// whose rollback panicked, with extra the member's other panic values.
+func wantRolledBack(t *testing.T, what string, err error, extra ...any) {
+	t.Helper()
+	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, errMemberFails) || errors.Is(err, bolttable.ErrExists) ||
+		!sameValues(panicValues(err), append(extra, any("engine rollback"))) {
+		t.Errorf("%s = %v, want ErrCommit joined with the rollback's *PanicError", what, err)
 	}
-	restore()
+}
+
+func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
+	t.Run("a failed member and the member left", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := seeded(t)
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		var runs atomic.Int32
+		b := bolttable.FormingMembers(f.db)
+		e := goBatch(t.Context(), f.db, func(*bolttable.Tx) error { runs.Add(1); return errMemberFails })
+		eventually(t, "the erring member", func() bool { return bolttable.FormingMembers(f.db) == b+1 })
+		x := goBatch(t.Context(), f.db, func(tx *bolttable.Tx) error { runs.Add(1); return f.users.Insert(tx, 9, &user{Name: "x"}) })
+		wantRolledBack(t, "the erring member", answer(t, e, "the erring member"))
+		wantRolledBack(t, "the member left", answer(t, x, "the member left"))
+		if n := runs.Load(); n != 1 {
+			t.Errorf("the members ran %d times, want 1: no rerun and no solo run", n)
+		}
+		wantFenced(t, "the next Update", f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "y"}) }))
+		if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+			t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+		}
+		restore()
+	})
+	t.Run("a member refused by an earlier member's staged write", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := newFixture(t)
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		var refused error
+		got := joinInOrder(t, f.db, []context.Context{nil, nil},
+			func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "first"}) },
+			func(tx *bolttable.Tx) error { refused = f.users.Insert(tx, 9, &user{Name: "second"}); return refused })
+		wantRolledBack(t, "the member that staged the row", answer(t, got[0], "the first member"))
+		err := answer(t, got[1], "the refused member")
+		if !errors.Is(refused, bolttable.ErrExists) {
+			t.Fatalf("the second Insert = %v, want ErrExists", refused)
+		}
+		wantRolledBack(t, "the refused member", err)
+		restore()
+	})
+	t.Run("a poisoned member whose context ended", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := newFixture(t)
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var fault error
+		got := joinInOrder(t, f.db, []context.Context{ctx, nil},
+			func(tx *bolttable.Tx) error {
+				fault = f.users.Put(tx, 1, nil)
+				cancel()
+				return &memberRefusal{}
+			},
+			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+		err := answer(t, got[0], "the poisoned member")
+		if _, refused := errors.AsType[*memberRefusal](err); fault == nil || refused || !errors.Is(err, context.Canceled) || errors.Is(err, fault) ||
+			!slices.Equal(panicValues(err), []any{"engine rollback"}) {
+			t.Errorf("the poisoned member = %v, want ctx.Err() joined with the rollback's *PanicError, not its fault %v or its refusal", err, fault)
+		}
+		wantRolledBack(t, "the member left", answer(t, got[1], "the member left"))
+		restore()
+	})
+	t.Run("a member whose fn panicked", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(1, time.Hour))
+		db := openStore(t, newStore(t))
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		runs := 0
+		err := db.Batch(t.Context(), func(*bolttable.Tx) error { runs++; panic("member") })
+		wantRolledBack(t, "the member", err, "member")
+		if runs != 1 {
+			t.Errorf("the member ran %d times, want no solo run", runs)
+		}
+		restore()
+	})
+	t.Run("a member whose fn panicked after its context ended", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(1, time.Hour))
+		db := openStore(t, newStore(t))
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := db.Batch(ctx, func(*bolttable.Tx) error { cancel(); panic("member") })
+		if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrCommit) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+			t.Errorf("the member = %v, want ctx.Err() joined with the rollback's *PanicError alone", err)
+		}
+		restore()
+	})
+	t.Run("a member that called Goexit and its siblings", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
+		db := openStore(t, newStore(t))
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicFirst())
+		t.Cleanup(restore)
+		var runs atomic.Int32
+		got := joinInOrder(t, db, nil,
+			func(tx *bolttable.Tx) error { runs.Add(1); return put(tx, "a") },
+			func(*bolttable.Tx) error { runs.Add(1); runtime.Goexit(); return nil },
+			func(tx *bolttable.Tx) error { runs.Add(1); return put(tx, "c") })
+		err := answer(t, got[1], "the member that called Goexit")
+		if pe, ok := errors.AsType[*bolttable.PanicError](err); !ok || errors.Is(err, bolttable.ErrCommit) || !sameValues(panicValues(err), []any{bolttable.Goexit{}, "engine rollback"}) {
+			t.Errorf("the leaving member = %v (%v), want its Goexit's *PanicError joined with the rollback's", err, pe)
+		}
+		wantRolledBack(t, "the sibling that ran", answer(t, got[0], "the sibling that ran"))
+		wantRolledBack(t, "the sibling that never ran", answer(t, got[2], "the sibling that never ran"))
+		if n := runs.Load(); n != 2 {
+			t.Errorf("the members ran %d times, want 2: no rerun and no solo run", n)
+		}
+		restore()
+	})
+	t.Run("a stamp write that failed", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		db := openStore(t, newStore(t))
+		faultAt(t, "stamp")
+		restore := sync.OnceFunc(bolttable.SetRollbackPanicWith("engine rollback"))
+		t.Cleanup(restore)
+		for i, ch := range joinInOrder(t, db, nil, stampedPut("a"), stampedPut("b")) {
+			err := answer(t, ch, "a member")
+			if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+				t.Errorf("member %d = %v, want the stamp's ErrReadFault joined once with the rollback's *PanicError", i, err)
+			}
+		}
+		restore()
+	})
+	t.Run("a commit the engine may have finished", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		db := openStore(t, newStore(t))
+		var lost atomic.Bool
+		t.Cleanup(bolttable.SetBeginHook(func() error {
+			if lost.Load() {
+				return errors.New("the meta check's read failed")
+			}
+			return nil
+		}))
+		restoreCommit := bolttable.SetCommitHook(func(func() error) error { lost.Store(true); panic("engine") })
+		restoreRollback := bolttable.SetRollbackPanicWith("engine rollback")
+		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit(); lost.Store(false) })
+		t.Cleanup(restore)
+		got := joinInOrder(t, db, []context.Context{nil, nil},
+			func(tx *bolttable.Tx) error { return put(tx, "a") },
+			func(tx *bolttable.Tx) error { return put(tx, "b") })
+		for i, ch := range got {
+			err := answer(t, ch, "a member")
+			wantUnknown(t, fmt.Sprintf("member %d", i), err)
+			if vs := panicValues(err); !sameValues(vs, []any{"engine", "engine rollback"}) {
+				t.Errorf("member %d's panics = %v, want the engine's and the rollback's once each", i, vs)
+			}
+		}
+		restore()
+	})
 }
 
 func TestBatchPoisonedMemberWithEndedContext(t *testing.T) {
@@ -665,4 +811,20 @@ func batchPanicDiagnostics(t *testing.T) ([]error, []string) {
 		}
 	}
 	return nil, logged
+}
+
+// memberRefusal is an app's typed refusal, which an answer about the store
+// must never carry.
+type memberRefusal struct{}
+
+func (*memberRefusal) Error() string { return "the member refuses" }
+
+// stampedPut puts key in a run that issues a commit stamp.
+func stampedPut(key string) func(*bolttable.Tx) error {
+	return withOp(func(tx *bolttable.Tx) error {
+		if _, err := tx.Stamp(); err != nil {
+			return err
+		}
+		return put(tx, key)
+	})
 }

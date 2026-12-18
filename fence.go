@@ -16,7 +16,9 @@ import (
 type WriteFenceError struct {
 	// Cause is the failure that fenced the open: an error wrapping
 	// ErrCommitUnknown, a failed remap's included (after it reads are
-	// refused too), or the *PanicError of an engine rollback.
+	// refused too); one wrapping ErrCommit, for a commit the engine did not
+	// finish after a memory fault or a panic inside it; or the *PanicError
+	// of an engine rollback.
 	Cause error
 	// At is when the fence latched.
 	At time.Time
@@ -143,6 +145,23 @@ func (db *DB) latchUnknown(runs []*Tx, cause error) *delivery {
 	}
 	db.latch(cause, "commit_unknown", runLabels(runs), d.done)
 	return d
+}
+
+// latchFailed fences the open after p's commit failed with err, under the
+// writer: an unknown commit over its gap delivery, which it answers for
+// the caller to run once it releases the writer; a commit the engine did
+// not finish with no delivery, since bbolt's public Rollback keeps the
+// pages that commit took out of its in-memory freelist (bbolt v1.5.1
+// tx.go, nonPhysicalRollback), which a later commit would store. Any
+// other failure fences nothing.
+func (db *DB) latchFailed(p *physical, err error) *delivery {
+	switch {
+	case errors.Is(err, ErrCommitUnknown):
+		return db.latchUnknown(p.runs, err)
+	case p.interrupted:
+		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)
+	}
+	return nil
 }
 
 // latch publishes the open's fence under the writer, with delivered the

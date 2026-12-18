@@ -2,6 +2,19 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## A commit the engine did not finish fences writes, and a rollback panic reaches its call
+
+A memory fault or a panic can end a commit inside the engine. When the meta pages show that the commit did not land, it still answers `ErrCommit`, and it now also fences the open's writes until `Live.Reopen` or a new open, as an unknown commit does. The fence's `Cause` wraps that `ErrCommit`, and the `bolttable.fence.cause_dropped` log line can name the code `commit_interrupted`.
+
+A call whose engine rollback panicked now answers that `*PanicError` joined with its own error.
+
+A `Batch` attempt whose rollback after a failed member panicked now ends at once, and no member runs again or alone. Its members answered `ErrWriteFenced`; now each answers `ErrCommit` joined with the panic. A member whose context ended answers its context's error joined with it. A member whose function panicked also carries that panic's `*PanicError`. A member that called `runtime.Goexit` keeps its own `*PanicError`, now joined with the panic.
+
+1. Where you retry a write after `ErrCommit`, handle a later `ErrWriteFenced` as you do after `ErrCommitUnknown`: reopen with `Live.Reopen`, or restart.
+2. Where you compare a write's answer with `==` or switch on its type, match it with `errors.Is` or `errors.As`: the answer can now be a joined error.
+3. Where a `Batch` caller matched `ErrWriteFenced` on a member's answer to learn that its group met a rollback panic, match `ErrCommit` or the context's error, and find the `*PanicError` with `errors.As`. The next call still answers `ErrWriteFenced`.
+4. Where your `Batch` function panics and you read its `*PanicError` from the answer, recover it inside the function instead. The answer can hold two, your function's and the rollback's, in no fixed order, and one `errors.As` match finds only one of them.
+
 ## The work and mark calls refuse a Lock an open holds
 
 `Lock.WorkFile`, `Lock.MarkInstall`, `Lock.ClearInstall` and `Lock.ClearWork` answer `ErrMisuse` while an open `DB` or a `Live` has adopted the `Lock`, as `Install` and `TakeCopy` do. The refusal comes before they open, create, sync or remove anything. An open under the `Lock` holds it while the open runs and serves, a staged open or a repair included. A `Live` holds it from `NewLive` to its terminal `Close`, whether or not its `Open` succeeded. `InstallMark` and `PruneCopies` still run.

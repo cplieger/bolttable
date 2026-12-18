@@ -13,8 +13,8 @@ import (
 // with the fault, fn's error matching it, or both joined. Else: fn's error,
 // ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
 // ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// ErrReentrant (a nesting on this handle or another file its doc lists), all
-// WriteOutcome's four outcomes. A panic in fn rolls back and propagates.
+// ErrReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
+// panicking engine rollback joins its *PanicError; a panic in fn propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -84,10 +84,12 @@ func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an
 // Update, or a Batch member's solo run, whose Tx context carries the
-// batch flag. Its deferred clean-up rolls back and releases the writer on
-// every path, a panic or Goexit in fn included.
-func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error {
-	if err := db.writer.acquire(ctx); err != nil {
+// batch flag. Its deferred clean-up rolls back, joins a rollback's panic
+// into the answer and releases the writer on every path, a panic or
+// Goexit in fn included.
+func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err error) {
+	err = db.writer.acquire(ctx)
+	if err != nil {
 		return err
 	}
 	held := true
@@ -95,20 +97,21 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) error 
 	defer func() {
 		if p != nil {
 			p.rollback()
+			err = p.answer(err)
 		}
 		if held {
 			db.writer.release()
 		}
 	}()
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if f := db.fenced(); f != nil {
 		held = false
 		db.writer.release()
 		return f.refuse(ctx)
 	}
-	p, err := db.beginWrite()
+	p, err = db.beginWrite()
 	if err != nil {
 		return err
 	}

@@ -27,6 +27,8 @@ A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Cop
 
 `Open`, `Create`, `LockPath` and `TryLockPath` take an exclusive lease on the lock file. It excludes every other writable open and `LockPath` of the same path, in this process and in others. A read-only open takes no lease. It holds the data file's shared engine lock instead, so a writer that starts beside one answers `ErrLocked` at once.
 
+After a process ends with the store open, by a crash for example, Linux may still hold the data file's engine lock for a short time, until it has closed the process's mapping of the file. An open in that time answers `ErrLocked`: retry after a short delay.
+
 The lease refuses a lock file that is a symlink, not a regular file or owned by another user. It does not check the lock file's mode. Another user who can open the lock file can lock it and hold the lease, and a writable open then answers `ErrLocked` once its `LockWait` passes. When nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
 
 Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.

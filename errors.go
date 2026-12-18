@@ -125,7 +125,9 @@ var ErrInternal = errors.New("bolttable: internal error")
 // lease on its lock file, or the engine lock on its data file. When the
 // context of a wait ends while the lease is held, the error matches the
 // context's error too. A lease tried from inside a transaction or
-// callback answers it at once, wrapped with text naming that case.
+// callback answers it at once, wrapped with text naming that case. After
+// a process ends with the store open, a crash for example, Linux may still
+// hold the engine lock for a short time; retry after a short delay.
 var ErrLocked = errors.New("bolttable: store is locked by another holder")
 
 // ErrInvalidFile reports a data file whose bytes the engine cannot use

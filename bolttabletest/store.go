@@ -12,7 +12,8 @@ import (
 
 const kitName = "bolttabletest"
 
-// kitWait bounds each wait of the kit.
+// kitWait is the deadline of each context the kit makes for its own opens
+// and closes.
 const kitWait = 2 * time.Minute
 
 // crashWait is how long Crash waits for the calls in flight.

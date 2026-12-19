@@ -362,7 +362,8 @@ type IndexCase[K, V any] struct {
 // Total its Put makes, then deletes each row in turn and checks that the
 // total falls by exactly that weight. Under the revision the file
 // records, a case whose weight changed fails and is never rewritten;
-// under a changed revision UPDATE_GOLDEN=1 rewrites the file.
+// under a changed revision UPDATE_GOLDEN=1 rewrites the file. A failed
+// close of the temporary store fails the test.
 func GoldenCounter[K, V any](t testing.TB, c *bolttable.Counter[K, V], path string, cases []IndexCase[K, V]) {
 	t.Helper()
 	d, ok := seam.DescribeCounter(c)
@@ -432,7 +433,7 @@ func deleteCase[K, V any](t testing.TB, path string, db *bolttable.DB, table *bo
 // key reaches exactly the cases recording it. A cascade with neither
 // function fails naming it. Under the file's revision a changed owner
 // fails and is never rewritten; under a changed revision UPDATE_GOLDEN=1
-// rewrites the file.
+// rewrites the file. A failed close of the temporary store fails the test.
 func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, PV],
 	child *bolttable.Table[CK, CV], cs *bolttable.Cascade, path string, cases []IndexCase[CK, CV],
 ) {

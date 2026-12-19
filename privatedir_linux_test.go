@@ -335,7 +335,7 @@ func init() {
 func TestDataFileLinkedOnce(t *testing.T) {
 	t.Run("a crash between the link and the unlink", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		cmd := exec.Command(os.Args[0])
+		cmd := exec.CommandContext(watchContext(t), os.Args[0])
 		cmd.Env = append(os.Environ(), childEnv+"=create-killed-after-link", childEnv+"_PATH="+path)
 		if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
 			t.Fatalf("the child ended %v: %s", err, out)

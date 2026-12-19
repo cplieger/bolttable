@@ -162,7 +162,7 @@ func TestWriteHealthCommitOrder(t *testing.T) {
 
 func TestPreMetaFailureHealsByItself(t *testing.T) {
 	path := newStore(t)
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=health-past-fsize", childEnv+"_PATH="+path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

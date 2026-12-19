@@ -2337,7 +2337,8 @@ func GoldenCounter[K, V any](t testing.TB, c *bolttable.Counter[K, V], path stri
     Total its Put makes, then deletes each row in turn and checks that the
     total falls by exactly that weight. Under the revision the file records,
     a case whose weight changed fails and is never rewritten; under a changed
-    revision UPDATE_GOLDEN=1 rewrites the file.
+    revision UPDATE_GOLDEN=1 rewrites the file. A failed close of the temporary
+    store fails the test.
 
 func GoldenKeys[K any](t testing.TB, c bolttable.KeyCodec[K], path string, cases map[string]K)
     GoldenKeys pins a key codec's bytes in the committed file at path. For each
@@ -2356,6 +2357,7 @@ func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, P
     key reaches exactly the cases recording it. A cascade with neither function
     fails naming it. Under the file's revision a changed owner fails and is
     never rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
+    A failed close of the temporary store fails the test.
 
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
     GoldenValues pins the forms a value codec emits. For each case it compares

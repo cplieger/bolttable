@@ -935,8 +935,8 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			commitRows(t, db, users, 6)
 			closeDB(t, db)
 			restore := bolttable.SetCommitHook(in.hook)
+			restoreAfterClose(t, &db, restore)
 			db = openRetention(t, path, s, 2)
-			restoreAfterClose(t, db, restore)
 			err := join(t, "the log trim", bolttable.WaitLogTrim, db)
 			restore()
 			wantInterrupted(t, "the log trim", err, in.want)
@@ -955,8 +955,9 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			})
 			restoreArm := bolttable.SetRetiredTxFault(func() error { armed.Store(true); return nil })
 			restore := sync.OnceFunc(func() { restoreArm(); restoreCommit() })
-			db := openFault(t, path, s, 0)
-			restoreAfterClose(t, db, restore)
+			var db *bolttable.DB
+			restoreAfterClose(t, &db, restore)
+			db = openFault(t, path, s, 0)
 			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
 				t.Fatal(err)
 			}

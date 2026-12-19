@@ -241,7 +241,9 @@ func TestOpenOfflineLeases(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = held.Release() })
-		_, err = OpenOffline(t.Context(), c)
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+		defer cancel()
+		_, err = OpenOffline(ctx, c)
 		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), string(PartProduct)) {
 			t.Fatalf("error %v: want ErrLocked naming the part %s", err, PartProduct)
 		}
@@ -262,7 +264,7 @@ func TestOpenOfflineLeases(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = holder.Close() })
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 		defer cancel()
 		_, err = OpenOffline(ctx, c)
 		for _, want := range []error{bolttable.ErrLocked, sealed.ErrKeyFileInUse, filesafe.ErrLeaseHeld} {

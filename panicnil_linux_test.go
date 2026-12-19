@@ -123,7 +123,7 @@ func TestOnOpenHookPanickingNilClosesHandle(t *testing.T) {
 }
 
 func TestBatchRunnerPanickingNilGoesOn(t *testing.T) {
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), "GODEBUG=panicnil=1", childEnv+"=batch-runner-panic-nil", childEnv+"_PATH="+newStore(t))
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()

@@ -543,8 +543,8 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			t.Fatal("the fence left no retired key")
 		}
 		restore := bolttable.SetRetiredTxHook(nil)
+		restoreAfterClose(t, &db, restore)
 		db, _ = openUnder(t, path, build)
-		restoreAfterClose(t, db, restore)
 		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
 			t.Fatal(err)
 		}
@@ -719,15 +719,18 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	build := revised(cl, "app.t", "b")
 	rec := &retiredTxs{release: make(chan struct{})}
 	restore := bolttable.SetRetiredTxHook(rec.record)
+	var db *bolttable.DB
+	restoreAfterClose(t, &db, restore)
 	f := &metaFault{}
 	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreAfterClose(t, db, restore)
+	release := sync.OnceFunc(func() { close(rec.release) })
+	t.Cleanup(release)
 	pending := len(pendingOf(t, db))
 	f.armed.Store(true)
-	close(rec.release)
+	release()
 	if err := join(t, "the fenced deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrCommitUnknown) {
 		t.Fatalf("the deletion under the meta fault answered %v, want its commit of unknown outcome", err)
 	}

@@ -495,7 +495,7 @@ func TestStateChecksUnderSlot(t *testing.T) {
 // file's flock(LOCK_EX|LOCK_NB) on path, which it releases as it exits.
 func childFlocksOnce(t *testing.T, path string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=flock", childEnv+"_PATH="+path)
 	out, err := cmd.Output()
 	if err != nil || string(out) != "ready\n" {

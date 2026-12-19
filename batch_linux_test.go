@@ -517,7 +517,7 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 		rerun  bool
 	}{{"batch-commit-past-fsize", 1, false}, {"batch-commit-past-fsize-rerun", 2, true}} {
 		t.Run(c.action, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0])
+			cmd := exec.CommandContext(watchContext(t), os.Args[0])
 			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+newStore(t))
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()

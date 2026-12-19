@@ -511,7 +511,7 @@ func TestDescriptorIsDeterministic(t *testing.T) {
 	if d == bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema() {
 		t.Error("two types gave one descriptor")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestDescriptorIsDeterministic$")
+	cmd := exec.CommandContext(watchContext(t), os.Args[0], "-test.run=^TestDescriptorIsDeterministic$")
 	cmd.Env = append(os.Environ(), digestEnv+"=1")
 	out, err := cmd.Output()
 	if err != nil {

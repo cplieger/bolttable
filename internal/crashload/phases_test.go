@@ -191,7 +191,7 @@ func TestMarkWaitsForTheSuitesAnswer(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(2 * time.Minute):
+		case <-time.After(watchdog):
 			t.Fatal("concurrent marks lost an answer and still wait")
 		}
 		close(errs)

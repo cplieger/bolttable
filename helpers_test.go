@@ -44,7 +44,6 @@ func eventually(t testing.TB, what string, cond func() bool) {
 	}
 }
 
-// watchContext is t's context ended at the watchdog.
 func watchContext(t testing.TB) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	t.Cleanup(cancel)
@@ -64,14 +63,19 @@ func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) e
 	return err
 }
 
-// restoreAfterClose restores a library hook at the test's end once db's
-// Close has stopped every worker that may call it; a Close that leaves one
-// running keeps the hook set and fails the test.
-func restoreAfterClose(t testing.TB, db *bolttable.DB, restore func()) {
+// restoreAfterClose restores a library hook at the test's end, once the
+// Close of the store *db then holds has stopped every worker that may call
+// it, or at once when no open set *db. Called before the open, it restores
+// after an open that fails the test too. A Close that leaves a worker
+// running keeps the hook set, since restoring it would race that worker,
+// and fails the test.
+func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 	t.Cleanup(func() {
-		if _, ok := errors.AsType[*bolttable.DrainError](db.Close(closeContext(t))); ok {
-			t.Error("a worker outlived the store's Close, so its hook stays set")
-			return
+		if *db != nil {
+			if _, ok := errors.AsType[*bolttable.DrainError]((*db).Close(closeContext(t))); ok {
+				t.Error("a worker outlived the store's Close, so its hook stays set")
+				return
+			}
 		}
 		restore()
 	})
@@ -101,7 +105,9 @@ func (c *expiring) Err() error {
 
 // expired answers what call answers when its context's deadline passes
 // once call's goroutine is parked in a select, and fails the test when
-// call answers before.
+// call answers before. The select it sees is the first one call's
+// goroutine parks in, so that must be the wait under test, and no other
+// expired call may be in flight.
 func expired(t testing.TB, call func(context.Context) error) error {
 	t.Helper()
 	ctx := &expiring{deadline: time.Now().Add(watchdog), done: make(chan struct{})}
@@ -257,7 +263,11 @@ func startChild(t *testing.T, action, path string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// A child that never reports ready is killed at the watchdog, which
+	// ends the read.
+	kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
 	line, err := bufio.NewReader(stdout).ReadString('\n')
+	kill.Stop()
 	if err != nil || line != "ready\n" {
 		_ = stdin.Close()
 		werr := cmd.Wait() // stderr is complete only once the child has been waited for

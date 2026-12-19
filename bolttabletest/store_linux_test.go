@@ -35,9 +35,13 @@ func storeFixture(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, ite
 	return s, items
 }
 
+// watchdog bounds every wait a correct run ends long before; it is never
+// a verdict.
+const watchdog = 2 * time.Minute
+
 func deadline(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -242,13 +246,13 @@ func TestCrashKeepsLastCommit(t *testing.T) {
 	})
 }
 
-// waitFor polls cond for up to 10 s.
+// waitFor polls cond, failing the test at the watchdog.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	end := time.Now().Add(10 * time.Second)
+	end := time.Now().Add(watchdog)
 	for !cond() {
 		if time.Now().After(end) {
-			t.Fatalf("waited 10 s for %s", what)
+			t.Fatalf("%s never held", what)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

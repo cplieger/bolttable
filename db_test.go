@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 )
@@ -76,10 +75,11 @@ func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) 
 // storeOptions is a valid Options for the open tests.
 func storeOptions() bolttable.Options { return bolttable.Options{Name: "app"} }
 
-// closeContext is a context with the deadline Close requires.
+// closeContext is a context ended at the watchdog whose parent outlives
+// t.Context, which a cleanup already sees ended.
 func closeContext(t testing.TB) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
 	t.Cleanup(cancel)
 	return ctx
 }

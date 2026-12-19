@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -112,42 +110,21 @@ func (tr *trimRecorder) seen() []trimTx {
 // waitFirst waits for the trim's first transaction.
 func (tr *trimRecorder) waitFirst(t *testing.T) {
 	t.Helper()
-	select {
-	case <-tr.first:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the open's trim ran no transaction")
-	}
+	await(t, tr.first, "the open's trim's first transaction")
 }
 
 // waitTrim waits for db's open's trim to stop and requires that it
 // finished.
 func waitTrim(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	if err := bolttable.WaitLogTrim(minuteContext(t), db); err != nil {
+	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); err != nil {
 		t.Fatalf("the open's trim stopped with %v", err)
 	}
 }
 
-// blockedIn polls the goroutine stacks for up to five seconds until a
-// goroutine with the frame caller is parked in a select whose function is
-// top: a stack that only passes through top may not have queued yet.
-func blockedIn(t *testing.T, top, caller string) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		buf := make([]byte, 1<<20)
-		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			header, frames, _ := strings.Cut(g, "\n")
-			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/cplieger/"+top) && strings.Contains(frames, caller) {
-				return
-			}
-		}
-	}
-	t.Fatalf("no goroutine in %s blocked in %s", caller, top)
-}
-
 func waitsForWriter(t *testing.T, caller string) {
 	t.Helper()
-	blockedIn(t, "bolttable/v2.(*writer).acquire(", caller)
+	blockedIn(t, "select", "bolttable/v2.(*writer).acquire(", caller)
 }
 
 func TestRetentionTrimsOnePerCommit(t *testing.T) {
@@ -193,11 +170,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			}
 			opened <- db
 		}()
-		select {
-		case db = <-opened:
-		case <-time.After(30 * time.Second):
-			t.Fatal("Open waited for its trim: the trim runs after admission")
-		}
+		db = await(t, opened, "Open's answer while its trim is held")
 		if db == nil {
 			t.FailNow()
 		}
@@ -249,6 +222,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		closeDB(t, db)
 
 		tr := recordTrim(t, true)
+		defer tr.unblock()
 		var unknown atomic.Bool
 		o := storeOptions()
 		o.Retention = 2
@@ -269,7 +243,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		})
 		wantUnknown(t, "the app commit", err)
 		fe := fenceOf(t, db)
-		if got, ok := errors.AsType[*bolttable.WriteFenceError](bolttable.WaitLogTrim(minuteContext(t), db)); !ok || got != fe {
+		if got, ok := errors.AsType[*bolttable.WriteFenceError](join(t, "the log trim", bolttable.WaitLogTrim, db)); !ok || got != fe {
 			t.Errorf("the open's trim stopped with %v, want the open's fence", got)
 		}
 		if got := tr.seen(); len(got) != 1 {
@@ -313,11 +287,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		defer cancel()
 		closed := make(chan error, 1)
 		go func() { closed <- db.Close(ctx) }()
-		for deadline := time.Now().Add(5 * time.Second); !errors.Is(db.View(t.Context(), viewNothing), bolttable.ErrClosed); time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("Close never closed admission")
-			}
-		}
+		waitDraining(t, db)
 		tr.unblock()
 		await(t, stopping, "the trim's stop for the drain")
 		cancel()
@@ -331,7 +301,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		if err := await(t, viewDone, "the View"); err != nil {
 			t.Fatal(err)
 		}
-		if err := bolttable.WaitLogTrim(minuteContext(t), db); err != nil {
+		if err := join(t, "the log trim", bolttable.WaitLogTrim, db); err != nil {
 			t.Fatalf("after the failed drain, the trim answered %v, want it resumed and finished", err)
 		}
 		wantFull(t, "Since(2102) after the resumed trim", since(t, db, 2102, 10))
@@ -440,7 +410,7 @@ func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 	t.Cleanup(restore)
 	db = openRetention(t, path, s, 2)
-	if err := bolttable.WaitLogTrim(minuteContext(t), db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
 		t.Fatalf("the trim whose rollback panicked stopped with %v, want ErrCommit joined once with the rollback's *PanicError", err)
 	}
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {

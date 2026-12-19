@@ -375,7 +375,7 @@ func TestTxClear(t *testing.T) {
 		if err := update(t, db, putRow(tables["app.k1"], 7, 7)); err != nil {
 			t.Fatal(err)
 		}
-		if err := answer(t, answered, "the clear from OnCommit"); !errors.Is(err, bolttable.ErrReentrant) {
+		if err := await(t, answered, "the clear from OnCommit"); !errors.Is(err, bolttable.ErrReentrant) {
 			t.Errorf("a clear from OnCommit = %v, want ErrReentrant", err)
 		}
 		wantUncleared(t, db, tables)
@@ -664,7 +664,7 @@ func testTxClearCleanRun(t *testing.T) {
 	if p := pendingOf(t, db); len(p) != 0 {
 		t.Errorf("PendingResets after the commit = %+v, want none", p)
 	}
-	if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
 		t.Fatalf("the retired area's deletion: %v", err)
 	}
 	if db.Epoch() != epoch {

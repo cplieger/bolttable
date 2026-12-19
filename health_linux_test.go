@@ -9,7 +9,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
@@ -145,15 +144,15 @@ func TestWriteHealthCommitOrder(t *testing.T) {
 	db, users := callbackStore(t, o)
 	done := make(chan error, 1)
 	go func() { done <- db.Update(t.Context(), putRow(users, 1, 1)) }()
-	wait(t, inHold, "the blocked OnCommit")
+	await(t, inHold, "the blocked OnCommit")
 	later := make(chan error, 1)
 	go func() { later <- db.Update(context.WithValue(t.Context(), commitKey{}, true), putRow(users, 2, 1)) }()
-	wait(t, failing, "the commit fault")
+	await(t, failing, "the commit fault")
 	close(hold)
-	if err := answer(t, done, "the blocked call"); err != nil {
+	if err := await(t, done, "the blocked call"); err != nil {
 		t.Fatal(err)
 	}
-	if err := answer(t, later, "the later commit"); !errors.Is(err, bolttable.ErrCommit) {
+	if err := await(t, later, "the later commit"); !errors.Is(err, bolttable.ErrCommit) {
 		t.Fatalf("the later commit = %v, want ErrCommit", err)
 	}
 	if r := db.WriteHealth().Record(); !r.Failing {
@@ -223,7 +222,7 @@ func healthPastFileSizeLimit(path string) error {
 	if !h.Healthy() {
 		return errors.New("the next real commit did not heal the value")
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err

@@ -496,8 +496,8 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 		if err != nil {
 			t.Errorf("the overwrite = %v", err)
 		}
-	case <-time.After(30 * time.Second):
-		t.Error("the overwrite waited on the held View for 30 s")
+	case <-time.After(watchdog):
+		t.Error("the overwrite waited on the held View")
 	}
 	close(release)
 	wg.Wait()

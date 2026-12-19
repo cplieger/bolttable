@@ -13,7 +13,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// within runs fn and fails the test when it has not returned in 5 s, the
+// returnsWithin runs fn and fails the test when it never returns, the
 // sign of a call that waits for the transaction it runs in.
 func returnsWithin(t *testing.T, name string, fn func()) {
 	t.Helper()
@@ -22,11 +22,7 @@ func returnsWithin(t *testing.T, name string, fn func()) {
 		defer close(done)
 		fn()
 	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Minute):
-		t.Fatalf("%s did not return within two minutes", name)
-	}
+	await(t, done, name+"'s return")
 }
 
 // wantReentrant fails unless err matches ErrReentrant with a message
@@ -90,7 +86,7 @@ func TestNestedTxRefused(t *testing.T) {
 	t.Run("a context derived from a marked one", func(t *testing.T) {
 		returnsWithin(t, "the nested View", func() {
 			_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), time.Minute)
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), watchdog)
 				defer cancel()
 				wantReentrant(t, f.db.View(ctx, viewNothing), "View")
 				return nil
@@ -402,7 +398,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 	f := newFixture(t)
 	closeFrom := func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, watchdog)
 		defer cancel()
 		return f.db.Close(ctx)
 	}
@@ -451,7 +447,7 @@ func waitingCallsFromDelivery(t *testing.T) {
 	var db *bolttable.DB
 	var got events
 	closeFrom := func(hook string, ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, watchdog)
 		defer cancel()
 		if err := db.Close(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), "Close") {
 			got.add("Close from %s = %v", hook, err)
@@ -495,7 +491,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		}
 	}
 	try := func(t *testing.T, marked context.Context) {
-		ctx, cancel := context.WithTimeout(marked, time.Minute)
+		ctx, cancel := context.WithTimeout(marked, watchdog)
 		defer cancel()
 		o := storeOptions()
 		o.LockWait = time.Hour
@@ -582,7 +578,7 @@ func TestBatchMemberRefusesWriteOnAnotherFile(t *testing.T) {
 			t.Errorf("the member's Batch = %v, want nil from its solo run", err)
 		}
 	})
-	waitFor(t, "the member's join", func() bool { return bolttable.FormingMembers(a.db) == 1 })
+	eventually(t, "the member's join", func() bool { return bolttable.FormingMembers(a.db) == 1 })
 	failed := false
 	wg.Go(func() {
 		_ = a.db.Batch(t.Context(), func(*bolttable.Tx) error {

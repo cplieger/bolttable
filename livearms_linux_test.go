@@ -184,7 +184,7 @@ func liveWaitingCalls(t *testing.T) {
 	var l *bolttable.Live
 	var got events
 	refuse := func(where string, ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, watchdog)
 		defer cancel()
 		for name, call := range map[string]func(context.Context) error{"Close": l.Close, "Open": l.Open, "Reopen": l.Reopen} {
 			if err := call(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), name) {

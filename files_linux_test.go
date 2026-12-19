@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -95,16 +96,17 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath err = %v, want ErrLocked", err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		_, err := bolttable.LockPath(ctx, path, nil)
-		if !errors.Is(err, bolttable.ErrLocked) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("LockPath err = %v, want ErrLocked joined with context.DeadlineExceeded", err)
-		}
-		if waited := time.Since(start); waited < 150*time.Millisecond {
-			t.Errorf("LockPath answered after %v, before its context ended", waited)
-		}
+		// The child holds the lease outside the bubble, whose clock moves
+		// only while LockPath waits between its tries.
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, err := bolttable.LockPath(ctx, path, nil)
+			if !errors.Is(err, bolttable.ErrLocked) || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 200*time.Millisecond {
+				t.Errorf("LockPath err = %v after %v of the bubble's clock, want ErrLocked joined with context.DeadlineExceeded at its deadline", err, time.Since(start))
+			}
+		})
 	})
 
 	t.Run("every writable opener", func(t *testing.T) {
@@ -521,11 +523,7 @@ func TestDataFileOwnerOnly(t *testing.T) {
 					_ = f.Close()
 				}
 			}()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the open did not return within 5 s")
-			}
+			await(t, done, "the open's return")
 			fileErr(t, err, bolttable.FileData, "")
 			if c.want != nil && !errors.Is(err, c.want) {
 				t.Errorf("err = %v, want %v", err, c.want)
@@ -537,11 +535,7 @@ func TestDataFileOwnerOnly(t *testing.T) {
 			}{{openSteps[0].name, openSteps[0].open}, {openSteps[2].name, openSteps[2].open}} {
 				done := make(chan error, 1)
 				go func() { done <- e.open(t, path) }()
-				select {
-				case err = <-done:
-				case <-time.After(5 * time.Second):
-					t.Fatalf("%s did not return within 5 s", e.name)
-				}
+				err = await(t, done, e.name+"'s answer")
 				fileErr(t, err, bolttable.FileData, "")
 				if after := snapshot(t, dir); after["x.db"] != before["x.db"] {
 					t.Errorf("%s changed the data path: %q, was %q", e.name, after["x.db"], before["x.db"])

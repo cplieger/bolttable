@@ -12,8 +12,11 @@ import (
 
 const kitName = "bolttabletest"
 
+// kitWait bounds each wait of the kit.
+const kitWait = 2 * time.Minute
+
 // crashWait is how long Crash waits for the calls in flight.
-var crashWait = 10 * time.Second
+var crashWait = kitWait
 
 // Store is a store the kit created under t.TempDir(), served by a Live.
 type Store struct {
@@ -115,7 +118,7 @@ func (st *Store) start(t testing.TB) {
 
 // NewDB is NewStore for a plain DB: it creates a new store under
 // t.TempDir() with Create (no open creates a file) and closes it in
-// t.Cleanup with a 10 s context, returning the DB and its path.
+// t.Cleanup with a two-minute context, returning the DB and its path.
 func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string) { //nolint:gocritic // hugeParam: Options by value is the exported signature
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "store.db")
@@ -137,12 +140,12 @@ func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.D
 
 // Crash stops h as a process killed after its last durable commit would
 // stop, at a quiescent boundary: it admits no further call (each answers
-// ErrClosed), waits up to 10 s for the calls, pins and transactions in
+// ErrClosed), waits a bounded time for the calls, pins and transactions in
 // flight to end, drops every OnCommit and AfterCommit delivery not yet
 // started, then closes the engine, the descriptors and the lease, which
 // releases the locks as a process exit does. Pending temporary files stay
 // for the next writable open's clean-up. A Live is left with no open and
-// no lease. A wait that passes 10 s fails the test naming each holder.
+// no lease. A wait past two minutes fails the test naming each holder.
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H) {
 	t.Helper()
 	if err := seam.Crash(h, crashWait); err != nil {
@@ -157,8 +160,8 @@ func kitOptions(o bolttable.Options) bolttable.Options { //nolint:gocritic // hu
 	return o
 }
 
-// kitContext bounds each kit call by 10 s; it outlives the test's context,
-// which t.Cleanup already sees cancelled.
+// kitContext bounds each kit call by kitWait; it outlives the test's
+// context, which t.Cleanup already sees cancelled.
 func kitContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 10*time.Second)
+	return context.WithTimeout(context.Background(), kitWait)
 }

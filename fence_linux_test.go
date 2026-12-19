@@ -108,7 +108,7 @@ func TestFenceAfterMetaFailure(t *testing.T) {
 				wantUnknown(t, "the fenced Update", db.Update(t.Context(), putRow(users, 2, 2)))
 			} else {
 				for i, ch := range joinInOrder(t, db, nil, putRow(users, 2, 2), putRow(users, 3, 3), putRow(users, 4, 4)) {
-					wantUnknown(t, "member "+string(rune('0'+i)), answer(t, ch, "a fenced member"))
+					wantUnknown(t, "member "+string(rune('0'+i)), await(t, ch, "a fenced member"))
 				}
 			}
 			f.armed.Store(false)
@@ -158,7 +158,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 				return users.Put(tx, 1, &row{N: 1})
 			})
 		}()
-		wait(t, inFn, "the failing commit's fn")
+		await(t, inFn, "the failing commit's fn")
 		var queued []<-chan error
 		for k := uint64(10); k < 12; k++ {
 			ch := make(chan error, 1)
@@ -172,14 +172,14 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		group := joinInOrder(t, db, nil, putRow(users, 20, 1), putRow(users, 21, 1))
 		time.Sleep(20 * time.Millisecond) // let the Updates reach the writer lock
 		close(release)
-		wantUnknown(t, "the failing commit", answer(t, failed, "the failing commit"))
+		wantUnknown(t, "the failing commit", await(t, failed, "the failing commit"))
 		f.armed.Store(false)
 		attempted := servedID(t, db)
 		for _, ch := range queued {
-			wantFenced(t, "a queued Update", answer(t, ch, "a queued Update"))
+			wantFenced(t, "a queued Update", await(t, ch, "a queued Update"))
 		}
 		for _, ch := range group {
-			wantFenced(t, "a forming group's member", answer(t, ch, "a forming group's member"))
+			wantFenced(t, "a forming group's member", await(t, ch, "a forming group's member"))
 		}
 		if got := servedID(t, db); got != attempted {
 			t.Errorf("the engine serves transaction %d after the refusals, want %d: a write committed after the fence", got, attempted)
@@ -204,7 +204,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		f.armed.Store(true)
 		failed := make(chan error, 1)
 		go func() { failed <- db.Update(t.Context(), putRow(users, 1, 1)) }()
-		wait(t, atBarrier, "the latch barrier")
+		await(t, atBarrier, "the latch barrier")
 		f.armed.Store(false)
 		late := make(chan error, 1)
 		go func() {
@@ -218,8 +218,8 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		case <-time.After(30 * time.Millisecond):
 		}
 		close(open)
-		wantUnknown(t, "the failing commit", answer(t, failed, "the failing commit"))
-		wantFenced(t, "the writer admitted at the barrier", answer(t, late, "the writer admitted at the barrier"))
+		wantUnknown(t, "the failing commit", await(t, failed, "the failing commit"))
+		wantFenced(t, "the writer admitted at the barrier", await(t, late, "the writer admitted at the barrier"))
 		if got := order.all(); !slices.Equal(got, []string{"gap", "refused"}) {
 			t.Errorf("order = %v, want the gap change before the refusal", got)
 		}
@@ -249,11 +249,11 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		}))
 		earlier := make(chan error, 1)
 		go func() { earlier <- db.Update(t.Context(), putRow(users, 1, 1)) }()
-		wait(t, inHold, "the earlier commit's blocking OnCommit")
+		await(t, inHold, "the earlier commit's blocking OnCommit")
 		f.armed.Store(true)
 		failed := make(chan error, 1)
 		go func() { failed <- db.Update(t.Context(), putRow(users, 2, 1)) }()
-		wait(t, published, "the published fence")
+		await(t, published, "the published fence")
 		f.armed.Store(false)
 		waiting := make(chan error, 1)
 		go func() {
@@ -270,15 +270,15 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		case <-time.After(30 * time.Millisecond):
 		}
 		cancel()
-		if err := answer(t, cancelled, "the cancelled waiter"); !errors.Is(err, context.Canceled) {
+		if err := await(t, cancelled, "the cancelled waiter"); !errors.Is(err, context.Canceled) {
 			t.Errorf("a waiter whose context ended = %v, want context.Canceled", err)
 		}
 		close(hold)
-		if err := answer(t, earlier, "the earlier commit"); err != nil {
+		if err := await(t, earlier, "the earlier commit"); err != nil {
 			t.Errorf("the earlier commit = %v, want nil", err)
 		}
-		wantUnknown(t, "the failing commit", answer(t, failed, "the failing commit"))
-		wantFenced(t, "the waiting writer", answer(t, waiting, "the waiting writer"))
+		wantUnknown(t, "the failing commit", await(t, failed, "the failing commit"))
+		wantFenced(t, "the waiting writer", await(t, waiting, "the waiting writer"))
 		if got := order.all(); !slices.Equal(got, []string{"gap", "refused"}) {
 			t.Errorf("order = %v, want the gap change before the refusal", got)
 		}
@@ -333,7 +333,7 @@ func TestFenceIdentity(t *testing.T) {
 		ctxs = append(ctxs, bolttable.WithLabel(t.Context(), l))
 	}
 	for _, ch := range joinInOrder(t, db, ctxs, putRow(users, 1, 1), putRow(users, 2, 1), putRow(users, 3, 1)) {
-		wantUnknown(t, "a member", answer(t, ch, "a member"))
+		wantUnknown(t, "a member", await(t, ch, "a member"))
 	}
 	fe := fenceOf(t, db)
 	wantFenced(t, "the fence", fe)
@@ -435,7 +435,7 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
 	cerr := make(chan error, 1)
 	go func() { cerr <- db.Close(closeContext(t)) }()
-	err = answer(t, cerr, "Close after a rollback panic")
+	err = await(t, cerr, "Close after a rollback panic")
 	if !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
 		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
 	}
@@ -679,7 +679,7 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 	}
 	ctxs := []context.Context{bolttable.WithLabel(t.Context(), "m1"), bolttable.WithLabel(t.Context(), "m2")}
 	for _, ch := range joinInOrder(t, db, ctxs, func(tx *bolttable.Tx) error { return put(tx, "b") }, func(tx *bolttable.Tx) error { return put(tx, "c") }) {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -735,7 +735,7 @@ func TestCommitFaultNeverFences(t *testing.T) {
 	selected.Store(0)
 	chs := joinInOrder(t, db, []context.Context{nil, bad, nil}, putRow(users, 3, 1), putRow(users, 4, 1), putRow(users, 5, 1))
 	for i, ch := range chs {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Errorf("member %d = %v, want nil: the selected run runs alone and is asked again", i, err)
 		}
 	}
@@ -774,7 +774,7 @@ func TestGapChangeShape(t *testing.T) {
 	var afters atomic.Int64
 	count := func(context.Context) { afters.Add(1) }
 	for _, ch := range joinInOrder(t, db, []context.Context{ctx, ctx, ctx}, afterCommit(users, 2, count), afterCommit(users, 3, count), afterCommit(users, 4, count)) {
-		wantUnknown(t, "a member", answer(t, ch, "a member"))
+		wantUnknown(t, "a member", await(t, ch, "a member"))
 	}
 	if n := afters.Load(); n != 0 {
 		t.Errorf("%d AfterCommit functions of the unknown commit ran, want none", n)
@@ -923,7 +923,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			t.Cleanup(restore)
 			ctxs := []context.Context{bolttable.WithLabel(t.Context(), "first"), bolttable.WithLabel(t.Context(), "second")}
 			for i, ch := range joinInOrder(t, db, ctxs, func(tx *bolttable.Tx) error { return put(tx, "a") }, func(tx *bolttable.Tx) error { return put(tx, "b") }) {
-				wantInterrupted(t, fmt.Sprintf("member %d", i), answer(t, ch, "a member"), in.want)
+				wantInterrupted(t, fmt.Sprintf("member %d", i), await(t, ch, "a member"), in.want)
 			}
 			restore()
 			wantInterruptedFence(t, db, putY, []string{"first", "second"})
@@ -935,9 +935,9 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			commitRows(t, db, users, 6)
 			closeDB(t, db)
 			restore := bolttable.SetCommitHook(in.hook)
-			t.Cleanup(restore)
 			db = openRetention(t, path, s, 2)
-			err := bolttable.WaitLogTrim(minuteContext(t), db)
+			restoreAfterClose(t, db, restore)
+			err := join(t, "the log trim", bolttable.WaitLogTrim, db)
 			restore()
 			wantInterrupted(t, "the log trim", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
@@ -946,10 +946,6 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 		t.Run("the retired area's commit, "+in.name, func(t *testing.T) {
 			s, users, pages := faultSchema(t, false)
 			path := newStore(t)
-			db := openFault(t, path, s, 0)
-			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
-				t.Fatal(err)
-			}
 			var armed atomic.Bool
 			restoreCommit := bolttable.SetCommitHook(func(commit func() error) error {
 				if armed.Load() {
@@ -959,7 +955,11 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			})
 			restoreArm := bolttable.SetRetiredTxFault(func() error { armed.Store(true); return nil })
 			restore := sync.OnceFunc(func() { restoreArm(); restoreCommit() })
-			t.Cleanup(restore)
+			db := openFault(t, path, s, 0)
+			restoreAfterClose(t, db, restore)
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
+				t.Fatal(err)
+			}
 			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 				if err := bind(tx, time.Now()); err != nil {
 					return err
@@ -971,7 +971,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err := bolttable.WaitRetiredDeletion(minuteContext(t), db)
+			err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db)
 			restore()
 			wantInterrupted(t, "the retired area's deletion", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
@@ -1009,7 +1009,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	db, users, path := callbackStoreAt(t, o)
 	earlier := make(chan error, 1)
 	go func() { earlier <- db.Update(t.Context(), putRow(users, 1, 1)) }()
-	wait(t, inHold, "the earlier commit's blocking OnCommit")
+	await(t, inHold, "the earlier commit's blocking OnCommit")
 	published := make(chan struct{})
 	t.Cleanup(bolttable.SetLatchHook(func(step int) {
 		if step == 3 {
@@ -1020,7 +1020,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	t.Cleanup(restore)
 	failed := make(chan error, 1)
 	go func() { failed <- db.Update(t.Context(), putRow(users, 2, 1)) }()
-	wait(t, published, "the published fence")
+	await(t, published, "the published fence")
 	restore()
 	waiting := make(chan error, 1)
 	go func() { waiting <- db.Update(t.Context(), putRow(users, 3, 1)) }()
@@ -1032,11 +1032,11 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 	close(hold)
-	if err := answer(t, earlier, "the earlier commit"); err != nil {
+	if err := await(t, earlier, "the earlier commit"); err != nil {
 		t.Errorf("the earlier commit = %v, want nil", err)
 	}
-	wantInterrupted(t, "the interrupted commit", answer(t, failed, "the interrupted commit"), nil)
-	wantFenced(t, "the fenced writer", answer(t, waiting, "the fenced writer"))
+	wantInterrupted(t, "the interrupted commit", await(t, failed, "the interrupted commit"), nil)
+	wantFenced(t, "the fenced writer", await(t, waiting, "the fenced writer"))
 	got := seen.all()
 	if len(got) != 1 || got[0].Reserved != nil {
 		t.Fatalf("OnCommit received %+v, want the earlier commit's change alone and no gap", got)
@@ -1216,7 +1216,7 @@ func commitInterruptedAfterSpill(path string) error {
 	if err := db.Update(ctx, func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("y"), []byte("y")) }); !errors.Is(err, bolttable.ErrWriteFenced) {
 		return fmt.Errorf("the next Update = %v, want ErrWriteFenced", err)
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
 		return fmt.Errorf("Close = %v, want the fence alone", err)

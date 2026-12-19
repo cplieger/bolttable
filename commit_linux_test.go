@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -115,7 +114,7 @@ func commitPastFileSizeLimit(path string) error {
 	if err := db.Update(ctx, grow); err != nil {
 		return fmt.Errorf("the commit once the file may grow = %v, want nil", err)
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err

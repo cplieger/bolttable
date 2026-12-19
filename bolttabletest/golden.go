@@ -2,7 +2,6 @@ package bolttabletest
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -585,9 +583,11 @@ func goldenStore(t testing.TB, s any) *bolttable.DB {
 		t.Fatalf("a temporary store: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := kitContext()
 		defer cancel()
-		_ = db.Close(ctx)
+		if err := db.Close(ctx); err != nil {
+			t.Errorf("bolttabletest: close the temporary store: %v", err)
+		}
 	})
 	return db
 }

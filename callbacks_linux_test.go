@@ -178,7 +178,7 @@ func TestCallbackPanicIsIsolated(t *testing.T) {
 			afterCommit(users, 2, func(context.Context) { ran.Store(true) }),
 		)
 		for i, ch := range chs {
-			if err := answer(t, ch, "a member"); err != nil {
+			if err := await(t, ch, "a member"); err != nil {
 				t.Errorf("member %d = %v, want nil", i, err)
 			}
 		}
@@ -211,7 +211,7 @@ func TestCallbackPanicIsIsolated(t *testing.T) {
 		count := func(context.Context) { afters.Add(1) }
 		chs := joinInOrder(t, db, labelled(t, "a", "b"), afterCommit(users, 1, count), afterCommit(users, 2, count))
 		for i, ch := range chs {
-			if err := answer(t, ch, "a member"); err != nil {
+			if err := await(t, ch, "a member"); err != nil {
 				t.Errorf("member %d = %v, want nil", i, err)
 			}
 		}
@@ -237,7 +237,7 @@ func TestCallbackPanicIsIsolated(t *testing.T) {
 		db, users := callbackStore(t, o)
 		chs := joinInOrder(t, db, nil, putRow(users, 1, 1), putRow(users, 2, 2))
 		for i, ch := range chs {
-			if err := answer(t, ch, "a member"); err != nil {
+			if err := await(t, ch, "a member"); err != nil {
 				t.Errorf("member %d = %v, want nil", i, err)
 			}
 		}
@@ -370,7 +370,7 @@ func TestCallbacksRunOnceInRevisionOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ch := range joinInOrder(t, db, nil, afterCommit(users, 2, after("2")), afterCommit(users, 3, after("3"))) {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -462,7 +462,7 @@ func TestNoCallbacksForFailedRuns(t *testing.T) {
 			return afterCommit(users, 4, count)(tx)
 		})
 	for i, ch := range chs {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Errorf("member %d = %v, want nil", i, err)
 		}
 	}
@@ -684,7 +684,7 @@ func TestBeforeCommitRules(t *testing.T) {
 		})
 		chs := joinInOrder(t, s.db, nil, putRow(s.users, 70, 70), putRow(s.users, 71, 71))
 		for i, ch := range chs {
-			if err := answer(t, ch, "a member"); err != nil {
+			if err := await(t, ch, "a member"); err != nil {
 				t.Errorf("member %d = %v, want nil after its solo run", i, err)
 			}
 		}
@@ -890,7 +890,7 @@ func TestCloseWaitsForDelivery(t *testing.T) {
 			<-release
 		}))
 	}()
-	wait(t, started, "the blocking AfterCommit")
+	await(t, started, "the blocking AfterCommit")
 	closed := make(chan error, 1)
 	go func() { closed <- db.Close(closeContext(t)) }()
 	select {
@@ -899,10 +899,10 @@ func TestCloseWaitsForDelivery(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
-	if err := answer(t, closed, "Close"); err != nil {
+	if err := await(t, closed, "Close"); err != nil {
 		t.Errorf("Close = %v, want nil", err)
 	}
-	if err := answer(t, updated, "Update"); err != nil {
+	if err := await(t, updated, "Update"); err != nil {
 		t.Errorf("Update = %v, want nil", err)
 	}
 	n := ran.Load()
@@ -926,7 +926,7 @@ func TestBatchLargerThanAnyQueueDeliversOnce(t *testing.T) {
 		chs[i] = goBatch(t.Context(), db, putRow(users, uint64(i+1), i))
 	}
 	for _, ch := range chs {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -978,12 +978,17 @@ func TestSlowCallbackDoesNotHoldTheWriter(t *testing.T) {
 			<-release
 		}))
 	}()
-	wait(t, started, "the blocking AfterCommit")
+	await(t, started, "the blocking AfterCommit")
 	go func() { second <- db.Update(t.Context(), putRow(users, 2, 2)) }()
-	eventually(t, "the next Update's commit", func() bool { return hasRow(t, db, users, 2) })
+	ctx := watchContext(t)
+	eventually(t, "the next Update's commit", func() bool {
+		found := false
+		_ = db.View(ctx, func(r *bolttable.ReadTx) error { _, found, _ = users.Get(r, 2); return nil })
+		return found
+	})
 	close(release)
 	for _, ch := range []chan error{first, second} {
-		if err := answer(t, ch, "an Update"); err != nil {
+		if err := await(t, ch, "an Update"); err != nil {
 			t.Error(err)
 		}
 	}
@@ -1001,7 +1006,7 @@ func TestFailedCallReturnsAfterEarlierCallbacks(t *testing.T) {
 			done.Store(true)
 		}))
 	}()
-	wait(t, started, "the blocking AfterCommit")
+	await(t, started, "the blocking AfterCommit")
 	ctx, cancel := context.WithCancel(t.Context())
 	if err := db.Update(ctx, func(tx *bolttable.Tx) error {
 		cancel()
@@ -1018,10 +1023,10 @@ func TestFailedCallReturnsAfterEarlierCallbacks(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
-	if err := answer(t, failed, "the failing call"); err != appErr || !done.Load() {
+	if err := await(t, failed, "the failing call"); err != appErr || !done.Load() {
 		t.Errorf("the failing call = %v (earlier callback done %v), want its error after the callback", err, done.Load())
 	}
-	if err := answer(t, first, "the first call"); err != nil {
+	if err := await(t, first, "the first call"); err != nil {
 		t.Error(err)
 	}
 }

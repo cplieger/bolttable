@@ -837,7 +837,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 	t.Run("a writer's engine lock", func(t *testing.T) {
 		path := newStore(t)
 		startChild(t, "flock", path)
-		ctx := minuteContext(t)
+		ctx := watchContext(t)
 		db, err := bolttable.OpenReadOnly(ctx, path, storeSchema(t), bolttable.ReadOptions{})
 		if db != nil {
 			t.Fatal("answered a ReadDB")
@@ -855,7 +855,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		defer func() { _ = r.Close(closeContext(t)) }()
 		o := storeOptions()
 		o.LockWait = time.Hour
-		ctx := minuteContext(t)
+		ctx := watchContext(t)
 		db, err := bolttable.Open(ctx, path, storeSchema(t), o)
 		closeIfOpen(t, db)
 		if !errors.Is(err, bolttable.ErrLocked) || ctx.Err() != nil {
@@ -917,9 +917,7 @@ func TestCloseWaitsForCallsInFlight(t *testing.T) {
 		})
 	}()
 	<-entered
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	err := db.Close(ctx)
+	err := expired(t, db.Close)
 	de, ok := errors.AsType[*bolttable.DrainError](err)
 	if !ok || de.Op != "close" || !errors.Is(err, context.DeadlineExceeded) || len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderView {
 		t.Errorf("Close while a View runs = %v, want a *DrainError of close naming the View, matching context.DeadlineExceeded", err)

@@ -251,10 +251,10 @@ func TestBatchRerunGivesIDsBack(t *testing.T) {
 			return err
 		},
 		func(*bolttable.Tx) error { return errors.New("member refuses") })
-	if err := answer(t, got[0], "the allocating member"); err != nil {
+	if err := await(t, got[0], "the allocating member"); err != nil {
 		t.Fatalf("allocating member = %v", err)
 	}
-	if err := answer(t, got[1], "the failing member"); err == nil {
+	if err := await(t, got[1], "the failing member"); err == nil {
 		t.Fatal("failing member answered nil")
 	}
 	if len(runs) < 2 || runs[len(runs)-1] != 1 {

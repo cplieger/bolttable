@@ -420,7 +420,7 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = rdb.Close(closeContext(t)) })
+	closeAtEnd(t, rdb)
 	return rdb
 }
 

@@ -1198,7 +1198,7 @@ func fingerprintWriteArm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	reopened.db = db
 	if got := corruptKey(reopened); got != fa {
 		t.Errorf("one key in one file gives %q after a reopen, %q before", got, fa)

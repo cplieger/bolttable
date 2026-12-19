@@ -420,7 +420,7 @@ func TestMaxValueCountsTheHeader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 		lower.db = db
 		got, found, err := lower.get(t, k)
 		if err != nil || !found {

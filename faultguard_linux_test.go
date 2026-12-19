@@ -69,7 +69,7 @@ func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *b
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 
@@ -286,7 +286,7 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 				}
 			case <-time.After(watchdog):
 				_ = cmd.Process.Kill()
-				<-done
+				await(t, done, "the killed child's end")
 				t.Fatal("child still ran at the watchdog after the fault")
 			}
 		})

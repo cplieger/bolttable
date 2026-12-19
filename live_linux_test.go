@@ -44,7 +44,7 @@ func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close(closeContext(t)) })
+	closeAtEnd(t, l)
 	return l
 }
 

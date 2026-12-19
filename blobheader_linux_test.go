@@ -153,7 +153,7 @@ func TestGetBlobHeaderReadsNoPayload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = rdb.Close(closeContext(t)) })
+		closeAtEnd(t, rdb)
 		if err := rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
 			got, found, err := bolttable.GetBlobHeader(read.blobs, r, k)
 			if err != nil || !found || got != want {

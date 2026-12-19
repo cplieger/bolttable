@@ -243,7 +243,34 @@ func TestOpenOfflineLeases(t *testing.T) {
 		t.Cleanup(func() { _ = held.Release() })
 		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 		defer cancel()
-		_, err = OpenOffline(ctx, c)
+		type opened struct {
+			o   *Offline
+			err error
+		}
+		answer := make(chan opened, 1)
+		go func() {
+			o, err := OpenOffline(ctx, c)
+			answer <- opened{o, err}
+		}()
+		var got opened
+		select {
+		case got = <-answer:
+		case <-time.After(watchdog):
+			_ = held.Release()
+			cancel()
+			select {
+			case got = <-answer:
+			case <-time.After(watchdog):
+			}
+			if got.o != nil {
+				_ = got.o.Close()
+			}
+			t.Fatal("OpenOffline still waited at the watchdog on a held part lease")
+		}
+		if got.o != nil {
+			_ = got.o.Close()
+		}
+		err = got.err
 		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), string(PartProduct)) {
 			t.Fatalf("error %v: want ErrLocked naming the part %s", err, PartProduct)
 		}

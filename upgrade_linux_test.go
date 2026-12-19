@@ -36,7 +36,7 @@ func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolt
 	o.Name = "app"
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), o)
 	if db != nil {
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 	}
 	return db, err
 }
@@ -522,7 +522,8 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		rec := &retiredTxs{release: make(chan struct{}), first: make(chan struct{})}
 		release := sync.OnceFunc(func() { close(rec.release) })
 		defer release()
-		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+		var db *bolttable.DB
+		restoreAfterClose(t, &db, bolttable.SetRetiredTxHook(rec.record))
 		f := &metaFault{}
 		db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
 		if err != nil {
@@ -537,7 +538,9 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		if keys := rec.seen(); len(keys) != 2 {
 			t.Errorf("the deletion ran %d transactions after the fence, want it stopped at the fenced one", len(keys)-2)
 		}
-		_ = db.Close(closeContext(t))
+		if _, ok := errors.AsType[*bolttable.DrainError](db.Close(closeContext(t))); ok {
+			t.Fatal("the fenced store's Close left its deletion running")
+		}
 		left, _ := retiredKeys(t, path)
 		if left == 0 {
 			t.Fatal("the fence left no retired key")
@@ -718,7 +721,7 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	putRows(t, path, "app", "app.t", manyRows(5_000))
 	build := revised(cl, "app.t", "b")
 	rec := &retiredTxs{release: make(chan struct{})}
-	restore := bolttable.SetRetiredTxHook(rec.record)
+	restore := sync.OnceFunc(bolttable.SetRetiredTxHook(rec.record))
 	var db *bolttable.DB
 	restoreAfterClose(t, &db, restore)
 	f := &metaFault{}

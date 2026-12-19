@@ -1221,7 +1221,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = lv.Close(closeContext(t)) })
+		closeAtEnd(t, lv)
 		kept := func(t *testing.T) {
 			t.Helper()
 			if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "r" {

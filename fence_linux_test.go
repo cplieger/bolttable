@@ -544,7 +544,7 @@ func TestFencedCloseIsComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open after the fenced close = %v, want the lease released", err)
 	}
-	t.Cleanup(func() { _ = reopened.Close(closeContext(t)) })
+	closeAtEnd(t, reopened)
 	if reopened.Err() != nil {
 		t.Errorf("the new open's Err = %v, want nil: a new open lifts the fence", reopened.Err())
 	}
@@ -667,7 +667,7 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	if asked != 0 {
 		t.Errorf("Faults.Commit asked %d times by the open, want 0: library transactions never ask it", asked)
 	}
@@ -934,7 +934,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			db := openRetention(t, path, s, 5)
 			commitRows(t, db, users, 6)
 			closeDB(t, db)
-			restore := bolttable.SetCommitHook(in.hook)
+			restore := sync.OnceFunc(bolttable.SetCommitHook(in.hook))
 			restoreAfterClose(t, &db, restore)
 			db = openRetention(t, path, s, 2)
 			err := join(t, "the log trim", bolttable.WaitLogTrim, db)

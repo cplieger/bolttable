@@ -262,7 +262,7 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db, path
 }
 
@@ -410,7 +410,7 @@ func TestTxClear(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open without app.u: %v", err)
 			}
-			t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+			closeAtEnd(t, db)
 			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "[*]", Why: "unknown"}})
 		})
 	})
@@ -465,7 +465,7 @@ func TestTxClear(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+			closeAtEnd(t, db)
 			if err := update(t, db, func(tx *bolttable.Tx) error {
 				if err := bind(tx, time.Now()); err != nil {
 					return err
@@ -758,7 +758,7 @@ func testTxClearCommitUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open of the image before the commit: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	wantUncleared(t, db, tables)
 }
 
@@ -887,7 +887,7 @@ func TestTableGenerationAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenReadOnly: %v", err)
 		}
-		t.Cleanup(func() { _ = r.Close(closeContext(t)) })
+		closeAtEnd(t, r)
 		if err := r.View(t.Context(), func(rt *bolttable.ReadTx) error {
 			if _, err := rt.TableGeneration(tables["app.x"]); !errors.Is(err, bolttable.ErrUpgradePending) {
 				t.Errorf("TableGeneration of a table the file does not store = %v, want ErrUpgradePending", err)

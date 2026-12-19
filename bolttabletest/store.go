@@ -12,8 +12,8 @@ import (
 
 const kitName = "bolttabletest"
 
-// kitWait is the deadline of each context the kit makes for its own opens
-// and closes.
+// kitWait is how long each context the kit makes for its own opens and
+// closes lasts.
 const kitWait = 2 * time.Minute
 
 // crashWait is how long Crash waits for the calls in flight.
@@ -161,8 +161,8 @@ func kitOptions(o bolttable.Options) bolttable.Options { //nolint:gocritic // hu
 	return o
 }
 
-// kitContext bounds each kit call by kitWait; it outlives the test's
-// context, which t.Cleanup already sees cancelled.
+// kitContext is a context of kitWait for the kit's own opens and closes;
+// it outlives the test's context, which t.Cleanup already sees cancelled.
 func kitContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), kitWait)
 }

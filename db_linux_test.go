@@ -108,7 +108,7 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 

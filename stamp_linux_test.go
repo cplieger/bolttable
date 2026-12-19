@@ -101,7 +101,7 @@ func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 
@@ -526,7 +526,7 @@ func TestStampRecordLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 		wantRecord(t, db, born)
 	})
 

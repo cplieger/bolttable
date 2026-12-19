@@ -29,7 +29,7 @@ func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 

@@ -144,7 +144,7 @@ func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttab
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db, users, path
 }
 

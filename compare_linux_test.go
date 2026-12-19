@@ -540,7 +540,7 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 		var kept *bolttable.ReadTx
 		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 			kept = r

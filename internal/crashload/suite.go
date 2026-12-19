@@ -25,11 +25,12 @@ const (
 	dataSize      = 256 << 20
 	logSize       = 4 << 30
 	deviceSectors = dataSize / 512
-	teardownWait  = 2 * time.Minute
 	mountCmd      = "mount"
 )
 
 var (
+	// teardownWait bounds each teardown; a variable so a test can wait less.
+	teardownWait = 2 * time.Minute
 	// seeds is the suite's fixed list; each red control runs the first.
 	seeds = []int64{1, 2}
 	// maxLogEntries is the entry count a run's log stays under.
@@ -218,9 +219,10 @@ func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)
 	for _, p := range missingPhases() {
 		s.fail("required phase %s is missing", p)
 	}
-	if s.step("remove leftovers", s.removeLeftovers) == nil {
-		fn(s)
+	if s.step("remove leftovers", s.removeLeftovers) != nil {
+		return 1
 	}
+	fn(s)
 	s.unwindTo(0)
 	if err := s.removeLeftovers(); err != nil {
 		s.fail("remove leftovers failed: %v", err)
@@ -888,7 +890,7 @@ func (s *suiteRun) marksOf(names []string) ([]string, error) {
 // check's failure.
 func (s *suiteRun) point(seed int64, img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
 	depth := len(s.teardowns)
-	defer s.unwindTo(depth)
+	defer func() { stepOK = s.unwindTo(depth) && stepOK }()
 	copyPath, marksPath := s.file("point.img"), s.file("marks")
 	s.push("remove the backing files", func(context.Context) error {
 		return errors.Join(removeIfPresent(copyPath), removeIfPresent(marksPath))
@@ -943,15 +945,8 @@ func removeIfPresent(path string) error {
 func (s *suiteRun) removeLeftovers() error {
 	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
 	defer cancel()
-	mnt := filepath.Join(s.work, "mnt")
-	n, err := mountsAt(mnt)
-	if err != nil {
+	if err := unmount(filepath.Join(s.work, "mnt"))(ctx); err != nil {
 		return err
-	}
-	for range n {
-		if _, err := theHost.command(ctx, "", "umount", mnt); err != nil {
-			return err
-		}
 	}
 	if err := s.removeTargets(ctx); err != nil {
 		return err
@@ -963,7 +958,8 @@ func (s *suiteRun) removeLeftovers() error {
 }
 
 // removeTargets removes the prefixed targets, in rounds, since a target
-// another one is stacked on refuses its removal until that one is gone.
+// another one is stacked on refuses its removal until that one is gone,
+// and a device probe can hold one for a moment.
 func (s *suiteRun) removeTargets(ctx context.Context) error {
 	for {
 		targets, err := prefixedTargets(ctx, s.prefix)
@@ -976,21 +972,43 @@ func (s *suiteRun) removeTargets(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
-		if len(errs) == len(targets) {
+		if len(errs) == len(targets) && !pause(ctx) {
 			return errors.Join(errs...)
 		}
 	}
 }
 
-// unmount answers a teardown that unmounts the mount on top of dir, if any.
+// unmount answers a teardown that unmounts every mount stacked on dir,
+// waiting for a check a killed suite left running on it.
 func unmount(dir string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		n, err := mountsAt(dir)
-		if err != nil || n == 0 {
-			return err
+		var refused error
+		for prev := -1; ; {
+			n, err := mountsAt(dir)
+			if err != nil || n == 0 {
+				return err
+			}
+			if n == prev && !pause(ctx) {
+				return cmp.Or(refused, fmt.Errorf("unmount %s: %w", dir, ctx.Err()))
+			}
+			prev = n
+			if _, err := theHost.command(ctx, "", "umount", dir); err != nil && ctx.Err() == nil {
+				refused = err
+			}
 		}
-		_, err = theHost.command(ctx, "", "umount", dir)
-		return err
+	}
+}
+
+// pause waits before a retry that made no progress, answering false when
+// ctx ends first.
+func pause(ctx context.Context) bool {
+	t := time.NewTimer(100 * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

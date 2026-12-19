@@ -636,6 +636,92 @@ func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
 	}
 }
 
+// TestSuiteWaitsForALeftMountToBeReleased: a check a killed run started
+// can still hold the mount, and a device probe a target, when the next run
+// removes what the killed one left.
+func TestSuiteWaitsForALeftMountToBeReleased(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		cmd    string
+		busy   int
+		wait   time.Duration
+		wantRC int
+	}{
+		{"a mount released while the run waits", "umount ", 3, teardownWait, 0},
+		{"a target released while the run waits", "dmsetup remove ", 3, teardownWait, 0},
+		// The holder outlasts the wait; a run that never gives up meets
+		// the release after 50 refusals and passes, so it fails here.
+		{"a mount still held when the wait ends", "umount ", 50, time.Second, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asChild(t, "open-1;ack-0")
+			withAllPhases(t)
+			prev := teardownWait
+			teardownWait = c.wait
+			t.Cleanup(func() { teardownWait = prev })
+			f := newFakeHost(t)
+			work := privateDir(t)
+			prefix := prefixOf(work)
+			f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+			f.targets[prefix+"-log"] = "0 8 zero"
+			f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+			refused := 0
+			f.at = func(cmd string) error {
+				if strings.HasPrefix(cmd, c.cmd) && refused < c.busy {
+					refused++
+					return fmt.Errorf("%s: target is busy", cmd)
+				}
+				return nil
+			}
+			rc, out := runSuite(t, t.Context(), work)
+			if rc != c.wantRC {
+				t.Errorf("rc %d, want %d:\n%s", rc, c.wantRC, out)
+			}
+			if c.wantRC == 0 {
+				if refused != c.busy {
+					t.Errorf("%d refusals, want %d before the release", refused, c.busy)
+				}
+				if s := f.state(); len(s) != 0 {
+					t.Errorf("the suite left %v", s)
+				}
+				return
+			}
+			// Each retry follows a pause of at least 100 ms, so one wait
+			// holds at most this many attempts.
+			if most := int(c.wait/(100*time.Millisecond)) + 1; refused < 2 || refused > most {
+				t.Errorf("%d refusals, want retries that stop at one wait's end (2 to %d)", refused, most)
+			}
+			if !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "target is busy") }) {
+				t.Errorf("no ::error names the busy mount:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestSuiteStopsAtAPointItCannotTearDown(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	prev := teardownWait
+	teardownWait = 300 * time.Millisecond
+	t.Cleanup(func() { teardownWait = prev })
+	f := newFakeHost(t)
+	work := privateDir(t)
+	mnt := filepath.Join(work, "mnt")
+	f.at = func(cmd string) error {
+		if stack := f.mounts[mnt]; cmd == "umount "+mnt && len(stack) > 0 && strings.HasSuffix(f.loops[stack[len(stack)-1]], "-point.img") {
+			return fmt.Errorf("umount: %s: target is busy", mnt)
+		}
+		return nil
+	}
+	rc, out := runSuite(t, t.Context(), work)
+	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "unmount failed") }) {
+		t.Errorf("rc %d, want an ::error naming the point's failed unmount:\n%s", rc, out)
+	}
+	if strings.Contains(out, "\npoint ") {
+		t.Errorf("a point line for a point whose teardown failed:\n%s", out)
+	}
+}
+
 func TestSuiteRefusesALogCutShort(t *testing.T) {
 	asChild(t, "open-1;ack-0")
 	withAllPhases(t)

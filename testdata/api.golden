@@ -1581,6 +1581,17 @@ func (p Path) String() string
     Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
     prints "meta.hold" in quotes, one segment.
 
+type PathReach struct {
+	PathKind string // "directory" (the private directory), "lock" or "data"
+	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
+}
+    PathReach is one store path whose reach is wider than its owner's,
+    or unproven. It names no path and no principal beyond its kind. Grant is
+    health's data_reach_wide grant: by filesafe's mapping, the widest class
+    within its family (group bits under other bits; a named user under a group
+    under everyone), or unproven for ReachUnproven and for classes of both
+    families, which filesafe never answers together.
+
 type Pending struct {
 	// Touched holds the subjects the run's writes and Touch calls
 	// recorded, in the order first recorded.
@@ -1745,7 +1756,11 @@ type Removed struct {
 
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	Upgrade       UpgradeReport
+	// Reach lists each store path (the private directory, the lock file,
+	// the data file) whose reach is wider than its owner's, or unproven, as
+	// filesafe's checks answered at this open; empty when none is.
+	Reach   []PathReach
+	Upgrade UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
 	// build does not declare.
 	UndeclaredSealed int

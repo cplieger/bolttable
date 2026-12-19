@@ -16,6 +16,7 @@ import (
 // work/ and copies/ as opened roots, so no name leaves them; a recovery
 // call can leave either child unset.
 type privateDir struct {
+	reach              *filesafe.Reach // the private directory's, as its open proved it
 	root, work, copies dirRoot
 }
 
@@ -36,16 +37,16 @@ func privateDirName(base string) string { return "." + base + privateDirTail }
 // A refusal is a *FileError with FilePrivateDir, and a failed sync one
 // with FileSync.
 func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, error) {
-	root, err := provenDir(dataDir(anchor), privateDirName(base), l)
+	root, reach, err := provenDir(dataDir(anchor), privateDirName(base), l)
 	if err != nil {
 		return nil, err
 	}
-	p := &privateDir{root: root}
+	p := &privateDir{root: root, reach: reach}
 	if err = provenExisting(root, workDir, copiesDir); err == nil {
-		p.work, err = provenDir(root, workDir, l)
+		p.work, _, err = provenDir(root, workDir, l)
 	}
 	if err == nil {
-		p.copies, err = provenDir(root, copiesDir, l)
+		p.copies, _, err = provenDir(root, copiesDir, l)
 	}
 	if err != nil {
 		_ = p.close()
@@ -86,13 +87,13 @@ var quiet = slog.New(slog.DiscardHandler)
 // provenDir creates or keeps the directory name inside parent, which
 // filesafe proves and syncs parent for, and answers it opened through
 // openProven.
-func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
+func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, *filesafe.Reach, error) {
 	res, err := ensurePrivateDir(parent.Root, name, filesafe.WithLogger(quiet))
 	if err != nil {
 		if errors.Is(err, filesafe.ErrParentNotSynced) {
-			return dirRoot{}, fileError(FileSync, parent.rel, err)
+			return dirRoot{}, nil, fileError(FileSync, parent.rel, err)
 		}
-		return dirRoot{}, fileError(FilePrivateDir, parent.path(name), err)
+		return dirRoot{}, nil, fileError(FilePrivateDir, parent.path(name), err)
 	}
 	return openProven(parent, name, l, res.Reach)
 }
@@ -103,37 +104,35 @@ var dirOpenHook func(path string)
 
 // openProven opens parent's directory name, which the caller proved by
 // name, refusing a symlink there, and proves it again through the opened
-// root, since the name can change in between. Who else can reach it, or
-// created's reach when that read finds none, is logged through l, never
-// refused.
-func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.Reach) (dirRoot, error) {
+// root, since the name can change in between. Who else can reach it, as
+// that proof reads it, is logged through l, never refused, and answered;
+// a create whose reach was unproven stays unproven when the proof finds
+// none.
+func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.Reach) (dirRoot, *filesafe.Reach, error) {
 	path := parent.path(name)
 	seen, err := parent.Lstat(name)
 	if err == nil && seen.Mode()&fs.ModeSymlink != 0 {
 		err = filesafe.ErrSymlinkTarget
 	}
 	if err != nil {
-		return dirRoot{}, fileError(FilePrivateDir, path, err)
+		return dirRoot{}, nil, fileError(FilePrivateDir, path, err)
 	}
 	if dirOpenHook != nil {
 		dirOpenHook(path)
 	}
 	root, err := parent.openRoot(name)
 	if err != nil {
-		return dirRoot{}, fileError(FilePrivateDir, path, err)
+		return dirRoot{}, nil, fileError(FilePrivateDir, path, err)
 	}
 	reach, err := provenRoot(root, seen)
 	if err != nil {
 		_ = root.Close()
-		return dirRoot{}, fileError(FilePrivateDir, path, err)
+		return dirRoot{}, nil, fileError(FilePrivateDir, path, err)
 	}
-	if reach == nil {
+	if reach == nil && created != nil && created.Kind == filesafe.ReachUnproven {
 		reach = created
 	}
-	if reach != nil {
-		eventFileReachable.log(l, dirFile(name), reach.String())
-	}
-	return root, nil
+	return root, logReach(l, dirFile(name), reach), nil
 }
 
 func provenRoot(root dirRoot, seen fs.FileInfo) (*filesafe.Reach, error) {

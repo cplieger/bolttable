@@ -84,6 +84,7 @@ type dbOpen struct {
 	retired retiredRun
 	logTrim logTrimRun
 	upgrade UpgradeReport
+	reach   []PathReach // what the open's reach checks answered
 	writer  writer
 	handle
 	sealed  int // how many stored Sealed tables the build does not declare

@@ -121,8 +121,10 @@ const (
 	retiredChunkKeys  = 1000
 	retiredChunkBytes = 1 << 20
 	retiredFailures   = 3
-	retiredRetryWait  = time.Second
 )
+
+// retiredRetryWait is the pause before a retry; tests lengthen it.
+var retiredRetryWait = time.Second
 
 // retiredTxHook, set only by tests, sees the keys each transaction of the
 // deletion deleted, after it released the writer.

@@ -128,19 +128,27 @@ func waitTrim(t *testing.T, db *bolttable.DB) {
 	}
 }
 
-// waitsForWriter polls the goroutine stacks for up to five seconds until
-// a goroutine whose stack holds the frame caller waits for the writer.
-func waitsForWriter(t *testing.T, caller string) {
+// blockedIn polls the goroutine stacks for up to five seconds until a
+// goroutine with the frame caller is parked in a select whose function is
+// top: a stack that only passes through top may not have queued yet.
+func blockedIn(t *testing.T, top, caller string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		buf := make([]byte, 1<<20)
 		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if strings.Contains(g, caller) && strings.Contains(g, "bolttable/v2.(*writer).acquire(") {
+			header, frames, _ := strings.Cut(g, "\n")
+			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/cplieger/"+top) && strings.Contains(frames, caller) {
 				return
 			}
 		}
 	}
-	t.Fatalf("no goroutine in %s waited for the writer", caller)
+	t.Fatalf("no goroutine in %s blocked in %s", caller, top)
+}
+
+// waitsForWriter is blockedIn the writer's acquire.
+func waitsForWriter(t *testing.T, caller string) {
+	t.Helper()
+	blockedIn(t, "bolttable/v2.(*writer).acquire(", caller)
 }
 
 func TestRetentionTrimsOnePerCommit(t *testing.T) {

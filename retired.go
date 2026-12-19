@@ -121,17 +121,15 @@ const (
 	retiredChunkKeys  = 1000
 	retiredChunkBytes = 1 << 20
 	retiredFailures   = 3
+	retiredRetryWait  = time.Second
 )
-
-// retiredRetryWait is the pause before a retry; tests lengthen it.
-var retiredRetryWait = time.Second
 
 // retiredTxHook, set only by tests, sees the keys each transaction of the
 // deletion deleted, after it released the writer.
 var retiredTxHook func(keys int)
 
-// retiredTxFault, set only by tests, fails each transaction of the
-// deletion with its error before the transaction commits.
+// retiredTxFault, set only by tests, runs before each transaction of the
+// deletion commits; a non-nil error fails that transaction.
 var retiredTxFault func() error
 
 // retiredStopHook, set only by tests, sees the error the deletion's

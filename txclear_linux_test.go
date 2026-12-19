@@ -664,7 +664,7 @@ func testTxClearCleanRun(t *testing.T) {
 	if p := pendingOf(t, db); len(p) != 0 {
 		t.Errorf("PendingResets after the commit = %+v, want none", p)
 	}
-	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+	if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 		t.Fatalf("the retired area's deletion: %v", err)
 	}
 	if db.Epoch() != epoch {

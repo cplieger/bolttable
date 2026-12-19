@@ -175,7 +175,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		commitRange(t, db, users, 1, 6)
 		closeDB(t, db)
 		faultAt(t, "log trim")
-		faulted(t, bolttable.WaitLogTrim(openFault(t, path, s, 2)))
+		faulted(t, bolttable.WaitLogTrim(minuteContext(t), openFault(t, path, s, 2)))
 	})
 	t.Run("the retired area's deletion", func(t *testing.T) {
 		s, _, pages := faultSchema(t, false)
@@ -195,7 +195,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		faulted(t, bolttable.WaitRetiredDeletion(t.Context(), db))
+		faulted(t, bolttable.WaitRetiredDeletion(minuteContext(t), db))
 	})
 	t.Run("the offline row repair", func(t *testing.T) {
 		path := newStore(t)

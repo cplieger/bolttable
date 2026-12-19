@@ -17,7 +17,7 @@ func init() {
 	waitingArms["Live's waiting calls"] = liveWaitingCalls
 	leaseArms = append(leaseArms, func(t *testing.T, ctx context.Context, path string) {
 		o := storeOptions()
-		o.LockWait = 5 * time.Second
+		o.LockWait = time.Hour
 		l, err := bolttable.NewLive(ctx, path, readSchema(t), o)
 		if l != nil {
 			_ = l.Close(closeContext(t))

@@ -123,7 +123,7 @@ func (tr *trimRecorder) waitFirst(t *testing.T) {
 // finished.
 func waitTrim(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	if err := bolttable.WaitLogTrim(db); err != nil {
+	if err := bolttable.WaitLogTrim(minuteContext(t), db); err != nil {
 		t.Fatalf("the open's trim stopped with %v", err)
 	}
 }
@@ -145,7 +145,6 @@ func blockedIn(t *testing.T, top, caller string) {
 	t.Fatalf("no goroutine in %s blocked in %s", caller, top)
 }
 
-// waitsForWriter is blockedIn the writer's acquire.
 func waitsForWriter(t *testing.T, caller string) {
 	t.Helper()
 	blockedIn(t, "bolttable/v2.(*writer).acquire(", caller)
@@ -270,7 +269,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		})
 		wantUnknown(t, "the app commit", err)
 		fe := fenceOf(t, db)
-		if got, ok := errors.AsType[*bolttable.WriteFenceError](bolttable.WaitLogTrim(db)); !ok || got != fe {
+		if got, ok := errors.AsType[*bolttable.WriteFenceError](bolttable.WaitLogTrim(minuteContext(t), db)); !ok || got != fe {
 			t.Errorf("the open's trim stopped with %v, want the open's fence", got)
 		}
 		if got := tr.seen(); len(got) != 1 {
@@ -292,12 +291,15 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			}
 		}))
 		tr := recordTrim(t, true)
+		defer tr.unblock()
 		db = openRetention(t, path, s, 2)
 		release := sync.OnceFunc(func() { close(proceed) })
 		t.Cleanup(release)
 		tr.waitFirst(t)
 
 		inView, leave := make(chan struct{}), make(chan struct{})
+		leaveView := sync.OnceFunc(func() { close(leave) })
+		defer leaveView()
 		viewDone := make(chan error, 1)
 		go func() {
 			viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
@@ -306,8 +308,8 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 				return nil
 			})
 		}()
-		<-inView
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		await(t, inView, "the View")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		closed := make(chan error, 1)
 		go func() { closed <- db.Close(ctx) }()
@@ -317,17 +319,19 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			}
 		}
 		tr.unblock()
-		<-stopping
+		await(t, stopping, "the trim's stop for the drain")
 		cancel()
-		if _, ok := errors.AsType[*bolttable.DrainError](<-closed); !ok {
-			t.Fatal("Close with a View in flight did not answer *DrainError")
+		if err := await(t, closed, "Close"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Close with a View in flight = %v, want *DrainError for its cancelled context", err)
+		} else if _, ok := errors.AsType[*bolttable.DrainError](err); !ok {
+			t.Fatalf("Close with a View in flight = %v, want *DrainError", err)
 		}
 		release()
-		close(leave)
-		if err := <-viewDone; err != nil {
+		leaveView()
+		if err := await(t, viewDone, "the View"); err != nil {
 			t.Fatal(err)
 		}
-		if err := bolttable.WaitLogTrim(db); err != nil {
+		if err := bolttable.WaitLogTrim(minuteContext(t), db); err != nil {
 			t.Fatalf("after the failed drain, the trim answered %v, want it resumed and finished", err)
 		}
 		wantFull(t, "Since(2102) after the resumed trim", since(t, db, 2102, 10))
@@ -436,7 +440,7 @@ func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 	t.Cleanup(restore)
 	db = openRetention(t, path, s, 2)
-	if err := bolttable.WaitLogTrim(db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
+	if err := bolttable.WaitLogTrim(minuteContext(t), db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
 		t.Fatalf("the trim whose rollback panicked stopped with %v, want ErrCommit joined once with the rollback's *PanicError", err)
 	}
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {

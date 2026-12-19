@@ -937,7 +937,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			restore := bolttable.SetCommitHook(in.hook)
 			t.Cleanup(restore)
 			db = openRetention(t, path, s, 2)
-			err := bolttable.WaitLogTrim(db)
+			err := bolttable.WaitLogTrim(minuteContext(t), db)
 			restore()
 			wantInterrupted(t, "the log trim", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
@@ -971,7 +971,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err := bolttable.WaitRetiredDeletion(t.Context(), db)
+			err := bolttable.WaitRetiredDeletion(minuteContext(t), db)
 			restore()
 			wantInterrupted(t, "the retired area's deletion", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)

@@ -71,7 +71,7 @@ func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntr
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+	if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 		t.Fatalf("the retired area's deletion: %v", err)
 	}
 	entries, epoch := pendingOf(t, db), db.Epoch()

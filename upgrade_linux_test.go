@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -437,14 +438,22 @@ func (r *retiredTxs) record(keys int) {
 	}
 }
 
-// await waits up to a minute for ch to close, the event what names.
-func await(t *testing.T, ch <-chan struct{}, what string) {
+// minuteContext bounds a wait a correct run ends long before, so a
+// regression fails the test instead of hanging it.
+func minuteContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func await[T any](t *testing.T, ch <-chan T, what string) (v T) {
 	t.Helper()
 	select {
-	case <-ch:
+	case v = <-ch:
 	case <-time.After(time.Minute):
 		t.Fatalf("%s did not happen within a minute", what)
 	}
+	return v
 }
 
 func (r *retiredTxs) seen() []int {
@@ -483,13 +492,13 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	}()
 	waitsForWriter(t, "bolttable/v2.(*DB).update(")
 	release()
-	if err := <-done; err != nil {
+	if err := await(t, done, "the writer's Update"); err != nil {
 		t.Fatal(err)
 	}
 	if during != 2 {
 		t.Errorf("a writer waiting on the deletion's second transaction ran when %d of them had begun, want right after the second", during)
 	}
-	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+	if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 		t.Fatal(err)
 	}
 	keys := rec.seen()
@@ -510,6 +519,8 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", manyRows(20_000))
 		rec := &retiredTxs{release: make(chan struct{}), first: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(rec.release) })
+		defer release()
 		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
 		f := &metaFault{}
 		db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, f.faults()))
@@ -518,9 +529,9 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		}
 		await(t, rec.first, "the deletion's first transaction")
 		f.armed.Store(true)
-		close(rec.release)
-		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err == nil {
-			t.Error("the fenced deletion answered nil, want it stopped by the fence")
+		release()
+		if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); !errors.Is(err, bolttable.ErrCommitUnknown) {
+			t.Fatalf("the fenced deletion answered %v, want it stopped by its commit of unknown outcome", err)
 		}
 		if keys := rec.seen(); len(keys) != 2 {
 			t.Errorf("the deletion ran %d transactions after the fence, want it stopped at the fenced one", len(keys)-2)
@@ -533,7 +544,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		restore := bolttable.SetRetiredTxHook(nil)
 		defer restore()
 		db, _ = openUnder(t, path, build)
-		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+		if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
@@ -558,10 +569,12 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		go func() { closed <- db.Close(ctx) }()
 		blockedIn(t, "bolttable/v2.(*handle).drain(", "bolttable/v2.(*DB).Close(")
 		release()
-		if err := <-closed; err != nil {
+		if err := await(t, closed, "Close"); err != nil {
 			t.Fatal(err)
 		}
-		_ = bolttable.WaitRetiredDeletion(t.Context(), db)
+		if _, ok := errors.AsType[*bolttable.ClosedError](bolttable.WaitRetiredDeletion(minuteContext(t), db)); !ok {
+			t.Error("the deletion Close stopped did not answer *ClosedError")
+		}
 		if n := len(rec.seen()); n != 1 {
 			t.Errorf("the deletion ran %d transactions, want only the one under way when Close began", n)
 		}
@@ -573,19 +586,27 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	t.Run("Close does not wait out a retry's pause", func(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", manyRows(20_000))
-		t.Cleanup(bolttable.SetRetiredRetryWait(time.Hour))
 		t.Cleanup(bolttable.SetRetiredTxFault(func() error { return errors.New("no space left on device") }))
-		db, err := openWith(t, path, build, bolttable.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		blockedIn(t, "bolttable/v2.(*DB).retiredPause(", "bolttable/v2.(*DB).deleteRetired(")
-		if err := db.Close(closeContext(t)); err != nil {
-			t.Fatalf("Close during the deletion's hour-long retry pause = %v, want it to end the pause", err)
-		}
-		if _, ok := errors.AsType[*bolttable.ClosedError](bolttable.WaitRetiredDeletion(t.Context(), db)); !ok {
-			t.Error("the deletion stopped by Close did not answer *ClosedError")
-		}
+		// The bubble's clock moves only while every goroutine in it is
+		// durably blocked, so Close's own work takes none of it, and a
+		// Close that waited out the pause would take nearly a second.
+		synctest.Test(t, func(t *testing.T) {
+			db, err := openWith(t, path, build, bolttable.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockedIn(t, "bolttable/v2.(*DB).retiredPause(", "bolttable/v2.(*DB).deleteRetired(")
+			start := time.Now()
+			if err := db.Close(closeContext(t)); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took >= 500*time.Millisecond {
+				t.Errorf("Close during the deletion's retry pause took %v of the bubble's clock, want it to end the pause", took)
+			}
+			if _, ok := errors.AsType[*bolttable.ClosedError](bolttable.WaitRetiredDeletion(minuteContext(t), db)); !ok {
+				t.Error("the deletion stopped by Close did not answer *ClosedError")
+			}
+		})
 		if left, _ := retiredKeys(t, path); left == 0 {
 			t.Error("a failing deletion left no retired key")
 		}
@@ -619,21 +640,23 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 			})
 		}()
 		await(t, inView, "the View")
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		closed := make(chan error, 1)
 		go func() { closed <- db.Close(ctx) }()
 		await(t, stopping, "the deletion's stop for the drain")
 		cancel()
-		if _, ok := errors.AsType[*bolttable.DrainError](<-closed); !ok {
-			t.Fatal("Close with a View in flight did not answer *DrainError")
+		if err := await(t, closed, "Close"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Close with a View in flight = %v, want *DrainError for its cancelled context", err)
+		} else if _, ok := errors.AsType[*bolttable.DrainError](err); !ok {
+			t.Fatalf("Close with a View in flight = %v, want *DrainError", err)
 		}
 		release()
 		leaveView()
-		if err := <-viewDone; err != nil {
+		if err := await(t, viewDone, "the View"); err != nil {
 			t.Fatal(err)
 		}
-		if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+		if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 			t.Fatalf("after the failed drain, the deletion answered %v, want it resumed and finished", err)
 		}
 		closeDB(t, db)
@@ -695,7 +718,7 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	}
 	f.armed.Store(true)
 	close(rec.release)
-	_ = bolttable.WaitRetiredDeletion(t.Context(), db)
+	_ = bolttable.WaitRetiredDeletion(minuteContext(t), db)
 	_ = db.Close(closeContext(t))
 	restore()
 	if left, _ := retiredKeys(t, path); left == 0 {
@@ -706,7 +729,7 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	if r := db.UpgradeReport(); r.Attempt != 0 || r.Copy != "" || len(r.Cleared) != 0 {
 		t.Errorf("the quiet open's UpgradeReport = %+v, want it to change nothing", r)
 	}
-	if err := bolttable.WaitRetiredDeletion(t.Context(), db); err != nil {
+	if err := bolttable.WaitRetiredDeletion(minuteContext(t), db); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(pendingOf(t, db)); n != pending {

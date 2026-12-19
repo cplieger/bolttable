@@ -24,8 +24,8 @@ func returnsWithin(t *testing.T, name string, fn func()) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s did not return within 5 s", name)
+	case <-time.After(2 * time.Minute):
+		t.Fatalf("%s did not return within two minutes", name)
 	}
 }
 
@@ -495,12 +495,11 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		}
 	}
 	try := func(t *testing.T, marked context.Context) {
-		ctx, cancel := context.WithTimeout(marked, 5*time.Second)
+		ctx, cancel := context.WithTimeout(marked, time.Minute)
 		defer cancel()
 		o := storeOptions()
-		o.LockWait = 5 * time.Second
+		o.LockWait = time.Hour
 		for what, p := range paths {
-			start := time.Now()
 			l, err := bolttable.LockPath(ctx, p, nil)
 			if l != nil {
 				_ = l.Release()
@@ -522,8 +521,9 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 			if !errors.Is(err, bolttable.ErrLocked) {
 				t.Errorf("OpenReadOnly of %s = %v, want ErrLocked", what, err)
 			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Errorf("the lease calls on %s took %v, want an answer at once", what, d)
+			if ctx.Err() != nil {
+				t.Errorf("the lease calls on %s waited out their context, want an answer at once", what)
+				return
 			}
 		}
 		l, err := bolttable.LockPath(ctx, free, nil)

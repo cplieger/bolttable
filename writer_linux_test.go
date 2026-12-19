@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -217,24 +218,29 @@ func TestBatchContextDoneBeforeCommitRollsBackOnlyItsCall(t *testing.T) {
 }
 
 func TestBatchCallLeavesItsGroupWhenItsContextEnds(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(10, 300*time.Millisecond))
+	// The group runs when it holds three calls or after an hour, so the
+	// member's answer cannot come from its group running.
+	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 	db := openStore(t, newStore(t))
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var ran atomic.Bool
-	ids := make([]int, 3)
-	start := time.Now()
-	got := joinInOrder(t, db, []context.Context{ctx, nil, nil},
+	ids := make([]int, 4)
+	sibling := func(i int) func(*bolttable.Tx) error {
+		return func(tx *bolttable.Tx) error { ids[i] = bolttable.TxID(tx); return put(tx, string(rune('a'+i))) }
+	}
+	got := joinInOrder(t, db, []context.Context{ctx, nil},
 		func(tx *bolttable.Tx) error { ran.Store(true); return put(tx, "a") },
-		func(tx *bolttable.Tx) error { ids[1] = bolttable.TxID(tx); return put(tx, "b") },
-		func(tx *bolttable.Tx) error { ids[2] = bolttable.TxID(tx); return put(tx, "c") },
+		sibling(1),
 	)
-	if err := answer(t, got[0], "the member whose deadline passed"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("member = %v, want context.DeadlineExceeded", err)
+	cancel()
+	if err := answer(t, got[0], "the member whose context ended"); !errors.Is(err, context.Canceled) {
+		t.Errorf("member = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
-		t.Errorf("the member answered after %v, once its group had run", elapsed)
+	if n := bolttable.FormingMembers(db); n != 1 {
+		t.Errorf("%d members in the forming group after the member answered, want its one sibling", n)
 	}
+	got = append(got, joinInOrder(t, db, nil, sibling(2), sibling(3))...)
 	for i, ch := range got[1:] {
 		if err := answer(t, ch, "a sibling"); err != nil {
 			t.Errorf("sibling %d = %v, want nil", i+1, err)
@@ -243,8 +249,8 @@ func TestBatchCallLeavesItsGroupWhenItsContextEnds(t *testing.T) {
 	if ran.Load() || stored(t, db, "a") {
 		t.Error("the member that left its group ran or stored its key")
 	}
-	if !stored(t, db, "b") || !stored(t, db, "c") || ids[1] != ids[2] {
-		t.Errorf("siblings stored b %v, c %v in transactions %d and %d; want both in one", stored(t, db, "b"), stored(t, db, "c"), ids[1], ids[2])
+	if !stored(t, db, "b") || !stored(t, db, "c") || !stored(t, db, "d") || ids[1] != ids[2] || ids[2] != ids[3] {
+		t.Errorf("siblings stored b %v, c %v, d %v in transactions %v; want all three in one", stored(t, db, "b"), stored(t, db, "c"), stored(t, db, "d"), ids[1:])
 	}
 }
 
@@ -262,41 +268,47 @@ func TestBatchGroupBounds(t *testing.T) {
 			t.Errorf("transaction IDs %v, want one", ids)
 		}
 	})
+	// The bubbles' clocks move only while every goroutine in them is
+	// durably blocked, so a call's enrollment never outlasts a delay.
 	t.Run("fewer calls run after the delay", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(3, 100*time.Millisecond))
-		db := openStore(t, newStore(t))
-		start := time.Now()
-		ids := runGroup(t, db, 2)
-		if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-			t.Errorf("two calls ran after %v, before the delay", elapsed)
-		}
-		if ids[0] != ids[1] {
-			t.Errorf("transaction IDs %v, want one", ids)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			db := openStore(t, newStore(t))
+			start := time.Now()
+			ids := runGroup(t, db, 2)
+			if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+				t.Errorf("two calls ran after %v, before the delay", elapsed)
+			}
+			if ids[0] != ids[1] {
+				t.Errorf("transaction IDs %v, want one", ids)
+			}
+		})
 	})
 	t.Run("a call arriving at a full group starts the next", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(2, 200*time.Millisecond))
-		db := openStore(t, newStore(t))
-		release := holdWriter(t, db, viaUpdate)
-		ids := make([]int, 3)
-		record := func(i int) func(*bolttable.Tx) error {
-			return func(tx *bolttable.Tx) error { ids[i] = bolttable.TxID(tx); return put(tx, string(rune('a'+i))) }
-		}
-		first := goBatch(t.Context(), db, record(0))
-		eventually(t, "the first call joining", func() bool { return bolttable.FormingMembers(db) == 1 })
-		second := goBatch(t.Context(), db, record(1))
-		eventually(t, "the second call filling the group", func() bool { return bolttable.FormingMembers(db) == 0 })
-		third := goBatch(t.Context(), db, record(2))
-		eventually(t, "the third call starting a group", func() bool { return bolttable.FormingMembers(db) == 1 })
-		release()
-		for _, ch := range []<-chan error{first, second, third} {
-			if err := answer(t, ch, "a Batch call"); err != nil {
-				t.Error(err)
+		synctest.Test(t, func(t *testing.T) {
+			db := openStore(t, newStore(t))
+			release := holdWriter(t, db, viaUpdate)
+			ids := make([]int, 3)
+			record := func(i int) func(*bolttable.Tx) error {
+				return func(tx *bolttable.Tx) error { ids[i] = bolttable.TxID(tx); return put(tx, string(rune('a'+i))) }
 			}
-		}
-		if ids[0] != ids[1] || ids[2] == ids[0] {
-			t.Errorf("transaction IDs %v, want the first two in one and the third in another", ids)
-		}
+			first := goBatch(t.Context(), db, record(0))
+			eventually(t, "the first call joining", func() bool { return bolttable.FormingMembers(db) == 1 })
+			second := goBatch(t.Context(), db, record(1))
+			eventually(t, "the second call filling the group", func() bool { return bolttable.FormingMembers(db) == 0 })
+			third := goBatch(t.Context(), db, record(2))
+			eventually(t, "the third call starting a group", func() bool { return bolttable.FormingMembers(db) == 1 })
+			release()
+			for _, ch := range []<-chan error{first, second, third} {
+				if err := answer(t, ch, "a Batch call"); err != nil {
+					t.Error(err)
+				}
+			}
+			if ids[0] != ids[1] || ids[2] == ids[0] {
+				t.Errorf("transaction IDs %v, want the first two in one and the third in another", ids)
+			}
+		})
 	})
 	t.Run("a group filled as its timer fires has one runner", func(t *testing.T) {
 		const delay = time.Millisecond

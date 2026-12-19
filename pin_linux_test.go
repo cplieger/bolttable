@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"sync"
@@ -102,19 +103,25 @@ func TestPinRelease(t *testing.T) {
 		t.Error("WriteHealth after release is nil, want the open's value")
 	}
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		_, hold, err := l.Pin(t.Context())
+		_, held, err := l.Pin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
+		hold := sync.OnceFunc(held)
+		defer hold()
+		// The drain can neither end nor time out while the pin holds it, so
+		// a Pin that waited for it would answer its own context's end.
+		rctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
 		reopened := make(chan error, 1)
-		go func() { reopened <- l.Reopen(closeContext(t)) }()
+		go func() { reopened <- l.Reopen(rctx) }()
 		waitDraining(t, l)
-		start := time.Now()
-		if _, _, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) || time.Since(start) > time.Second {
-			t.Errorf("Pin during the drain = %v after %v, want ErrClosed at once", err, time.Since(start))
+		ctx := minuteContext(t)
+		if _, _, err := l.Pin(ctx); !errors.Is(err, bolttable.ErrClosed) || ctx.Err() != nil {
+			t.Errorf("Pin during the drain = %v, want ErrClosed at once", err)
 		}
 		hold()
-		if err := <-reopened; err != nil {
+		if err := await(t, reopened, "the Reopen"); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"context"
-	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -40,14 +39,6 @@ func SetRetiredTxHook(f func(keys int)) (restore func()) {
 func SetRetiredTxFault(f func() error) (restore func()) {
 	retiredTxFault = f
 	return func() { retiredTxFault = nil }
-}
-
-// SetRetiredRetryWait makes the deletion pause d before a retry, until
-// restore.
-func SetRetiredRetryWait(d time.Duration) (restore func()) {
-	prev := retiredRetryWait
-	retiredRetryWait = d
-	return func() { retiredRetryWait = prev }
 }
 
 // SetRetiredStopHook makes f see the error the retired area's deletion is

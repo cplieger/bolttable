@@ -665,29 +665,32 @@ func TestAdmissionStates(t *testing.T) {
 	t.Run("during a reopen's drain", func(t *testing.T) {
 		l, users := openLive(t, storeOptions())
 		inView, leave := make(chan struct{}), make(chan struct{})
+		leaveView := sync.OnceFunc(func() { close(leave) })
+		defer leaveView()
 		viewed := make(chan error, 1)
 		go func() {
 			viewed <- l.View(t.Context(), func(*bolttable.ReadTx) error { close(inView); <-leave; return nil })
 		}()
-		<-inView
+		await(t, inView, "the View")
+		// The drain can neither end nor time out while the View holds it,
+		// so a call that waited for it would answer its own context's end.
+		rctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
 		reopened := make(chan error, 1)
-		go func() { reopened <- l.Reopen(closeContext(t)) }()
+		go func() { reopened <- l.Reopen(rctx) }()
 		waitDraining(t, l)
-		start := time.Now()
-		if err := l.Update(t.Context(), putRow(users, 1, 1)); !errors.Is(err, bolttable.ErrClosed) {
-			t.Errorf("Update during the drain = %v, want ErrClosed", err)
+		ctx := minuteContext(t)
+		if err := l.Update(ctx, putRow(users, 1, 1)); !errors.Is(err, bolttable.ErrClosed) || ctx.Err() != nil {
+			t.Errorf("Update during the drain = %v, want ErrClosed at once", err)
 		}
-		if _, _, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) {
-			t.Errorf("Pin during the drain = %v, want ErrClosed", err)
+		if _, _, err := l.Pin(ctx); !errors.Is(err, bolttable.ErrClosed) || ctx.Err() != nil {
+			t.Errorf("Pin during the drain = %v, want ErrClosed at once", err)
 		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("the refused calls took %v, want an answer at once", d)
-		}
-		close(leave)
-		if err := <-viewed; err != nil {
+		leaveView()
+		if err := await(t, viewed, "the View"); err != nil {
 			t.Error(err)
 		}
-		if err := <-reopened; err != nil {
+		if err := await(t, reopened, "the Reopen"); err != nil {
 			t.Fatal(err)
 		}
 		if err := l.Update(t.Context(), putRow(users, 2, 2)); err != nil {

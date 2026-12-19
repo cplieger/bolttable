@@ -1,11 +1,11 @@
-github.com/cplieger/bolttable/v2 v2.0.0-dev.15 h1:AzPAZILy/i2x/+zBTiw4xarTy/ZNbnZ8pPFaUl8R4R4=
-github.com/cplieger/bolttable/v2 v2.0.0-dev.15/go.mod h1:GgfsFjGCHKa8MesiwUaOGgXgpbFuA7UgTdb1dhDbFWk=
+github.com/cplieger/bolttable/v2 v2.0.0-dev.21 h1:QtuozZ1Z11bKC8ZwM+8/QF/sgjCxBwj88d4MRwjSV4w=
+github.com/cplieger/bolttable/v2 v2.0.0-dev.21/go.mod h1:gyWtoSf6HBokOFWzWQhcayC1Bny8hFslrXz92eDa+YE=
 github.com/cplieger/go/apptest v1.0.0-dev.17 h1:6WjiSXigwYcK9lrN1LsnJPGWc7FEszY1hucl8vq4o3Y=
 github.com/cplieger/go/apptest v1.0.0-dev.17/go.mod h1:F1uYqmU7Hdd9HZg+dq4HAZmhlpKz0DcToM0WGd7M57E=
 github.com/cplieger/go/errcode v1.0.0-dev.9 h1:EiWsHdI7gobSlYHJZiY8zWpR83GqfjLBAr+z5ITMldQ=
 github.com/cplieger/go/errcode v1.0.0-dev.9/go.mod h1:ZRlFEtYmWNmee3TuFi5kHL2FIc/gqmVW43OiF6XnMsA=
-github.com/cplieger/go/filesafe v1.3.0-dev.8 h1:h0c24+gdW+jAwX3iFQYy4GMG1bJG+YS+V0zjNo/wPdU=
-github.com/cplieger/go/filesafe v1.3.0-dev.8/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
+github.com/cplieger/go/filesafe v1.3.0-dev.12 h1:JfPwqcS5NnK4DZworTvUfXX4HxydlroPJldkdEA/+7Q=
+github.com/cplieger/go/filesafe v1.3.0-dev.12/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
 github.com/cplieger/go/health/v2 v2.1.0-dev.12 h1:m+7VX4jRqyIe8mnLHVsH6wOY4bUvLz8W0hth+g8l7cM=
 github.com/cplieger/go/health/v2 v2.1.0-dev.12/go.mod h1:FC8nFKyYDU/G6rv7xOPrzco12wJcqCYZ0hl49Z6wnnA=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.55 h1:6Ax8zqFp+eV9saBCHq2I5LeVGzkpqC33dpAbzKbvODY=

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
@@ -30,7 +29,7 @@ func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 
@@ -287,13 +286,8 @@ func testPagesAcrossClear(t *testing.T) {
 		t.Helper()
 		done := make(chan error, 1)
 		go func() { done <- clearIn(t, db, tables["app.t"], ackAll) }()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("the clearing Update: %v", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("the clearing Update did not commit within 30s")
+		if err := await(t, done, "the clearing Update's answer"); err != nil {
+			t.Fatalf("the clearing Update: %v", err)
 		}
 	}
 	view(t, db, func(r *bolttable.ReadTx) {

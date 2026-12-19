@@ -1,10 +1,12 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -17,7 +19,7 @@ func TestDrainWaitsForPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch := l.Epoch()
-	de := wantDrainError(t, l.Reopen(deadlineIn(t, 100*time.Millisecond)), "reopen")
+	de := wantDrainError(t, expired(t, l.Reopen), "reopen")
 	if len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderPin || de.Holders[0].Label != "export" {
 		t.Errorf("holders %+v, want the one pin labelled export", de.Holders)
 	}
@@ -66,7 +68,7 @@ func TestPinRelease(t *testing.T) {
 	if err := db.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("a View through the released pin = %v, want ErrClosed", err)
 	}
-	de := wantDrainError(t, l.Reopen(deadlineIn(t, 50*time.Millisecond)), "reopen")
+	de := wantDrainError(t, expired(t, l.Reopen), "reopen")
 	holderOf(t, de, bolttable.HolderPin)
 	reopened := make(chan error, 1)
 	go func() { reopened <- l.Reopen(closeContext(t)) }()
@@ -101,22 +103,34 @@ func TestPinRelease(t *testing.T) {
 	if db.WriteHealth() == nil {
 		t.Error("WriteHealth after release is nil, want the open's value")
 	}
+	// The bubble's clock moves only while every goroutine in it is durably
+	// blocked, so a Pin that waited for the drain would move it.
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		_, hold, err := l.Pin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		reopened := make(chan error, 1)
-		go func() { reopened <- l.Reopen(closeContext(t)) }()
-		waitDraining(t, l)
-		start := time.Now()
-		if _, _, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) || time.Since(start) > time.Second {
-			t.Errorf("Pin during the drain = %v after %v, want ErrClosed at once", err, time.Since(start))
-		}
-		hold()
-		if err := <-reopened; err != nil {
-			t.Fatal(err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			l, _ := openLive(t, storeOptions())
+			_, held, err := l.Pin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hold := sync.OnceFunc(held)
+			defer hold()
+			reopened := make(chan error, 1)
+			rctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			go func() { reopened <- l.Reopen(rctx) }()
+			synctest.Wait()
+			start := time.Now()
+			if _, rel, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) || time.Since(start) != 0 {
+				t.Errorf("Pin during the drain = %v after %v, want ErrClosed at once", err, time.Since(start))
+				if err == nil {
+					rel()
+				}
+			}
+			hold()
+			if err := await(t, reopened, "the Reopen"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 }
 
@@ -145,16 +159,15 @@ func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
 			}
 		}()
 		var leaked []map[string]string
-		deadline := time.Now().Add(5 * time.Second)
-		for len(leaked) == 0 && time.Now().Before(deadline) {
+		eventually(t, "a pin.leaked line", func() bool {
 			runtime.GC()
 			leaked = leakedLines(rec)
-			time.Sleep(time.Millisecond)
-		}
+			return len(leaked) != 0
+		})
 		if len(leaked) != 1 || leaked[0]["label"] != "leaky" || leaked[0]["age"] == "" {
 			t.Fatalf("pin.leaked lines %v, want one naming the label leaky with its age", leaked)
 		}
-		if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
+		if err := l.Reopen(watchContext(t)); err != nil {
 			t.Errorf("Reopen after the dropped pin = %v, want it to drain", err)
 		}
 	})
@@ -181,12 +194,12 @@ func TestDroppedPinIsReleasedAndLogged(t *testing.T) {
 		if leaked := leakedLines(rec); len(leaked) != 0 {
 			t.Errorf("pin.leaked lines %v with the release held, want none", leaked)
 		}
-		de := wantDrainError(t, l.Reopen(deadlineIn(t, 100*time.Millisecond)), "reopen")
+		de := wantDrainError(t, expired(t, l.Reopen), "reopen")
 		if h := holderOf(t, de, bolttable.HolderPin); h.Label != "held" {
 			t.Errorf("the drain names pin %q, want held", h.Label)
 		}
 		release()
-		if err := l.Reopen(deadlineIn(t, 2*time.Second)); err != nil {
+		if err := l.Reopen(watchContext(t)); err != nil {
 			t.Errorf("Reopen after the release = %v, want it to drain", err)
 		}
 	})

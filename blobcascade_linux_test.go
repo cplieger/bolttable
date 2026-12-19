@@ -222,7 +222,7 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	paths := []string{"docs/a.txt", "docs/b.txt", "docs/c.txt"}
 	scanItems := func(order []string) error {
 		return update(t, db, func(tx *bolttable.Tx) error {

@@ -119,7 +119,7 @@ func TestBatchFailingMemberRerunsAlone(t *testing.T) {
 				},
 				func(tx *bolttable.Tx) error { return put(tx, "c") })
 			for i, want := range []error{nil, solo, nil} {
-				if err := answer(t, got[i], "a member"); !errors.Is(err, want) || (want == nil) != (err == nil) {
+				if err := await(t, got[i], "a member"); !errors.Is(err, want) || (want == nil) != (err == nil) {
 					t.Errorf("member %d = %v, want %v", i, err, want)
 				}
 			}
@@ -181,10 +181,10 @@ func TestBatchOnlyLastRunSurvives(t *testing.T) {
 					}
 					return nil
 				})
-			if err := answer(t, got[0], "the member"); err != nil {
+			if err := await(t, got[0], "the member"); err != nil {
 				t.Fatalf("the member = %v, want nil", err)
 			}
-			_ = answer(t, got[1], "the sibling")
+			_ = await(t, got[1], "the sibling")
 			if run != 2 {
 				t.Fatalf("the member ran %d times, want two group runs", run)
 			}
@@ -210,7 +210,7 @@ func TestBatchRunsAreBounded(t *testing.T) {
 	}
 	got := joinInOrder(t, db, nil, fns...)
 	for i, ch := range got {
-		err := answer(t, ch, "a member")
+		err := await(t, ch, "a member")
 		if failing := i == 1 || i == 3; failing != errors.Is(err, errMemberFails) {
 			t.Errorf("member %d = %v", i, err)
 		}
@@ -241,19 +241,14 @@ func TestBatchPanicRerunsAloneAndReachesCaller(t *testing.T) {
 	p := goPanicking(t.Context(), db, panickingMember)
 	eventually(t, "the panicking member joining", func() bool { return bolttable.FormingMembers(db) == before+2 })
 	c := goBatch(t.Context(), db, func(tx *bolttable.Tx) error { return put(tx, "c") })
-	if err := answer(t, a, "a"); err != nil {
+	if err := await(t, a, "a"); err != nil {
 		t.Errorf("a = %v", err)
 	}
-	if err := answer(t, c, "c"); err != nil {
+	if err := await(t, c, "c"); err != nil {
 		t.Errorf("c = %v", err)
 	}
-	select {
-	case v := <-p:
-		if v != memberPanicValue {
-			t.Errorf("the panicking member's caller got %v, want its panic", v)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the panicking member never answered")
+	if v := await(t, p, "the panicking member's answer"); v != memberPanicValue {
+		t.Errorf("the panicking member's caller got %v, want its panic", v)
 	}
 	if !stored(t, db, "a") || !stored(t, db, "c") {
 		t.Error("the siblings did not commit")
@@ -317,10 +312,10 @@ func TestBatchContextEndsDuringRun(t *testing.T) {
 				return put(tx, "a")
 			},
 			func(tx *bolttable.Tx) error { return put(tx, "b") })
-		if err := answer(t, got[0], "the cancelled member"); !errors.Is(err, context.Canceled) {
+		if err := await(t, got[0], "the cancelled member"); !errors.Is(err, context.Canceled) {
 			t.Errorf("the cancelled member = %v, want context.Canceled", err)
 		}
-		if err := answer(t, got[1], "the sibling"); err != nil {
+		if err := await(t, got[1], "the sibling"); err != nil {
 			t.Errorf("the sibling = %v", err)
 		}
 		if runs != 1 || stored(t, db, "a") || !stored(t, db, "b") {
@@ -343,10 +338,10 @@ func TestBatchContextEndsDuringRun(t *testing.T) {
 				cancelA()
 				return put(tx, "b")
 			})
-		if err := answer(t, got[0], "A"); !errors.Is(err, context.Canceled) {
+		if err := await(t, got[0], "A"); !errors.Is(err, context.Canceled) {
 			t.Errorf("A = %v, want context.Canceled", err)
 		}
-		if err := answer(t, got[1], "B"); err != nil {
+		if err := await(t, got[1], "B"); err != nil {
 			t.Errorf("B = %v", err)
 		}
 		if runsA != 1 || stored(t, db, "a") || !stored(t, db, "b") {
@@ -378,7 +373,7 @@ func TestBatchContextEndsDuringRun(t *testing.T) {
 				return put(tx, "c")
 			})
 		for i, want := range []error{nil, context.Canceled, nil} {
-			if err := answer(t, got[i], "a member"); !errors.Is(err, want) || (want == nil) != (err == nil) {
+			if err := await(t, got[i], "a member"); !errors.Is(err, want) || (want == nil) != (err == nil) {
 				t.Errorf("member %d = %v, want %v", i, err, want)
 			}
 		}
@@ -406,10 +401,10 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 				cancelA()
 				return err
 			})
-		if err := answer(t, got[0], "A"); !errors.Is(err, context.Canceled) {
+		if err := await(t, got[0], "A"); !errors.Is(err, context.Canceled) {
 			t.Errorf("A = %v, want context.Canceled", err)
 		}
-		if err := answer(t, got[1], "B"); !errors.Is(err, bolttable.ErrNotFound) {
+		if err := await(t, got[1], "B"); !errors.Is(err, bolttable.ErrNotFound) {
 			t.Errorf("B = %v, want ErrNotFound", err)
 		}
 		if len(seen) != 3 || seen[0] != nil || !errors.Is(seen[1], bolttable.ErrNotFound) || !errors.Is(seen[2], bolttable.ErrNotFound) {
@@ -425,10 +420,10 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 		got := joinInOrder(t, f.db, nil,
 			func(tx *bolttable.Tx) error { return f.users.Insert(tx, 7, &user{Name: "first"}) },
 			func(tx *bolttable.Tx) error { return f.users.Insert(tx, 7, &user{Name: "second"}) })
-		if err := answer(t, got[0], "the first"); err != nil {
+		if err := await(t, got[0], "the first"); err != nil {
 			t.Errorf("the first Insert = %v", err)
 		}
-		if err := answer(t, got[1], "the second"); !errors.Is(err, bolttable.ErrExists) {
+		if err := await(t, got[1], "the second"); !errors.Is(err, bolttable.ErrExists) {
 			t.Errorf("the second Insert = %v, want ErrExists", err)
 		}
 		if v, _ := storedUser(t, f, 7); v.Name != "first" {
@@ -494,7 +489,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(watchdog)
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
 				return fmt.Errorf("member %d never joined", i)
@@ -506,7 +501,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		err := <-ch
 		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err != nil, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err
@@ -522,7 +517,7 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 		rerun  bool
 	}{{"batch-commit-past-fsize", 1, false}, {"batch-commit-past-fsize-rerun", 2, true}} {
 		t.Run(c.action, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0])
+			cmd := exec.CommandContext(watchContext(t), os.Args[0])
 			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+newStore(t))
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()
@@ -577,19 +572,14 @@ func TestBatchAllMembersFailDoesNotCommit(t *testing.T) {
 		x := goBatch(t.Context(), f.db, func(tx *bolttable.Tx) error { return f.users.Insert(tx, 1, &user{Name: "x"}) })
 		eventually(t, "the inserting member", func() bool { return bolttable.FormingMembers(f.db) == b+2 })
 		p := goPanicking(t.Context(), f.db, panickingMember)
-		if err := answer(t, e, "the erring member"); !errors.Is(err, errMemberFails) {
+		if err := await(t, e, "the erring member"); !errors.Is(err, errMemberFails) {
 			t.Errorf("the erring member = %v", err)
 		}
-		if err := answer(t, x, "the inserting member"); !errors.Is(err, bolttable.ErrExists) {
+		if err := await(t, x, "the inserting member"); !errors.Is(err, bolttable.ErrExists) {
 			t.Errorf("the inserting member = %v, want ErrExists", err)
 		}
-		select {
-		case v := <-p:
-			if v != memberPanicValue {
-				t.Errorf("the panicking member = %v, want its panic", v)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the panicking member never answered")
+		if v := await(t, p, "the panicking member's answer"); v != memberPanicValue {
+			t.Errorf("the panicking member = %v, want its panic", v)
 		}
 		if fired.Load() != 0 || servedID(t, f.db) != before {
 			t.Errorf("the commit hook fired %d times, served ID %d (was %d); want no commit", fired.Load(), servedID(t, f.db), before)
@@ -618,8 +608,8 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		e := goBatch(t.Context(), f.db, func(*bolttable.Tx) error { runs.Add(1); return errMemberFails })
 		eventually(t, "the erring member", func() bool { return bolttable.FormingMembers(f.db) == b+1 })
 		x := goBatch(t.Context(), f.db, func(tx *bolttable.Tx) error { runs.Add(1); return f.users.Insert(tx, 9, &user{Name: "x"}) })
-		wantRolledBack(t, "the erring member", answer(t, e, "the erring member"))
-		wantRolledBack(t, "the member left", answer(t, x, "the member left"))
+		wantRolledBack(t, "the erring member", await(t, e, "the erring member"))
+		wantRolledBack(t, "the member left", await(t, x, "the member left"))
 		if n := runs.Load(); n != 1 {
 			t.Errorf("the members ran %d times, want 1: no rerun and no solo run", n)
 		}
@@ -638,8 +628,8 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		got := joinInOrder(t, f.db, []context.Context{nil, nil},
 			func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "first"}) },
 			func(tx *bolttable.Tx) error { refused = f.users.Insert(tx, 9, &user{Name: "second"}); return refused })
-		wantRolledBack(t, "the member that staged the row", answer(t, got[0], "the first member"))
-		err := answer(t, got[1], "the refused member")
+		wantRolledBack(t, "the member that staged the row", await(t, got[0], "the first member"))
+		err := await(t, got[1], "the refused member")
 		if !errors.Is(refused, bolttable.ErrExists) {
 			t.Fatalf("the second Insert = %v, want ErrExists", refused)
 		}
@@ -661,12 +651,12 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 				return &memberRefusal{}
 			},
 			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
-		err := answer(t, got[0], "the poisoned member")
+		err := await(t, got[0], "the poisoned member")
 		if _, refused := errors.AsType[*memberRefusal](err); fault == nil || refused || !errors.Is(err, context.Canceled) || errors.Is(err, fault) ||
 			!slices.Equal(panicValues(err), []any{"engine rollback"}) {
 			t.Errorf("the poisoned member = %v, want ctx.Err() joined with the rollback's *PanicError, not its fault %v or its refusal", err, fault)
 		}
-		wantRolledBack(t, "the member left", answer(t, got[1], "the member left"))
+		wantRolledBack(t, "the member left", await(t, got[1], "the member left"))
 		restore()
 	})
 	t.Run("a member whose fn panicked", func(t *testing.T) {
@@ -705,12 +695,12 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 			func(tx *bolttable.Tx) error { runs.Add(1); return put(tx, "a") },
 			func(*bolttable.Tx) error { runs.Add(1); runtime.Goexit(); return nil },
 			func(tx *bolttable.Tx) error { runs.Add(1); return put(tx, "c") })
-		err := answer(t, got[1], "the member that called Goexit")
+		err := await(t, got[1], "the member that called Goexit")
 		if pe, ok := errors.AsType[*bolttable.PanicError](err); !ok || errors.Is(err, bolttable.ErrCommit) || !sameValues(panicValues(err), []any{bolttable.Goexit{}, "engine rollback"}) {
 			t.Errorf("the leaving member = %v (%v), want its Goexit's *PanicError joined with the rollback's", err, pe)
 		}
-		wantRolledBack(t, "the sibling that ran", answer(t, got[0], "the sibling that ran"))
-		wantRolledBack(t, "the sibling that never ran", answer(t, got[2], "the sibling that never ran"))
+		wantRolledBack(t, "the sibling that ran", await(t, got[0], "the sibling that ran"))
+		wantRolledBack(t, "the sibling that never ran", await(t, got[2], "the sibling that never ran"))
 		if n := runs.Load(); n != 2 {
 			t.Errorf("the members ran %d times, want 2: no rerun and no solo run", n)
 		}
@@ -723,7 +713,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		restore := sync.OnceFunc(bolttable.SetRollbackPanicWith("engine rollback"))
 		t.Cleanup(restore)
 		for i, ch := range joinInOrder(t, db, nil, stampedPut("a"), stampedPut("b")) {
-			err := answer(t, ch, "a member")
+			err := await(t, ch, "a member")
 			if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
 				t.Errorf("member %d = %v, want the stamp's ErrReadFault joined once with the rollback's *PanicError", i, err)
 			}
@@ -748,7 +738,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 			func(tx *bolttable.Tx) error { return put(tx, "a") },
 			func(tx *bolttable.Tx) error { return put(tx, "b") })
 		for i, ch := range got {
-			err := answer(t, ch, "a member")
+			err := await(t, ch, "a member")
 			wantUnknown(t, fmt.Sprintf("member %d", i), err)
 			if vs := panicValues(err); !sameValues(vs, []any{"engine", "engine rollback"}) {
 				t.Errorf("member %d's panics = %v, want the engine's and the rollback's once each", i, vs)
@@ -773,10 +763,10 @@ func TestBatchPoisonedMemberWithEndedContext(t *testing.T) {
 			return nil
 		},
 		func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
-	if err := answer(t, got[0], "the poisoned member"); err != fault || errors.Is(err, context.Canceled) { //nolint:errorlint // the poisoning answer is the fault
+	if err := await(t, got[0], "the poisoned member"); err != fault || errors.Is(err, context.Canceled) { //nolint:errorlint // the poisoning answer is the fault
 		t.Errorf("the poisoned member = %v, want its fault %v", err, fault)
 	}
-	if err := answer(t, got[1], "the sibling"); err != nil {
+	if err := await(t, got[1], "the sibling"); err != nil {
 		t.Errorf("the sibling = %v", err)
 	}
 	if runs != 1 {

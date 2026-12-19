@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // childEnv makes a re-executed test binary run crashload's own verbs, so
@@ -20,6 +21,11 @@ const (
 	scriptEnv   = "CRASHLOAD_TEST_SCRIPT"
 	failMarkEnv = "CRASHLOAD_TEST_FAIL_MARK"
 )
+
+// watchdog bounds each wait a test puts it on, which a correct run ends
+// long before. It turns a hang into a failure naming what never came, and
+// is never a verdict.
+const watchdog = 2 * time.Minute
 
 func TestMain(m *testing.M) {
 	if os.Getenv(childEnv) != "" {

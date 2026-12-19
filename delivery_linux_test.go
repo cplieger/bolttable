@@ -128,7 +128,7 @@ func TestOpenTimeMarksAreNotDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the clearing open: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	head, lastMark, _ := logState(t, db)
 	if head != head0+1 || lastMark != head {
 		t.Fatalf("the clearing open left head (%d, %d), want its mark at %d", head, lastMark, head0+1)
@@ -234,7 +234,7 @@ func TestUnknownClearIsAGap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open of the image before the commit: %v", err)
 		}
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 		view(t, db, func(r *bolttable.ReadTx) {
 			if rev, err := r.Rev(); err != nil || rev != head0 {
 				t.Errorf("the image's head = %d, %v; want %d", rev, err, head0)

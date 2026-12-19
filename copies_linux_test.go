@@ -1033,12 +1033,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 					_, err := l.TakeCopy(t.Context(), gen)
 					done <- err
 				}()
-				var err error
-				select {
-				case err = <-done:
-				case <-time.After(30 * time.Second):
-					t.Fatal("TakeCopy blocked closing a copy engine whose rollback panicked")
-				}
+				err := await(t, done, "TakeCopy's answer after closing a copy engine whose rollback panicked")
 				restore()
 				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
 				var errno error
@@ -1226,7 +1221,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = lv.Close(closeContext(t)) })
+		closeAtEnd(t, lv)
 		kept := func(t *testing.T) {
 			t.Helper()
 			if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "r" {

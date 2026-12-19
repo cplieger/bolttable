@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -43,7 +44,7 @@ func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close(closeContext(t)) })
+	closeAtEnd(t, l)
 	return l
 }
 
@@ -56,14 +57,6 @@ func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Ta
 		t.Fatal(err)
 	}
 	return l, users
-}
-
-// deadlineIn is a context that ends after d.
-func deadlineIn(t *testing.T, d time.Duration) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), d)
-	t.Cleanup(cancel)
-	return ctx
 }
 
 // hookLog records each hook run's cause and epoch.
@@ -502,7 +495,7 @@ func TestStateChecksUnderSlot(t *testing.T) {
 // file's flock(LOCK_EX|LOCK_NB) on path, which it releases as it exits.
 func childFlocksOnce(t *testing.T, path string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=flock", childEnv+"_PATH="+path)
 	out, err := cmd.Output()
 	if err != nil || string(out) != "ready\n" {
@@ -510,18 +503,12 @@ func childFlocksOnce(t *testing.T, path string) {
 	}
 }
 
-// waitDraining waits until l's admission is closed for a drain, so a
+// waitDraining waits until h's admission is closed for a drain, so a
 // call answers ErrClosed.
-func waitDraining(t *testing.T, l *bolttable.Live) {
+func waitDraining(t *testing.T, h viewer) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := l.View(t.Context(), viewNothing); errors.Is(err, bolttable.ErrClosed) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("the handle never closed admission")
+	ctx := watchContext(t)
+	eventually(t, "the handle closing admission", func() bool { return errors.Is(h.View(ctx, viewNothing), bolttable.ErrClosed) })
 }
 
 func TestLockReleaseAfterLiveClose(t *testing.T) {
@@ -546,7 +533,7 @@ func TestLockReleaseAfterLiveClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := errors.AsType[*bolttable.DrainError](l.Close(deadlineIn(t, 50*time.Millisecond))); !ok {
+	if _, ok := errors.AsType[*bolttable.DrainError](expired(t, l.Close)); !ok {
 		t.Error("Close with a held pin did not answer a *DrainError")
 	}
 	if err := lock.Release(); !errors.Is(err, bolttable.ErrMisuse) {
@@ -662,37 +649,40 @@ func TestFailedEngineCloseReopens(t *testing.T) {
 }
 
 func TestAdmissionStates(t *testing.T) {
+	// The bubble's clock moves only while every goroutine in it is durably
+	// blocked, so a call that waited for the drain would move it.
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		l, users := openLive(t, storeOptions())
-		inView, leave := make(chan struct{}), make(chan struct{})
-		viewed := make(chan error, 1)
-		go func() {
-			viewed <- l.View(t.Context(), func(*bolttable.ReadTx) error { close(inView); <-leave; return nil })
-		}()
-		<-inView
-		reopened := make(chan error, 1)
-		go func() { reopened <- l.Reopen(closeContext(t)) }()
-		waitDraining(t, l)
-		start := time.Now()
-		if err := l.Update(t.Context(), putRow(users, 1, 1)); !errors.Is(err, bolttable.ErrClosed) {
-			t.Errorf("Update during the drain = %v, want ErrClosed", err)
-		}
-		if _, _, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) {
-			t.Errorf("Pin during the drain = %v, want ErrClosed", err)
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("the refused calls took %v, want an answer at once", d)
-		}
-		close(leave)
-		if err := <-viewed; err != nil {
-			t.Error(err)
-		}
-		if err := <-reopened; err != nil {
-			t.Fatal(err)
-		}
-		if err := l.Update(t.Context(), putRow(users, 2, 2)); err != nil {
-			t.Errorf("Update after the reopen = %v, want it committed on the new open", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			l, users := openLive(t, storeOptions())
+			_, held, err := l.Pin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hold := sync.OnceFunc(held)
+			defer hold()
+			reopened := make(chan error, 1)
+			rctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			go func() { reopened <- l.Reopen(rctx) }()
+			synctest.Wait()
+			start := time.Now()
+			if err := l.Update(t.Context(), putRow(users, 1, 1)); !errors.Is(err, bolttable.ErrClosed) || time.Since(start) != 0 {
+				t.Errorf("Update during the drain = %v after %v, want ErrClosed at once", err, time.Since(start))
+			}
+			if _, rel, err := l.Pin(t.Context()); !errors.Is(err, bolttable.ErrClosed) || time.Since(start) != 0 {
+				t.Errorf("Pin during the drain = %v after %v, want ErrClosed at once", err, time.Since(start))
+				if err == nil {
+					rel()
+				}
+			}
+			hold()
+			if err := await(t, reopened, "the Reopen"); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Update(t.Context(), putRow(users, 2, 2)); err != nil {
+				t.Errorf("Update after the reopen = %v, want it committed on the new open", err)
+			}
+		})
 	})
 	// errDuring answers Err read inside a Reopen's hook, or in a Close as it
 	// releases the lease, on an open fenced or not, and Err before the call.

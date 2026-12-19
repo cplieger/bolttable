@@ -101,7 +101,7 @@ func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db
 }
 
@@ -335,7 +335,7 @@ func TestRolledBackStampIsNotKept(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	waitFor(t, "the stamping member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
+	eventually(t, "the stamping member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(tx *bolttable.Tx) error {
 			mu.Lock()
@@ -462,7 +462,7 @@ func TestBatchRerunHasNoOp(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	waitFor(t, "the member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
+	eventually(t, "the member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(*bolttable.Tx) error {
 			mu.Lock()
@@ -526,7 +526,7 @@ func TestStampRecordLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+		closeAtEnd(t, db)
 		wantRecord(t, db, born)
 	})
 

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
@@ -118,11 +117,7 @@ func TestDiskFreeReadsFilesystem(t *testing.T) {
 		<-held
 		closing := make(chan error, 1)
 		go func() { closing <- l.Reopen(closeContext(t)) }()
-		for deadline := time.Now().Add(5 * time.Second); !errors.Is(l.View(t.Context(), viewNothing), bolttable.ErrClosed); time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the Reopen never closed admission")
-			}
-		}
+		waitDraining(t, l)
 		if n, err := l.DiskFree(); err != nil || n != 4242 {
 			t.Errorf("Live.DiskFree while a Reopen drains the open = %d, %v, want 4242, nil", n, err)
 		}

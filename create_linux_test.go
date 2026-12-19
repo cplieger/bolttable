@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -184,12 +183,7 @@ func TestCreateInit(t *testing.T) {
 					db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
 					done <- created{db, err}
 				}()
-				var got created
-				select {
-				case got = <-done:
-				case <-time.After(30 * time.Second):
-					t.Fatal("Create blocked closing an engine whose rollback panicked")
-				}
+				got := await(t, done, "Create's answer after closing an engine whose rollback panicked")
 				restore()
 				closeIfOpen(t, got.db)
 				wantPanicked(t, "Create", got.err, c.is, c.panics)

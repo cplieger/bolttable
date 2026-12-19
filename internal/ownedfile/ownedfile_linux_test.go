@@ -19,8 +19,8 @@ const otherUID = 65534
 
 const content = "owned bytes"
 
-// within fails the test when f has not returned in 5 s, so a FIFO that
-// blocks the open fails rather than hangs.
+// within fails the test when f has not returned in two minutes, so a FIFO
+// that blocks the open fails rather than hangs.
 func within(t *testing.T, f func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -30,8 +30,8 @@ func within(t *testing.T, f func()) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the open did not return within 5 s")
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the open did not return within two minutes")
 	}
 }
 

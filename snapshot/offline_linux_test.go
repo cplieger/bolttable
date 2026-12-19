@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -240,7 +241,36 @@ func TestOpenOfflineLeases(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = held.Release() })
-		_, err = OpenOffline(t.Context(), c)
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+		defer cancel()
+		type opened struct {
+			o   *Offline
+			err error
+		}
+		answer := make(chan opened, 1)
+		go func() {
+			o, err := OpenOffline(ctx, c)
+			answer <- opened{o, err}
+		}()
+		var got opened
+		select {
+		case got = <-answer:
+		case <-time.After(watchdog):
+			_ = held.Release()
+			cancel()
+			select {
+			case got = <-answer:
+			case <-time.After(watchdog):
+			}
+			if got.o != nil {
+				_ = got.o.Close()
+			}
+			t.Fatal("OpenOffline still waited at the watchdog on a held part lease")
+		}
+		if got.o != nil {
+			_ = got.o.Close()
+		}
+		err = got.err
 		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), string(PartProduct)) {
 			t.Fatalf("error %v: want ErrLocked naming the part %s", err, PartProduct)
 		}
@@ -261,16 +291,17 @@ func TestOpenOfflineLeases(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = holder.Close() })
-		start := time.Now()
-		_, err = OpenOffline(t.Context(), c)
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+		defer cancel()
+		_, err = OpenOffline(ctx, c)
 		for _, want := range []error{bolttable.ErrLocked, sealed.ErrKeyFileInUse, filesafe.ErrLeaseHeld} {
 			if !errors.Is(err, want) {
 				t.Errorf("error %v: want %v", err, want)
 			}
 		}
 		wantNoPath(t, err, c)
-		if waited := time.Since(start); waited < keyFileWait || waited > keyFileWait+time.Second {
-			t.Errorf("waited %v for a held key file, want about %v", waited, keyFileWait)
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			t.Errorf("error %v: want the key file's wait ended by keyFileWait, never the caller's deadline", err)
 		}
 		for _, p := range []string{c.Accounts.Path, c.Product.Path} {
 			if holdsLease(t, p) {

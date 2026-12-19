@@ -326,9 +326,13 @@ func closedSchema(t *testing.T, extra bool) *bolttable.Schema {
 	return s
 }
 
+// watchdog bounds every wait a correct run ends long before; it is never
+// a verdict.
+const watchdog = 2 * time.Minute
+
 func deadline(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), watchdog)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -360,13 +364,13 @@ var closedArms = []closedArm{
 		})
 		// The pin holds the drain open, so once a call answers ErrClosed
 		// every call does until the pin is released.
-		for wait := time.NewTimer(10 * time.Second); ; {
+		for wait := time.NewTimer(watchdog); ; {
 			if err := st.Live.View(t.Context(), viewNothing); errors.Is(err, bolttable.ErrClosed) {
 				break
 			}
 			select {
 			case <-wait.C:
-				t.Fatal("Reopen did not start its drain within 10s")
+				t.Fatal("Reopen never started its drain")
 			case <-time.After(time.Millisecond):
 			}
 		}

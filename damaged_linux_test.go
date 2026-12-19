@@ -867,7 +867,7 @@ func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Ta
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	return db, path, tb, c
 }
 

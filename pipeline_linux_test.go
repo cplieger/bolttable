@@ -49,7 +49,7 @@ func init() {
 				func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 2); return err },
 				func(tx *bolttable.Tx) error { return f.users.Put(tx, 3, &user{Email: "b@x"}) })
 			for i, ch := range got {
-				if err := answer(t, ch, "a member"); err != nil {
+				if err := await(t, ch, "a member"); err != nil {
 					t.Errorf("member %d = %v", i, err)
 				}
 			}
@@ -406,7 +406,7 @@ func TestByteIdenticalPutRecordsNothing(t *testing.T) {
 	mustPut(t, f, 1, row)
 	same := func(tx *bolttable.Tx) error { r := row; return f.users.Put(tx, 1, &r) }
 	for i, ch := range joinInOrder(t, f.db, nil, same, same, same) {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Errorf("member %d = %v", i, err)
 		}
 	}
@@ -1198,7 +1198,7 @@ func fingerprintWriteArm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(closeContext(t)) })
+	closeAtEnd(t, db)
 	reopened.db = db
 	if got := corruptKey(reopened); got != fa {
 		t.Errorf("one key in one file gives %q after a reopen, %q before", got, fa)

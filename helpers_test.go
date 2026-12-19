@@ -4,14 +4,170 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/cplieger/bolttable/v2"
 )
+
+// watchdog bounds each wait a test puts it on, which a correct run ends
+// long before. It turns a hang into a failure naming what never came, and
+// is never a verdict.
+const watchdog = 2 * time.Minute
+
+func await[T any](t testing.TB, ch <-chan T, what string) (v T) {
+	t.Helper()
+	select {
+	case v = <-ch:
+	case <-time.After(watchdog):
+		t.Fatalf("%s never came", what)
+	}
+	return v
+}
+
+// eventually polls cond, which must return at once. In a synctest bubble,
+// synctest.Wait and one check replace it.
+func eventually(t testing.TB, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(watchdog); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never held", what)
+		}
+	}
+}
+
+func watchContext(t testing.TB) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// join answers what wait answers for db's worker, failing the test when
+// the watchdog ended the wait, since that worker may still run.
+func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) error, db *bolttable.DB) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+	defer cancel()
+	err := wait(ctx, db)
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		t.Fatalf("%s never ended", what)
+	}
+	return err
+}
+
+// restoreAfterClose restores a library hook at the test's end, once a
+// Close of the store *db then holds has stopped every worker that may call
+// it, or at once when no open set *db. Called before the open, it restores
+// after an open that fails the test too, and closes *db after the open
+// helper's closeAtEnd. A worker that outlives either Close fails the test;
+// one that outlives both keeps the hook set, since restoring it would race
+// that worker.
+func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
+	t.Cleanup(func() {
+		if *db != nil {
+			if _, ok := errors.AsType[*bolttable.DrainError]((*db).Close(closeContext(t))); ok {
+				t.Error("a worker outlived the store's Close, so its hook stays set")
+				return
+			}
+		}
+		restore()
+	})
+}
+
+// closeAtEnd closes c when the test ends and fails the test when a worker
+// outlived that Close.
+func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
+	t.Cleanup(func() {
+		if _, ok := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t))); ok {
+			t.Error("a worker outlived the store's Close")
+		}
+	})
+}
+
+// expiring is a context whose deadline passes when expire is called, so a
+// call is seen waiting before the deadline its test judges.
+type expiring struct {
+	deadline time.Time
+	done     chan struct{}
+	once     sync.Once
+}
+
+func (c *expiring) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c *expiring) Done() <-chan struct{}       { return c.done }
+func (*expiring) Value(any) any                 { return nil }
+func (c *expiring) expire()                     { c.once.Do(func() { close(c.done) }) }
+
+func (c *expiring) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// expired answers what call answers when its context's deadline passes
+// once call's goroutine is parked in a select, and fails the test when
+// call answers before. The select it sees is the first one call's
+// goroutine parks in, so that must be the wait under test, and no other
+// expired call may be in flight.
+func expired(t testing.TB, call func(context.Context) error) error {
+	t.Helper()
+	ctx := &expiring{deadline: time.Now().Add(watchdog), done: make(chan struct{})}
+	t.Cleanup(ctx.expire)
+	answer := make(chan error, 1)
+	go func() { answer <- call(ctx) }()
+	var early error
+	answered := false
+	eventually(t, "the call waiting", func() bool {
+		select {
+		case early = <-answer:
+			answered = true
+			return true
+		default:
+			return parked("select", "", "bolttable/v2_test.expired.func")
+		}
+	})
+	if answered {
+		t.Fatalf("the call answered %v before its deadline passed", early)
+	}
+	ctx.expire()
+	return await(t, answer, "the call's answer after its deadline")
+}
+
+func blockedIn(t testing.TB, wait, top, caller string) {
+	t.Helper()
+	eventually(t, "a goroutine in "+caller+" parked in "+top, func() bool { return parked(wait, top, caller) })
+}
+
+// parked reports whether a goroutine whose stack holds caller is parked
+// in wait (its header's reason, such as "select"; empty for any) with top,
+// when set, as its first frame: one that only passes through top may not
+// have parked yet.
+func parked(wait, top, caller string) bool {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = runtime.Stack(buf, true)
+	}
+	for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+		header, frames, _ := strings.Cut(g, "\n")
+		if strings.Contains(header, "["+wait) && (top == "" || strings.HasPrefix(frames, "github.com/cplieger/"+top)) && strings.Contains(frames, caller) {
+			return true
+		}
+	}
+	return false
+}
 
 // recorder is a slog handler that keeps every record it handles.
 type recorder struct {
@@ -119,15 +275,24 @@ func startChild(t *testing.T, action, path string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// A child that never reports ready is killed at the watchdog, which
+	// ends the read; a ready line read as it fires is not taken.
+	kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
 	line, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil || line != "ready\n" {
-		_ = stdin.Close()
+	late := !kill.Stop()
+	if late || err != nil || line != "ready\n" {
+		_ = cmd.Process.Kill()
 		werr := cmd.Wait() // stderr is complete only once the child has been waited for
-		t.Fatalf("child %s answered %q (%v), then %v: %s", action, line, err, werr, stderr.String())
+		t.Fatalf("child %s answered %q (%v, at the watchdog %v), then %v: %s", action, line, err, late, werr, stderr.String())
 	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
-		if err := cmd.Wait(); err != nil {
+		kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
+		err := cmd.Wait()
+		switch {
+		case !kill.Stop():
+			t.Errorf("child %s still ran at the watchdog after its stdin closed: %s", action, stderr.String())
+		case err != nil:
 			t.Errorf("child %s: %v: %s", action, err, stderr.String())
 		}
 	})

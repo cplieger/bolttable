@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -288,9 +286,7 @@ func TestTxEndParksUntilTheLastExit(t *testing.T) {
 	}
 	ended := make(chan struct{})
 	go func() { end(); close(ended) }()
-	if g := endParked(t); g != "" {
-		t.Fatalf("the end never parked on a channel receive; its goroutine:\n%s", g)
-	}
+	blockedIn(t, "chan receive", "bolttable/v2.(*txState).end(", "")
 	if enter() {
 		t.Error("enter after the end began = true")
 	}
@@ -300,32 +296,7 @@ func TestTxEndParksUntilTheLastExit(t *testing.T) {
 	default:
 	}
 	exit()
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the end did not return after the last exit")
-	}
-}
-
-// endParked polls the goroutine stacks for up to five seconds until the
-// one running txState.end is parked on a channel receive; it answers ""
-// then, else that goroutine's last stack.
-func endParked(t *testing.T) string {
-	t.Helper()
-	var last string
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		buf := make([]byte, 1<<20)
-		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if !strings.Contains(g, "bolttable/v2.(*txState).end(") {
-				continue
-			}
-			if strings.HasPrefix(g[strings.Index(g, "["):], "[chan receive") {
-				return ""
-			}
-			last = g
-		}
-	}
-	return last + " (no parked end)"
+	await(t, ended, "the end's return after the last exit")
 }
 
 func TestTxAccessorsKeepTheirValues(t *testing.T) {
@@ -430,14 +401,14 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	}()
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		leaked.Store(r)
-		waitFor(t, "the leaked reader's first results", func() bool { return reads.Load() >= 20 })
+		eventually(t, "the leaked reader's first results", func() bool { return reads.Load() >= 20 })
 		for k := range uint64(200) {
 			mustPut(t, f, 1000+k, user{Name: string(make([]byte, 4096))})
 		}
 	})
 	select {
 	case <-finished:
-	case <-time.After(10 * time.Second):
+	case <-time.After(watchdog):
 		close(stop)
 		t.Fatal("the leaked reader never saw ErrTxDone")
 	}
@@ -446,17 +417,5 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	}
 	if reads.Load() == 0 {
 		t.Error("the leaked reader saw no result during the View")
-	}
-}
-
-// waitFor polls cond every millisecond, failing the test after 5 s.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not happen within 5 s", what)
-		}
-		time.Sleep(time.Millisecond)
 	}
 }

@@ -45,7 +45,7 @@ func TestRevisionsAreConsecutive(t *testing.T) {
 		putRow(users, 12, 12),
 	)
 	for i, ch := range chs {
-		if err := answer(t, ch, "a member"); err != nil {
+		if err := await(t, ch, "a member"); err != nil {
 			t.Errorf("member %d = %v, want nil", i, err)
 		}
 	}

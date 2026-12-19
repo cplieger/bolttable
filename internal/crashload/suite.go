@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -25,11 +28,12 @@ const (
 	dataSize      = 256 << 20
 	logSize       = 4 << 30
 	deviceSectors = dataSize / 512
-	teardownWait  = 2 * time.Minute
 	mountCmd      = "mount"
 )
 
 var (
+	// teardownWait bounds each teardown; a variable so a test can wait less.
+	teardownWait = 2 * time.Minute
 	// seeds is the suite's fixed list; each red control runs the first.
 	seeds = []int64{1, 2}
 	// maxLogEntries is the entry count a run's log stays under.
@@ -65,16 +69,42 @@ var selfPath = func() string {
 // failStep, when set by a test, fails the first run of the step it names.
 var failStep string
 
+// runCommand runs name with args. A command ctx refused to start or ctx's
+// end killed answers an error wrapping ctx's, so a caller can tell it from
+// the command's own answer, which one that exited first keeps, a success
+// included.
 func runCommand(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
+	var killed atomic.Bool
+	cmd.Cancel = func() error {
+		err := cmd.Process.Kill()
+		killed.Store(err == nil)
+		return err
+	}
 	out, err := cmd.CombinedOutput()
+	switch {
+	case err == nil:
+	case cmd.ProcessState != nil && cmd.ProcessState.Success() && cut(ctx, err):
+		err = nil
+	case killed.Load() && sigkilled(cmd.ProcessState) && !errors.Is(err, ctx.Err()):
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
 	if err != nil {
 		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+// sigkilled reports whether ps is a process a SIGKILL ended.
+func sigkilled(ps *os.ProcessState) bool {
+	if ps == nil {
+		return false
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 func readMountinfo() (string, error) {
@@ -196,7 +226,10 @@ func (s *suiteRun) setRecordDir(dir string) bool {
 
 // runIn runs fn on a suite run in work, after the host's and the phase
 // table's checks and with the state a killed run left removed, and
-// answers 1 when any of them or fn failed.
+// answers 1 when any of them or fn failed. A start-up removal that fails,
+// or that an interrupted run never starts, ends the run there: a sweep at
+// its end would wait out the same holder again, and the next run's start
+// removes that state.
 func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)) int {
 	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
@@ -218,9 +251,10 @@ func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)
 	for _, p := range missingPhases() {
 		s.fail("required phase %s is missing", p)
 	}
-	if s.step("remove leftovers", s.removeLeftovers) == nil {
-		fn(s)
+	if s.step("remove leftovers", s.removeLeftovers) != nil {
+		return 1
 	}
+	fn(s)
 	s.unwindTo(0)
 	if err := s.removeLeftovers(); err != nil {
 		s.fail("remove leftovers failed: %v", err)
@@ -888,7 +922,7 @@ func (s *suiteRun) marksOf(names []string) ([]string, error) {
 // check's failure.
 func (s *suiteRun) point(seed int64, img *os.File, marks []string, mnt string) (stepOK bool, checkErr error) {
 	depth := len(s.teardowns)
-	defer s.unwindTo(depth)
+	defer func() { stepOK = s.unwindTo(depth) && stepOK }()
 	copyPath, marksPath := s.file("point.img"), s.file("marks")
 	s.push("remove the backing files", func(context.Context) error {
 		return errors.Join(removeIfPresent(copyPath), removeIfPresent(marksPath))
@@ -937,74 +971,130 @@ func removeIfPresent(path string) error {
 
 // removeLeftovers removes the state a killed run left, and the run's own
 // at the suite's end: every mount stacked on the suite's mount point, then
-// targets (one stacked on another goes first), then loop devices, then the
-// prefixed files. A mount anywhere else in the working directory is not
-// the suite's, and stays.
+// targets, then loop devices, then the prefixed files. Each device phase has its own deadline, so a holder one
+// phase waited out leaves the next its whole wait. A mount anywhere else
+// in the working directory is not the suite's, and stays.
 func (s *suiteRun) removeLeftovers() error {
-	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
-	defer cancel()
-	mnt := filepath.Join(s.work, "mnt")
-	n, err := mountsAt(mnt)
-	if err != nil {
-		return err
-	}
-	for range n {
-		if _, err := theHost.command(ctx, "", "umount", mnt); err != nil {
+	for _, phase := range []func(context.Context) error{unmount(filepath.Join(s.work, "mnt")), s.removeTargets, s.detachLoops} {
+		ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
+		err := phase(ctx)
+		cancel()
+		if err != nil {
 			return err
 		}
-	}
-	if err := s.removeTargets(ctx); err != nil {
-		return err
-	}
-	if err := s.detachLoops(ctx); err != nil {
-		return err
 	}
 	return s.removeFiles()
 }
 
-// removeTargets removes the prefixed targets, in rounds, since a target
-// another one is stacked on refuses its removal until that one is gone.
-func (s *suiteRun) removeTargets(ctx context.Context) error {
-	for {
-		targets, err := prefixedTargets(ctx, s.prefix)
-		if err != nil || len(targets) == 0 {
+// converge removes the items list answers until it answers none, pausing
+// after a round that held a refusal, since a check a killed run left can
+// hold the mount and a device probe a target for a moment. When ctx ends
+// it answers the refusal of each item last seen refused, so the holder of
+// what is left stays named; a command ctx cut short is no refusal.
+func converge(ctx context.Context, what string, list func(context.Context) ([]string, error), remove func(context.Context, string) error) error {
+	refused := map[string]error{}
+	for ctx.Err() == nil {
+		items, err := list(ctx)
+		if err != nil && !cut(ctx, err) {
 			return err
 		}
-		var errs []error
-		for _, t := range targets {
-			if _, err := theHost.command(ctx, "", "dmsetup", "remove", t); err != nil {
-				errs = append(errs, err)
-			}
+		if err == nil && len(items) == 0 {
+			return nil
 		}
-		if len(errs) == len(targets) {
-			return errors.Join(errs...)
+		if err == nil {
+			maps.DeleteFunc(refused, func(item string, _ error) bool { return !slices.Contains(items, item) })
+		}
+		removeEach(ctx, items, refused, remove)
+		if ctx.Err() != nil || len(refused) > 0 && !pause(ctx) {
+			break
+		}
+	}
+	if len(refused) == 0 {
+		return fmt.Errorf("%s: %w", what, ctx.Err())
+	}
+	var errs []error
+	for _, item := range slices.Sorted(maps.Keys(refused)) {
+		errs = append(errs, refused[item])
+	}
+	return errors.Join(errs...)
+}
+
+func removeEach(ctx context.Context, items []string, refused map[string]error, remove func(context.Context, string) error) {
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		switch err := remove(ctx, item); {
+		case err == nil:
+			delete(refused, item)
+		case !cut(ctx, err):
+			refused[item] = err
 		}
 	}
 }
 
-// unmount answers a teardown that unmounts the mount on top of dir, if any.
-func unmount(dir string) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		n, err := mountsAt(dir)
-		if err != nil || n == 0 {
-			return err
-		}
-		_, err = theHost.command(ctx, "", "umount", dir)
-		return err
+// cut reports whether err is a command's end that ctx caused rather than
+// the command's own answer, which runCommand wraps ctx's error into.
+func cut(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
+func pause(ctx context.Context) bool {
+	t := time.NewTimer(100 * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
 	}
+}
+
+// removeTargets removes the prefixed targets; one another is stacked on
+// refuses until that one is gone, and goes in a later round.
+func (s *suiteRun) removeTargets(ctx context.Context) error {
+	return converge(ctx, "remove the targets", func(ctx context.Context) ([]string, error) {
+		return prefixedTargets(ctx, s.prefix)
+	}, dmRemove)
 }
 
 func (s *suiteRun) removeTarget(name string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		targets, err := prefixedTargets(ctx, s.prefix)
-		if err != nil || !slices.Contains(targets, name) {
-			return err
-		}
-		_, err = theHost.command(ctx, "", "dmsetup", "remove", name)
-		return err
+		return converge(ctx, "remove "+name, func(ctx context.Context) ([]string, error) {
+			targets, err := prefixedTargets(ctx, s.prefix)
+			return slices.DeleteFunc(targets, func(t string) bool { return t != name }), err
+		}, dmRemove)
 	}
 }
 
+func dmRemove(ctx context.Context, name string) error {
+	_, err := theHost.command(ctx, "", "dmsetup", "remove", name)
+	return err
+}
+
+// unmount answers a teardown that unmounts every mount stacked on dir. The
+// item is the stack's depth, so a refusal of a layer gone is dropped. Only
+// the suite mounts on its own mount point, so no other mount takes a
+// refused layer's depth between two lists.
+func unmount(dir string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		return converge(ctx, "unmount "+dir, func(context.Context) ([]string, error) {
+			n, err := mountsAt(dir)
+			if n == 0 {
+				return nil, err
+			}
+			return []string{strconv.Itoa(n)}, err
+		}, func(ctx context.Context, _ string) error {
+			_, err := theHost.command(ctx, "", "umount", dir)
+			return err
+		})
+	}
+}
+
+// detachLoops detaches the prefixed loop devices. A device a probe still
+// holds needs no retry: the kernel's detach of a busy device answers
+// success and frees it once its last holder closes it (loop_clr_fd sets
+// LO_FLAGS_AUTOCLEAR: https://github.com/torvalds/linux/blob/v6.12/drivers/block/loop.c).
 func (s *suiteRun) detachLoops(ctx context.Context) error {
 	loops, err := prefixedLoops(ctx, s.work, s.prefix)
 	if err != nil {
@@ -1021,8 +1111,8 @@ func (s *suiteRun) detachLoops(ctx context.Context) error {
 }
 
 // loopListed reports whether loop ("device file") is still listed, so a
-// failed detach of a device the kernel released after the list, as it
-// does once a lazily detached device's holder goes, counts as detached.
+// failed detach of a device the kernel released after the list counts as
+// detached (detachLoops).
 func (s *suiteRun) loopListed(ctx context.Context, loop string) bool {
 	loops, err := prefixedLoops(ctx, s.work, s.prefix)
 	return err != nil || slices.Contains(loops, loop)

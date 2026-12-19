@@ -98,7 +98,6 @@ func runCommand(ctx context.Context, stdin, name string, args ...string) (string
 	return string(out), nil
 }
 
-// sigkilled reports whether ps is a process a SIGKILL ended.
 func sigkilled(ps *os.ProcessState) bool {
 	if ps == nil {
 		return false

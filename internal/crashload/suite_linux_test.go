@@ -787,16 +787,16 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 		hold, cut bool
 	}
 	for _, c := range []struct {
-		name    string
-		start   []string
-		appear  map[int][]string // the items that appear at each list, by its number
-		vanish  map[int][]string // the items another holder removes before each list
-		cutList int              // the list ctx cuts short, by its number
-		steps   map[string][]step
-		want    []string      // the items whose refusals the answer names
-		expiry  bool          // the answer is ctx's deadline
-		gone    []string      // the items a removal takes away
-		took    time.Duration // the bubble's time converge takes, when set
+		name     string
+		start    []string
+		appear   map[int][]string // the items that appear at each list, by its number
+		vanish   map[int][]string // the items another holder removes before each list
+		cutList  int              // the list ctx cuts short, by its number
+		steps    map[string][]step
+		want     []string // the items whose refusals the answer names
+		expiry   bool     // the answer is ctx's deadline
+		wantGone []string
+		took     time.Duration // the bubble's time converge takes, when set
 	}{
 		{
 			name: "an item that refuses once, then goes", start: []string{"a"},
@@ -817,7 +817,7 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 		},
 		{
 			name: "a removal that succeeds as ctx ends clears its refusal", start: []string{"a"},
-			steps: map[string][]step{"a": {{err: busy("a")}, {hold: true}}}, expiry: true, gone: []string{"a"},
+			steps: map[string][]step{"a": {{err: busy("a")}, {hold: true}}}, expiry: true, wantGone: []string{"a"},
 		},
 		{
 			name: "a list ctx cuts keeps the refusals", start: []string{"a"}, cutList: 2,
@@ -873,7 +873,7 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 				if (err == nil) != wantNil || !slices.Equal(named, c.want) || errors.Is(err, context.DeadlineExceeded) != c.expiry {
 					t.Errorf("converge = %v, want the refusals of %v (expiry %v)", err, c.want, c.expiry)
 				}
-				for _, item := range c.gone {
+				for _, item := range c.wantGone {
 					if present[item] {
 						t.Errorf("%s is still listed, want its removal kept", item)
 					}
@@ -1030,29 +1030,48 @@ func TestSuiteRefusesAWorkDirOthersCanChange(t *testing.T) {
 	}
 }
 
+func watchContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// endedUnseen breaks Context's contract on purpose: Err reads as ended
+// while Done stays open, so os/exec, which watches only Done, never kills
+// the command, as when a context ends between a command's own exit and
+// the moment its runner looks.
+type endedUnseen struct{ context.Context }
+
+func (endedUnseen) Err() error { return context.Canceled }
+
 func TestRunCommandTellsACutFromARefusal(t *testing.T) {
 	t.Run("a command its context ended", func(t *testing.T) {
 		ready := filepath.Join(t.TempDir(), "ready")
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(watchContext(t))
 		defer cancel()
+		answer := make(chan error, 1)
 		go func() {
-			defer cancel()
-			for deadline := time.Now().Add(watchdog); time.Now().Before(deadline); {
-				if _, err := os.Stat(ready); err == nil {
-					return
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Millisecond):
-				}
-			}
-			t.Error("the command never reported ready")
+			_, err := runCommand(ctx, "", "sh", "-c", `: >"$0" && exec sleep 600`, ready)
+			answer <- err
 		}()
-		_, err := runCommand(ctx, "", "sh", "-c", `touch "$0" && exec sleep 600`, ready)
+		for deadline := time.Now().Add(watchdog); ; time.Sleep(time.Millisecond) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the command never reported ready")
+			}
+		}
+		cancel()
+		var err error
+		select {
+		case err = <-answer:
+		case <-time.After(watchdog):
+			t.Fatal("runCommand still waited at the watchdog after its context ended")
+		}
 		var exit *exec.ExitError
-		if !cut(ctx, err) || !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-			t.Errorf("runCommand = %v, want the kill of a running command wrapping its context's end", err)
+		if !cut(ctx, err) || !errors.Is(err, context.Canceled) || !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Errorf("runCommand = %v, want the kill of a running command wrapping its context's cancel", err)
 		}
 	})
 	t.Run("a command started on an ended context", func(t *testing.T) {
@@ -1063,28 +1082,50 @@ func TestRunCommandTellsACutFromARefusal(t *testing.T) {
 		}
 	})
 	t.Run("a command that exited on its own", func(t *testing.T) {
-		_, err := runCommand(t.Context(), "", "sh", "-c", "exit 32")
+		ctx := watchContext(t)
+		_, err := runCommand(ctx, "", "sh", "-c", "exit 32")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 32 || errors.Is(err, context.Canceled) {
+		if !errors.As(err, &exit) || exit.ExitCode() != 32 || cut(ctx, err) {
 			t.Errorf("runCommand = %v, want its own exit status 32", err)
 		}
 	})
 	t.Run("a command a SIGKILL of its own ended", func(t *testing.T) {
-		_, err := runCommand(t.Context(), "", "sh", "-c", `kill -KILL "$$"`)
+		ctx := watchContext(t)
+		_, err := runCommand(ctx, "", "sh", "-c", `kill -KILL "$$"`)
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || errors.Is(err, context.Canceled) {
+		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || cut(ctx, err) {
 			t.Errorf("runCommand = %v, want its own SIGKILL, no cut", err)
+		}
+	})
+	t.Run("a command a SIGKILL of its own ended as its context ended", func(t *testing.T) {
+		ctx := endedUnseen{watchContext(t)}
+		_, err := runCommand(ctx, "", "sh", "-c", `kill -KILL "$$"`)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || cut(ctx, err) {
+			t.Errorf("runCommand = %v, want its own SIGKILL, no cut: the runner never killed it", err)
 		}
 	})
 }
 
 func TestSigkilledReadsTheStatus(t *testing.T) {
 	for _, c := range []struct {
-		script string
-		want   bool
-	}{{`kill -KILL "$$"`, true}, {`kill -TERM "$$"`, false}, {"exit 9", false}, {"exit 0", false}} {
-		cmd := exec.Command("sh", "-c", c.script)
+		script, status string
+		want           bool
+	}{
+		{`kill -KILL "$$"`, "signal: killed", true},
+		{`kill -TERM "$$"`, "signal: terminated", false},
+		{"exit 9", "exit status 9", false},
+		{"exit 0", "exit status 0", false},
+	} {
+		ctx := watchContext(t)
+		cmd := exec.CommandContext(ctx, "sh", "-c", c.script)
 		_ = cmd.Run()
+		if ctx.Err() != nil {
+			t.Fatalf("%q still ran at the watchdog", c.script)
+		}
+		if cmd.ProcessState == nil || cmd.ProcessState.String() != c.status {
+			t.Fatalf("%q ended as %v, want %s", c.script, cmd.ProcessState, c.status)
+		}
 		if got := sigkilled(cmd.ProcessState); got != c.want {
 			t.Errorf("sigkilled after %q = %v, want %v", c.script, got, c.want)
 		}

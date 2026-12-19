@@ -45,6 +45,7 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x"))},
 		{"attempt not the last issued", all(put("attempts", two), put("attempt", one), bucket("staging"))},
 		{"attempt with none issued", all(put("attempt", "\x00\x00\x00\x00\x00\x00\x00\x00"), bucket("staging"))},
+		{"attempt zero, as the last issued", all(put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00"), put("attempt", "\x00\x00\x00\x00\x00\x00\x00\x00"), bucket("staging"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, storedPair())

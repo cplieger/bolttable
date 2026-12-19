@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## The offline key file reports who else can reach it
+
+`snapshot.OpenOffline` no longer refuses a key file that another user, a group or everyone can reach. The sealing library logs a `sealed.file.reachable` warning instead, with `file` (`key_file` or `key_dir`) and `reach`, and no path. That line, and every other line of the key file's open, goes to `OfflineConfig.Logger`, as snapshot's and the core's lines do; a nil `Logger` is `slog.Default`. A symlink, an object of the wrong kind and a key file another user owns are still refused with `sealed.ErrUnsafeKeyFile`. This tag builds on sealed/v2 v2.0.0-dev.13 and filesafe v1.3.0-dev.16, whose own migrating notes apply.
+
+1. Where an alert or a test waited for `sealed.ErrUnsafeKeyFile` from a key file others can reach, watch for the `sealed.file.reachable` warning instead.
+2. Where a log matcher read the key file's lines on `slog.Default`, read them on the logger you pass in `OfflineConfig.Logger`.
+
 ## LockPath, TryLockPath and Copies take a logger
 
 `LockPath`, `TryLockPath` and `Copies` take the logger their events go to. The calls of a `Lock` write to the logger it was taken with. That covers `WorkFile`, `Install`, `MarkInstall`, `InstallMark`, `ClearInstall`, `ClearWork`, `TakeCopy` and `PruneCopies`, and the engine opens they make. An open that adopts the `Lock` still writes to its own `Options.Logger`. snapshot's `OfflineConfig.Logger` now also receives the events of the parts' leases.

@@ -69,9 +69,8 @@ type OfflinePart struct {
 // OfflineConfig is what storecmd runs the engine on, and what the running
 // app's Snapshot exports with.
 type OfflineConfig struct {
-	// Logger receives every command's events, snapshot's and the core's,
-	// but for the key file's folder checks, which sealed logs through
-	// slog.Default. nil is slog.Default.
+	// Logger receives every command's events: snapshot's, the core's and
+	// the key file's. nil is slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
 	// Accounts.Schema.
@@ -172,9 +171,9 @@ func (o *Offline) Finished() (out Outcome, ok bool) {
 	return out, true
 }
 
-// KeyFile answers the key file OpenOffline opened, valid until Close,
-// which storecmd hands to sealed.RunRotateKey; nil when no part declares a
-// sealed table, though the Offline still holds the key file until Close.
+// KeyFile answers the key file OpenOffline opened, valid until Close; nil
+// when no part declares a sealed table, though the Offline still holds the
+// key file until Close.
 func (o *Offline) KeyFile() *sealed.KeyFile {
 	if !o.sealed {
 		return nil
@@ -218,7 +217,7 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 	}
 	kctx, cancel := context.WithTimeout(ctx, keyFileWait)
 	defer cancel()
-	kf, err := sealed.OpenKeyFile(kctx, c.KeyFile, sealed.WithLongestTTL(c.LongestTTL))
+	kf, err := sealed.OpenKeyFile(kctx, c.KeyFile, sealed.WithLongestTTL(c.LongestTTL), sealed.WithLogger(c.Logger))
 	if errors.Is(err, sealed.ErrKeyFileInUse) {
 		return fmt.Errorf("%w: %w", bolttable.ErrLocked, sealedfree.Free(err))
 	}

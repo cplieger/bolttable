@@ -107,7 +107,7 @@ func stageName(t *testing.T, path string) string {
 	return filepath.Base(name)
 }
 
-func reachWarnings(t *testing.T, buf *bytes.Buffer, file string) int {
+func reachWarnings(t *testing.T, buf *bytes.Buffer, msg, file string) int {
 	t.Helper()
 	n := 0
 	for line := range strings.Lines(buf.String()) {
@@ -115,7 +115,7 @@ func reachWarnings(t *testing.T, buf *bytes.Buffer, file string) int {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatalf("a log line that is no JSON record: %q", line)
 		}
-		if r.Msg == "bolttable.file.reachable" && (file == "" || r.File == file) {
+		if r.Msg == msg && (file == "" || r.File == file) {
 			n++
 		}
 	}
@@ -255,10 +255,10 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 				t.Fatal(err)
 			}
 			openOffline(t, c)
-			if n := reachWarnings(t, &logged, "install_mark"); n != 1 {
+			if n := reachWarnings(t, &logged, "bolttable.file.reachable", "install_mark"); n != 1 {
 				t.Errorf("%d install mark warnings on OfflineConfig.Logger, want one:\n%s", n, logged.String())
 			}
-			if n := reachWarnings(t, &stray, ""); n != 0 {
+			if n := reachWarnings(t, &stray, "bolttable.file.reachable", ""); n != 0 {
 				t.Errorf("%d reach warnings on slog.Default, want none:\n%s", n, stray.String())
 			}
 		})

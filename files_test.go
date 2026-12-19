@@ -28,12 +28,12 @@ func init() {
 	)
 	entryPoints = append(entryPoints,
 		entryPoint{"LockPath", func(t *testing.T, path string) error {
-			l, err := bolttable.LockPath(t.Context(), path)
+			l, err := bolttable.LockPath(t.Context(), path, nil)
 			releaseIfHeld(t, l)
 			return err
 		}},
 		entryPoint{"TryLockPath", func(t *testing.T, path string) error {
-			l, err := bolttable.TryLockPath(path)
+			l, err := bolttable.TryLockPath(path, nil)
 			releaseIfHeld(t, l)
 			return err
 		}},

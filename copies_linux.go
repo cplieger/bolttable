@@ -51,7 +51,7 @@ func (l *Lock) leased(sole bool, open func(lg *slog.Logger) (*privateDir, error)
 	case sole && l.adopted:
 		return fmt.Errorf("%w: a DB of the path runs under the Lock", ErrMisuse)
 	}
-	lg := openLogger(nil, "")
+	lg := l.logger
 	p, err := open(lg)
 	if err != nil || p == nil {
 		return err
@@ -370,7 +370,7 @@ func copyNames(dir dirRoot) ([]copyName, error) {
 // listCopies reads livePath's copies/ through roots the private directory's
 // checks prove, creating nothing; no private directory or copies/ answers
 // none.
-func listCopies(livePath string) ([]Copy, error) {
+func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
 	abs, err := storePath(livePath, false)
 	if err != nil {
 		return nil, err
@@ -380,7 +380,7 @@ func listCopies(livePath string) ([]Copy, error) {
 		return nil, fileError(FileData, "", err)
 	}
 	defer func() { _ = anchor.Close() }()
-	copies, err := existingRoot(openLogger(nil, ""), dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
+	copies, err := existingRoot(lg, dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
 	if err != nil || copies.Root == nil {
 		return nil, err
 	}

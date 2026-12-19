@@ -79,7 +79,7 @@ func readTenant(t *testing.T, path string) error {
 // underLock runs fn under a Lock of path and releases it.
 func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) error {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,12 +143,12 @@ var refusals = []refusal{
 	}},
 	{"TryLockPath of a symlinked lock file", bolttable.FileLock, "app.db.lock", func(t *testing.T, path string) error {
 		plantSymlink(t, path+".lock")
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		releaseIfHeld(t, l)
 		return err
 	}},
 	{"LockPath in a missing directory", bolttable.FileLock, "app.db.lock", func(t *testing.T, path string) error {
-		l, err := bolttable.LockPath(t.Context(), filepath.Join(filepath.Dir(path), "missing", "app.db"))
+		l, err := bolttable.LockPath(t.Context(), filepath.Join(filepath.Dir(path), "missing", "app.db"), nil)
 		releaseIfHeld(t, l)
 		return err
 	}},
@@ -191,7 +191,7 @@ var refusals = []refusal{
 		if err := os.WriteFile(copies, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := bolttable.Copies(path)
+		_, err := bolttable.Copies(path, nil)
 		return err
 	}},
 	{"Open beside a standing install mark", bolttable.FileInstall, private + "/install.mark", func(t *testing.T, path string) error {
@@ -620,12 +620,12 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TryLockPath of a held lock", bolttable.ErrLocked, func(t *testing.T, path string) error {
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = l.Release() })
-		second, err := bolttable.TryLockPath(path)
+		second, err := bolttable.TryLockPath(path, nil)
 		releaseIfHeld(t, second)
 		if !errors.Is(err, gofilesafe.ErrLeaseHeld) {
 			t.Errorf("TryLockPath = %v, want filesafe's ErrLeaseHeld kept", err)

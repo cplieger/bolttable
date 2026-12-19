@@ -205,7 +205,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 	})
 	t.Run("the layout rewrite", func(t *testing.T) {
 		path := newStore(t)
-		lock, err := bolttable.TryLockPath(path)
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,7 @@ func readBeginFaultChild(path string) error {
 // writeBeginFaultChild meets a memory fault in the begin of a copy's
 // destination write, which runs inside the copy walk's guard.
 func writeBeginFaultChild(path string) error {
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		return err
 	}

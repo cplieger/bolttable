@@ -235,7 +235,7 @@ func TestOpenOfflineLeases(t *testing.T) {
 	t.Run("a held part lease refuses naming its part, releasing the other", func(t *testing.T) {
 		c := validConfig(t)
 		privateDir(t, filepath.Dir(c.Product.Path))
-		held, err := bolttable.TryLockPath(c.Product.Path)
+		held, err := bolttable.TryLockPath(c.Product.Path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

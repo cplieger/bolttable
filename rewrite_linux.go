@@ -28,7 +28,7 @@ func rewriteLayout(lock any, offset int) (err error) {
 		return aerr
 	}
 	defer l.unadopt()
-	lg := openLogger(nil, "")
+	lg := l.logger
 	if merr := markAbsent(lg, l.anchor, filepath.Base(l.path)); merr != nil {
 		return merr
 	}
@@ -40,7 +40,7 @@ func rewriteLayout(lock any, offset int) (err error) {
 		closeDescriptor(f)
 		return perr
 	}
-	e, err := startEngine(f, false, openLogger(nil, ""))
+	e, err := startEngine(f, false, lg)
 	if err != nil {
 		return err
 	}

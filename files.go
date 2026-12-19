@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,11 +195,13 @@ func (d dirRoot) openRoot(name string) (dirRoot, error) {
 
 // Lock is the exclusive lease on a store path, held on its lock file
 // <path>.lock. A Lock that is no longer reachable releases its lease, so
-// keep it while it must hold.
+// keep it while it must hold. Its calls write their events to the logger
+// it was taken with; nil is slog.Default.
 type Lock struct {
 	anchor *os.Root
 	lease  *filesafe.Lease
 	path   string // the absolute data path
+	logger *slog.Logger
 
 	mu       sync.Mutex
 	released bool
@@ -213,21 +216,21 @@ type Lock struct {
 // filesystem. A read-only open takes no lease, so it does not exclude a
 // Lock. A ctx of a transaction tries the lease once, since waiting could
 // wait for the caller's own open.
-func LockPath(ctx context.Context, path string) (*Lock, error) {
+func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
 	}
-	l, err := lockPath(ctx, path, markerOf(ctx) == nil)
+	l, err := lockPath(ctx, path, markerOf(ctx) == nil, logger)
 	return l, leaseTriedOnce(ctx, err)
 }
 
 // TryLockPath is LockPath's single attempt: ErrLocked at once while another
 // holder has the lease.
-func TryLockPath(path string) (*Lock, error) {
+func TryLockPath(path string, logger *slog.Logger) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
 	}
-	return lockPath(context.Background(), path, false)
+	return lockPath(context.Background(), path, false, logger)
 }
 
 // Release releases the lease. A second Release returns nil. While an open
@@ -290,7 +293,7 @@ func takeLease(ctx context.Context, abs string, o *Options) (l *Lock, owned bool
 		wctx, cancel = context.WithTimeout(ctx, o.LockWait)
 		defer cancel()
 	}
-	l, err = lockPath(wctx, abs, wait)
+	l, err = lockPath(wctx, abs, wait, openLogger(o.Logger, o.Name))
 	if err != nil {
 		return nil, false, leaseTriedOnce(ctx, err)
 	}

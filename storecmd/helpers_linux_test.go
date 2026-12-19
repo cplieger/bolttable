@@ -103,7 +103,7 @@ func markAccounts(t *testing.T, c Config) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

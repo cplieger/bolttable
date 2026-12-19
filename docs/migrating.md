@@ -2,6 +2,12 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## LockPath, TryLockPath and Copies take a logger
+
+`LockPath`, `TryLockPath` and `Copies` take the logger their events go to. A nil logger is `slog.Default`, as for `Options.Logger`. Every event a `Lock`'s calls write goes to the logger the `Lock` was taken with: those of `WorkFile`, `Install`, `MarkInstall`, `InstallMark`, `ClearInstall`, `ClearWork`, `TakeCopy` and `PruneCopies`, and of the engine opens they make. `Copies` writes its events to its own logger. An open that adopts the `Lock` keeps writing its events to its `Options.Logger`. snapshot's `OfflineConfig.Logger` now also receives the events of the parts' leases.
+
+1. Add the logger argument: `bolttable.LockPath(ctx, path, logger)`, `bolttable.TryLockPath(path, logger)` and `bolttable.Copies(livePath, logger)`. Pass the logger your `Options.Logger` holds, or nil for `slog.Default`.
+
 ## The private directory and the data file report who else can reach them
 
 No call refuses a store's files or folders any more because another user, a group or everyone can reach them. No call refuses them because who can reach them cannot be read, either. Each call logs a `bolttable.file.reachable` warning instead, once for each file or folder it opened that someone else can reach:

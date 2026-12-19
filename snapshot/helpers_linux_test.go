@@ -45,11 +45,11 @@ func (r *recordingOps) makeParent(dir string, l *slog.Logger) error {
 	return r.real.makeParent(dir, l)
 }
 
-func (r *recordingOps) tryLock(path string) (*bolttable.Lock, error) {
+func (r *recordingOps) tryLock(path string, l *slog.Logger) (*bolttable.Lock, error) {
 	if err := r.record("tryLock " + path); err != nil {
 		return nil, err
 	}
-	return r.real.tryLock(path)
+	return r.real.tryLock(path, l)
 }
 
 func (r *recordingOps) installMark(l *bolttable.Lock) ([]byte, bool, error) {
@@ -221,7 +221,7 @@ func openOffline(t *testing.T, c OfflineConfig) *Offline {
 // holdsLease reports whether path's lease is held by another holder.
 func holdsLease(t *testing.T, path string) bool {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		return true
 	}

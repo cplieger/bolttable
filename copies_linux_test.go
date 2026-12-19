@@ -57,10 +57,11 @@ func readsKey(t *testing.T, path, key, value string) {
 	}
 }
 
-// holdLock takes path's lease and releases it when the test ends.
-func holdLock(t *testing.T, path string) *bolttable.Lock {
+// holdLock takes path's lease with logger and releases it when the test
+// ends.
+func holdLock(t *testing.T, path string, logger *slog.Logger) *bolttable.Lock {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 			plant(t, copies, n)
 		}
 		before := snapshot(t, copies)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		first := takeCopy(t, l, gen)
 		second := takeCopy(t, l, gen)
 		if first.N != 1 || filepath.Base(first.Path) != "old-1-"+gen {
@@ -156,7 +157,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 	t.Run("an install's copy takes the next number of either kind", func(t *testing.T) {
 		path := newStore(t)
 		plant(t, copiesOf(path), "old-4")
-		c := takeCopy(t, holdLock(t, path), gen)
+		c := takeCopy(t, holdLock(t, path, nil), gen)
 		if c.N != 5 || filepath.Base(c.Path) != "old-5-"+gen {
 			t.Errorf("copy %d at %s, want old-5-%s", c.N, c.Path, gen)
 		}
@@ -164,7 +165,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 	t.Run("a name planted at the next number is kept and refuses the publish", func(t *testing.T) {
 		path := newStore(t)
 		copies := copiesOf(path)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		t.Cleanup(bolttable.SetPublishHook(func(to string) {
 			if strings.HasPrefix(filepath.Base(to), "old-") {
 				plant(t, copies, filepath.Base(to))
@@ -192,7 +193,7 @@ func TestPruneKeepsTheNewCopyWhateverTheClock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l := holdLock(t, path)
+	l := holdLock(t, path, nil)
 	c := takeCopy(t, l, gen)
 	if err := l.PruneCopies(1); err != nil {
 		t.Fatal(err)
@@ -210,7 +211,7 @@ func TestPruneTouchesOnlyCopies(t *testing.T) {
 	plant(t, copiesOf(path), "old-01")
 	plant(t, copiesOf(path), "notes")
 	before := snapshot(t, dir)
-	l := holdLock(t, path)
+	l := holdLock(t, path, nil)
 	plant(t, copiesOf(path), "old-1")
 	plant(t, copiesOf(path), "old-2")
 	if err := l.PruneCopies(1); err != nil {
@@ -263,7 +264,7 @@ func TestRecoveryCallsWithNothingToDoChangeNothing(t *testing.T) {
 		for _, f := range fixtures {
 			t.Run(c.name+", "+f.name, func(t *testing.T) {
 				path := f.path(t)
-				l := holdLock(t, path)
+				l := holdLock(t, path, nil)
 				before := snapshot(t, filepath.Dir(path))
 				syncs, err := counted(t, l, c.call)
 				for _, d := range []string{privateOf(path), workOf(path), copiesOf(path)} {
@@ -279,7 +280,7 @@ func TestRecoveryCallsWithNothingToDoChangeNothing(t *testing.T) {
 		}
 		t.Run(c.name+", a private directory gone after its check", func(t *testing.T) {
 			path := newStore(t)
-			l := holdLock(t, path)
+			l := holdLock(t, path, nil)
 			t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
 				if rel == bolttable.PrivateDirName(filepath.Base(path)) {
 					if err := os.RemoveAll(privateOf(path)); err != nil {
@@ -298,7 +299,7 @@ func TestRecoveryCallsWithNothingToDoChangeNothing(t *testing.T) {
 	}
 	t.Run("InstallMark of a standing mark", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := l.MarkInstall([]byte("r")); err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +341,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 		}
 		t.Run("a standing mark with work and copies "+child.name, func(t *testing.T) {
 			path := newStore(t)
-			l := holdLock(t, path)
+			l := holdLock(t, path, nil)
 			if err := l.MarkInstall([]byte("r")); err != nil {
 				t.Fatal(err)
 			}
@@ -362,7 +363,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 		})
 		t.Run("PruneCopies with work "+child.name, func(t *testing.T) {
 			path := newStore(t)
-			l := holdLock(t, path)
+			l := holdLock(t, path, nil)
 			plant(t, copiesOf(path), "old-1")
 			plant(t, copiesOf(path), "old-2")
 			child.spoil(t, workOf(path))
@@ -377,7 +378,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 	}
 	t.Run("ClearWork with no work directory", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := os.Remove(workOf(path)); err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +404,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 	})
 	t.Run("ClearWork with copies refused after work opened", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := os.Remove(copiesOf(path)); err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +432,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 		}
 		at[n] = mt.UTC()
 	}
-	got, err := bolttable.Copies(path)
+	got, err := bolttable.Copies(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +449,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 
 	t.Run("a path with no private directory", func(t *testing.T) {
 		dir := t.TempDir()
-		got, err := bolttable.Copies(filepath.Join(dir, "x.db"))
+		got, err := bolttable.Copies(filepath.Join(dir, "x.db"), nil)
 		if err != nil || len(got) != 0 {
 			t.Errorf("Copies = %v, %v, want none", got, err)
 		}
@@ -467,7 +468,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 				}
 			}
 		}))
-		got, err := bolttable.Copies(path)
+		got, err := bolttable.Copies(path, nil)
 		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || len(got) != 0 {
 			t.Errorf("Copies = %v, %v, want no copy and a *FileError for the private directory", got, err)
 		}
@@ -515,7 +516,7 @@ var workName = regexp.MustCompile(`^restore-[0-9a-f]{16}$`)
 func TestLockInstall(t *testing.T) {
 	t.Run("WorkFile answers a fresh name and creates no file", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		a, err := l.WorkFile("restore")
 		if err != nil {
 			t.Fatal(err)
@@ -539,7 +540,7 @@ func TestLockInstall(t *testing.T) {
 	})
 	t.Run("Install puts the staged store at the path", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		if err := l.Install(filepath.Base(name)); err != nil {
 			t.Fatal(err)
@@ -551,7 +552,7 @@ func TestLockInstall(t *testing.T) {
 	})
 	t.Run("refused names rename nothing", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		staged := stageStore(t, l, "new")
 		plant(t, workOf(path), "notes")
 		dir, err := l.WorkFile("restore")
@@ -576,7 +577,7 @@ func TestLockInstall(t *testing.T) {
 	})
 	t.Run("a name work does not hold", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		stageStore(t, l, "new")
 		missing, err := l.WorkFile("restore")
 		if err != nil {
@@ -592,7 +593,7 @@ func TestLockInstall(t *testing.T) {
 	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		staged, err := l.WorkFile("restore")
 		if err != nil {
 			t.Fatal(err)
@@ -614,7 +615,7 @@ func TestLockInstall(t *testing.T) {
 	})
 	t.Run("a released Lock", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		if err := l.Release(); err != nil {
 			t.Fatal(err)
@@ -634,7 +635,7 @@ func TestLockInstall(t *testing.T) {
 func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 	t.Run("both directories synced after the rename", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
 		var after []string
@@ -652,7 +653,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 	})
 	t.Run("a failed parent sync answers FileSync after the rename", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
 		syncs.at = func(dir string) {
@@ -669,7 +670,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 	})
 	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
 		syncs.fail[workOf(path)] = syscall.EIO
@@ -691,7 +692,7 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	dir := filepath.Dir(path)
 	priv := filepath.Join(dir, ".x.db.bolttable")
 	markPath := filepath.Join(priv, "install.mark")
-	l := holdLock(t, path)
+	l := holdLock(t, path, nil)
 	plant(t, workOf(path), "restore-0123456789abcdef")
 	record := []byte("install 0123456789abcdef0123456789abcdef")
 
@@ -780,8 +781,8 @@ func TestTakeCopyGeneration(t *testing.T) {
 		rawPut(t, x, "k", "x")
 		rawPut(t, y, "k", "y")
 		plant(t, copiesOf(x), "old-1")
-		cx := takeCopy(t, holdLock(t, x), gen)
-		cy := takeCopy(t, holdLock(t, y), gen)
+		cx := takeCopy(t, holdLock(t, x, nil), gen)
+		cy := takeCopy(t, holdLock(t, y, nil), gen)
 		if cx.Generation != gen || cy.Generation != gen || filepath.Base(cx.Path) != "old-2-"+gen || filepath.Base(cy.Path) != "old-1-"+gen {
 			t.Errorf("copies %+v and %+v, want old-2-%s and old-1-%s", cx, cy, gen, gen)
 		}
@@ -799,7 +800,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		for _, n := range []string{"old-1", "old-2-" + gen, "old-3", "old-4-" + gen} {
 			plant(t, copies, n)
 		}
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		before := snapshot(t, copies)
 		if err := l.PruneCopies(-1); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("PruneCopies(-1) = %v, want ErrMisuse", err)
@@ -838,7 +839,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				path := c.store(t)
-				l := holdLock(t, path)
+				l := holdLock(t, path, nil)
 				plant(t, copiesOf(path), "old-1")
 				before := snapshot(t, copiesOf(path))
 				if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, c.want) {
@@ -851,7 +852,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("a generation outside its grammar", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		for _, g := range []string{
 			"", "app", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef-",
 			"0123456789ABCDEF0123456789abcdef-app", "0123456789abcdef0123456789abcde-app",
@@ -868,7 +869,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("a DB open under the Lock", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		o := storeOptions()
 		o.Lock = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
@@ -886,7 +887,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("the space preflight", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		var free int64 = 1
 		var dirs []string
 		t.Cleanup(bolttable.SetFreeSpace(func(dir string) (int64, error) {
@@ -918,7 +919,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("a write out of space", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		reads := 0
 		t.Cleanup(bolttable.SetFreeSpace(func(string) (int64, error) {
 			reads++
@@ -940,7 +941,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("the copy engine's open out of space", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		reads := 0
 		t.Cleanup(bolttable.SetFreeSpace(func(string) (int64, error) {
 			reads++
@@ -972,7 +973,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("the copy engine's open answers an engine error beside ENOSPC", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 			if o.ReadOnly {
 				return bbolt.Open(path, mode, o)
@@ -995,7 +996,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("another write failure names no path", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO }))
 		_, err := l.TakeCopy(t.Context(), gen)
 		var se *bolttable.SpaceError
@@ -1019,7 +1020,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		} {
 			t.Run("a commit that answers "+c.name, func(t *testing.T) {
 				path := newStore(t)
-				l := holdLock(t, path)
+				l := holdLock(t, path, nil)
 				restoreCommit := bolttable.SetCopyCommitHook(c.commit)
 				restoreRollback := bolttable.SetRollbackPanicFirst()
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
@@ -1094,7 +1095,7 @@ func TestTakeCopyEndsWithItsContext(t *testing.T) {
 				}
 				return nil
 			})
-			l := holdLock(t, path)
+			l := holdLock(t, path, nil)
 			ctx := &endingContext{Context: context.Background(), done: make(chan struct{}), panics: c.panics}
 			commits := 0
 			t.Cleanup(bolttable.SetCopyCommitHook(func(n int) error {
@@ -1125,7 +1126,7 @@ func TestTakeCopyEndsWithItsContext(t *testing.T) {
 
 func TestClearWorkUnderLease(t *testing.T) {
 	path := newStore(t)
-	l := holdLock(t, path)
+	l := holdLock(t, path, nil)
 	if err := l.MarkInstall([]byte("record")); err != nil {
 		t.Fatal(err)
 	}
@@ -1188,7 +1189,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 		for _, c := range calls {
 			t.Run(c.name+" under "+h.name, func(t *testing.T) {
 				path := newStore(t)
-				l := holdLock(t, path)
+				l := holdLock(t, path, nil)
 				h.hold(t, path, l)
 				plant(t, workOf(path), "restore-0123456789abcdef")
 				before := snapshot(t, filepath.Dir(path))
@@ -1200,7 +1201,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 	for _, c := range calls {
 		t.Run(c.name+" under an open DB whose private directory is gone", func(t *testing.T) {
 			path := newStore(t)
-			l := holdLock(t, path)
+			l := holdLock(t, path, nil)
 			holdWithDB(t, path, l)
 			if err := os.RemoveAll(privateOf(path)); err != nil {
 				t.Fatal(err)
@@ -1212,7 +1213,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 	}
 	t.Run("ClearInstall while a Live starts over a standing mark", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := l.MarkInstall([]byte("r")); err != nil {
 			t.Fatal(err)
 		}
@@ -1256,7 +1257,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 	})
 	t.Run("InstallMark and PruneCopies under an open DB", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		old := takeCopy(t, l, gen)
 		newest := takeCopy(t, l, gen)
 		holdWithDB(t, path, l)
@@ -1266,7 +1267,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 		if err := l.PruneCopies(1); err != nil {
 			t.Errorf("PruneCopies = %v, want nil", err)
 		}
-		if got, err := bolttable.Copies(path); err != nil || len(got) != 1 || got[0].N != newest.N || newest.N <= old.N {
+		if got, err := bolttable.Copies(path, nil); err != nil || len(got) != 1 || got[0].N != newest.N || newest.N <= old.N {
 			t.Errorf("Copies after PruneCopies(1) = %+v, %v, want only copy %d (of %d and %d)", got, err, newest.N, old.N, newest.N)
 		}
 	})

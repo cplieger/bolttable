@@ -135,7 +135,7 @@ func runLiveClose(w *workload) error {
 	if err = <-done; err != nil {
 		return fmt.Errorf("the Live's close: %w", err)
 	}
-	lock, err := bolttable.TryLockPath(storePath(w.dir))
+	lock, err := bolttable.TryLockPath(storePath(w.dir), nil)
 	if err != nil {
 		return fmt.Errorf("the Live's close left the lease held: %w", err)
 	}

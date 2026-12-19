@@ -131,7 +131,7 @@ func TestLiveReopenPhaseRunsItsHooksAtEachOpen(t *testing.T) {
 	if last := operationSteps(t, segs[len(segs)-1], lastOp-liveOps); last[len(last)-1][0] != lastOp {
 		t.Errorf("the run's last operation is %d, want %d", last[len(last)-1][0], lastOp)
 	}
-	lock, err := bolttable.TryLockPath(storePath(img.dir))
+	lock, err := bolttable.TryLockPath(storePath(img.dir), nil)
 	if err != nil {
 		t.Fatalf("the Live's close left the lease held: %v", err)
 	}

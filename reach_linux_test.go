@@ -102,7 +102,8 @@ func only(reach map[string]string, files ...string) map[string]string {
 
 // TestReachIsReportedNotRefused gives each file and directory bolttable
 // checks a mode its group can reach: the call succeeds and logs one
-// warning for it, naming who else can reach it.
+// warning for it on the logger of its open, Lock or listing (slog.Default
+// when that is nil), naming who else can reach it.
 func TestReachIsReportedNotRefused(t *testing.T) {
 	type want map[string]string
 	cases := []struct {
@@ -132,19 +133,17 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 		{"the live file a copy reads", func(t *testing.T, l *slog.Logger) (want, error) {
 			path := newStore(t)
 			chmodPath(t, path, 0o640)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
-			_, err := holdLock(t, path).TakeCopy(t.Context(), gen)
+			_, err := holdLock(t, path, l).TakeCopy(t.Context(), gen)
 			return want{"data": reachOf(path)}, err
 		}},
 		{"the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
 			path := newStore(t)
-			lock := holdLock(t, path)
+			lock := holdLock(t, path, l)
 			if err := lock.MarkInstall([]byte("r")); err != nil {
 				t.Fatal(err)
 			}
 			mark := filepath.Join(privateOf(path), "install.mark")
 			chmodPath(t, mark, 0o640)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
 			record, ok, err := lock.InstallMark()
 			if err == nil && (!ok || string(record) != "r") {
 				t.Errorf("InstallMark = %q, %v, want the mark's record", record, ok)
@@ -174,47 +173,57 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 		}},
 		{"a new install mark whose mode the filesystem did not store", func(t *testing.T, l *slog.Logger) (want, error) {
 			path := newStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			t.Cleanup(bolttable.SetEnforceMode(notStored))
 			err := lock.MarkInstall([]byte("r"))
 			return want{"install_mark": reachOf(filepath.Join(privateOf(path), "install.mark"))}, err
 		}},
 		{"a listing of copies", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
-			_, err := bolttable.Copies(path)
+			_, err := bolttable.Copies(path, l)
 			return only(reach, "private_dir", "copies"), err
+		}},
+		{"a listing of copies with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, reach := reachableStore(t)
+			t.Cleanup(bolttable.SetDefaultLogger(l))
+			_, err := bolttable.Copies(path, nil)
+			return only(reach, "private_dir", "copies"), err
+		}},
+		{"a fresh work name", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, reach := reachableStore(t)
+			_, err := holdLock(t, path, l).WorkFile("new")
+			return only(reach, "private_dir", "work", "copies"), err
+		}},
+		{"a read of the install mark through a Lock taken with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, reach := reachableStore(t)
+			t.Cleanup(bolttable.SetDefaultLogger(l))
+			_, _, err := holdLock(t, path, nil).InstallMark()
+			return only(reach, "private_dir"), err
 		}},
 		{"a prune of copies", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			return only(reach, "private_dir", "copies"), lock.PruneCopies(1)
 		}},
 		{"a clean-up of work/", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			return only(reach, "private_dir", "work", "copies"), lock.ClearWork()
 		}},
 		{"a read of the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			_, _, err := lock.InstallMark()
 			return only(reach, "private_dir"), err
 		}},
 		{"a clear of the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			return only(reach, "private_dir"), lock.ClearInstall()
 		}},
 		{"the layout rewrite", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			lock := holdLock(t, path)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+			lock := holdLock(t, path, l)
 			return only(reach, "private_dir"), seam.RewriteLayout(lock, 0)
 		}},
 	}
@@ -266,10 +275,15 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 	}})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			strayRec, stray := newRecorder()
+			t.Cleanup(bolttable.SetDefaultLogger(stray))
 			rec, logger := newRecorder()
 			w, err := c.run(t, logger)
 			if err != nil {
 				t.Fatalf("= %v, want nil: who else can reach a file is reported, never refused", err)
+			}
+			if s := reachLines(t, strayRec, filepath.Dir(t.TempDir())); len(s) != 0 {
+				t.Errorf("bolttable.file.reachable lines %v on slog.Default, want each on the call's logger", s)
 			}
 			got := reachLines(t, rec, filepath.Dir(t.TempDir()))
 			if len(got) != len(w) {

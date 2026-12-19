@@ -407,7 +407,7 @@ func TestFailedOpenClosesEverything(t *testing.T) {
 				if g := engineGoroutines(t); len(g) != 0 {
 					t.Errorf("library goroutines still run:\n%s", strings.Join(g, "\n\n"))
 				}
-				l, err := bolttable.TryLockPath(path)
+				l, err := bolttable.TryLockPath(path, nil)
 				if err != nil {
 					t.Fatalf("the lease is still held: %v", err)
 				}
@@ -739,7 +739,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			s := storeSchema(t)
 			var l *bolttable.Lock
 			if c.lock {
-				l = holdLock(t, path)
+				l = holdLock(t, path, nil)
 			}
 			var ours int
 			t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
@@ -876,7 +876,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = r.Close(closeContext(t)) }()
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := l.Install(filepath.Base(stageStore(t, l, "new"))); err != nil {
 			t.Fatal(err)
 		}

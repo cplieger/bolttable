@@ -69,9 +69,8 @@ type OfflinePart struct {
 // OfflineConfig is what storecmd runs the engine on, and what the running
 // app's Snapshot exports with.
 type OfflineConfig struct {
-	// Logger receives every command's events, snapshot's and the core's,
-	// but for the parts' leases, which log through slog.Default. nil is
-	// slog.Default.
+	// Logger receives every command's events, snapshot's and the core's.
+	// nil is slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
 	// Accounts.Schema.
@@ -210,7 +209,7 @@ func (o *Offline) hold(ctx context.Context, c *OfflineConfig) error {
 		if err := ops.makeParent(filepath.Dir(path), c.Logger); err != nil {
 			return fmt.Errorf("snapshot: lease %s: %w", part, pathfree.Free(err, nil, nil))
 		}
-		l, err := ops.tryLock(path)
+		l, err := ops.tryLock(path, c.Logger)
 		if err != nil {
 			return fmt.Errorf("snapshot: lease %s: %w", part, err)
 		}

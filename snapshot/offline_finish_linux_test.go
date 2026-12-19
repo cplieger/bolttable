@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,7 +66,7 @@ func plant(t *testing.T, path string, p install) {
 			t.Fatal(err)
 		}
 	}
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func plant(t *testing.T, path string, p install) {
 func stageName(t *testing.T, path string) string {
 	t.Helper()
 	privateDir(t, filepath.Dir(path))
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +206,13 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
-	t.Run("a marker its group can read: installed, the marker cleared", func(t *testing.T) {
+	t.Run("a marker its group can read: installed, the marker cleared, a warning on the config's logger", func(t *testing.T) {
 		c := validConfig(t)
+		var logged, stray bytes.Buffer
+		c.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&stray, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 		a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
 		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
 		plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
@@ -222,6 +228,13 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Accounts.Path))
 		wantAbsent(t, markPath(c.Product.Path))
+		const warning = `"msg":"bolttable.file.reachable","file":"install_mark"`
+		if n := strings.Count(logged.String(), warning); n != 2 {
+			t.Errorf("%d install mark warnings on OfflineConfig.Logger, want one for each part:\n%s", n, logged.String())
+		}
+		if strings.Contains(stray.String(), "bolttable.file.reachable") {
+			t.Errorf("a reach warning on slog.Default:\n%s", stray.String())
+		}
 	})
 	t.Run("the finish calls no part's Op", func(t *testing.T) {
 		c := validConfig(t)

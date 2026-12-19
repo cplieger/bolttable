@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 )
 
@@ -15,7 +16,9 @@ var errUnsupportedPlatform = fmt.Errorf("bolttable: stores open on Linux only: %
 
 func releaseEngineFile(*os.File) {}
 
-func lockPath(context.Context, string, bool) (*Lock, error) { return nil, errUnsupportedPlatform }
+func lockPath(context.Context, string, bool, *slog.Logger) (*Lock, error) {
+	return nil, errUnsupportedPlatform
+}
 
 func openStore(context.Context, string, *Schema, *Options, *birth, openAs) (*DB, error) {
 	return nil, errUnsupportedPlatform
@@ -25,7 +28,7 @@ func openReadOnly(context.Context, string, *Schema, ReadOptions) (*ReadDB, error
 	return nil, errUnsupportedPlatform
 }
 
-func listCopies(string) ([]Copy, error) { return nil, errUnsupportedPlatform }
+func listCopies(string, *slog.Logger) ([]Copy, error) { return nil, errUnsupportedPlatform }
 
 func (*Lock) workFile(string) (string, error) { return "", errUnsupportedPlatform }
 

@@ -526,7 +526,7 @@ func waitDraining(t *testing.T, l *bolttable.Live) {
 
 func TestLockReleaseAfterLiveClose(t *testing.T) {
 	path, s, _ := liveStore(t)
-	lock, err := bolttable.TryLockPath(path)
+	lock, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestLockReleaseAfterLiveClose(t *testing.T) {
 	if err := l.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
-	if other, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+	if other, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 		if other != nil {
 			_ = other.Release()
 		}
@@ -565,7 +565,7 @@ func TestLockReleaseAfterLiveClose(t *testing.T) {
 	if err := lock.Release(); err != nil {
 		t.Errorf("the first Release after the terminal Close = %v, want nil", err)
 	}
-	other, err := bolttable.TryLockPath(path)
+	other, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Errorf("TryLockPath after the Release = %v, want the lease", err)
 	} else {
@@ -597,7 +597,7 @@ func TestCloseReleasesLockOnEveryPath(t *testing.T) {
 				t.Errorf("the process holds %d descriptors of the data file after Close", n)
 			}
 			childFlocksOnce(t, path)
-			other, err := bolttable.TryLockPath(path)
+			other, err := bolttable.TryLockPath(path, nil)
 			if err != nil {
 				t.Errorf("TryLockPath after Close = %v, want the lease released", err)
 			} else {

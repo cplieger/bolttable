@@ -295,7 +295,7 @@ func TestSpaceReadsTheOpenFile(t *testing.T) {
 		other := newFixture(t)
 		fillUsers(t, other, 1, 1<<10)
 		closeDB(t, other.db)
-		lock, err := bolttable.LockPath(t.Context(), f.path)
+		lock, err := bolttable.LockPath(t.Context(), f.path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -652,7 +652,7 @@ func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 
 func lockedOptions(t *testing.T, path string) bolttable.Options {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +825,7 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Put([]byte{0, 0, 0, 0, 0, 0, 2}, []byte(`{"n":2}`))
 	})
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

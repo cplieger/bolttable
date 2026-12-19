@@ -262,7 +262,7 @@ func TestOpenOfflineLeases(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = holder.Close() })
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		_, err = OpenOffline(ctx, c)
 		for _, want := range []error{bolttable.ErrLocked, sealed.ErrKeyFileInUse, filesafe.ErrLeaseHeld} {

@@ -227,7 +227,7 @@ func readBeginFaultChild(path string) error {
 		return err
 	}
 	bolttable.SetBeginHook(func() error {
-		memoryFault()
+		injectFault()
 		return nil
 	})
 	err = db.View(context.Background(), func(*bolttable.ReadTx) error { return nil })
@@ -243,42 +243,63 @@ func writeBeginFaultChild(path string) error {
 	}
 	bolttable.SetFaultHook(func(site string) {
 		if site == "write begin" {
-			memoryFault()
+			injectFault()
 		}
 	})
 	_, err = l.TakeCopy(context.Background(), gen)
 	return fmt.Errorf("a TakeCopy whose destination begin met a memory fault answered %v", err)
 }
 
-func TestBeginFaultEndsTheProcess(t *testing.T) {
-	path := newStore(t)
-	for _, action := range []string{"read-begin-fault", "write-begin-fault"} {
-		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(), childEnv+"="+action, childEnv+"_PATH="+path)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		select {
-		case err := <-done:
-			if err == nil || !strings.Contains(stderr.String(), "unexpected fault address") {
-				t.Fatalf("child %s answered %v: %s, want it ended by the fault", action, err, stderr.String())
-			}
-		case <-time.After(time.Minute):
-			_ = cmd.Process.Kill()
-			<-done
-			t.Fatalf("child %s still ran a minute after the fault", action)
-		}
+// faultInjected starts the line a begin-fault child writes to stderr
+// before its injected fault, followed by the faulting address.
+const faultInjected = "fault injected at "
+
+// injectFault reads a page no access may read after naming its address on
+// stderr, so the parent credits only the fault at that address.
+func injectFault() {
+	b, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_NONE, unix.MAP_ANON|unix.MAP_PRIVATE)
+	if err != nil {
+		panic(err)
 	}
-	failEngineOpen(t, func(string) error {
-		memoryFault()
-		return nil
+	_, _ = fmt.Fprintf(os.Stderr, "%s%p\n", faultInjected, &b[0])
+	faultSink = b[0]
+}
+
+func TestBeginFaultEndsTheProcess(t *testing.T) {
+	for _, action := range []string{"read-begin-fault", "write-begin-fault"} {
+		t.Run(action, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0])
+			cmd.Env = append(os.Environ(), childEnv+"="+action, childEnv+"_PATH="+newStore(t))
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				_, after, named := strings.Cut(stderr.String(), faultInjected)
+				addr, _, _ := strings.Cut(after, "\n")
+				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
+					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
+				}
+			case <-time.After(time.Minute):
+				_ = cmd.Process.Kill()
+				<-done
+				t.Fatal("child still ran a minute after the fault")
+			}
+		})
+	}
+	t.Run("an engine open's fault is answered", func(t *testing.T) {
+		path := newStore(t)
+		failEngineOpen(t, func(string) error {
+			memoryFault()
+			return nil
+		})
+		_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		faulted(t, err)
 	})
-	_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	faulted(t, err)
 }
 
 // pageZeroUnreadableChild opens path read-only with page zero of the

@@ -113,15 +113,16 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	return max(pages, 0)*ps + int64(src.AllocSize)
 }
 
-// writeCopy opens an engine on a duplicate of dst's descriptor with the
-// fixed options and writes every bucket, key, value and bucket sequence
-// read reaches into it in key order, leaving out the left-out keys. Each
-// engine and system call's error is projected where it is made, and the
-// library's own refusals pass whole; an open or write that answers ENOSPC
-// or EDQUOT is a *SpaceError for the caller to complete, beside the
+// writeCopy writes every bucket, key, value and bucket sequence read
+// reaches into dst in key order, leaving out the left-out keys, through an
+// engine of its own on a close-on-exec duplicate of dst's descriptor,
+// closed on every way out while dst stays open for its publication.
+// Each engine and system call's error is projected where it is made, and
+// the library's own refusals pass whole; an open or write that answers
+// ENOSPC or EDQUOT is a *SpaceError for the caller to complete, beside the
 // engine rollback's panic if there was one.
 func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
-	fd, err := unix.Dup(int(dst.Fd()))
+	fd, err := unix.FcntlInt(dst.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return free(err)
 	}

@@ -7,7 +7,7 @@ require (
 	github.com/cplieger/go/apptest v1.0.0-dev.17
 	github.com/cplieger/go/errcode v1.0.0-dev.9
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.55
-	github.com/cplieger/go/httpwire v1.0.0-dev.70
+	github.com/cplieger/go/httpwire v1.0.0-dev.76
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.33
 )
 

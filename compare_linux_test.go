@@ -993,6 +993,10 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		{"an index under a new revision", "the rebuild", "", "index by_n (revision i2)", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
 		{"an index no longer declared", "the rebuild", "", "index [*] (revision [*])", base.declaring(index("by_n", "i1", false)), base},
 		{"a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(counter("c1"))},
+		{"an index added beside a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			index("by_n", "i1", false)(t, tables)
+			counter("c1")(t, tables)
+		})},
 		{"a counter under a new revision", "the rebuild", "", "counter rows (revision c2)", base.declaring(counter("c1")), base.declaring(counter("c2"))},
 		{"a counter no longer declared", "the rebuild", "", "counter [*] (revision [*])", base.declaring(counter("c1")), base},
 		{"a unique index added", "the unique-index build", "", "unique index by_n (revision u1)", base, base.declaring(index("by_n", "u1", true))},

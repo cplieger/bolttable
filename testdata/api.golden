@@ -875,7 +875,7 @@ type DamagedRows struct {
 	Keys             []string
 	Count            int
 }
-    DamagedRows is one table's rows the decode pass skipped.
+    DamagedRows is one table's rows the decode pass or staging skipped.
 
 type DeclarationDigest struct {
 	Namespace string   // the namespace ID
@@ -2199,8 +2199,8 @@ type UpgradeReport struct {
 	// Cleared holds the journal entries the open's clears wrote, each with
 	// its reason and typed findings (JournalEntry.Findings).
 	Cleared []JournalEntry
-	// Damaged lists, per table, the rows the decode pass could not parse:
-	// table ID, count, up to 8 key fingerprints.
+	// Damaged lists, per table, the rows the decode pass or staging could
+	// not read: table ID, count, up to 8 key fingerprints.
 	Damaged []DamagedRows
 	// Attempt is the attempt number the open's library transactions ran
 	// under; 0 when the open changed nothing.
@@ -2349,14 +2349,26 @@ the revision that wrote the old ones, nor keeps one its codec no longer reads:
 that fails, printing a fresh revision to declare. Every failure names the case,
 what changed and the regeneration command.
 
+CONSTANTS
+
+const (
+	StepRetireAttempt = UpgradeStepKind(seam.StepRetireAttempt) // moving an earlier attempt's staging to the retired area
+	StepChunk         = UpgradeStepKind(seam.StepChunk)         // one staging chunk's transaction
+	StepCopy          = UpgradeStepKind(seam.StepCopy)          // the copies/old-<n> copy
+	StepCommit        = UpgradeStepKind(seam.StepCommit)        // the commit point's transaction
+	StepRetiredChunk  = UpgradeStepKind(seam.StepRetiredChunk)  // one transaction of the retired area's deletion
+)
+    The step kinds, in the order an open's upgrade reaches them.
+
+
 VARIABLES
 
-var ErrCrash = errors.New("bolttabletest: simulated crash")
-    ErrCrash, returned by Faults.Upgrade, stops the work at that step as a
-    process kill would: nothing after the step runs, no earlier committed step
-    is rolled back or cleaned up, and an open's lease is released. An open
-    answers an error wrapping ErrCrash; the retired area's deletion stops until
-    the next open.
+var ErrCrash = seam.ErrCrash
+    ErrCrash stops the work at the step whose Faults.Upgrade returns it, as a
+    process kill would: nothing after the step runs and no earlier committed
+    step is rolled back or cleaned up. The open answers an error wrapping it:
+    a DB's open releases its lease, and a Live keeps its lease and is left with
+    no open. The retired area's deletion stops until the next open.
 
 
 FUNCTIONS
@@ -2548,13 +2560,6 @@ type UpgradeStepKind uint8
     UpgradeStepKind names a step of the upgrade at open at which Faults.Upgrade
     is asked.
 
-const (
-	StepRetireAttempt UpgradeStepKind = iota + 1 // moving an earlier attempt's staging to the retired area
-	StepChunk                                    // one staging chunk's transaction
-	StepCopy                                     // the copies/old-<n> copy
-	StepCommit                                   // the commit point's transaction
-	StepRetiredChunk                             // one transaction of the retired area's deletion
-)
 
 ==> github.com/cplieger/bolttable/v2/internal/crashload
 Command crashload is bolttable's crash-image suite: "crashload suite -work
@@ -2674,8 +2679,8 @@ package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 Package seam holds the test hooks through which the test kits reach the core's
 unexported test faults and fixture rewrite, and the declaration readers through
 which bolttabletest's golden helpers call declared functions no exported handle
-exposes. The core assigns each hook when it is initialised, RewriteLayout on
-Linux only, and bolttabletest assigns ErrCrash; nothing else assigns them.
+exposes. The core assigns each one when it is initialised, RewriteLayout on
+Linux only; nothing else assigns them.
 
 CONSTANTS
 
@@ -2720,10 +2725,9 @@ var DescribeCounter func(c any) (d Declaration, ok bool)
     DescribeCounter is assigned by the core: it answers a *bolttable.Counter's
     declaration, ok false for any other value.
 
-var ErrCrash error
-    ErrCrash is assigned by bolttabletest: its ErrCrash, which Faults.Upgrade
-    answers to stop the work at that step with nothing cleaned up. It stays nil
-    in a program that does not import the kit, which sets no Faults.
+var ErrCrash = errors.New("bolttabletest: simulated crash")
+    ErrCrash is bolttabletest.ErrCrash, which Faults.Upgrade answers to stop the
+    work at that step with nothing cleaned up.
 
 var RewriteLayout func(lock any, offset int) error
     RewriteLayout is assigned by the core on Linux, for the test kits' fixtures:

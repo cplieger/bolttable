@@ -28,43 +28,36 @@ const (
 	chunkBytes = 8 << 20
 )
 
-// stagedTable is one stored table the plan builds structures over, with
-// what its staging found.
 type stagedTable struct {
 	d       *tableDef
 	indexes []*indexDef
 	damaged DamagedRows
 }
 
+// stagedTables groups the indexes staging builds by their table, in the
+// order of builds.
+func stagedTables(builds []*indexDef) []*stagedTable {
+	var out []*stagedTable
+	for _, ix := range builds {
+		i := slices.IndexFunc(out, func(t *stagedTable) bool { return t.d == ix.table })
+		if i < 0 {
+			out, i = append(out, &stagedTable{d: ix.table}), len(out)
+		}
+		out[i].indexes = append(out[i].indexes, ix)
+	}
+	return out
+}
+
 // stage builds each structure of p over its table's stored rows in
 // staging, one table at a time, in chunks, each its own library write
 // transaction; the first takes the attempt number and writes attempt. A
 // row that does not parse or decode gives no entries and is counted
-// damaged.
+// damaged, and a staged table's damage replaces the decode pass's.
 func (p *plan) stage(ctx context.Context, h *handle) error {
 	n := 0
 	for _, t := range p.staged {
-		var after []byte
-		for done := false; !done; {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			n++
-			var c chunkResult
-			if err := libraryTx(h, seam.StepChunk, n, func(ph *physical) (err error) {
-				c, err = p.chunk(ph, t, after)
-				return err
-			}); err != nil {
-				return err
-			}
-			if p.attempt == 0 {
-				p.attempt = c.attempt
-			}
-			t.damaged.Count += c.damaged
-			for _, k := range c.keys {
-				t.damaged.Keys = appendKey(t.damaged.Keys, k)
-			}
-			after, done = c.last, c.done
+		if err := p.stageTable(ctx, h, t, &n); err != nil {
+			return err
 		}
 	}
 	p.damaged = slices.DeleteFunc(p.damaged, func(dr DamagedRows) bool {
@@ -79,10 +72,36 @@ func (p *plan) stage(ctx context.Context, h *handle) error {
 	return nil
 }
 
-// chunkResult is what one committed chunk read: the last source key, done
-// once the table's rows ended, the damaged rows with their first
-// fingerprints, and the attempt number the chunk took, 0 when an earlier
-// chunk took it.
+// stageTable runs t's chunks until its rows end, n counting the open's
+// chunks.
+func (p *plan) stageTable(ctx context.Context, h *handle, t *stagedTable, n *int) error {
+	var after []byte
+	for done := false; !done; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		*n++
+		var c chunkResult
+		if err := libraryTx(h, seam.StepChunk, *n, func(ph *physical) (err error) {
+			c, err = p.chunk(ph, t, after)
+			return err
+		}); err != nil {
+			return err
+		}
+		if p.attempt == 0 {
+			p.attempt = c.attempt
+		}
+		t.damaged.Count += c.damaged
+		for _, k := range c.keys {
+			t.damaged.Keys = appendKey(t.damaged.Keys, k)
+		}
+		after, done = c.last, c.done
+	}
+	return nil
+}
+
+// chunkResult is what one committed chunk read; attempt is 0 when an
+// earlier chunk took the attempt number.
 type chunkResult struct {
 	last    []byte
 	keys    []string
@@ -91,57 +110,82 @@ type chunkResult struct {
 	done    bool
 }
 
-// chunk is one staging chunk of t's structures inside ph: it reads t's
-// rows in key order after the key after (from the first when nil) and
-// writes their entries into t's staged buckets.
+// chunk is one staging chunk of t inside ph, from the first row after the
+// key after, or the table's first row when after is nil. A row whose
+// entries would carry the chunk past chunkBytes starts the next chunk.
 func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, error) {
 	var res chunkResult
 	lib := ph.tx.Bucket(libraryBucket)
 	if p.attempt == 0 {
-		a, err := nextAttempt(lib)
+		a, err := beginAttempt(ph, lib)
 		if err != nil {
 			return res, err
 		}
-		if err := lib.Put(attemptKeyName, binary.BigEndian.AppendUint64(nil, a)); err != nil {
-			return res, engineFault("write the attempt record", err)
-		}
-		res.attempt, ph.writes = a, ph.writes+2
+		res.attempt = a
 	}
-	staged, err := stagedBuckets(lib, t)
+	staged, err := stagedBuckets(ph, lib, t, after == nil)
 	if err != nil {
 		return res, err
 	}
-	ph.writes++
 	fp := fileKey(ph.tx)
 	cur := tableBucket(ph.tx, t.d).Bucket(rowsBucket).Cursor()
-	k, v := cur.First()
-	if after != nil {
-		if k, v = cur.Seek(after); k != nil && bytes.Equal(k, after) {
-			k, v = cur.Next()
-		}
-	}
-	rows, size := 0, 0
-	for ; k != nil && rows < chunkRows && size < chunkBytes; k, v = cur.Next() {
-		rows++
-		res.last = bytes.Clone(k)
-		n, ok, err := t.stageRow(staged, res.last, v, func() string { return fp.of(res.last) })
+	k, v := resume(cur, after)
+	for rows, size := 0, 0; k != nil && rows < chunkRows; k, v = cur.Next() {
+		key := bytes.Clone(k)
+		entries, ok, err := t.rowEntries(key, v, func() string { return fp.of(key) })
 		if err != nil {
+			return res, err
+		}
+		n := entries.size()
+		if rows > 0 && size+n > chunkBytes {
+			break
+		}
+		if err := entries.write(staged); err != nil {
 			return res, err
 		}
 		if !ok {
 			res.damaged++
-			res.keys = appendKey(res.keys, fp.of(res.last))
+			res.keys = appendKey(res.keys, fp.of(key))
 		}
-		size += n
-		ph.writes += n
+		rows, size, res.last = rows+1, size+n, key
+		ph.writes += len(entries)
 	}
 	res.done = k == nil
 	return res, nil
 }
 
-// stagedBuckets answers each of t's staged buckets in its order, creating
-// staging/<namespace ID>/<table ID>/<name> where the chunk is the first.
-func stagedBuckets(lib *bbolt.Bucket, t *stagedTable) ([]*bbolt.Bucket, error) {
+// beginAttempt takes the next attempt number in lib and writes attempt,
+// the record of the attempt staging runs under.
+func beginAttempt(ph *physical, lib *bbolt.Bucket) (uint64, error) {
+	a, err := nextAttempt(lib)
+	if err != nil {
+		return 0, err
+	}
+	if err := lib.Put(attemptKeyName, binary.BigEndian.AppendUint64(nil, a)); err != nil {
+		return 0, engineFault("write the attempt record", err)
+	}
+	ph.writes += 2
+	return a, nil
+}
+
+// resume places cur on the first row after the key after, or on the first
+// row when after is nil.
+func resume(cur *bbolt.Cursor, after []byte) (k, v []byte) {
+	if after == nil {
+		return cur.First()
+	}
+	if k, v = cur.Seek(after); k != nil && bytes.Equal(k, after) {
+		return cur.Next()
+	}
+	return k, v
+}
+
+// stagedBuckets answers each of t's staged buckets in its order, under
+// staging/<namespace ID>/<table ID>/, which the table's first chunk creates.
+func stagedBuckets(ph *physical, lib *bbolt.Bucket, t *stagedTable, first bool) ([]*bbolt.Bucket, error) {
+	if first {
+		ph.writes += 1 + len(t.indexes)
+	}
 	b := lib
 	for _, name := range [][]byte{stagingBucket, []byte(t.d.ns.id), []byte(t.d.id)} {
 		next, err := b.CreateBucketIfNotExists(name)
@@ -161,38 +205,58 @@ func stagedBuckets(lib *bbolt.Bucket, t *stagedTable) ([]*bbolt.Bucket, error) {
 	return out, nil
 }
 
-// stageRow writes the entries of the stored row key, value into each of
-// t's staged buckets and answers the bytes written; ok is false, with
-// nothing written, for a row whose key does not parse or whose value does
-// not decode, or a nested bucket at the key. A declared function's
-// failure, or an entry the store cannot hold, refuses the open.
-func (t *stagedTable) stageRow(staged []*bbolt.Bucket, key, value []byte, fp func() string) (n int, ok bool, err error) {
+// stagedEntry is one entry a row gives the staged bucket of t's i-th index.
+type stagedEntry struct {
+	key, value []byte
+	i          int
+}
+
+type stagedEntries []stagedEntry
+
+func (es stagedEntries) size() (n int) {
+	for _, e := range es {
+		n += len(e.key) + len(e.value)
+	}
+	return n
+}
+
+func (es stagedEntries) write(staged []*bbolt.Bucket) error {
+	for _, e := range es {
+		if err := staged[e.i].Put(e.key, e.value); err != nil {
+			return engineFault("write a staged entry", err)
+		}
+	}
+	return nil
+}
+
+// rowEntries answers the entries the stored row key, value gives t's
+// indexes; ok is false, with none, for a row whose key does not parse or
+// whose value does not decode, or a nested bucket at the key. A declared
+// function's failure, or an entry the store cannot hold, refuses the open.
+func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEntries, bool, error) {
 	d := t.d
 	if value == nil {
-		return 0, false, nil
+		return nil, false, nil
 	}
 	ck, err := d.parse(bytes.Clone(key))
 	if err != nil {
-		return 0, false, nil
+		return nil, false, nil
 	}
 	cv, err := d.readDerived(bytes.Clone(d.headerPrefix(value)), true)
 	if err != nil {
-		return 0, false, nil
+		return nil, false, nil
 	}
+	var out stagedEntries
 	for i, ix := range t.indexes {
 		entries, err := ix.entriesOf(ck, cv, key, fp)
 		if err != nil {
-			return 0, false, d.stagingRefusal(ix, fp(), err)
+			return nil, false, d.stagingRefusal(ix, fp(), err)
 		}
 		for _, e := range entries {
-			sk, sv := ix.storedKey(e.Key, key), ix.storedValue(e.Value, key)
-			if err := staged[i].Put(sk, sv); err != nil {
-				return 0, false, engineFault("write a staged entry", err)
-			}
-			n += len(sk) + len(sv)
+			out = append(out, stagedEntry{key: ix.storedKey(e.Key, key), value: ix.storedValue(e.Value, key), i: i})
 		}
 	}
-	return n, true, nil
+	return out, true, nil
 }
 
 // stagingRefusal is the open's refusal of a structure of d whose function
@@ -256,15 +320,35 @@ func libraryTx(h *handle, step uint8, n int, write func(ph *physical) error) (er
 	if err := h.ws.upgradeFault(step, n); err != nil {
 		return err
 	}
-	return h.commit(ph, true)
+	if err := h.commit(ph, true); err != nil {
+		if ph.interrupted || errors.Is(err, ErrCommitUnknown) {
+			return halted{err}
+		}
+		return err
+	}
+	return nil
 }
 
-// upgradeFault asks the test fault at step's n-th run; nil outside tests.
+// halted is a failure after which an open writes nothing more on its
+// engine and leaves its attempt to the next open: a simulated crash, or a
+// library commit whose outcome is unknown or that a fault or a panic ended
+// inside the engine, whose in-memory state may still hold the pages that
+// commit took.
+type halted struct{ error }
+
+func (e halted) Unwrap() error { return e.error }
+
+// upgradeFault asks the test fault at step's n-th run, a crash it answers
+// halting the work; nil outside tests.
 func (ws *writeState) upgradeFault(step uint8, n int) error {
 	if ws.faults.Upgrade == nil {
 		return nil
 	}
-	return ws.faults.Upgrade(step, n)
+	err := ws.faults.Upgrade(step, n)
+	if errors.Is(err, seam.ErrCrash) {
+		return halted{err}
+	}
+	return err
 }
 
 // moveStaged moves each staged bucket of p from staging into its live
@@ -274,23 +358,28 @@ func (p *plan) moveStaged(tx *bbolt.Tx) error {
 	lib := tx.Bucket(libraryBucket)
 	for _, t := range p.staged {
 		from := lib.Bucket(stagingBucket).Bucket([]byte(t.d.ns.id)).Bucket([]byte(t.d.id))
-		to := tableBucket(tx, t.d)
 		for _, ix := range t.indexes {
-			if to.Bucket(ix.bucket) != nil {
-				out, err := retiredParent(lib, p.attempt, t.d.ns.id, t.d.id)
-				if err != nil {
-					return err
-				}
-				if err := moveBucket(to, out, ix.bucket); err != nil {
-					return err
-				}
-			}
-			if err := moveBucket(from, to, ix.bucket); err != nil {
+			if err := p.moveIn(lib, from, tableBucket(tx, t.d), t.d, ix.bucket); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// moveIn moves the staged bucket name of d from from into d's table
+// bucket to, after moving a bucket standing there into the retired area.
+func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) error {
+	if to.Bucket(name) != nil {
+		out, err := retiredParent(lib, p.attempt, d.ns.id, d.id)
+		if err != nil {
+			return err
+		}
+		if err := moveBucket(to, out, name); err != nil {
+			return err
+		}
+	}
+	return moveBucket(from, to, name)
 }
 
 // endAttempt is the commit point's clean-up: attempt and the staging

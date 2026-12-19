@@ -400,8 +400,16 @@ func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error
 }
 
 // childKeys answers the encoded keys of the children the walk's first
-// level reaches from the encoded parent key in r.
+// level reaches from the encoded parent key in r, admitted as a read of
+// the child table and of the index the walk goes through.
 func (cs *cascadeDef) childKeys(r *ReadTx, parent []byte) ([][]byte, error) {
+	absent, err := r.admitRead(cs.child, "CascadeChildren")
+	if err == nil && !absent && cs.via != nil {
+		absent, err = r.admitIndex(cs.via, "CascadeChildren")
+	}
+	if err != nil || absent {
+		return nil, err
+	}
 	pk, err := cs.parent.parse(bytes.Clone(parent))
 	if err != nil {
 		return nil, fmt.Errorf("%w: cascade %s: the parent key does not parse", ErrMisuse, cs.qualified())

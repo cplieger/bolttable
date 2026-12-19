@@ -433,7 +433,7 @@ func (op *opening) upgrade(h *handle, p *plan, earlier bool) error {
 		}
 	}
 	err := op.apply(h, p)
-	if err != nil && len(p.staged) > 0 && p.attempt != 0 && !errors.Is(err, seam.ErrCrash) && !errors.Is(err, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+	if _, stop := errors.AsType[halted](err); err != nil && !stop && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
 		if rerr := retireAttempt(h); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
@@ -442,9 +442,12 @@ func (op *opening) upgrade(h *handle, p *plan, earlier bool) error {
 }
 
 // apply stages p's structures, takes the copy a clear needs and runs the
-// commit point.
+// commit point, the open's context checked before each.
 func (op *opening) apply(h *handle, p *plan) error {
 	if err := p.stage(op.ctx, h); err != nil {
+		return err
+	}
+	if err := op.ctx.Err(); err != nil {
 		return err
 	}
 	if len(p.cleared) > 0 {
@@ -456,6 +459,9 @@ func (op *opening) apply(h *handle, p *plan) error {
 			return err
 		}
 		op.copy = c
+		if err := op.ctx.Err(); err != nil {
+			return err
+		}
 	}
 	return commitPoint(h, p)
 }
@@ -480,9 +486,11 @@ func (op *opening) readBack(p *plan) error {
 
 // upgradeFailed is err, a failure of the open's upgrade steps, joined
 // under ErrUpgrade; a context error stays the caller's own, and a
-// declaration's refusal, a *ContractError, stays as it is.
+// declaration's refusal, a *ContractError, stays as it is, unless a
+// retirement after either halted the open.
 func upgradeFailed(err error) error {
-	if _, refused := errors.AsType[*ContractError](err); refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	_, refused := errors.AsType[*ContractError](err)
+	if _, stop := errors.AsType[halted](err); !stop && (refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrUpgrade, err)

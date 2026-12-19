@@ -42,7 +42,8 @@ func nextAttempt(lib *bbolt.Bucket) (uint64, error) {
 // retiredParent answers retired/<attempt>/ under lib, then each bucket of
 // path below it, creating each level it lacks.
 func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bucket, error) {
-	names := [][]byte{retiredBucket, binary.BigEndian.AppendUint64(nil, attempt)}
+	names := make([][]byte, 0, 2+len(path))
+	names = append(names, retiredBucket, binary.BigEndian.AppendUint64(nil, attempt))
 	for _, n := range path {
 		names = append(names, []byte(n))
 	}
@@ -69,13 +70,21 @@ func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 }
 
 // moveCleared moves each cleared table's whole bucket into
-// retired/<attempt>/<namespace ID>/ under its table ID, answering each
-// moved rows bucket's sequence by table ID.
+// retired/<attempt>/<namespace ID>/ under its table ID, taking the attempt
+// number when staging took none, and answers each moved rows bucket's
+// sequence by table ID.
 func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
 	}
 	lib := tx.Bucket(libraryBucket)
+	if p.attempt == 0 {
+		a, err := nextAttempt(lib)
+		if err != nil {
+			return nil, err
+		}
+		p.attempt = a
+	}
 	seqs := make(map[string]uint64, len(p.cleared))
 	for _, ct := range p.cleared {
 		nsb := tx.Bucket([]byte(ct.d.ns.id))

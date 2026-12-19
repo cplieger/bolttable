@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -188,8 +190,7 @@ func init() {
 }
 
 // TestReadOnlyOpenServesStoredFile pins a read-only open's clear arms and
-// its arm for an index a writable open builds; its counter arm lands with
-// the counter's staging.
+// its arm for an index a writable open builds.
 func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 	cl := clearable()
 	pending := func(t *testing.T, err error, what string) {
@@ -214,20 +215,28 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 		})
 	})
 	t.Run("an index a writable open builds", func(t *testing.T) {
-		path := createContract(t, cl)
-		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+		base := storedPair()
+		path := createContract(t, base)
+		putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
 		var ix *bolttable.Index[uint64, row]
-		build := cl.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		var owns *bolttable.Cascade
+		build := base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 			var err error
-			if ix, err = bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i1"}, rowEntries); err != nil {
+			if ix, err = bolttable.DefineIndex(tables["app.u"], "by_m", bolttable.IndexOptions{Revision: "i1"}, rowEntries); err != nil {
+				t.Fatal(err)
+			}
+			prefix := func(k uint64) []byte { return []byte(strconv.FormatUint(k, 10)) }
+			if owns, err = bolttable.DefineCascadeIndex(tables["app.t"], ix, "owns", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c1"}); err != nil {
 				t.Fatal(err)
 			}
 		})
 		readOnly(t, path, build, func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
-			if _, found, err := tables["app.t"].Get(r, 1); err != nil || !found {
+			if _, found, err := tables["app.u"].Get(r, 1); err != nil || !found {
 				t.Errorf("Get of the table the index is built over = %v, %v, want its row", found, err)
 			}
 			pending(t, ix.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil }), "Index.Scan")
+			_, err := seam.CascadeChildren(r, owns, binary.BigEndian.AppendUint64(nil, 1))
+			pending(t, err, "a cascade walk through it")
 		})
 	})
 	t.Run("a member a row holds, on a table clearable on both sides", func(t *testing.T) {

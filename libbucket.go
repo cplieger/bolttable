@@ -141,7 +141,7 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
 		return nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
 	}
-	if a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 || r != nil && len(r) != 8 {
+	if !recordsWell(lib) {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	if _, err := checkedHead(tx); err != nil {
@@ -165,6 +165,16 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 		}
 	}
 	return manifests, nil
+}
+
+// recordsWell reports whether lib's fixed-width records have their widths
+// (the fingerprint key, the generation, and the attempts and attempt
+// records where they stand) and a staging bucket stands only beside its
+// attempt record.
+func recordsWell(lib *bbolt.Bucket) bool {
+	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
+	return len(lib.Get(fpKeyName)) == len(fingerprintKey{}) && len(lib.Get(generationKeyName)) == 8 && (a == nil || len(a) == 8) &&
+		(r == nil || len(r) == 8) && (r != nil || lib.Bucket(stagingBucket) == nil)
 }
 
 // crossCheck requires ns, the namespace bucket of m, to hold a bucket for

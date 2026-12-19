@@ -43,7 +43,7 @@ func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolt
 
 // retiredFault returns o with Faults.Upgrade running f at each
 // transaction of the retired area's deletion.
-func retiredFault(o bolttable.Options, f func() error) bolttable.Options { //nolint:gocritic // hugeParam: Options by value, as Open takes it
+func retiredFault(o bolttable.Options, f func() error) bolttable.Options {
 	return bolttabletest.WithFaults(o, bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
 		if step.Kind == bolttabletest.StepRetiredChunk {
 			return f()

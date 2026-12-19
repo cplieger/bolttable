@@ -1,13 +1,13 @@
 // Package seam holds the test hooks through which the test kits reach the
 // core's unexported test faults and fixture rewrite, and the declaration
 // readers through which bolttabletest's golden helpers call declared
-// functions no exported handle exposes. The core assigns each hook when it
-// is initialised, RewriteLayout on Linux only, and bolttabletest assigns
-// ErrCrash; nothing else assigns them.
+// functions no exported handle exposes. The core assigns each one when it
+// is initialised, RewriteLayout on Linux only; nothing else assigns them.
 package seam
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -76,10 +76,9 @@ const (
 	StepRetiredChunk
 )
 
-// ErrCrash is assigned by bolttabletest: its ErrCrash, which Faults.Upgrade
-// answers to stop the work at that step with nothing cleaned up. It stays
-// nil in a program that does not import the kit, which sets no Faults.
-var ErrCrash error
+// ErrCrash is bolttabletest.ErrCrash, which Faults.Upgrade answers to stop
+// the work at that step with nothing cleaned up.
+var ErrCrash = errors.New("bolttabletest: simulated crash")
 
 // Commit is bolttabletest.Commit.
 type Commit struct {

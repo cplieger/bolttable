@@ -187,8 +187,8 @@ type readGate struct {
 	ce       *ContractError
 	blocked  map[string][]blockedStep
 	cleared  map[string]bool
-	created  []*tableDef
 	building map[*indexDef]bool
+	created  []*tableDef
 }
 
 // readGateOf decides a read-only open's readGate in tx.
@@ -280,7 +280,9 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	if err := c.compareCodecs(d, st); err != nil {
 		return err
 	}
-	c.structures(d, st)
+	if err := c.structures(d, st); err != nil {
+		return err
+	}
 	if st.rec.sealed && !d.sealed {
 		if rows := c.tx.Bucket([]byte(d.ns.id)).Bucket([]byte(d.id)).Bucket(rowsBucket); rows != nil {
 			if k, _ := rows.Cursor().First(); k != nil {
@@ -293,37 +295,63 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 
 // structures compares d's indexes and counters with the stored ones. A
 // non-unique index added under a bucket name no stored index holds is
-// staged; any other non-unique index or counter that differs needs the
-// rebuild, and a unique index is a constraint.
-func (c *comparison) structures(d *tableDef, st storedTable) {
+// staged, over a rows bucket that must stand; any other non-unique index
+// or counter that differs needs the rebuild, and a unique index is a
+// constraint.
+func (c *comparison) structures(d *tableDef, st storedTable) error {
 	built := d.derived()
 	for _, id := range st.entry.derived {
-		switch {
-		case slices.Contains(built, id):
-		case id.kind != 'u':
-			c.block(d, stepRebuild, new(d.derivedPiece(id)))
-		case removes(d, RemoveIndex, id.name, id.revision):
-			c.block(d, stepRemoval, new(d.derivedPiece(id)))
-		default:
-			c.constraint(d, FindingConstraint, d.derivedPiece(id))
-		}
+		c.storedStructure(d, id, built)
 	}
 	for _, id := range built {
-		switch {
-		case id.kind == 'i' && !slices.ContainsFunc(st.entry.derived, func(s derivedID) bool { return s.kind != 'c' && s.name == id.name }):
-			c.builds = append(c.builds, d.indexes[slices.IndexFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })])
-		case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
-			c.block(d, stepRebuild, new(d.derivedPiece(id)))
-		case id.kind != 'u':
-		case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
-			c.constraint(d, FindingReserved, d.derivedPiece(id))
-		case slices.Contains(st.entry.derived, id):
-		case st.m.clearable && d.ns.clearable:
-			c.clearTrigger(d, newFinding(FindingConstraint, d.derivedPiece(id)))
-		default:
-			c.block(d, stepUniqueBuild, new(d.derivedPiece(id)))
+		if err := c.declaredStructure(d, st, id); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// storedStructure is structures' check of the stored structure id against
+// the build's, built.
+func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedID) {
+	switch {
+	case slices.Contains(built, id):
+	case id.kind != 'u':
+		c.block(d, stepRebuild, new(d.derivedPiece(id)))
+	case removes(d, RemoveIndex, id.name, id.revision):
+		c.block(d, stepRemoval, new(d.derivedPiece(id)))
+	default:
+		c.constraint(d, FindingConstraint, d.derivedPiece(id))
+	}
+}
+
+// declaredStructure is structures' check of the declared structure id
+// against the table st stores.
+func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID) error {
+	switch {
+	case id.kind == 'i' && !st.indexNamed(id.name):
+		if tableBucket(c.tx, d).Bucket(rowsBucket) == nil {
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+		}
+		c.builds = append(c.builds, d.indexes[slices.IndexFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })])
+	case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
+		c.block(d, stepRebuild, new(d.derivedPiece(id)))
+	case id.kind != 'u':
+	case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
+		c.constraint(d, FindingReserved, d.derivedPiece(id))
+	case slices.Contains(st.entry.derived, id):
+	case st.m.clearable && d.ns.clearable:
+		c.clearTrigger(d, newFinding(FindingConstraint, d.derivedPiece(id)))
+	default:
+		c.block(d, stepUniqueBuild, new(d.derivedPiece(id)))
+	}
+	return nil
+}
+
+// indexNamed reports whether st records an index of either kind named
+// name, whose bucket is i:<name>.
+func (st storedTable) indexNamed(name string) bool {
+	return slices.ContainsFunc(st.entry.derived, func(id derivedID) bool { return id.kind != 'c' && id.name == name })
 }
 
 func (c *comparison) cascades() {
@@ -699,14 +727,7 @@ func (c *comparison) contractError() *ContractError {
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
-	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
-	for _, ix := range c.builds {
-		i := slices.IndexFunc(p.staged, func(t *stagedTable) bool { return t.d == ix.table })
-		if i < 0 {
-			p.staged, i = append(p.staged, &stagedTable{d: ix.table}), len(p.staged)
-		}
-		p.staged[i].indexes = append(p.staged[i].indexes, ix)
-	}
+	p := &plan{manifests: map[string][]byte{}, created: created, staged: stagedTables(c.builds), damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))
@@ -863,19 +884,11 @@ func commitPoint(h *handle, p *plan) error {
 }
 
 // write is the commit point's transaction: moves out and in first, before
-// any write into a moved bucket, then creations, records and the clean-up.
-// Every move runs under one attempt: staging's, or one the commit point
-// takes when it clears and nothing was staged.
+// any write into a moved bucket, then creations, records and the clean-up,
+// every move under the one attempt staging or the first clear took.
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
-	if p.attempt == 0 && len(p.cleared) > 0 {
-		a, err := nextAttempt(lib)
-		if err != nil {
-			return err
-		}
-		p.attempt = a
-	}
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
 		return err

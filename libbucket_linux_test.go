@@ -7,21 +7,30 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// TestLibraryRecordWidths stores each fixed-width library record at a
-// width it never has: a writable and a read-only open answer a
-// *CorruptError CorruptRecord, the file byte-identical.
-func TestLibraryRecordWidths(t *testing.T) {
-	for _, c := range []struct{ key, value string }{
-		{"fpkey", "short"},
-		{"generation", "\x00\x01"},
-		{"attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01"},
-		{"attempt", "\x01"},
+// TestMalformedLibraryRecordsRefused stores each fixed-width library
+// record at a width it never has, and a staging bucket with no attempt
+// record: a writable and a read-only open answer a *CorruptError
+// CorruptRecord, the file byte-identical.
+func TestMalformedLibraryRecordsRefused(t *testing.T) {
+	put := func(key, value string) func(tx *bbolt.Tx) error {
+		return func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte(key), []byte(value)) }
+	}
+	for _, c := range []struct {
+		name  string
+		plant func(tx *bbolt.Tx) error
+	}{
+		{"fpkey", put("fpkey", "short")},
+		{"generation", put("generation", "\x00\x01")},
+		{"attempts", put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01")},
+		{"attempt", put("attempt", "\x01")},
+		{"staging without attempt", func(tx *bbolt.Tx) error {
+			_, err := tx.Bucket(bolttable.LibraryBucket).CreateBucket([]byte("staging"))
+			return err
+		}},
 	} {
-		t.Run(c.key, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, storedPair())
-			writeEngine(t, path, func(tx *bbolt.Tx) error {
-				return tx.Bucket(bolttable.LibraryBucket).Put([]byte(c.key), []byte(c.value))
-			})
+			writeEngine(t, path, c.plant)
 			refusedUnchanged(t, path, storedPair(), func(t *testing.T, err error) {
 				t.Helper()
 				if !isCorrupt(err, bolttable.CorruptRecord) {

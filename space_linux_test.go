@@ -102,7 +102,7 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	size := 4 * os.Getpagesize()
 	repaged := path + ".repaged"
 	repage := func() error {
-		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true})
+		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
 		if err != nil {
 			return err
 		}

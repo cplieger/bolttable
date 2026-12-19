@@ -377,10 +377,10 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 			return []string{path}
 		}},
 		{"TakeCopy", newStore, func(t *testing.T, path string) []string {
-			return []string{path, takeCopy(t, holdLock(t, path), gen).Path}
+			return []string{path, takeCopy(t, holdLock(t, path, nil), gen).Path}
 		}},
 		{"RewriteLayout", newStore, func(t *testing.T, path string) []string {
-			if err := seam.RewriteLayout(holdLock(t, path), 0); err != nil {
+			if err := seam.RewriteLayout(holdLock(t, path, nil), 0); err != nil {
 				t.Fatal(err)
 			}
 			return []string{path}

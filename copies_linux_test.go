@@ -57,8 +57,6 @@ func readsKey(t *testing.T, path, key, value string) {
 	}
 }
 
-// holdLock takes path's lease with logger and releases it when the test
-// ends.
 func holdLock(t *testing.T, path string, logger *slog.Logger) *bolttable.Lock {
 	t.Helper()
 	l, err := bolttable.TryLockPath(path, logger)
@@ -670,18 +668,22 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 	})
 	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path, nil)
+		rec, logger := newRecorder()
+		stray, def := newRecorder()
+		t.Cleanup(bolttable.SetDefaultLogger(def))
+		l := holdLock(t, path, logger)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
 		syncs.fail[workOf(path)] = syscall.EIO
-		rec, logger := newRecorder()
-		t.Cleanup(bolttable.SetDefaultLogger(logger))
 		if err := l.Install(filepath.Base(name)); err != nil {
 			t.Fatal(err)
 		}
 		r := rec.all()
 		if len(r) != 1 || r[0].Message != "bolttable.work.sync_failed" || r[0].Level != slog.LevelWarn {
-			t.Errorf("records %v, want one bolttable.work.sync_failed warning", r)
+			t.Errorf("records %v on the Lock's logger, want one bolttable.work.sync_failed warning", r)
+		}
+		if s := stray.all(); len(s) != 0 {
+			t.Errorf("records %v on slog.Default, want none", s)
 		}
 		readsKey(t, path, "new", "staged")
 	})

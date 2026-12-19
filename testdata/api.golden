@@ -214,9 +214,9 @@ func Blobs(o BlobOptions) (Codec[Blob], error)
 
 func Copies(livePath string, logger *slog.Logger) ([]Copy, error)
     Copies lists livePath's copies of both kinds, newest first, by the exact
-    name parse pruning uses. It reads only copies/ and needs no lease;
-    a file with no private directory answers none. Its events go to logger;
-    nil is slog.Default.
+    name parse pruning uses. It needs no lease and creates nothing; a file with
+    no private directory answers none. It warns logger (nil is slog.Default) of
+    who else can reach the private directory and copies/.
 
 func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error)
     Create makes a new store at path under s, mode 0600, and opens it as Open
@@ -334,12 +334,11 @@ func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, foun
 func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error)
     LockPath takes the exclusive lease on path, creating <path>.lock at 0600
     when absent and never removing it, and waits while another holder has
-    it until ctx ends, answering ErrLocked joined with the context's error.
-    path follows Open's path rules. The lease excludes every Open, Create
-    and LockPath of the same path, in this process and in others, on a local
-    filesystem. A read-only open takes no lease, so it does not exclude a Lock.
-    A ctx of a transaction tries the lease once, since waiting could wait for
-    the caller's own open.
+    it until ctx ends, answering ErrLocked joined with the context's error;
+    a ctx of a transaction tries once. path follows Open's path rules. The lease
+    excludes every writable open and LockPath of the path, in any process,
+    on a local filesystem; a read-only open takes none. Every call of the Lock
+    writes its events to logger; nil is slog.Default.
 
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
@@ -1312,8 +1311,7 @@ type Lock struct {
 }
     Lock is the exclusive lease on a store path, held on its lock file
     <path>.lock. A Lock that is no longer reachable releases its lease, so keep
-    it while it must hold. Its calls write their events to the logger it was
-    taken with; nil is slog.Default.
+    it while it must hold.
 
 func (l *Lock) ClearInstall() error
     ClearInstall syncs the lock's parent directory, so every rename the install
@@ -2873,8 +2871,9 @@ func (o *Offline) KeyFile() *sealed.KeyFile
     table, though the Offline still holds the key file until Close.
 
 type OfflineConfig struct {
-	// Logger receives every command's events, snapshot's and the core's.
-	// nil is slog.Default.
+	// Logger receives every command's events, snapshot's and the core's,
+	// but for the key file's folder checks, which sealed logs through
+	// slog.Default. nil is slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
 	// Accounts.Schema.

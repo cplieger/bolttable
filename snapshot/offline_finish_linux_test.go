@@ -107,6 +107,23 @@ func stageName(t *testing.T, path string) string {
 	return filepath.Base(name)
 }
 
+// reachWarnings counts the bolttable.file.reachable records of buf, those
+// about file alone when file is not empty.
+func reachWarnings(t *testing.T, buf *bytes.Buffer, file string) int {
+	t.Helper()
+	n := 0
+	for line := range strings.Lines(buf.String()) {
+		var r struct{ Msg, File string }
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("a log line that is no JSON record: %q", line)
+		}
+		if r.Msg == "bolttable.file.reachable" && (file == "" || r.File == file) {
+			n++
+		}
+	}
+	return n
+}
+
 func wantFile(t *testing.T, path, want string) {
 	t.Helper()
 	got, err := os.ReadFile(path)
@@ -206,13 +223,8 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFinishCalls(t, rec, "install "+a, "install "+p)
 	})
 
-	t.Run("a marker its group can read: installed, the marker cleared, a warning on the config's logger", func(t *testing.T) {
+	t.Run("a marker its group can read: installed, the marker cleared", func(t *testing.T) {
 		c := validConfig(t)
-		var logged, stray bytes.Buffer
-		c.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
-		prev := slog.Default()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&stray, nil)))
-		t.Cleanup(func() { slog.SetDefault(prev) })
 		a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
 		mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
 		plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
@@ -228,14 +240,31 @@ func TestOpenOfflineFinishesInstall(t *testing.T) {
 		wantFile(t, c.Product.Path, "new product")
 		wantAbsent(t, markPath(c.Accounts.Path))
 		wantAbsent(t, markPath(c.Product.Path))
-		const warning = `"msg":"bolttable.file.reachable","file":"install_mark"`
-		if n := strings.Count(logged.String(), warning); n != 2 {
-			t.Errorf("%d install mark warnings on OfflineConfig.Logger, want one for each part:\n%s", n, logged.String())
-		}
-		if strings.Contains(stray.String(), "bolttable.file.reachable") {
-			t.Errorf("a reach warning on slog.Default:\n%s", stray.String())
-		}
 	})
+	for _, part := range Parts() {
+		t.Run("the "+string(part)+" marker its group can read warns on the config's logger", func(t *testing.T) {
+			c := validConfig(t)
+			var logged, stray bytes.Buffer
+			c.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&stray, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+			a, p := stageName(t, c.Accounts.Path), stageName(t, c.Product.Path)
+			mark := markerJSON(t, "restore", map[Part]string{PartAccounts: a, PartProduct: p}, nil)
+			plantNamed(t, c.Accounts.Path, a, "new accounts", "old accounts", mark)
+			plantNamed(t, c.Product.Path, p, "new product", "old product", mark)
+			if err := os.Chmod(markPath(c.part(part).Path), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			openOffline(t, c)
+			if n := reachWarnings(t, &logged, "install_mark"); n != 1 {
+				t.Errorf("%d install mark warnings on OfflineConfig.Logger, want one:\n%s", n, logged.String())
+			}
+			if n := reachWarnings(t, &stray, ""); n != 0 {
+				t.Errorf("%d reach warnings on slog.Default, want none:\n%s", n, stray.String())
+			}
+		})
+	}
 	t.Run("the finish calls no part's Op", func(t *testing.T) {
 		c := validConfig(t)
 		calls := 0

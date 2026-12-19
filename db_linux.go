@@ -158,7 +158,7 @@ func (op *opening) lease() error {
 		op.lock = op.live.lock
 		return step(op.ctx, "lease")
 	}
-	l, owned, err := takeLease(op.ctx, op.abs, &op.opts)
+	l, owned, err := takeLease(op.ctx, op.abs, &op.opts, op.logger)
 	if err != nil {
 		return err
 	}

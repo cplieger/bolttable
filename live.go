@@ -75,7 +75,7 @@ func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, err
 	if err != nil {
 		return nil, err
 	}
-	lock, owned, err := takeLease(ctx, abs, &o)
+	lock, owned, err := takeLease(ctx, abs, &o, openLogger(o.Logger, o.Name))
 	if err != nil {
 		return nil, err
 	}

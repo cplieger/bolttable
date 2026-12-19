@@ -18,6 +18,8 @@ var pinHook func()
 
 var errMoved = errors.New("the directory moved while it was opened")
 
+var errReachable = errors.New("others can reach the directory")
+
 // openPrivate makes dir if it is missing and opens its resolved name as a
 // directory, never following a symlink at the last component, so a FIFO
 // swapped in fails the open instead of blocking it. It refuses an opened
@@ -57,7 +59,13 @@ func openPrivate(dir string) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if err := filesafe.CheckPrivateDirInRoot(root, "."); err != nil {
+	reach, err := filesafe.CheckDataDirInRoot(root, ".")
+	if err == nil && reach != nil {
+		// Root hands names under it to losetup, mount and mkfs, so a
+		// directory anyone else can reach is refused, not only reported.
+		err = fmt.Errorf("%s: %w: %v", abs, errReachable, reach)
+	}
+	if err != nil {
 		_ = root.Close()
 		return nil, "", err
 	}

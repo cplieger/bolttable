@@ -39,9 +39,8 @@ var skipPublicationSyncs atomic.Bool
 
 func init() { seam.SetPublishFault = skipPublicationSyncs.Store }
 
-// publicationSync syncs dir's own entries for a publication: a new name,
-// a replaced name or the private directory's creation. The red control
-// skips it.
+// publicationSync syncs dir's own entries for a publication: a new name
+// or a replaced name. The red control skips it.
 func publicationSync(dir dirRoot, l *slog.Logger) error {
 	if skipPublicationSyncs.Load() {
 		return nil

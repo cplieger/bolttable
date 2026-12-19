@@ -28,11 +28,13 @@ const (
 func privateDirName(base string) string { return "." + base + privateDirTail }
 
 // openPrivateDir opens the store base's private directory inside anchor:
-// it creates the private directory, its work/ and its copies/ at 0700 or
-// keeps existing ones, proves each owner-only, a directory and no symlink,
-// and syncs each one's parent, whether or not this call created it, since
-// an interrupted open's Mkdir may never have been synced. A refusal is a
-// *FileError with FilePrivateDir, and a failed sync one with FileSync.
+// it creates the private directory, its work/ and its copies/ owner-only
+// or keeps existing ones, proves each a directory, no symlink and owned by
+// the effective uid, and syncs each one's parent, whether or not this call
+// created it, since an interrupted open's Mkdir may never have been synced.
+// Who else can reach one is logged as a warning through l, never refused.
+// A refusal is a *FileError with FilePrivateDir, and a failed sync one
+// with FileSync.
 func openPrivateDir(anchor *os.Root, base string, l *slog.Logger) (*privateDir, error) {
 	root, err := provenDir(dataDir(anchor), privateDirName(base), l)
 	if err != nil {
@@ -69,26 +71,30 @@ func provenIfPresent(parent dirRoot, name string) (present bool, err error) {
 	if _, err := parent.Lstat(name); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
+	if _, err := filesafe.CheckDataDirInRoot(parent.Root, name); err != nil {
 		return true, fileError(FilePrivateDir, parent.path(name), err)
 	}
 	return true, nil
 }
 
-// provenDir creates or keeps the directory name inside parent, proves it,
-// syncs parent and answers it opened through openProven.
+// ensurePrivateDir is filesafe.EnsurePrivateDirInRoot; tests replace it.
+var ensurePrivateDir = filesafe.EnsurePrivateDirInRoot
+
+// quiet takes filesafe's reach warning, since openProven reports it.
+var quiet = slog.New(slog.DiscardHandler)
+
+// provenDir creates or keeps the directory name inside parent, which
+// filesafe proves and syncs parent for, and answers it opened through
+// openProven.
 func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
-	path := parent.path(name)
-	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return dirRoot{}, fileError(FilePrivateDir, path, err)
+	res, err := ensurePrivateDir(parent.Root, name, filesafe.WithLogger(quiet))
+	if err != nil {
+		if errors.Is(err, filesafe.ErrParentNotSynced) {
+			return dirRoot{}, fileError(FileSync, parent.rel, err)
+		}
+		return dirRoot{}, fileError(FilePrivateDir, parent.path(name), err)
 	}
-	if err := filesafe.CheckPrivateDirInRoot(parent.Root, name); err != nil {
-		return dirRoot{}, fileError(FilePrivateDir, path, err)
-	}
-	if err := publicationSync(parent, l); err != nil {
-		return dirRoot{}, err
-	}
-	return openProven(parent, name)
+	return openProven(parent, name, l, res.Reach)
 }
 
 // dirOpenHook, when set by a test, runs with the path of each proven
@@ -96,10 +102,19 @@ func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, error) {
 var dirOpenHook func(path string)
 
 // openProven opens parent's directory name, which the caller proved by
-// name, and proves it again through the opened root, since the name can
-// change in between.
-func openProven(parent dirRoot, name string) (dirRoot, error) {
+// name, refusing a symlink there, and proves it again through the opened
+// root, since the name can change in between. Who else can reach it, or
+// created's reach when that read finds none, is logged through l, never
+// refused.
+func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.Reach) (dirRoot, error) {
 	path := parent.path(name)
+	seen, err := parent.Lstat(name)
+	if err == nil && seen.Mode()&fs.ModeSymlink != 0 {
+		err = filesafe.ErrSymlinkTarget
+	}
+	if err != nil {
+		return dirRoot{}, fileError(FilePrivateDir, path, err)
+	}
 	if dirOpenHook != nil {
 		dirOpenHook(path)
 	}
@@ -107,11 +122,36 @@ func openProven(parent dirRoot, name string) (dirRoot, error) {
 	if err != nil {
 		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
-	if err := filesafe.CheckPrivateDirInRoot(root.Root, "."); err != nil {
+	reach, err := provenRoot(root, seen)
+	if err != nil {
 		_ = root.Close()
 		return dirRoot{}, fileError(FilePrivateDir, path, err)
 	}
+	if reach == nil {
+		reach = created
+	}
+	if reach != nil {
+		eventFileReachable.log(l, dirFile(name), reach.String())
+	}
 	return root, nil
+}
+
+func provenRoot(root dirRoot, seen fs.FileInfo) (*filesafe.Reach, error) {
+	opened, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(seen, opened) {
+		return nil, filesafe.ErrRaced
+	}
+	return filesafe.CheckDataDirInRoot(root.Root, ".")
+}
+
+func dirFile(name string) string {
+	if name == workDir || name == copiesDir {
+		return name
+	}
+	return "private_dir"
 }
 
 // close closes the roots that are open.

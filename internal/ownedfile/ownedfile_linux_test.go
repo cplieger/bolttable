@@ -143,7 +143,6 @@ func TestOpenedHandleChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, os.ModeDir | 0o700},
-		{"mode 0640", ownedfile.CheckMode, false, func(t *testing.T, _, path string) { writeFile(t, path, 0o640) }, 0o640},
 		{"owned by another user", ownedfile.CheckOwner, true, func(t *testing.T, _, path string) {
 			writeFile(t, path, 0o600)
 			if err := os.Lchown(path, otherUID, otherUID); err != nil {
@@ -177,6 +176,16 @@ func TestOpenedHandleChecks(t *testing.T) {
 			unchanged(t, path, c.mode)
 		})
 	}
+
+	t.Run("Open opens a regular file its group can read", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "x.db"), 0o640)
+		f, err := ownedfile.Open(openRoot(t, dir), "x.db", os.O_RDONLY)
+		if err != nil {
+			t.Fatalf("Open = %v, want the file: who else can reach it is the caller's to report", err)
+		}
+		_ = f.Close()
+	})
 
 	t.Run("Open opens an owner-only regular file blocking", func(t *testing.T) {
 		dir := t.TempDir()

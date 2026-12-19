@@ -18,7 +18,8 @@ var keptLists = []struct{ file, list, pkg string }{
 }
 
 // TestKeptSentinelsAreComplete fails when a dependency bump adds a sentinel
-// a kept list lacks.
+// a kept list lacks. A sentinel its package documents as Deprecated is
+// left out.
 func TestKeptSentinelsAreComplete(t *testing.T) {
 	for _, k := range keptLists {
 		t.Run(k.list, func(t *testing.T) {
@@ -78,11 +79,14 @@ func declaredSentinels(t *testing.T, dir string) []string {
 	}
 	var names []string
 	for _, name := range slices.Concat(pkg.GoFiles, pkg.CgoFiles) {
-		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, v := range packageVars(f) {
+			if deprecated(v.Doc) {
+				continue
+			}
 			for _, id := range v.Names {
 				if strings.HasPrefix(id.Name, "Err") {
 					names = append(names, id.Name)
@@ -101,9 +105,17 @@ func packageVars(f *ast.File) []*ast.ValueSpec {
 	for _, d := range f.Decls {
 		if gen, ok := d.(*ast.GenDecl); ok && gen.Tok == token.VAR {
 			for _, s := range gen.Specs {
-				specs = append(specs, s.(*ast.ValueSpec))
+				vs := s.(*ast.ValueSpec)
+				if vs.Doc == nil && !gen.Lparen.IsValid() {
+					vs.Doc = gen.Doc // an unparenthesized var keeps its doc on the declaration
+				}
+				specs = append(specs, vs)
 			}
 		}
 	}
 	return specs
+}
+
+func deprecated(doc *ast.CommentGroup) bool {
+	return doc != nil && slices.ContainsFunc(strings.Split(doc.Text(), "\n\n"), func(p string) bool { return strings.HasPrefix(p, "Deprecated:") })
 }

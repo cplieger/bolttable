@@ -3,6 +3,7 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -84,20 +85,13 @@ func mode(t *testing.T, path string) os.FileMode {
 }
 
 func TestPrivateDirRules(t *testing.T) {
-	t.Run("created 0700 with their parents synced", func(t *testing.T) {
+	t.Run("created 0700", func(t *testing.T) {
 		dir := t.TempDir()
-		syncs := recordSyncs(t)
 		openPrivateDir(t, dir, "x.db")
 		private := filepath.Join(dir, ".x.db.bolttable")
 		for _, p := range []string{private, filepath.Join(private, "work"), filepath.Join(private, "copies")} {
 			if m := mode(t, p); m != os.ModeDir|0o700 {
 				t.Errorf("%s mode %v, want drwx------", p, m)
-			}
-		}
-		got := syncs.synced()
-		for _, want := range []string{dir, private} {
-			if !slices.Contains(got, want) {
-				t.Errorf("syncs %v lack %s", got, want)
 			}
 		}
 		openPrivateDir(t, dir, "x.db")
@@ -108,14 +102,6 @@ func TestPrivateDirRules(t *testing.T) {
 		root  bool
 		plant func(t *testing.T, private string)
 	}{
-		{"a directory with group write", false, func(t *testing.T, private string) {
-			if err := os.Mkdir(private, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(private, 0o770); err != nil {
-				t.Fatal(err)
-			}
-		}},
 		{"a symlink", false, func(t *testing.T, private string) {
 			if err := os.Symlink(t.TempDir(), private); err != nil {
 				t.Fatal(err)
@@ -123,14 +109,6 @@ func TestPrivateDirRules(t *testing.T) {
 		}},
 		{"a file", false, func(t *testing.T, private string) {
 			if err := os.WriteFile(private, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"work with group write", false, func(t *testing.T, private string) {
-			if err := os.MkdirAll(filepath.Join(private, "work"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(filepath.Join(private, "work"), 0o770); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -154,7 +132,7 @@ func TestPrivateDirRules(t *testing.T) {
 	for _, c := range refusals {
 		t.Run("refuses "+c.name, func(t *testing.T) {
 			if c.root && os.Geteuid() != 0 {
-				t.Skip("runs as root; the group-write arm is its unprivileged witness")
+				t.Skip("runs as root; the symlink arm is its unprivileged witness")
 			}
 			dir := t.TempDir()
 			private := filepath.Join(dir, ".x.db.bolttable")
@@ -184,14 +162,17 @@ func TestPrivateDirRules(t *testing.T) {
 		})
 	}
 
-	t.Run("a failed sync refuses with FileSync", func(t *testing.T) {
-		dir := t.TempDir()
-		syncs := recordSyncs(t)
-		syncs.fail[dir] = syscall.EIO
-		_, err := bolttable.OpenPrivateDir(openAnchor(t, dir), "x.db", slog.New(slog.DiscardHandler))
-		var fe *bolttable.FileError
-		if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || !errors.Is(err, syscall.EIO) {
-			t.Errorf("err = %v, want a FileSync *FileError wrapping EIO", err)
+	t.Run("a parent the ensure could not sync refuses with FileSync", func(t *testing.T) {
+		t.Cleanup(bolttable.SetEnsurePrivateDir(func(root *os.Root, name string, opts ...gofilesafe.PrivateDirOption) (gofilesafe.PrivateDirResult, error) {
+			if name == "work" {
+				return gofilesafe.PrivateDirResult{}, fmt.Errorf("%w: %w", gofilesafe.ErrParentNotSynced, syscall.EIO)
+			}
+			return gofilesafe.EnsurePrivateDirInRoot(root, name, opts...)
+		}))
+		_, err := bolttable.OpenPrivateDir(openAnchor(t, t.TempDir()), "x.db", slog.New(slog.DiscardHandler))
+		fe, ok := errors.AsType[*bolttable.FileError](err)
+		if !ok || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable" || !errors.Is(err, gofilesafe.ErrParentNotSynced) || !errors.Is(err, syscall.EIO) {
+			t.Errorf("err = %v, want a FileSync *FileError naming .x.db.bolttable and wrapping ErrParentNotSynced and EIO", err)
 		}
 	})
 }
@@ -668,10 +649,36 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 	publishAll(t)
 	restore()
 	if got := syncs.synced(); len(got) != 0 {
-		t.Errorf("under the fault the private directory's creation and both publications synced %v", got)
+		t.Errorf("under the fault both publications synced %v", got)
 	}
 	publishAll(t)
-	if got := len(syncs.synced()); got != 6 {
-		t.Errorf("after restore %d syncs, want 6: the anchor, the private directory and itself at the open, the new name's parent, the replaced name's parent and work/", got)
+	if got := len(syncs.synced()); got != 3 {
+		t.Errorf("after restore %d syncs, want 3: the new name's parent, the replaced name's parent and work/ (filesafe syncs each private folder's parent at the open)", got)
+	}
+}
+
+func TestSwappedLeafKeepsItsTarget(t *testing.T) {
+	path := newStore(t)
+	lock := holdLock(t, path)
+	kept := takeCopy(t, lock, gen)
+	private := privateOf(path)
+	work := filepath.Join(filepath.Base(private), "work")
+	t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
+		if rel != work {
+			return
+		}
+		if err := os.Rename(filepath.Join(private, "work"), filepath.Join(private, "moved")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink("copies", filepath.Join(private, "work")); err != nil {
+			t.Error(err)
+		}
+	}))
+	err := lock.ClearWork()
+	if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || !errors.Is(err, gofilesafe.ErrRaced) {
+		t.Errorf("ClearWork = %v, want a FilePrivateDir refusal of the swapped work/", err)
+	}
+	if _, err := os.Stat(kept.Path); err != nil {
+		t.Errorf("the copy: %v, want it kept", err)
 	}
 }

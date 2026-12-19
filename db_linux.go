@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
@@ -186,7 +185,7 @@ func (op *opening) privateDir() error {
 // and reads its layout, cleans the private directory, syncs the parent,
 // makes the meta pages durable and opens the engine.
 func (op *opening) existing() error {
-	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR)
+	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
 	if err != nil {
 		return err
 	}
@@ -268,7 +267,7 @@ func (op *opening) startEngine(f *os.File, pageSize int) error {
 // create checks that no data file exists, cleans the private directory
 // under the lease alone, and builds the store in work/ to link it whole.
 func (op *opening) create(b *birth) error {
-	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY); err == nil {
+	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY, op.logger); err == nil {
 		closeDescriptor(f)
 		return fileError(FileData, "", fs.ErrExist)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -306,7 +305,7 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 		return false, fileError(FilePrivateDir, work, err)
 	}
 	op.file = f
-	if _, err := filesafe.EnforceMode(f, 0o600); err != nil {
+	if err := ownerOnly(op.logger, f, "data"); err != nil {
 		return false, fileError(FilePrivateDir, work, err)
 	}
 	if err := lockData(f, work, true); err != nil {
@@ -494,12 +493,12 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err != nil {
 		return nil, fileError(FileData, "", err)
 	}
-	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY)
+	logger := openLogger(o.Logger, "")
+	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
 	_ = anchor.Close()
 	if err != nil {
 		return nil, err
 	}
-	logger := openLogger(o.Logger, "")
 	pages, cerr := checkReadOnly(ctx, f)
 	if cerr != nil {
 		closeDescriptor(f)

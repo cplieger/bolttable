@@ -71,6 +71,11 @@ It serves:
 - `snapshot.OpenOffline`, the snapshot store's open with the app stopped, which takes the leases of both parts (`accounts` and `product`) and of the key file, and finishes or abandons an interrupted install
 - `storecmd.Run`, the frame of the store command an app's main mounts, which answers only its usage until the commands arrive
 - `bolthealth`, the condition codes the store owns and `Codes()`, their one list
+- the store's name rule: an `Options.Name` is 1 to 64 bytes of lowercase letters, digits, `.`, `-` and `_`, starting with a letter
+- a schema that keeps its first refused declaration: every later declaration, `Seal` and open answer that refusal
+- canonical JSON values: `JSON[V]` stores one encoding per meaning for a value type that implements `Canonical[V]`, and `bolttabletest.CheckCanonical` tests such a type
+- `Table.Corrupt`, which reports damage an app finds in a row the core decodes, naming the row as the core names a row it cannot decode
+- `Report.Reach`, a writable open's list of the private directory, the lock file and the data file whose reach is wider than its owner's or unproven, with health's `data_reach_wide` grant (`PathReach`)
 
 Schema evolution, `Verify`, backups, compaction, the snapshot exports and restores, the running app's snapshot half and the store commands are not served yet.
 

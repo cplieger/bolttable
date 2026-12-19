@@ -523,6 +523,15 @@ type CallbackPanic struct {
     CallbackPanic reports a panic recovered from an OnCommit or AfterCommit
     function. The commit it belongs to has succeeded.
 
+type Canonical[V any] interface {
+	Canonical() V
+}
+    Canonical is a value type with one canonical form per meaning, which JSON[V]
+    encodes. Canonical returns a new value and never mutates the receiver's
+    memory, nor a slice, map or pointer the receiver reaches. JSON detects it
+    only in the method set of a V that is neither a pointer nor an interface
+    type; a Canonical declared on *V is not detected.
+
 type Cascade struct {
 	// Has unexported fields.
 }
@@ -730,7 +739,7 @@ type CorruptError struct {
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
 	Key       string      // fingerprint of the stored key; empty when no key or no file applies
-	Subject   Subject     // the row's key for CorruptRowValue, for Table.Key and DeleteDamaged; never formatted
+	Subject   Subject     // the row's key for CorruptRowValue, which Table.Key reads back; never formatted
 	What      CorruptWhat // which fault was found; never data
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
@@ -1254,13 +1263,13 @@ func (l *Live) Name() string
 
 func (l *Live) OnOpen(fn func(ctx context.Context, db *DB, r Report) error) error
     OnOpen registers fn to run, in registration order, at every open of the
-    handle after its last step and before any call is admitted, with the open's
-    Report built once before the first hook. ctx carries a hook marker: writes
-    through db with it are admitted; Open, Reopen and Close of this handle
-    answer ErrReentrant, and db's Close ErrMisuse. A failed hook leaves the
-    handle closed and the next open runs every hook again, so fn must be safe
-    to rerun and must not keep db. A nil fn, or a call after the first open,
-    answers ErrMisuse.
+    handle after its last step and before any call is admitted, with its own
+    copy of the open's Report, built once before the first hook. ctx carries a
+    hook marker: writes through db with it are admitted; Open, Reopen and Close
+    of this handle answer ErrReentrant, and db's Close ErrMisuse. A failed hook
+    leaves the handle closed and the next open runs every hook again, so fn must
+    be safe to rerun and must not keep db. A nil fn, or a call after the first
+    open, answers ErrMisuse.
 
 func (l *Live) Open(ctx context.Context) error
     Open opens a handle that is not open: its first open, or one a failed open,
@@ -1462,8 +1471,8 @@ type Options struct {
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
-	// Name is the store's part name, carried by every *ClosedError;
-	// required.
+	// Name is the store's part name, required: 1 to 64 bytes of lowercase
+	// ASCII letters, digits, '.', '-' and '_', starting with a letter.
 	Name string
 
 	// Reset configures the copies an open takes before it deletes or
@@ -1571,6 +1580,15 @@ func (p Path) String() string
     segments joined by ".", an element "[]", a map value "{}":
     Member("meta").Member("hold") prints "meta"."hold", and Member("meta.hold")
     prints "meta.hold" in quotes, one segment.
+
+type PathReach struct {
+	PathKind string // "directory" (the private directory), "lock" or "data"
+	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
+}
+    PathReach is one store path whose reach is wider than its owner's,
+    or unproven. It names no path and no principal beyond its kind. Grant is
+    health's data_reach_wide grant: the reach's widest class in health's order,
+    or unproven.
 
 type Pending struct {
 	// Touched holds the subjects the run's writes and Touch calls
@@ -1736,7 +1754,11 @@ type Removed struct {
 
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	Upgrade       UpgradeReport
+	// Reach lists each store path (the private directory, the lock file,
+	// the data file) whose reach is wider than its owner's, or unproven, as
+	// filesafe's checks answered at this open; empty when none is.
+	Reach   []PathReach
+	Upgrade UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
 	// build does not declare.
 	UndeclaredSealed int
@@ -1783,10 +1805,13 @@ type ResetPolicy struct {
 type Schema struct {
 	// Has unexported fields.
 }
-    Schema is the set of declarations one file is opened with. Declarations are
-    made from one goroutine before Open; Open seals the schema and every later
-    declaration answers ErrMisuse. After sealing a Schema is immutable and backs
-    any number of opens at once; per-open state lives on the DB.
+    Schema is the set of declarations one file is opened with, made by
+    NewSchema. Declarations are made on one goroutine before the first seal
+    (Seal, Declarations or an open), and every later declaration answers
+    ErrMisuse. The first declaration refused before the seal is kept: every
+    later declaration, Seal and open answer its error. After sealing a Schema is
+    immutable and backs any number of opens at once; per-open state lives on the
+    DB.
 
 func (s *Schema) Declarations() ([]DeclarationDigest, error)
     Declarations returns the declaration digest of every namespace s declares,
@@ -1802,13 +1827,10 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
     together. Any other declaration answers ErrMisuse, naming it and the rule.
 
 func (s *Schema) Seal() error
-    Seal runs Open's sealing checks once and seals s, so a later declaration
-    answers ErrMisuse. ErrMisuse names each refusal: a ClearGroup that is not a
-    declaration ID or holds a durable namespace's table, a cascade on a cycle or
-    from a clearable namespace's table into a durable one's, a Removal declared
-    twice on one table, and a Schema not made by NewSchema. It is idempotent:
-    a later call answers the first call's result, a failing seal included.
-    Open calls it, so a schema sealed early opens as one Open seals.
+    Seal seals s once and answers that result at every call: s's first refused
+    declaration, else ErrMisuse naming each rule the declarations break together
+    (clear groups, cascades, removals, blob tables) or a Schema not made by
+    NewSchema, else nil.
 
 func (s *Schema) Table(t TableRef) (TableInfo, bool)
     Table answers t's description and true when t is declared in s, and false
@@ -1895,6 +1917,14 @@ func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error)
     Int64Key and BytesKey included). It writes nothing, takes no transaction,
     and answers a write's encoding refusals and its parse or decode refusal as
     Put would.
+
+func (t *Table[K, V]) Corrupt(r *ReadTx, k K) *CorruptError
+    Corrupt reports damage the owner of table t finds in row k, a row the
+    core codec decodes, as the core reports a row that does not: What
+    CorruptRowValue, Namespace and Table as the build declares them, Subject
+    from k, and Key, the stored key's fingerprint under r's file. It names the
+    row for the owner's own repair. r is the transaction that read the row;
+    a nil r, or a k no row can have, leaves Subject and Key empty.
 
 func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error)
     DecodeRemoved decodes r into a fresh key and value. A Removed of
@@ -2321,6 +2351,16 @@ what changed and the regeneration command.
 
 FUNCTIONS
 
+func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
+    CheckCanonical checks V's Canonical method over cases, each a list of
+    values of one meaning; V is neither a pointer nor an interface type,
+    as JSON requires to detect it. For every value, the call leaves the value
+    as encoding/json sees it through a pointer, and JSON[V] stores the answer's
+    encoding for the value and for the answer (idempotent by encoding). Every
+    value of one case encodes to the same bytes, and values of different cases
+    encode to different bytes, so a Canonical that merges two meanings fails,
+    naming both case indexes and never a value.
+
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,
     at a quiescent boundary: it admits no further call (each answers ErrClosed),
@@ -2362,11 +2402,12 @@ func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, P
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
     GoldenValues pins the forms a value codec emits. For each case it compares
     the value's encoding with the bytes the file records, then checks that the
-    recorded bytes decode to the case's value (reflect.DeepEqual). Under the
-    revision the file records, a changed encoding or decoding fails and is never
-    rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
-    A decoder that learns to read another form while Append's bytes stay the
-    same passes with the file unchanged.
+    recorded bytes decode to the case's value (reflect.DeepEqual), so under JSON
+    a Canonical type's case is canonical. Under the revision the file records,
+    a changed encoding or decoding fails and is never rewritten; under a
+    changed revision UPDATE_GOLDEN=1 rewrites the file. A decoder that learns
+    to read another form while Append's bytes stay the same passes with the file
+    unchanged.
 
 func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V, equal func(a, b V) bool)
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type

@@ -114,7 +114,7 @@ func writeWorkFile(work dirRoot, name string, b []byte, lg *slog.Logger) error {
 	if err != nil {
 		return fileError(FilePrivateDir, path, err)
 	}
-	err = ownerOnly(lg, f, "install_mark")
+	_, err = ownerOnly(lg, f, "install_mark")
 	if err == nil {
 		_, err = f.Write(b)
 	}
@@ -296,7 +296,7 @@ func nextCopyNumber(copies dirRoot) (int, error) {
 // then the engine.
 // A Lock carries no Schema, so no planning read runs.
 func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logger) (*bbolt.DB, error) {
-	f, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY, lg)
+	f, _, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY, lg)
 	if err != nil {
 		return nil, err
 	}
@@ -422,5 +422,6 @@ func existingDir(l *slog.Logger, parent dirRoot, name string) (dirRoot, error) {
 	if present, err := provenIfPresent(parent, name); err != nil || !present {
 		return dirRoot{}, err
 	}
-	return openProven(parent, name, l, nil)
+	root, _, err := openProven(parent, name, l, nil)
+	return root, err
 }

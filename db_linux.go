@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
@@ -28,6 +29,7 @@ type opening struct {
 	ws      *writeState
 	plan    *plan          // the planning read's
 	cleared []JournalEntry // the entries its commit point wrote, read back
+	reach   []PathReach    // Report.Reach's entries
 	live    *Live          // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string
@@ -65,6 +67,7 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	if err != nil {
 		return nil, err
 	}
+	op.noteReach("lock", op.lock.leaseReach(op.logger))
 	defer func() {
 		if op.priv == nil {
 			return
@@ -103,7 +106,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
 		cause: OpenStart,
 	}}
-	db.epoch, db.fp = epoch, op.fp
+	db.epoch, db.fp, db.reach = epoch, op.fp, op.reach
 	if as.live != nil {
 		db.cause = as.cause
 	}
@@ -166,6 +169,12 @@ func (op *opening) lease() error {
 	return step(op.ctx, "lease")
 }
 
+func (op *opening) noteReach(kind string, reach *filesafe.Reach) {
+	if reach != nil {
+		op.reach = append(op.reach, PathReach{PathKind: kind, Grant: grantOf(reach)})
+	}
+}
+
 // privateDir creates or proves the private directory, work/ and copies/,
 // opens each as a root, and refuses the open while the install
 // mark stands.
@@ -175,6 +184,7 @@ func (op *opening) privateDir() error {
 		return err
 	}
 	op.priv = p
+	op.noteReach("directory", p.reach)
 	if err := p.markStands(); err != nil {
 		return err
 	}
@@ -185,11 +195,12 @@ func (op *opening) privateDir() error {
 // and reads its layout, cleans the private directory, syncs the parent,
 // makes the meta pages durable and opens the engine.
 func (op *opening) existing() error {
-	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
+	f, reach, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
 	if err != nil {
 		return err
 	}
 	op.file = f
+	op.noteReach("data", reach)
 	if err := lockData(f, "", true); err != nil {
 		return err
 	}
@@ -267,7 +278,7 @@ func (op *opening) startEngine(f *os.File, pageSize int) error {
 // create checks that no data file exists, cleans the private directory
 // under the lease alone, and builds the store in work/ to link it whole.
 func (op *opening) create(b *birth) error {
-	if f, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY, op.logger); err == nil {
+	if f, _, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY, op.logger); err == nil {
 		closeDescriptor(f)
 		return fileError(FileData, "", fs.ErrExist)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -305,9 +316,11 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 		return false, fileError(FilePrivateDir, work, err)
 	}
 	op.file = f
-	if err := ownerOnly(op.logger, f, "data"); err != nil {
+	reach, err := ownerOnly(op.logger, f, "data")
+	if err != nil {
 		return false, fileError(FilePrivateDir, work, err)
 	}
+	op.noteReach("data", reach)
 	if err := lockData(f, work, true); err != nil {
 		return false, err
 	}
@@ -494,7 +507,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		return nil, fileError(FileData, "", err)
 	}
 	logger := openLogger(o.Logger, "")
-	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
+	f, _, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
 	_ = anchor.Close()
 	if err != nil {
 		return nil, err

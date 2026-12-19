@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,12 +90,13 @@ func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
 			t.Errorf("app value revision %q: %v", r, err)
 		}
 	}
-	ns := codecNamespace(t)
-	tb := mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.tasks"})
+	tasks := func(t *testing.T) *bolttable.Table[uint64, row] {
+		return mustTable(t, codecNamespace(t), 1, "tasks", bolttable.TableOptions{ID: "app.tasks"})
+	}
 	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
 	var suggested []string
 	for range 2 {
-		_, err := bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{}, entries)
+		_, err := bolttable.DefineIndex(tasks(t), "by_n", bolttable.IndexOptions{}, entries)
 		wantMisuse(t, "index with an empty Revision", err, `"app.tasks"`, `"by_n"`)
 		m := pasteRevision.FindStringSubmatch(fmt.Sprint(err))
 		if m == nil {
@@ -105,31 +107,36 @@ func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
 	if suggested[0] == suggested[1] {
 		t.Errorf("two refusals suggested the same revision %q", suggested[0])
 	}
-	if _, err := bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{Revision: suggested[0]}, entries); err != nil {
+	if _, err := bolttable.DefineIndex(tasks(t), "by_n", bolttable.IndexOptions{Revision: suggested[0]}, entries); err != nil {
 		t.Errorf("the suggested revision %q: %v", suggested[0], err)
 	}
 	for _, r := range badRevisions {
-		_, err := bolttable.DefineIndex(tb, "by_r", bolttable.IndexOptions{Revision: r}, entries)
+		_, err := bolttable.DefineIndex(tasks(t), "by_r", bolttable.IndexOptions{Revision: r}, entries)
 		wantMisuse(t, "index revision "+r, err, `"app.tasks"`, `"`+r+`"`)
 	}
 	weight := func(uint64, *row) (int64, error) { return 1, nil }
-	_, err := bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{}, weight)
+	_, err := bolttable.DefineCounter(tasks(t), "count", bolttable.CounterOptions{}, weight)
 	wantMisuse(t, "counter with an empty Revision", err, `"app.tasks"`, `"count"`)
 	if pasteRevision.FindStringSubmatch(fmt.Sprint(err)) == nil {
 		t.Errorf("%v carries no revision to paste", err)
 	}
 	for _, r := range badRevisions {
-		_, err := bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{Revision: r}, weight)
+		_, err := bolttable.DefineCounter(tasks(t), "count", bolttable.CounterOptions{Revision: r}, weight)
 		wantMisuse(t, "counter revision "+r, err, `"app.tasks"`, `"`+r+`"`)
 	}
-	children := mustTable(t, ns, 2, "subtasks", bolttable.TableOptions{ID: "app.subtasks"})
+	pair := func(t *testing.T) (tb, children *bolttable.Table[uint64, row]) {
+		ns := codecNamespace(t)
+		return mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.tasks"}), mustTable(t, ns, 2, "subtasks", bolttable.TableOptions{ID: "app.subtasks"})
+	}
 	prefix := func(uint64) []byte { return nil }
+	tb, children := pair(t)
 	_, err = bolttable.DefineCascadePrefix(tb, children, "subtasks", prefix, bolttable.CascadeOptions[uint64, uint64, row]{})
 	wantMisuse(t, "cascade with an empty Revision", err, `"app.tasks"`, `"subtasks"`)
 	if pasteRevision.FindStringSubmatch(fmt.Sprint(err)) == nil {
 		t.Errorf("%v carries no revision to paste", err)
 	}
 	for _, r := range badRevisions {
+		tb, children := pair(t)
 		_, err := bolttable.DefineCascadePrefix(tb, children, "subtasks", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: r})
 		wantMisuse(t, "cascade revision "+r, err, `"app.tasks"`, `"`+r+`"`)
 	}
@@ -284,5 +291,78 @@ func TestJSONCodec(t *testing.T) {
 	}
 	if !errors.Is(defineValue(t, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a+b"})), bolttable.ErrMisuse) {
 		t.Error("a JSON codec whose declared revision holds + was accepted")
+	}
+}
+
+// tagSet is a set held as a slice, so every order of its tags means the
+// same set.
+type tagSet struct {
+	Tags []string `json:"tags"`
+}
+
+func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
+
+type pointerSet struct {
+	Tags []string `json:"tags"`
+}
+
+func (s *pointerSet) Canonical() pointerSet {
+	return pointerSet{Tags: slices.Sorted(slices.Values(s.Tags))}
+}
+
+type tagRow struct {
+	Tags []string `json:"tags"`
+}
+
+type privateTags struct{ tags []string }
+
+func (s *privateTags) MarshalJSON() ([]byte, error) { return json.Marshal(s.tags) }
+
+func (s privateTags) Canonical() privateTags {
+	return privateTags{tags: slices.Sorted(slices.Values(s.tags))}
+}
+
+func (r tagRow) Canonical() *tagRow { return &tagRow{Tags: slices.Sorted(slices.Values(r.Tags))} }
+
+var (
+	_ bolttable.Canonical[tagSet]  = tagSet{}
+	_ bolttable.Canonical[*tagRow] = (*tagRow)(nil)
+)
+
+func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
+	var nilRow *tagRow
+	for _, c := range []struct {
+		name   string
+		append func() ([]byte, error)
+		want   string
+	}{
+		{"a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, &tagSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["a","b"]}`},
+		{"a value type whose pointer has the JSON form", func() ([]byte, error) {
+			return bolttable.JSON[privateTags](bolttable.JSONOptions{}).Append(nil, &privateTags{tags: []string{"b", "a"}})
+		}, `["a","b"]`},
+		{"a Canonical declared on the pointer", func() ([]byte, error) {
+			return bolttable.JSON[pointerSet](bolttable.JSONOptions{}).Append(nil, &pointerSet{Tags: []string{"b", "a"}})
+		}, `{"tags":["b","a"]}`},
+		{"a pointer type", func() ([]byte, error) {
+			v := &tagRow{Tags: []string{"b", "a"}}
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &v)
+		}, `{"tags":["b","a"]}`},
+		{"a nil value of a value type", func() ([]byte, error) {
+			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil value of a plain type", func() ([]byte, error) {
+			return bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil)
+		}, "null"},
+		{"a nil row of a pointer type", func() ([]byte, error) {
+			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &nilRow)
+		}, "null"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if b, err := c.append(); string(b) != c.want || err != nil {
+				t.Errorf("Append = %q, %v; want %s and no error", b, err, c.want)
+			}
+		})
 	}
 }

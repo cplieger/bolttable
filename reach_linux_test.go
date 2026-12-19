@@ -1,11 +1,14 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -349,5 +352,286 @@ func TestNewFileModeFailureOtherThanEPERMRefuses(t *testing.T) {
 	_, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
 	if !errors.Is(err, syscall.EACCES) {
 		t.Errorf("Create = %v, want it refused with EACCES", err)
+	}
+}
+
+func TestPathReachGrantIsWidest(t *testing.T) {
+	const (
+		user, group, owning, everyone = gofilesafe.PrincipalNamedUser, gofilesafe.PrincipalNamedGroup, gofilesafe.PrincipalOwningGroup, gofilesafe.PrincipalEveryone
+		groupBits, otherBits          = gofilesafe.PrincipalGroupBits, gofilesafe.PrincipalOtherBits
+	)
+	for _, c := range []struct {
+		name  string
+		reach gofilesafe.Reach
+		want  string
+	}{
+		{"the mode's group bits", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: groupBits}, "group"},
+		{"the mode's other bits over its group bits", gofilesafe.Reach{Kind: gofilesafe.ReachDir, Principals: groupBits | otherBits}, "other"},
+		{"a named user's entry", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: user}, "acl_user"},
+		{"a named group's entry over a named user's", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: user | group}, "acl_group"},
+		{"the owning group's entry", gofilesafe.Reach{Kind: gofilesafe.ReachDir, Principals: owning}, "acl_group"},
+		{"everyone's entry over a group's and a user's", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: user | owning | everyone}, "acl_everyone"},
+		{"unproven whatever its classes", gofilesafe.Reach{Kind: gofilesafe.ReachUnproven, Principals: groupBits | everyone}, "unproven"},
+		{"unproven with no class", gofilesafe.Reach{Kind: gofilesafe.ReachUnproven}, "unproven"},
+		{"unproven naming only the other bits", gofilesafe.Reach{Kind: gofilesafe.ReachUnproven, Principals: otherBits}, "unproven"},
+		{"the mode's bits beside a list's entry, which filesafe never answers", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: otherBits | user}, "unproven"},
+		{"the group bits beside everyone's entry", gofilesafe.Reach{Kind: gofilesafe.ReachDir, Principals: groupBits | everyone}, "unproven"},
+		{"no class at all", gofilesafe.Reach{Kind: gofilesafe.ReachFile}, "unproven"},
+		{"a class filesafe does not define", gofilesafe.Reach{Kind: gofilesafe.ReachFile, Principals: 1 << 7}, "unproven"},
+	} {
+		if got := bolttable.GrantOf(&c.reach); got != c.want {
+			t.Errorf("%s: grant %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func reachAt(t *testing.T, kind, path string) *bolttable.PathReach {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := gofilesafe.ReachOf(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r == nil {
+		return nil
+	}
+	return &bolttable.PathReach{PathKind: kind, Grant: bolttable.GrantOf(r)}
+}
+
+func wantReach(t *testing.T, path string) []bolttable.PathReach {
+	t.Helper()
+	var want []bolttable.PathReach
+	for _, e := range []*bolttable.PathReach{reachAt(t, "lock", path+".lock"), reachAt(t, "directory", privateOf(path)), reachAt(t, "data", path)} {
+		if e != nil {
+			want = append(want, *e)
+		}
+	}
+	return want
+}
+
+func grantIn(reach []bolttable.PathReach, kind string) string {
+	for _, r := range reach {
+		if r.PathKind == kind {
+			return r.Grant
+		}
+	}
+	return ""
+}
+
+type reporter interface {
+	Report(ctx context.Context) (bolttable.Report, error)
+}
+
+func report(t *testing.T, db reporter) []bolttable.PathReach {
+	t.Helper()
+	r, err := db.Report(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Reach
+}
+
+func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
+	t.Run("an owner-only store", func(t *testing.T) {
+		path := newStore(t)
+		if got, want := report(t, openStore(t, path)), wantReach(t, path); !slices.Equal(got, want) {
+			t.Errorf("Report.Reach = %v, want %v", got, want)
+		}
+	})
+	t.Run("a lock file, private directory and data file others can read", func(t *testing.T) {
+		path := newStore(t)
+		chmodPath(t, path+".lock", 0o644)
+		for dir, m := range map[string]os.FileMode{privateOf(path): 0o750, filepath.Join(privateOf(path), "work"): 0o705, filepath.Join(privateOf(path), "copies"): 0o755} {
+			chmodPath(t, dir, m)
+		}
+		chmodPath(t, path, 0o640)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		private := privateOf(path)
+		wantLines := map[string][]string{"lock": {reachOf(path + ".lock")}, "private_dir": {reachOf(private)}, "work": {reachOf(filepath.Join(private, "work"))}, "copies": {reachOf(filepath.Join(private, "copies"))}, "data": {reachOf(path)}}
+		for a, x := range wantLines {
+			for b, y := range wantLines {
+				if a < b && slices.Equal(x, y) {
+					t.Fatalf("the fixture gives %s and %s the same reach %q; the case needs each its own", a, b, x)
+				}
+			}
+		}
+		want := wantReach(t, path)
+		if len(want) != 3 {
+			t.Fatalf("the fixture's reach is %v, want the three paths reachable", want)
+		}
+		rec, l := newRecorder()
+		o := storeOptions()
+		o.Logger = l
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := report(t, db); len(got) != 0 {
+			got[0].Grant = "changed by the caller"
+		}
+		again := report(t, db)
+		closeDB(t, db)
+		if !slices.Equal(again, want) {
+			t.Errorf("Report.Reach = %v, want %v, each report its own copy", again, want)
+		}
+		if lines := reachLines(t, rec, filepath.Dir(path)); !maps.EqualFunc(lines, wantLines, slices.Equal) {
+			t.Errorf("warnings %q, want exactly %q", lines, wantLines)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 || !slices.Equal(after, before) {
+			t.Errorf("the data file after the open: %v, %v, same bytes %v; want 0640 and its bytes", fi, err, slices.Equal(after, before))
+		}
+	})
+	t.Run("a new data file whose chmod the filesystem refused", func(t *testing.T) {
+		t.Cleanup(bolttable.SetEnforceMode(chmodRefused))
+		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := report(t, db)
+		closeDB(t, db)
+		if !slices.Contains(got, bolttable.PathReach{PathKind: "data", Grant: "unproven"}) {
+			t.Errorf("Report.Reach = %v, want the data file unproven", got)
+		}
+	})
+	t.Run("a Live's report", func(t *testing.T) {
+		path, s, _ := liveStore(t)
+		chmodPath(t, path, 0o644)
+		l := newLive(t, path, s, storeOptions())
+		if err := l.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		first, want := report(t, l), wantReach(t, path)
+		if !slices.Equal(first, want) {
+			t.Errorf("Live.Report's Reach = %v, want %v", first, want)
+		}
+		before := want
+		chmodPath(t, path+".lock", 0o644)
+		chmodPath(t, path, 0o640)
+		want = wantReach(t, path)
+		for _, kind := range []string{"lock", "data"} {
+			if grantIn(before, kind) == grantIn(want, kind) {
+				t.Fatalf("the fixture's %s grant stayed %q; the case needs both grants to change", kind, grantIn(want, kind))
+			}
+		}
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		if got := report(t, l); !slices.Equal(got, want) {
+			t.Errorf("Live.Report's Reach after a reopen = %v, want %v, read afresh", got, want)
+		}
+	})
+	t.Run("an open that adopts a Lock", func(t *testing.T) {
+		path := newStore(t)
+		chmodPath(t, path+".lock", 0o644)
+		o := storeOptions()
+		o.Lock = holdLock(t, path, nil)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := report(t, db)
+		closeDB(t, db)
+		if want := wantReach(t, path); !slices.Equal(got, want) || !slices.ContainsFunc(got, func(r bolttable.PathReach) bool { return r.PathKind == "lock" }) {
+			t.Errorf("Report.Reach = %v, want %v with the adopted lease's lock file", got, want)
+		}
+	})
+}
+
+func createWithEnsure(t *testing.T, fake *gofilesafe.Reach, mode os.FileMode) (private string, warned []string, listed []bolttable.PathReach) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "x.db")
+	private = privateOf(path)
+	t.Cleanup(bolttable.SetEnsurePrivateDir(func(root *os.Root, name string, opts ...gofilesafe.PrivateDirOption) (gofilesafe.PrivateDirResult, error) {
+		res, err := gofilesafe.EnsurePrivateDirInRoot(root, name, opts...)
+		if err != nil || name != filepath.Base(private) {
+			return res, err
+		}
+		if mode != 0 {
+			if err := root.Chmod(name, mode); err != nil {
+				return res, err
+			}
+		}
+		res.Reach = fake
+		return res, nil
+	}))
+	rec, l := newRecorder()
+	o := storeOptions()
+	o.Logger = l
+	db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed = slices.DeleteFunc(report(t, db), func(r bolttable.PathReach) bool { return r.PathKind != "directory" })
+	closeDB(t, db)
+	return private, reachLines(t, rec, filepath.Dir(path))["private_dir"], listed
+}
+
+func ownerOnlyFixture(t *testing.T, private string) {
+	t.Helper()
+	if r := reachAt(t, "directory", private); r != nil {
+		t.Fatalf("a new private directory reads %v on this filesystem; the case needs it owner-only", r)
+	}
+}
+
+func TestOpenedProofDecidesThePrivateDirectoryReach(t *testing.T) {
+	t.Run("a wider reach the ensure saw and the opened directory does not show", func(t *testing.T) {
+		private, warned, listed := createWithEnsure(t, &gofilesafe.Reach{Kind: gofilesafe.ReachDir, Principals: gofilesafe.PrincipalOtherBits}, 0)
+		ownerOnlyFixture(t, private)
+		if len(warned) != 0 || len(listed) != 0 {
+			t.Errorf("warnings %q and Report.Reach %v, want none: the opened directory's proof wins", warned, listed)
+		}
+	})
+	t.Run("an unproven create the opened directory cannot contradict", func(t *testing.T) {
+		private, warned, listed := createWithEnsure(t, &gofilesafe.Reach{Kind: gofilesafe.ReachUnproven}, 0)
+		ownerOnlyFixture(t, private)
+		if want := []bolttable.PathReach{{PathKind: "directory", Grant: "unproven"}}; !slices.Equal(warned, []string{unproven}) || !slices.Equal(listed, want) {
+			t.Errorf("warnings %q and Report.Reach %v, want one unproven warning and %v", warned, listed, want)
+		}
+	})
+	t.Run("a reach the opened directory shows over an unproven create", func(t *testing.T) {
+		private, warned, listed := createWithEnsure(t, &gofilesafe.Reach{Kind: gofilesafe.ReachUnproven}, 0o750)
+		want := reachAt(t, "directory", private)
+		if want == nil || want.Grant == "unproven" {
+			t.Fatalf("the fixture's 0750 directory reads %v, want a proven reach", want)
+		}
+		if !slices.Equal(warned, []string{reachOf(private)}) || !slices.Equal(listed, []bolttable.PathReach{*want}) {
+			t.Errorf("warnings %q and Report.Reach %v, want the proof's %q and %v", warned, listed, reachOf(private), *want)
+		}
+	})
+}
+
+func TestAReachProbeThatFailsReadsUnproven(t *testing.T) {
+	probe := errors.New("the test's probe failed")
+	path := newStore(t)
+	t.Cleanup(bolttable.SetReachOf(func(*os.File) (*gofilesafe.Reach, error) { return nil, probe }))
+	t.Cleanup(bolttable.SetLeaseReach(func(*gofilesafe.Lease) (*gofilesafe.Reach, error) { return nil, probe }))
+	rec, l := newRecorder()
+	o := storeOptions()
+	o.Logger = l
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report(t, db)
+	closeDB(t, db)
+	lines := reachLines(t, rec, filepath.Dir(path))
+	for _, file := range []string{"lock", "data"} {
+		if !slices.Contains(got, bolttable.PathReach{PathKind: file, Grant: "unproven"}) {
+			t.Errorf("Report.Reach = %v, want the %s file unproven", got, file)
+		}
+		if !slices.Equal(lines[file], []string{unproven}) {
+			t.Errorf("%s warnings %q, want one unproven", file, lines[file])
+		}
 	}
 }

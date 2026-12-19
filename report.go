@@ -28,12 +28,25 @@ func (c OpenCause) String() string {
 // Report says what an open found and did.
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	Upgrade       UpgradeReport
+	// Reach lists each store path (the private directory, the lock file,
+	// the data file) whose reach is wider than its owner's, or unproven, as
+	// filesafe's checks answered at this open; empty when none is.
+	Reach   []PathReach
+	Upgrade UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
 	// build does not declare.
 	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
+}
+
+// PathReach is one store path whose reach is wider than its owner's, or
+// unproven. It names no path and no principal beyond its kind. Grant is
+// health's data_reach_wide grant: the reach's widest class in health's
+// order, or unproven.
+type PathReach struct {
+	PathKind string // "directory" (the private directory), "lock" or "data"
+	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
 }
 
 // UpgradeReport says what an open's upgrade did. Report, the open hook's
@@ -62,13 +75,22 @@ type DamagedRows struct {
 
 // UpgradeReport returns what this open's upgrade did. The slices are
 // copies.
-func (db *DB) UpgradeReport() UpgradeReport {
-	damaged := make([]DamagedRows, 0, len(db.upgrade.Damaged))
-	for _, d := range db.upgrade.Damaged {
+func (db *DB) UpgradeReport() UpgradeReport { return db.upgrade.clone() }
+
+func (u UpgradeReport) clone() UpgradeReport {
+	damaged := make([]DamagedRows, 0, len(u.Damaged))
+	for _, d := range u.Damaged {
 		d.Keys = slices.Clone(d.Keys)
 		damaged = append(damaged, d)
 	}
-	return UpgradeReport{Attempt: db.upgrade.Attempt, Copy: db.upgrade.Copy, Cleared: cloneEntries(db.upgrade.Cleared), Damaged: damaged}
+	u.Cleared, u.Damaged = cloneEntries(u.Cleared), damaged
+	return u
+}
+
+func (r *Report) clone() Report {
+	c := *r
+	c.PendingResets, c.Reach, c.Upgrade = cloneEntries(r.PendingResets), slices.Clone(r.Reach), r.Upgrade.clone()
+	return c
 }
 
 // Epoch returns this open's epoch: 16 random bytes drawn when the open
@@ -98,5 +120,5 @@ func (db *DB) buildReport(tx *ReadTx) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	return Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending, UndeclaredSealed: db.sealed}, nil
+	return Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending, UndeclaredSealed: db.sealed, Reach: slices.Clone(db.reach)}, nil
 }

@@ -9,7 +9,7 @@ For a store at `/d/x.db`:
 | Path | What it is | Mode | Made by | Removed by |
 | --- | --- | --- | --- | --- |
 | `/d/x.db` | the data file | 0600 | `Create` of an absent path, built in `work/` and linked whole | never, though `(*Lock).Install` replaces it by rename |
-| `/d/x.db.lock` | the lock file | 0600 when bolttable creates it, never checked | the first `Open`, `Create`, `LockPath` or `TryLockPath` | never |
+| `/d/x.db.lock` | the lock file | 0600 when bolttable creates it; never refused for its mode | the first `Open`, `Create`, `LockPath` or `TryLockPath` | never |
 | `/d/.x.db.bolttable/` | the private directory | 0700 | the first writable open, or the first `Lock` method that needs it | never |
 | `/d/.x.db.bolttable/work/` | disposable files only | 0700, files 0600 | each writable open | its contents, at every writable open and by `(*Lock).ClearWork` |
 | `/d/.x.db.bolttable/copies/` | the operator's copies of this store | 0700 | each writable open | never |
@@ -29,7 +29,7 @@ A copy is a whole store file. Open it with `OpenReadOnly` to read its rows. `Cop
 
 After a process ends with the store open, by a crash for example, its engine lock on the data file can take a short time to be released. An open in that time answers `ErrLocked`: wait briefly and retry.
 
-The lease refuses a lock file that is a symlink, not a regular file or owned by another user. It does not check the lock file's mode. Another user who can open the lock file can lock it and hold the lease, and a writable open then answers `ErrLocked` once its `LockWait` passes. When nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
+The lease refuses a lock file that is a symlink, not a regular file or owned by another user. It does not refuse the lock file for its mode: a writable open logs a reach of the lock file wider than its owner's, or unproven, and lists it in `Report.Reach`. Another user who can open the lock file can lock it and hold the lease, and a writable open then answers `ErrLocked` once its `LockWait` passes. When nobody else may hold the lease, keep the lock file closed to other users, or deny them access to its directory.
 
 Leases need a local filesystem. A program holding several stores takes their locks in a fixed order, by path.
 

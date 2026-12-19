@@ -98,7 +98,7 @@ func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
 	o CascadeOptions[PK, CK, CV],
 ) (*Cascade, error) {
 	if via == nil || via.def == nil {
-		return nil, fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name)
+		return nil, declined(parent.table(), fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name))
 	}
 	return defineCascade(parent.table(), via.def.table, via.def, parent, &Table[CK, CV]{def: via.def.table}, name, prefix, o)
 }
@@ -106,14 +106,18 @@ func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
 func defineCascade[PK, CK, CV any](parent, child *tableDef, via *indexDef, parentTable TableRef, childTable *Table[CK, CV], name string,
 	prefix func(PK) []byte, o CascadeOptions[PK, CK, CV],
 ) (*Cascade, error) {
-	switch {
-	case parent == nil:
-		return nil, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name)
-	case child == nil:
-		return nil, fmt.Errorf("%w: cascade %q: the child table is nil or was not made by DefineTable", ErrMisuse, name)
+	if parent == nil {
+		return nil, declined(child, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name))
+	}
+	s := parent.ns.schema
+	if err := s.refuse(nil); err != nil {
+		return nil, err
+	}
+	if child == nil {
+		return nil, s.refuse(fmt.Errorf("%w: cascade %q: the child table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
 	if r := checkCascade(parent, child, via, name, o.Revision, prefix == nil, o.Owner != nil && o.OwnerKey != nil); r != "" {
-		return nil, fmt.Errorf("%w: cascade %q of table %q: %s", ErrMisuse, name, parent.id, r)
+		return nil, s.refuse(fmt.Errorf("%w: cascade %q of table %q: %s", ErrMisuse, name, parent.id, r))
 	}
 	cs := &cascadeDef{
 		parent: parent, child: child, via: via, parentTable: parentTable, childTable: childTable, name: name, revision: o.Revision,

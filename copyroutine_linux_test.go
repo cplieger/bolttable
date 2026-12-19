@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
@@ -365,8 +366,24 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 			closeDB(t, openStore(t, path))
 			return []string{path}
 		}},
+		{"OpenReadOnly", newStore, func(t *testing.T, path string) []string {
+			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(closeContext(t)); err != nil {
+				t.Fatal(err)
+			}
+			return []string{path}
+		}},
 		{"TakeCopy", newStore, func(t *testing.T, path string) []string {
 			return []string{path, takeCopy(t, holdLock(t, path), gen).Path}
+		}},
+		{"RewriteLayout", newStore, func(t *testing.T, path string) []string {
+			if err := seam.RewriteLayout(holdLock(t, path), 0); err != nil {
+				t.Fatal(err)
+			}
+			return []string{path}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

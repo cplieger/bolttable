@@ -115,8 +115,8 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 
 // writeCopy writes every bucket, key, value and bucket sequence read
 // reaches into dst in key order, leaving out the left-out keys, through an
-// engine of its own on a close-on-exec duplicate of dst's descriptor: the
-// engine closes the duplicate, and dst stays open for its publication.
+// engine of its own on a close-on-exec duplicate of dst's descriptor,
+// closed on every way out while dst stays open for its publication.
 // Each engine and system call's error is projected where it is made, and
 // the library's own refusals pass whole; an open or write that answers
 // ENOSPC or EDQUOT is a *SpaceError for the caller to complete, beside the

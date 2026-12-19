@@ -227,8 +227,7 @@ func readBeginFaultChild(path string) error {
 		return err
 	}
 	bolttable.SetBeginHook(func() error {
-		_, _ = os.Stderr.WriteString(faultInjected + "\n")
-		memoryFault()
+		injectFault()
 		return nil
 	})
 	err = db.View(context.Background(), func(*bolttable.ReadTx) error { return nil })
@@ -244,17 +243,27 @@ func writeBeginFaultChild(path string) error {
 	}
 	bolttable.SetFaultHook(func(site string) {
 		if site == "write begin" {
-			_, _ = os.Stderr.WriteString(faultInjected + "\n")
-			memoryFault()
+			injectFault()
 		}
 	})
 	_, err = l.TakeCopy(context.Background(), gen)
 	return fmt.Errorf("a TakeCopy whose destination begin met a memory fault answered %v", err)
 }
 
-// faultInjected is what a begin-fault child writes to stderr just before
-// its injected memory fault, so the parent credits that fault alone.
-const faultInjected = "fault injected at the begin"
+// faultInjected starts the line a begin-fault child writes to stderr
+// before its injected fault, followed by the faulting address.
+const faultInjected = "fault injected at "
+
+// injectFault reads a page no access may read after naming its address on
+// stderr, so the parent credits only the fault at that address.
+func injectFault() {
+	b, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_NONE, unix.MAP_ANON|unix.MAP_PRIVATE)
+	if err != nil {
+		panic(err)
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "%s%p\n", faultInjected, &b[0])
+	faultSink = b[0]
+}
 
 func TestBeginFaultEndsTheProcess(t *testing.T) {
 	for _, action := range []string{"read-begin-fault", "write-begin-fault"} {
@@ -270,10 +279,10 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 			go func() { done <- cmd.Wait() }()
 			select {
 			case err := <-done:
-				out := stderr.String()
-				at := strings.Index(out, faultInjected)
-				if err == nil || at < 0 || !strings.Contains(out[at:], "unexpected fault address") {
-					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, out)
+				_, after, named := strings.Cut(stderr.String(), faultInjected)
+				addr, _, _ := strings.Cut(after, "\n")
+				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
+					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
 				}
 			case <-time.After(time.Minute):
 				_ = cmd.Process.Kill()

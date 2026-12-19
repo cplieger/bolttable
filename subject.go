@@ -75,8 +75,9 @@ func (d *tableDef) subject(key []byte) Subject {
 	return append(append(make(Subject, 0, 1+len(key)), d.prefix), key...)
 }
 
-// undecodable is the *CorruptError of the row at key, which does not
-// decode; fp is the key's fingerprint.
+// undecodable is the CorruptRowValue error of the row at key, whose value
+// the core codec, or its owner's own decode (Table.Corrupt), refuses; fp is
+// the key's fingerprint.
 func (d *tableDef) undecodable(key []byte, fp string) *CorruptError {
 	return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp, Subject: d.subject(key), What: CorruptRowValue}
 }

@@ -468,6 +468,67 @@ func TestDeleteDamagedSetsDriftAndVerifyRecounts(t *testing.T) {
 	})
 }
 
+func TestTableCorruptMatchesCore(t *testing.T) {
+	f, other := newFixture(t), newFixture(t)
+	seedUsers(t, f)
+	plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
+	var core, undecodable, decoded, elsewhere *bolttable.CorruptError
+	var unkeyed []*bolttable.CorruptError
+	view(t, f.db, func(r *bolttable.ReadTx) {
+		_, _, err := f.users.Get(r, 2)
+		core, _ = errors.AsType[*bolttable.CorruptError](err)
+		undecodable, decoded = f.users.Corrupt(r, 2), f.users.Corrupt(r, 1)
+		for _, k := range [][]byte{nil, bytes.Repeat([]byte{'k'}, 32769)} {
+			unkeyed = append(unkeyed, f.notes.Corrupt(r, k))
+		}
+	})
+	view(t, other.db, func(r *bolttable.ReadTx) { elsewhere = other.users.Corrupt(r, 1) })
+	same := func(a, b *bolttable.CorruptError) bool {
+		return a.Namespace == b.Namespace && a.Table == b.Table && a.Index == b.Index && a.Key == b.Key && bytes.Equal(a.Subject, b.Subject) && a.What == b.What
+	}
+	if core == nil || core.What != bolttable.CorruptRowValue || !same(undecodable, core) {
+		t.Fatalf("Corrupt of the row the core reports = %+v, want the core's own %+v", undecodable, core)
+	}
+	k, err := f.users.Key(undecodable.Subject)
+	if err != nil || k != 2 {
+		t.Fatalf("Table.Key of its Subject = %d, %v, want 2", k, err)
+	}
+	if deleted, err := deleteDamaged(t, f.db, f.users, k); err != nil || !deleted {
+		t.Fatalf("DeleteDamaged of the row it names = %v, %v, want true, nil", deleted, err)
+	}
+	if _, ok := storedRow(t, f.db, f.users, u64(2)); ok {
+		t.Error("DeleteDamaged left the row the core reports")
+	}
+	want := &bolttable.CorruptError{
+		Namespace: core.Namespace, Table: core.Table, Key: fingerprintIn(t, f.db, u64(1)),
+		Subject: bolttable.Subject(append([]byte{core.Subject[0]}, u64(1)...)), What: bolttable.CorruptRowValue,
+	}
+	if !same(decoded, want) {
+		t.Errorf("Corrupt of a row the core codec decodes = %+v, want %+v naming row 1", decoded, want)
+	}
+	if k, err = f.users.Key(decoded.Subject); err != nil || k != 1 {
+		t.Fatalf("Table.Key of its Subject = %d, %v, want 1", k, err)
+	}
+	if err := deleteErr(t, f, k); err != nil {
+		t.Fatalf("Delete of the row its owner found damaged = %v, want nil", err)
+	}
+	if _, ok := storedRow(t, f.db, f.users, u64(1)); ok {
+		t.Error("Delete left the row its owner found damaged")
+	}
+	if elsewhere.Key != fingerprintIn(t, other.db, u64(1)) || elsewhere.Key == decoded.Key {
+		t.Errorf("Corrupt in another file keyed %q (this file %q), want that file's own fingerprint", elsewhere.Key, decoded.Key)
+	}
+	none := &bolttable.CorruptError{Namespace: core.Namespace, Table: "notes", What: bolttable.CorruptRowValue}
+	for i, got := range unkeyed {
+		if !same(got, none) {
+			t.Errorf("Corrupt of key %d no row can have = %+v, want %+v with no Subject or Key", i, got, none)
+		}
+	}
+	if got, none := f.users.Corrupt(nil, 1), (&bolttable.CorruptError{Namespace: core.Namespace, Table: core.Table, What: bolttable.CorruptRowValue}); !same(got, none) {
+		t.Errorf("Corrupt with no transaction = %+v, want %+v with no Subject or Key", got, none)
+	}
+}
+
 func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
 	f := newFixture(t)
 	seedUsers(t, f)

@@ -739,7 +739,7 @@ type CorruptError struct {
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
 	Key       string      // fingerprint of the stored key; empty when no key or no file applies
-	Subject   Subject     // the row's key for CorruptRowValue, for Table.Key and DeleteDamaged; never formatted
+	Subject   Subject     // the row's key for CorruptRowValue, which Table.Key reads back; never formatted
 	What      CorruptWhat // which fault was found; never data
 }
     CorruptError reports stored bytes that do not decode, or a derived structure
@@ -1904,6 +1904,14 @@ func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error)
     Int64Key and BytesKey included). It writes nothing, takes no transaction,
     and answers a write's encoding refusals and its parse or decode refusal as
     Put would.
+
+func (t *Table[K, V]) Corrupt(r *ReadTx, k K) *CorruptError
+    Corrupt reports damage the owner of table t finds in row k, a row the
+    core codec decodes, as the core reports a row that does not: What
+    CorruptRowValue, Namespace and Table as the build declares them, Subject
+    from k, and Key, the stored key's fingerprint under r's file. It names the
+    row for the owner's own repair. r is the transaction that read the row;
+    a nil r, or a k no row can have, leaves Subject and Key empty.
 
 func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error)
     DecodeRemoved decodes r into a fresh key and value. A Removed of

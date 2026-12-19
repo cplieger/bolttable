@@ -41,11 +41,9 @@ type Report struct {
 }
 
 // PathReach is one store path whose reach is wider than its owner's, or
-// unproven. It names no path and no principal beyond its kind. Grant is health's
-// data_reach_wide grant: by filesafe's mapping, the widest class within
-// its family (group bits under other bits; a named user under a group
-// under everyone), or unproven for ReachUnproven and for classes of both
-// families, which filesafe never answers together.
+// unproven. It names no path and no principal beyond its kind. Grant is
+// health's data_reach_wide grant: the reach's widest class in health's
+// order, or unproven.
 type PathReach struct {
 	PathKind string // "directory" (the private directory), "lock" or "data"
 	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
@@ -77,13 +75,22 @@ type DamagedRows struct {
 
 // UpgradeReport returns what this open's upgrade did. The slices are
 // copies.
-func (db *DB) UpgradeReport() UpgradeReport {
-	damaged := make([]DamagedRows, 0, len(db.upgrade.Damaged))
-	for _, d := range db.upgrade.Damaged {
+func (db *DB) UpgradeReport() UpgradeReport { return db.upgrade.clone() }
+
+func (u UpgradeReport) clone() UpgradeReport {
+	damaged := make([]DamagedRows, 0, len(u.Damaged))
+	for _, d := range u.Damaged {
 		d.Keys = slices.Clone(d.Keys)
 		damaged = append(damaged, d)
 	}
-	return UpgradeReport{Attempt: db.upgrade.Attempt, Copy: db.upgrade.Copy, Cleared: cloneEntries(db.upgrade.Cleared), Damaged: damaged}
+	u.Cleared, u.Damaged = cloneEntries(u.Cleared), damaged
+	return u
+}
+
+func (r *Report) clone() Report {
+	c := *r
+	c.PendingResets, c.Reach, c.Upgrade = cloneEntries(r.PendingResets), slices.Clone(r.Reach), r.Upgrade.clone()
+	return c
 }
 
 // Epoch returns this open's epoch: 16 random bytes drawn when the open

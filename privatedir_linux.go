@@ -16,7 +16,7 @@ import (
 // work/ and copies/ as opened roots, so no name leaves them; a recovery
 // call can leave either child unset.
 type privateDir struct {
-	reach              *filesafe.Reach // the private directory's, as its open proved it
+	reach              *filesafe.Reach
 	root, work, copies dirRoot
 }
 
@@ -129,6 +129,7 @@ func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.R
 		_ = root.Close()
 		return dirRoot{}, nil, fileError(FilePrivateDir, path, err)
 	}
+	// No later check can tell whether the create stored the mode it asked for.
 	if reach == nil && created != nil && created.Kind == filesafe.ReachUnproven {
 		reach = created
 	}

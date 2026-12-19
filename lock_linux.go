@@ -73,7 +73,7 @@ func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File
 // named by file, as a warning, never a refusal, and answers that reach; a
 // reach it cannot read, or none beside a mode not stored, is unproven.
 func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) *filesafe.Reach {
-	reach, err := filesafe.ReachOf(f)
+	reach, err := reachOf(f)
 	if err != nil || (reach == nil && notStored) {
 		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	}
@@ -84,7 +84,7 @@ func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) *filesaf
 // on the descriptor the lease holds, and answers that reach; one it cannot
 // read is unproven.
 func (l *Lock) leaseReach(lg *slog.Logger) *filesafe.Reach {
-	reach, err := l.lease.Reach()
+	reach, err := leaseReachOf(l.lease)
 	if err != nil {
 		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	}
@@ -98,7 +98,8 @@ func logReach(l *slog.Logger, file string, reach *filesafe.Reach) *filesafe.Reac
 	return reach
 }
 
-// The grant values of health's data_reach_wide code.
+// The grant values of health's data_reach_wide code, in the order
+// https://github.com/cplieger/go/blob/dev/health/docs/conditions.md gives.
 const (
 	grantGroup, grantOther                        = "group", "other"
 	grantACLUser, grantACLGroup, grantACLEveryone = "acl_user", "acl_group", "acl_everyone"
@@ -129,6 +130,12 @@ func grantOf(reach *filesafe.Reach) string {
 
 // enforceMode is filesafe.EnforceMode; tests replace it.
 var enforceMode = filesafe.EnforceMode
+
+// reachOf and leaseReachOf are filesafe's reach probes; tests replace them.
+var (
+	reachOf      = filesafe.ReachOf
+	leaseReachOf = (*filesafe.Lease).Reach
+)
 
 // ownerOnly requests mode 0600 for the new file f, logs who else can
 // still reach it, named by file, and answers that reach. A mode the

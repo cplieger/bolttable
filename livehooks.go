@@ -11,13 +11,13 @@ import (
 type openHook func(ctx context.Context, db *DB, r Report) error
 
 // OnOpen registers fn to run, in registration order, at every open of the
-// handle after its last step and before any call is admitted, with the
-// open's Report built once before the first hook. ctx carries a hook
-// marker: writes through db with it are admitted; Open, Reopen and Close
-// of this handle answer ErrReentrant, and db's Close ErrMisuse. A failed
-// hook leaves the handle closed and the next open runs every hook again,
-// so fn must be safe to rerun and must not keep db. A nil fn, or a call
-// after the first open, answers ErrMisuse.
+// handle after its last step and before any call is admitted, with its own
+// copy of the open's Report, built once before the first hook. ctx carries
+// a hook marker: writes through db with it are admitted; Open, Reopen and
+// Close of this handle answer ErrReentrant, and db's Close ErrMisuse. A
+// failed hook leaves the handle closed and the next open runs every hook
+// again, so fn must be safe to rerun and must not keep db. A nil fn, or a
+// call after the first open, answers ErrMisuse.
 func (l *Live) OnOpen(fn func(ctx context.Context, db *DB, r Report) error) error {
 	if fn == nil {
 		return fmt.Errorf("%w: OnOpen of a nil function", ErrMisuse)
@@ -70,7 +70,7 @@ func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i in
 		}
 	}()
 	var err error
-	pe := catch(func() { err = fn(ctx, db, *r) })
+	pe := catch(func() { err = fn(ctx, db, r.clone()) })
 	returned = true
 	switch {
 	case pe != nil:

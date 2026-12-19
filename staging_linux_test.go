@@ -46,6 +46,23 @@ func newUpgradeFixture(built bool) (*upgradeFixture, error) {
 
 // newUpgradeFixtureWith is newUpgradeFixture with by_n's function entries.
 func newUpgradeFixtureWith(built bool, entries func(uint64, *row) ([]bolttable.Entry, error)) (*upgradeFixture, error) {
+	return declareUpgradeFixture(built, built, entries)
+}
+
+// indexOnlyFixture is the fixture's build with app.u kept at revision a:
+// its open stages the index and clears nothing, so it takes no copy.
+func indexOnlyFixture(t *testing.T) *upgradeFixture {
+	t.Helper()
+	f, err := declareUpgradeFixture(true, false, rowEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// declareUpgradeFixture declares the fixture, with by_n under entries when
+// indexed and app.u at revision b when cleared.
+func declareUpgradeFixture(indexed, cleared bool, entries func(uint64, *row) ([]bolttable.Entry, error)) (*upgradeFixture, error) {
 	s, err := bolttable.NewSchema("app")
 	if err != nil {
 		return nil, err
@@ -59,13 +76,13 @@ func newUpgradeFixtureWith(built bool, entries func(uint64, *row) ([]bolttable.E
 		return nil, err
 	}
 	rev := "a"
-	if built {
+	if cleared {
 		rev = "b"
 	}
 	if f.u, err = bolttable.DefineTable(ns, 2, "app.u", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: rev}), bolttable.TableOptions{ID: "app.u"}); err != nil {
 		return nil, err
 	}
-	if built {
+	if indexed {
 		if f.byN, err = bolttable.DefineIndex(f.t, "by_n", bolttable.IndexOptions{Revision: "i1"}, entries); err != nil {
 			return nil, err
 		}
@@ -320,8 +337,9 @@ func TestInterruptedUpgrade(t *testing.T) {
 			path := upgradeFile(t)
 			stored := liveTree(t, path)
 			var last atomic.Value
+			var fired atomic.Bool
 			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
-				if last.Load() == (bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}) {
+				if last.Load() == (bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}) && fired.CompareAndSwap(false, true) {
 					return syscall.ENOSPC
 				}
 				return commit()
@@ -338,32 +356,59 @@ func TestInterruptedUpgrade(t *testing.T) {
 			sameLive(t, path, "after the next open", want)
 		})
 	}
-	t.Run("a cancellation after the last chunk", func(t *testing.T) {
+	t.Run("a commit that panics in a staging chunk", func(t *testing.T) {
 		path := upgradeFile(t)
 		stored := liveTree(t, path)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		last := (stagedRows + 9_999) / 10_000
-		o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-			if s.Kind == bolttabletest.StepChunk && s.N == last {
-				cancel()
+		var last atomic.Value
+		var fired atomic.Bool
+		t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+			if last.Load() == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepChunk, N: 2}) && fired.CompareAndSwap(false, true) {
+				panic("the engine's commit")
 			}
-			return nil
-		}})
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, o)
-		if db != nil {
-			closeAtEnd(t, db)
+			return commit()
+		}))
+		_, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
+		if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrCommit) {
+			t.Fatalf("the open = %v, want ErrCommit joined under ErrUpgrade", err)
 		}
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("the open = %v, want its context's cancellation", err)
-		}
-		sameLive(t, path, "after the cancelled open", stored)
-		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
-			t.Errorf("the cancelled open left %v, want its attempt retired", left)
+		sameLive(t, path, "after the interrupted commit", stored)
+		if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
+			t.Errorf("the open interrupted in the engine left %v, want its attempt for the next open: it writes nothing more on that engine", left)
 		}
 		finish(t, path)
 		sameLive(t, path, "after the next open", want)
 	})
+	for _, c := range []struct {
+		name string
+		kind bolttabletest.UpgradeStepKind
+		n    int
+	}{{name: "the last chunk", kind: bolttabletest.StepChunk, n: (stagedRows + 9_999) / 10_000}, {name: "the commit point", kind: bolttabletest.StepCommit}} {
+		t.Run("a cancellation at "+c.name+" of an index-only upgrade", func(t *testing.T) {
+			path := upgradeFile(t)
+			stored := liveTree(t, path)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				if s.Kind == c.kind && s.N == c.n {
+					cancel()
+				}
+				return nil
+			}})
+			db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, o)
+			if db != nil {
+				closeAtEnd(t, db)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the open = %v, want its context's cancellation", err)
+			}
+			sameLive(t, path, "after the cancelled open", stored)
+			if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+				t.Errorf("the cancelled open left %v, want its attempt retired", left)
+			}
+			finish(t, path)
+			sameLive(t, path, "after the next open", want)
+		})
+	}
 	for _, c := range []struct {
 		name string
 		kind bolttabletest.UpgradeStepKind
@@ -579,7 +624,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	view(t, db, func(r *bolttable.ReadTx) {
 		seen := map[uint64]bool{}
 		if err := built.byN.Scan(r, bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
-			if want := strconv.Itoa(int(h.RowKey % 1000)); string(h.IndexKey) != want || h.Proj != nil || seen[h.RowKey] {
+			if want := strconv.Itoa(int(h.RowKey % 1000)); h.RowKey < 1 || h.RowKey > rows || string(h.IndexKey) != want || h.Proj != nil || seen[h.RowKey] {
 				t.Errorf("hit %q -> row %d (projection %q, seen before %v), want key %q once with no projection", h.IndexKey, h.RowKey, h.Proj, seen[h.RowKey], want)
 			}
 			seen[h.RowKey] = true
@@ -748,51 +793,126 @@ func TestNoAdmissionDuringUpgrade(t *testing.T) {
 }
 
 func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
-	path := upgradeFile(t)
 	failed := errors.New("the index function failed")
-	f, err := newUpgradeFixtureWith(true, func(k uint64, v *row) ([]bolttable.Entry, error) {
-		if k == stagedRows/2 {
-			return nil, failed
+	// The build adds by_n, failing on one row unless fixed, and a new child
+	// table of app.t with a cascade from it.
+	declare := func(t *testing.T, fixed bool) *upgradeFixture {
+		t.Helper()
+		f, err := newUpgradeFixtureWith(true, func(k uint64, v *row) ([]bolttable.Entry, error) {
+			if k == stagedRows/2 && !fixed {
+				return nil, failed
+			}
+			return rowEntries(k, v)
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return rowEntries(k, v)
+		child := bolttable.Must(bolttable.DefineTable(f.ns, 3, "app.v", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a"}), bolttable.TableOptions{ID: "app.v"}))
+		declareCascade(t, f.t, child, "owns", "c1")
+		return f
+	}
+	refusal := func(t *testing.T, path string, err error) {
+		t.Helper()
+		ce, ok := errors.AsType[*bolttable.ContractError](err)
+		if !ok {
+			t.Fatalf("the open = %v, want a *ContractError", err)
+		}
+		if len(ce.Differences) != 1 || ce.Differences[0].Table != "app.t" || len(ce.Differences[0].Findings) != 1 ||
+			ce.Differences[0].Findings[0].Reason != bolttable.FindingCallback || ce.Differences[0].Findings[0].Declaration != "index by_n (revision i1)" ||
+			len(ce.Differences[0].Findings[0].Keys) != 1 || ce.Differences[0].Findings[0].Keys[0] != fileFingerprint(t, path, binary.BigEndian.AppendUint64(nil, stagedRows/2)) {
+			t.Errorf("the refusal's differences = %+v, want one callback finding on app.t's index naming the failing row", ce.Differences)
+		}
+		if cbe, ok := errors.AsType[*bolttable.CallbackError](err); !ok || !errors.Is(cbe, failed) || cbe.Kind != bolttable.CallbackIndex {
+			t.Errorf("the refusal unwraps to %v, want the index's *CallbackError wrapping its failure", cbe)
+		}
+	}
+	// published opens path under the fixed declaration and requires the
+	// index built and the child table created.
+	published := func(t *testing.T, path string) {
+		t.Helper()
+		db, err := bolttable.Open(t.Context(), path, declare(t, true).s, storeOptions())
+		if err != nil {
+			t.Fatalf("the open with the function fixed: %v", err)
+		}
+		closeDB(t, db)
+		tree, n := liveTree(t, path), 0
+		for k := range tree {
+			if strings.HasPrefix(k, "app/app.t/i:by_n/") {
+				n++
+			}
+		}
+		if _, child := tree["app/app.v sequence"]; n != stagedRows || !child {
+			t.Errorf("the open with the function fixed built %d entries and created the child %v, want %d entries and the child", n, child, stagedRows)
+		}
+	}
+	t.Run("the retirement commits", func(t *testing.T) {
+		path := upgradeFile(t)
+		stored := liveTree(t, path)
+		_, err := bolttable.Open(t.Context(), path, declare(t, false).s, storeOptions())
+		refusal(t, path, err)
+		if errors.Is(err, bolttable.ErrUpgrade) {
+			t.Errorf("the open = %v, want no ErrUpgrade: nothing failed for a storage reason", err)
+		}
+		sameLive(t, path, "after the refused open", stored)
+		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+			t.Errorf("the refused open left %v, want its attempt retired", left)
+		}
+		if n, _ := retiredKeys(t, path); n == 0 {
+			t.Error("the refused open's staged entries are not in the retired area")
+		}
+		published(t, path)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A new child table of the failing table, with a cascade from it, is
-	// not created either.
-	child := bolttable.Must(bolttable.DefineTable(f.ns, 3, "app.v", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a"}), bolttable.TableOptions{ID: "app.v"}))
-	declareCascade(t, f.t, child, "owns", "c1")
-	stored := liveTree(t, path)
-	_, err = bolttable.Open(t.Context(), path, f.s, storeOptions())
-	ce, ok := errors.AsType[*bolttable.ContractError](err)
-	if !ok || errors.Is(err, bolttable.ErrUpgrade) {
-		t.Fatalf("the open = %v, want a *ContractError, not ErrUpgrade", err)
-	}
-	if len(ce.Differences) != 1 || ce.Differences[0].Table != "app.t" || len(ce.Differences[0].Findings) != 1 ||
-		ce.Differences[0].Findings[0].Reason != bolttable.FindingCallback || ce.Differences[0].Findings[0].Declaration != "index by_n (revision i1)" ||
-		len(ce.Differences[0].Findings[0].Keys) != 1 || ce.Differences[0].Findings[0].Keys[0] != fileFingerprint(t, path, binary.BigEndian.AppendUint64(nil, stagedRows/2)) {
-		t.Errorf("the refusal's differences = %+v, want one callback finding on app.t's index naming the failing row", ce.Differences)
-	}
-	if cbe, ok := errors.AsType[*bolttable.CallbackError](err); !ok || !errors.Is(cbe, failed) || cbe.Kind != bolttable.CallbackIndex {
-		t.Errorf("the refusal unwraps to %v, want the index's *CallbackError wrapping its failure", cbe)
-	}
-	sameLive(t, path, "after the refused open", stored)
-	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
-		t.Errorf("the refused open left %v, want its attempt retired", left)
-	}
-	if n, _ := retiredKeys(t, path); n == 0 {
-		t.Error("the refused open's staged entries are not in the retired area")
-	}
-	finish(t, path)
-	n := 0
-	for k := range liveTree(t, path) {
-		if strings.HasPrefix(k, "app/app.t/i:by_n/") {
-			n++
-		}
-	}
-	if n != stagedRows {
-		t.Errorf("the next open with a function that succeeds built %d entries, want %d", n, stagedRows)
+	for _, c := range []struct {
+		name    string
+		faults  func(last *atomic.Value) bolttabletest.Faults
+		hook    func(last *atomic.Value, fired *atomic.Bool) func(commit func() error) error
+		want    error
+		retired bool // the retirement's commit is on disk
+	}{
+		{
+			name: "the retirement's commit fails", want: bolttable.ErrCommit,
+			hook: func(last *atomic.Value, fired *atomic.Bool) func(commit func() error) error {
+				return func(commit func() error) error {
+					if last.Load() == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepRetireAttempt}) && fired.CompareAndSwap(false, true) {
+						return syscall.ENOSPC
+					}
+					return commit()
+				}
+			},
+		},
+		{
+			name: "the retirement's commit is unknown", want: bolttable.ErrCommitUnknown, retired: true,
+			faults: func(last *atomic.Value) bolttabletest.Faults {
+				return bolttabletest.Faults{AfterMeta: func(m bolttabletest.Commit) bool {
+					return m.Library && last.Load() == bolttabletest.UpgradeStep{Kind: bolttabletest.StepRetireAttempt}
+				}}
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := upgradeFile(t)
+			stored := liveTree(t, path)
+			var last atomic.Value
+			var fired atomic.Bool
+			f := bolttabletest.Faults{}
+			if c.faults != nil {
+				f = c.faults(&last)
+			}
+			f.Upgrade = func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }
+			if c.hook != nil {
+				t.Cleanup(bolttable.SetCommitHook(c.hook(&last, &fired)))
+			}
+			_, err := bolttable.Open(t.Context(), path, declare(t, false).s, bolttabletest.WithFaults(storeOptions(), f))
+			refusal(t, path, err)
+			if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, c.want) {
+				t.Errorf("the open = %v, want the refusal joined with the retirement's failure under ErrUpgrade (%v)", err, c.want)
+			}
+			sameLive(t, path, "after the refused open", stored)
+			if left := libraryKeys(t, path, "attempt"); left["attempt"] == c.retired {
+				t.Errorf("the attempt record stands %v after the retirement, want %v", left["attempt"], !c.retired)
+			}
+			published(t, path)
+		})
 	}
 }
 
@@ -805,10 +925,19 @@ func TestStagingChunksByBytes(t *testing.T) {
 	}
 	closeDB(t, db)
 	putRows(t, path, "app", "app.t", manyRows(3))
-	// Each row's projection is 5 MiB, so two rows would carry a chunk past
-	// its 8 MiB: every row stages in a chunk of its own.
-	big := bytes.Repeat([]byte{'p'}, 5<<20)
-	f, err := newUpgradeFixtureWith(true, func(_ uint64, v *row) ([]bolttable.Entry, error) {
+	// Row 1's projection is 9 MiB, past a chunk's 8 MiB alone, and rows 2
+	// and 3 carry 5 MiB each, which two rows together pass: every row
+	// stages in a chunk of its own, and the chunk of the larger row ends
+	// at it, so row 2's function runs once.
+	big, larger := bytes.Repeat([]byte{'p'}, 5<<20), bytes.Repeat([]byte{'p'}, 9<<20)
+	var row2 atomic.Int32
+	f, err := newUpgradeFixtureWith(true, func(k uint64, v *row) ([]bolttable.Entry, error) {
+		if k == 1 {
+			return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N)), Value: larger}}, nil
+		}
+		if k == 2 {
+			row2.Add(1)
+		}
 		return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N)), Value: big}}, nil
 	})
 	if err != nil {
@@ -825,13 +954,31 @@ func TestStagingChunksByBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeDB(t, db)
-	if chunks != 3 {
-		t.Errorf("staging ran %d chunks for three rows of 5 MiB entries, want 3", chunks)
+	if chunks != 3 || row2.Load() != 1 {
+		t.Errorf("staging ran %d chunks, row 2's function %d times, want 3 chunks and one run", chunks, row2.Load())
+	}
+	closeDB(t, db)
+	// A crash before each later chunk shows what the chunks before it staged.
+	for k := 1; k < 3; k++ {
+		path := filepath.Join(t.TempDir(), "x.db")
+		db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+		putRows(t, path, "app", "app.t", manyRows(3))
+		if _, err := bolttable.Open(t.Context(), path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, k+1, bolttabletest.ErrCrash)})); !errors.Is(err, bolttabletest.ErrCrash) {
+			t.Fatalf("the open stopped before chunk %d = %v, want ErrCrash", k+1, err)
+		}
+		if got := stagedKeys(t, path); got != k {
+			t.Errorf("before chunk %d staging holds %d entries, want %d: one row per chunk", k+1, got, k)
+		}
 	}
 }
 
 func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 	path := upgradeFile(t)
+	crashedAttempt(t, path)
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("r"))
 	})
@@ -840,4 +987,7 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 		t.Errorf("the open = %v, want a *CorruptError CorruptMissing", err)
 	}
 	sameLive(t, path, "after the refused open", stored)
+	if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
+		t.Errorf("the refused open left %v, want the earlier attempt untouched: the plan refuses before any write", left)
+	}
 }

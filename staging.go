@@ -82,7 +82,7 @@ func (p *plan) stageTable(ctx context.Context, h *handle, t *stagedTable, n *int
 		}
 		*n++
 		var c chunkResult
-		if err := libraryTx(h, seam.StepChunk, *n, func(ph *physical) (err error) {
+		if err := libraryTx(ctx, h, seam.StepChunk, *n, func(ph *physical) (err error) {
 			c, err = p.chunk(ph, t, after)
 			return err
 		}); err != nil {
@@ -130,7 +130,7 @@ func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, e
 	fp := fileKey(ph.tx)
 	cur := tableBucket(ph.tx, t.d).Bucket(rowsBucket).Cursor()
 	k, v := resume(cur, after)
-	for rows, size := 0, 0; k != nil && rows < chunkRows; k, v = cur.Next() {
+	for rows, size := 0, 0; k != nil && rows < chunkRows && size < chunkBytes; k, v = cur.Next() {
 		key := bytes.Clone(k)
 		entries, ok, err := t.rowEntries(key, v, func() string { return fp.of(key) })
 		if err != nil {
@@ -277,9 +277,9 @@ func (d *tableDef) stagingRefusal(ix *indexDef, key string, err error) error {
 // retireAttempt is step 2 of the upgrade at open: in one library write
 // transaction it moves an earlier attempt's staging bucket whole into
 // retired/<attempt>/ under its own name and deletes attempt. A file with no
-// attempt writes nothing.
+// attempt writes nothing, and no context stops it.
 func retireAttempt(h *handle) error {
-	return libraryTx(h, seam.StepRetireAttempt, 0, func(ph *physical) error {
+	return libraryTx(context.Background(), h, seam.StepRetireAttempt, 0, func(ph *physical) error {
 		lib := ph.tx.Bucket(libraryBucket)
 		a := lib.Get(attemptKeyName)
 		if a == nil {
@@ -303,9 +303,9 @@ func retireAttempt(h *handle) error {
 }
 
 // libraryTx runs write in one library write transaction of h and commits
-// it, asking the test fault at step's n-th run before the commit; a write
-// that changes nothing commits nothing.
-func libraryTx(h *handle, step uint8, n int, write func(ph *physical) error) (err error) {
+// it, asking the test fault at step's n-th run and checking ctx just before
+// the commit; a write that changes nothing commits nothing.
+func libraryTx(ctx context.Context, h *handle, step uint8, n int, write func(ph *physical) error) (err error) {
 	ph, err := h.beginWrite()
 	if err != nil {
 		return err
@@ -318,6 +318,9 @@ func libraryTx(h *handle, step uint8, n int, write func(ph *physical) error) (er
 		return err
 	}
 	if err := h.ws.upgradeFault(step, n); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := h.commit(ph, true); err != nil {
@@ -367,8 +370,6 @@ func (p *plan) moveStaged(tx *bbolt.Tx) error {
 	return nil
 }
 
-// moveIn moves the staged bucket name of d from from into d's table
-// bucket to, after moving a bucket standing there into the retired area.
 func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) error {
 	if to.Bucket(name) != nil {
 		out, err := retiredParent(lib, p.attempt, d.ns.id, d.id)

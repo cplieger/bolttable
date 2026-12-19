@@ -8,13 +8,30 @@ import (
 )
 
 // TestMalformedLibraryRecordsRefused stores each fixed-width library
-// record at a width it never has, and a staging bucket with no attempt
-// record: a writable and a read-only open answer a *CorruptError
-// CorruptRecord, the file byte-identical.
+// record at a width it never has, and each upgrade record in a shape this
+// library never writes: a writable and a read-only open answer a
+// *CorruptError CorruptRecord, the file byte-identical.
 func TestMalformedLibraryRecordsRefused(t *testing.T) {
 	put := func(key, value string) func(tx *bbolt.Tx) error {
 		return func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte(key), []byte(value)) }
 	}
+	bucket := func(name string) func(tx *bbolt.Tx) error {
+		return func(tx *bbolt.Tx) error {
+			_, err := tx.Bucket(bolttable.LibraryBucket).CreateBucket([]byte(name))
+			return err
+		}
+	}
+	all := func(plants ...func(tx *bbolt.Tx) error) func(tx *bbolt.Tx) error {
+		return func(tx *bbolt.Tx) error {
+			for _, p := range plants {
+				if err := p(tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	one, two := "\x00\x00\x00\x00\x00\x00\x00\x01", "\x00\x00\x00\x00\x00\x00\x00\x02"
 	for _, c := range []struct {
 		name  string
 		plant func(tx *bbolt.Tx) error
@@ -23,10 +40,11 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 		{"generation", put("generation", "\x00\x01")},
 		{"attempts", put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01")},
 		{"attempt", put("attempt", "\x01")},
-		{"staging without attempt", func(tx *bbolt.Tx) error {
-			_, err := tx.Bucket(bolttable.LibraryBucket).CreateBucket([]byte("staging"))
-			return err
-		}},
+		{"staging without attempt", bucket("staging")},
+		{"attempt a bucket", bucket("attempt")},
+		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x"))},
+		{"attempt not the last issued", all(put("attempts", two), put("attempt", one), bucket("staging"))},
+		{"attempt with none issued", all(put("attempt", "\x00\x00\x00\x00\x00\x00\x00\x00"), bucket("staging"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, storedPair())

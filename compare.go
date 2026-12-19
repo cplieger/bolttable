@@ -3,6 +3,7 @@ package bolttable
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -280,9 +281,7 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	if err := c.compareCodecs(d, st); err != nil {
 		return err
 	}
-	if err := c.structures(d, st); err != nil {
-		return err
-	}
+	c.structures(d, st)
 	if st.rec.sealed && !d.sealed {
 		if rows := c.tx.Bucket([]byte(d.ns.id)).Bucket([]byte(d.id)).Bucket(rowsBucket); rows != nil {
 			if k, _ := rows.Cursor().First(); k != nil {
@@ -295,24 +294,18 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 
 // structures compares d's indexes and counters with the stored ones. A
 // non-unique index added under a bucket name no stored index holds is
-// staged, over a rows bucket that must stand; any other non-unique index
-// or counter that differs needs the rebuild, and a unique index is a
-// constraint.
-func (c *comparison) structures(d *tableDef, st storedTable) error {
+// staged; any other non-unique index or counter that differs needs the
+// rebuild, and a unique index is a constraint.
+func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
 	for _, id := range st.entry.derived {
 		c.storedStructure(d, id, built)
 	}
 	for _, id := range built {
-		if err := c.declaredStructure(d, st, id); err != nil {
-			return err
-		}
+		c.declaredStructure(d, st, id)
 	}
-	return nil
 }
 
-// storedStructure is structures' check of the stored structure id against
-// the build's, built.
 func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedID) {
 	switch {
 	case slices.Contains(built, id):
@@ -325,14 +318,9 @@ func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedI
 	}
 }
 
-// declaredStructure is structures' check of the declared structure id
-// against the table st stores.
-func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID) error {
+func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID) {
 	switch {
 	case id.kind == 'i' && !st.indexNamed(id.name):
-		if tableBucket(c.tx, d).Bucket(rowsBucket) == nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
-		}
 		c.builds = append(c.builds, d.indexes[slices.IndexFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })])
 	case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
 		c.block(d, stepRebuild, new(d.derivedPiece(id)))
@@ -345,7 +333,6 @@ func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID
 	default:
 		c.block(d, stepUniqueBuild, new(d.derivedPiece(id)))
 	}
-	return nil
 }
 
 // indexNamed reports whether st records an index of either kind named
@@ -720,13 +707,17 @@ func (c *comparison) contractError() *ContractError {
 	return nil
 }
 
-// plan builds each declared namespace's manifest: the build's tables at
+// plan builds each declared namespace's manifest, after refusing a table
+// staging would read whose rows bucket is missing: the build's tables at
 // their stored generations, or the raised one for created, each stored
 // reservation kept beside the build's, and every unknown table and
 // section carried as stored. A manifest that differs from the stored one
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
+	if err := c.sourcesMissing(); err != nil {
+		return nil, err
+	}
 	p := &plan{manifests: map[string][]byte{}, created: created, staged: stagedTables(c.builds), damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
@@ -762,6 +753,17 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// sourcesMissing answers the *CorruptError CorruptMissing of the first
+// table staging would read whose rows bucket is missing.
+func (c *comparison) sourcesMissing() error {
+	for _, ix := range c.builds {
+		if tableBucket(c.tx, ix.table).Bucket(rowsBucket) == nil {
+			return &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, What: CorruptMissing}
+		}
+	}
+	return nil
 }
 
 // silentOff reports whether the build declares a stored Silent table
@@ -865,14 +867,14 @@ func unionRecords(a, b [][]byte) [][]byte {
 // each commit point that commits.
 var commitPointStatsHook func(bbolt.TxStats)
 
-// commitPoint applies p in one library write transaction; a plan that
-// changes nothing writes nothing.
-func commitPoint(h *handle, p *plan) error {
+// commitPoint applies p in one library write transaction, which ctx stops
+// before its commit; a plan that changes nothing writes nothing.
+func commitPoint(ctx context.Context, h *handle, p *plan) error {
 	if p.empty() {
 		return nil
 	}
 	var committed *physical
-	err := libraryTx(h, seam.StepCommit, 0, func(ph *physical) error {
+	err := libraryTx(ctx, h, seam.StepCommit, 0, func(ph *physical) error {
 		committed = ph
 		ph.writes++
 		return p.write(ph)

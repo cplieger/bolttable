@@ -2366,9 +2366,10 @@ VARIABLES
 var ErrCrash = seam.ErrCrash
     ErrCrash stops the work at the step whose Faults.Upgrade returns it, as a
     process kill would: nothing after the step runs and no earlier committed
-    step is rolled back or cleaned up. The open answers an error wrapping it:
-    a DB's open releases its lease, and a Live keeps its lease and is left with
-    no open. The retired area's deletion stops until the next open.
+    step is rolled back or cleaned up. The open answers an error wrapping it and
+    releases a lease it took: an Options.Lock it adopted stays the caller's,
+    and a Live keeps its lease and is left with no open. The retired area's
+    deletion stops until the next open.
 
 
 FUNCTIONS

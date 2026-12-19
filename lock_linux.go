@@ -54,49 +54,93 @@ func leaseError(ctx context.Context, name string, err error) error {
 }
 
 // openDataFile opens the data file name in dir through the opened-handle
-// check and logs who else can reach it through l. A refusal, a missing
-// file and any other failure are a *FileError with FileData; the file is
-// left as it was.
-func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File, error) {
+// check, logs who else can reach it through l and answers that reach. A
+// refusal, a missing file and any other failure are a *FileError with
+// FileData; the file is left as it was.
+func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File, *filesafe.Reach, error) {
 	f, err := ownedfile.Open(dir, name, flag)
 	if err != nil {
 		var refused *ownedfile.Error
 		if errors.As(err, &refused) && refused.Check == ownedfile.CheckBaseName {
-			return nil, fmt.Errorf("%w: the data file's name is not one base name", ErrMisuse)
+			return nil, nil, fmt.Errorf("%w: the data file's name is not one base name", ErrMisuse)
 		}
-		return nil, fileError(FileData, "", err)
+		return nil, nil, fileError(FileData, "", err)
 	}
-	warnReach(l, f, "data", false)
-	return f, nil
+	return f, warnReach(l, f, "data", false), nil
 }
 
 // warnReach logs who besides its owner can reach the file f is open on,
-// named by file, as a warning, never a refusal; a reach it cannot read,
-// or none beside a mode not stored, is logged as unproven.
-func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) {
+// named by file, as a warning, never a refusal, and answers that reach; a
+// reach it cannot read, or none beside a mode not stored, is unproven.
+func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) *filesafe.Reach {
 	reach, err := filesafe.ReachOf(f)
 	if err != nil || (reach == nil && notStored) {
 		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	}
+	return logReach(l, file, reach)
+}
+
+// leaseReach logs who besides its owner can reach the lock file, judged
+// on the descriptor the lease holds, and answers that reach; one it cannot
+// read is unproven.
+func (l *Lock) leaseReach(lg *slog.Logger) *filesafe.Reach {
+	reach, err := l.lease.Reach()
+	if err != nil {
+		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
+	}
+	return logReach(lg, "lock", reach)
+}
+
+func logReach(l *slog.Logger, file string, reach *filesafe.Reach) *filesafe.Reach {
 	if reach != nil {
 		eventFileReachable.log(l, file, reach.String())
 	}
+	return reach
+}
+
+// The grant values of health's data_reach_wide code.
+const (
+	grantGroup, grantOther                        = "group", "other"
+	grantACLUser, grantACLGroup, grantACLEveryone = "acl_user", "acl_group", "acl_everyone"
+	grantUnproven                                 = "unproven"
+)
+
+// grantOf is health's data_reach_wide grant for reach, as PathReach says.
+func grantOf(reach *filesafe.Reach) string {
+	const (
+		mode = filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits
+		list = filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup | filesafe.PrincipalOwningGroup | filesafe.PrincipalEveryone
+	)
+	p := reach.Principals
+	switch {
+	case reach.Kind == filesafe.ReachUnproven, p == 0, p&^(mode|list) != 0, p&mode != 0 && p&list != 0:
+		return grantUnproven
+	case p&filesafe.PrincipalOtherBits != 0:
+		return grantOther
+	case p&filesafe.PrincipalGroupBits != 0:
+		return grantGroup
+	case p&filesafe.PrincipalEveryone != 0:
+		return grantACLEveryone
+	case p&(filesafe.PrincipalNamedGroup|filesafe.PrincipalOwningGroup) != 0:
+		return grantACLGroup
+	}
+	return grantACLUser
 }
 
 // enforceMode is filesafe.EnforceMode; tests replace it.
 var enforceMode = filesafe.EnforceMode
 
-// ownerOnly requests mode 0600 for the new file f and logs who else can
-// still reach it, named by file. A mode the filesystem did not store, or a
-// chmod it answered EPERM, is reported, never refused.
-func ownerOnly(l *slog.Logger, f *os.File, file string) error {
+// ownerOnly requests mode 0600 for the new file f, logs who else can
+// still reach it, named by file, and answers that reach. A mode the
+// filesystem did not store, or a chmod it answered EPERM, is reported,
+// never refused.
+func ownerOnly(l *slog.Logger, f *os.File, file string) (*filesafe.Reach, error) {
 	_, err := enforceMode(f, 0o600)
 	notStored := errors.Is(err, filesafe.ErrModeNotStored) || errors.Is(err, unix.EPERM)
 	if err != nil && !notStored {
-		return err
+		return nil, err
 	}
-	warnReach(l, f, file, notStored)
-	return nil
+	return warnReach(l, f, file, notStored), nil
 }
 
 // releaseEngineFile unlocks and closes f, the descriptor an abandoned

@@ -90,7 +90,8 @@ func SetEnsurePrivateDir(f func(*os.Root, string, ...filesafe.PrivateDirOption) 
 
 // OpenDataFile opens the data file name in dir for reading and writing.
 func OpenDataFile(dir *os.Root, name string) (*os.File, error) {
-	return openDataFile(dir, name, os.O_RDWR, openLogger(nil, ""))
+	f, _, err := openDataFile(dir, name, os.O_RDWR, openLogger(nil, ""))
+	return f, err
 }
 
 // SetRemoveWorkEntry makes the clean-up's removal of each work/ entry call

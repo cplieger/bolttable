@@ -21,7 +21,7 @@ import (
 func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	held := func(t *testing.T, path string) *bolttable.Lock {
 		t.Helper()
-		lock, err := bolttable.TryLockPath(path)
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	}
 	rewrite := func(t *testing.T, path string, offset int) error {
 		t.Helper()
-		lock, err := bolttable.TryLockPath(path)
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	})
 	t.Run("a lease no longer held", func(t *testing.T) {
 		path := created(t)
-		lock, err := bolttable.TryLockPath(path)
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

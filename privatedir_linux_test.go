@@ -144,7 +144,7 @@ func TestPrivateDirRules(t *testing.T) {
 				t.Errorf("err = %v, want a FilePrivateDir *FileError", err)
 			}
 			sameTree(t, dir, before)
-			l, err := bolttable.TryLockPath(filepath.Join(dir, "x.db"))
+			l, err := bolttable.TryLockPath(filepath.Join(dir, "x.db"), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -659,7 +659,7 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 
 func TestSwappedLeafKeepsItsTarget(t *testing.T) {
 	path := newStore(t)
-	lock := holdLock(t, path)
+	lock := holdLock(t, path, nil)
 	kept := takeCopy(t, lock, gen)
 	private := privateOf(path)
 	work := filepath.Join(filepath.Base(private), "work")

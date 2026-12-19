@@ -83,7 +83,7 @@ func libraryKeys(t *testing.T, path string, names ...string) map[string]bool {
 // newest first.
 func copyNumbers(t *testing.T, path string) []int {
 	t.Helper()
-	copies, err := bolttable.Copies(path)
+	copies, err := bolttable.Copies(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 		cl := clearable()
 		path := createContract(t, cl)
 		report := clearWith(t, path, cl, "b", 0)
-		copies, err := bolttable.Copies(path)
+		copies, err := bolttable.Copies(path, nil)
 		if err != nil || len(copies) != 1 || copies[0].N != 1 || copies[0].Path != report.Copy {
 			t.Fatalf("Copies = %+v (%v), want old-1 at UpgradeReport.Copy %q", copies, err, report.Copy)
 		}
@@ -179,7 +179,7 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 		plant(t, copiesOf(path), "old-1")
 		plant(t, copiesOf(path), "old-2-"+gen)
 		clearWith(t, path, cl, "b", 2)
-		copies, err := bolttable.Copies(path)
+		copies, err := bolttable.Copies(path, nil)
 		var got []string
 		for _, c := range copies {
 			got = append(got, filepath.Base(c.Path))
@@ -846,7 +846,7 @@ func TestUpgradeReport(t *testing.T) {
 	db, _ = openUnder(t, path, revised(cl, "app.t", "b"))
 	quiet := db.UpgradeReport()
 	closeDB(t, db)
-	copies, err := bolttable.Copies(path)
+	copies, err := bolttable.Copies(path, nil)
 	if err != nil || len(copies) != 1 {
 		t.Fatalf("Copies = %+v (%v), want one", copies, err)
 	}

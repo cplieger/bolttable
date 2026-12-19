@@ -263,7 +263,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	t.Run("a copy's link", func(t *testing.T) {
 		path := newStore(t)
 		rawPut(t, path, "k", "v")
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		failAfter(t, copiesOf(path), func() bool { return true })
 		_, err := l.TakeCopy(t.Context(), gen)
 		wantSyncErr(t, err, filepath.Join(".x.db.bolttable", "copies"))
@@ -271,7 +271,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 	t.Run("the install mark's link", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		priv := filepath.Dir(copiesOf(path))
 		stop := failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
 		wantSyncErr(t, l.MarkInstall([]byte("record")), ".x.db.bolttable")
@@ -282,7 +282,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 	t.Run("the install mark's removal", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := l.MarkInstall([]byte("record")); err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +341,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 	t.Run("a replacement's parent", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		name := stageStore(t, l, "new")
 		failAfter(t, filepath.Dir(path), func() bool { return !exists(name)() })
 		wantSyncErr(t, l.Install(filepath.Base(name)), "")

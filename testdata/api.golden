@@ -212,10 +212,12 @@ func Blobs(o BlobOptions) (Codec[Blob], error)
     OpaqueDescriptor(o.Layout). It answers ErrMisuse for an empty or invalid
     Layout and an invalid Revision, so it returns an error as DefineTable does.
 
-func Copies(livePath string) ([]Copy, error)
-    Copies lists livePath's copies of both kinds, newest first, by the exact
-    name parse pruning uses. It reads only copies/ and needs no lease; a file
-    with no private directory answers none.
+func Copies(livePath string, logger *slog.Logger) ([]Copy, error)
+    Copies lists livePath's copies of both kinds, the ones PruneCopies counts,
+    highest N first. It needs no lease and creates nothing; a file with no
+    private directory answers none. It warns logger of who else can reach the
+    private directory and copies/, a nil one resolved to slog.Default at each
+    call.
 
 func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error)
     Create makes a new store at path under s, mode 0600, and opens it as Open
@@ -330,15 +332,15 @@ func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, foun
     ErrMisuse unless t's value codec is one returned by Blobs. r is a View's,
     a write transaction's tx.Read() or a ReadDB's read.
 
-func LockPath(ctx context.Context, path string) (*Lock, error)
+func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error)
     LockPath takes the exclusive lease on path, creating <path>.lock at 0600
     when absent and never removing it, and waits while another holder has
-    it until ctx ends, answering ErrLocked joined with the context's error.
-    path follows Open's path rules. The lease excludes every Open, Create
-    and LockPath of the same path, in this process and in others, on a local
-    filesystem. A read-only open takes no lease, so it does not exclude a Lock.
-    A ctx of a transaction tries the lease once, since waiting could wait for
-    the caller's own open.
+    it until ctx ends, answering ErrLocked joined with the context's error;
+    a ctx of a transaction tries once. path follows Open's path rules. The
+    lease excludes every other LockPath and every writable open of the path but
+    one given the Lock as Options.Lock, in any process, on a local filesystem;
+    a read-only open takes none. The Lock's calls write their events to logger,
+    a nil one resolved to slog.Default when it is taken.
 
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
@@ -394,9 +396,9 @@ func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range,
     the context as Table.Scan does (before the first row and after every 256).
     It answers ErrMisuse unless t's value codec is one returned by Blobs.
 
-func TryLockPath(path string) (*Lock, error)
-    TryLockPath is LockPath's single attempt: ErrLocked at once while another
-    holder has the lease.
+func TryLockPath(path string, logger *slog.Logger) (*Lock, error)
+    TryLockPath is LockPath's single attempt, with its lease and logger:
+    ErrLocked at once while another holder has the lease.
 
 func WithLabel(ctx context.Context, label string) context.Context
     WithLabel returns ctx labelled with the operation's name for the library's
@@ -2872,8 +2874,8 @@ func (o *Offline) KeyFile() *sealed.KeyFile
 
 type OfflineConfig struct {
 	// Logger receives every command's events, snapshot's and the core's,
-	// but for the parts' leases, which log through slog.Default. nil is
-	// slog.Default.
+	// but for the key file's folder checks, which sealed logs through
+	// slog.Default. nil is slog.Default.
 	Logger *slog.Logger
 	// Record is the published-export record's tables, declared in
 	// Accounts.Schema.

@@ -36,7 +36,7 @@ func copyPathOf(dir string) string {
 
 // runCopy takes the install's copy of the live store under its lease.
 func runCopy(w *workload) error {
-	l, err := bolttable.TryLockPath(storePath(w.dir))
+	l, err := bolttable.TryLockPath(storePath(w.dir), nil)
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func runCopy(w *workload) error {
 // runReplace stages the copy's bytes at a WorkFile name and installs it
 // over the data path, as storecmd's restore from a copy does.
 func runReplace(w *workload) error {
-	l, err := bolttable.TryLockPath(storePath(w.dir))
+	l, err := bolttable.TryLockPath(storePath(w.dir), nil)
 	if err != nil {
 		return err
 	}

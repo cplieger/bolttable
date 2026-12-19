@@ -500,7 +500,7 @@ var storedNameArms = []storedBytesCase{
 		g[len(g)-1] = 1
 		ack := update(t, db, func(tx *bolttable.Tx) error { return tx.AckClear("app", name, g) })
 		closeDB(t, db)
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

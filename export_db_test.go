@@ -1,7 +1,6 @@
 package bolttable
 
 import (
-	"log/slog"
 	"os"
 
 	"go.etcd.io/bbolt"
@@ -71,12 +70,4 @@ func SetBucketFault(err error) (restore func()) {
 	prev := errBucketFault
 	errBucketFault = err
 	return func() { errBucketFault = prev }
-}
-
-// SetDefaultLogger makes l the logger of an open whose Options.Logger is
-// nil.
-func SetDefaultLogger(l *slog.Logger) (restore func()) {
-	prev := defaultLogger
-	defaultLogger = func() *slog.Logger { return l }
-	return func() { defaultLogger = prev }
 }

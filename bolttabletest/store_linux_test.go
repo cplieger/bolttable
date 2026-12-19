@@ -79,7 +79,7 @@ func rows(t *testing.T, db writable, items *bolttable.Table[uint64, item], keys 
 // wantLeaseFree checks that the crash released the path's lease.
 func wantLeaseFree(t *testing.T, path string) {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatalf("TryLockPath after the crash: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestStoreRestartRunsSetup(t *testing.T) {
 		t.Helper()
 		done := make(chan error, 1)
 		go func() {
-			l, err := bolttable.TryLockPath(path)
+			l, err := bolttable.TryLockPath(path, nil)
 			if err == nil {
 				err = l.Release()
 				if err == nil {

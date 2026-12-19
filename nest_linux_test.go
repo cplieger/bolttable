@@ -501,7 +501,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		o.LockWait = 5 * time.Second
 		for what, p := range paths {
 			start := time.Now()
-			l, err := bolttable.LockPath(ctx, p)
+			l, err := bolttable.LockPath(ctx, p, nil)
 			if l != nil {
 				_ = l.Release()
 			}
@@ -526,7 +526,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 				t.Errorf("the lease calls on %s took %v, want an answer at once", what, d)
 			}
 		}
-		l, err := bolttable.LockPath(ctx, free)
+		l, err := bolttable.LockPath(ctx, free, nil)
 		if err != nil {
 			t.Errorf("LockPath of a free path = %v, want its lease", err)
 			return

@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"context"
+	"os"
 
 	"github.com/cplieger/go/filesafe"
 )
@@ -30,10 +31,10 @@ func SetUpgradeCopyHook(f func(name string)) (restore func()) {
 }
 
 // SetCommitPending makes a copy's pending-file commit answer f's error in
-// place of committing, until restore.
-func SetCommitPending(f func() error) (restore func()) {
+// place of committing, f given the pending file, until restore.
+func SetCommitPending(f func(pending *os.File) error) (restore func()) {
 	prev := commitPending
-	commitPending = func(context.Context, *filesafe.PendingFile) error { return f() }
+	commitPending = func(_ context.Context, pf *filesafe.PendingFile) error { return f(pf.File) }
 	return func() { commitPending = prev }
 }
 

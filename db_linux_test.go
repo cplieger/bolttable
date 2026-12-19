@@ -74,7 +74,7 @@ func init() {
 	)
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"ErrInternal from a second OpenFile call", func(t *testing.T) error {
-			t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+			setDefaultLogger(t, slog.New(slog.DiscardHandler))
 			opts := recordEngineOptions(t)
 			path := newStore(t)
 			db := openStore(t, path)
@@ -407,7 +407,7 @@ func TestFailedOpenClosesEverything(t *testing.T) {
 				if g := engineGoroutines(t); len(g) != 0 {
 					t.Errorf("library goroutines still run:\n%s", strings.Join(g, "\n\n"))
 				}
-				l, err := bolttable.TryLockPath(path)
+				l, err := bolttable.TryLockPath(path, nil)
 				if err != nil {
 					t.Fatalf("the lease is still held: %v", err)
 				}
@@ -466,7 +466,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			}
 			opts := recordEngineOptions(t)
 			rec, logger := newRecorder()
-			t.Cleanup(bolttable.SetDefaultLogger(logger))
+			setDefaultLogger(t, logger)
 			db, closeIt := c.open(t, path)
 			if len(*opts) != 1 {
 				t.Fatalf("%d engine opens, want 1", len(*opts))
@@ -739,7 +739,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			s := storeSchema(t)
 			var l *bolttable.Lock
 			if c.lock {
-				l = holdLock(t, path)
+				l = holdLock(t, path, nil)
 			}
 			var ours int
 			t.Cleanup(bolttable.SetCloseDescriptor(func(f *os.File) { ours++; _ = f.Close() }))
@@ -765,7 +765,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		})
 	}
 	t.Run("an engine open that asks for the file twice", func(t *testing.T) {
-		t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+		setDefaultLogger(t, slog.New(slog.DiscardHandler))
 		path := newStore(t)
 		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 			f, err := o.OpenFile(path, os.O_RDWR, mode)
@@ -876,7 +876,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = r.Close(closeContext(t)) }()
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if err := l.Install(filepath.Base(stageStore(t, l, "new"))); err != nil {
 			t.Fatal(err)
 		}

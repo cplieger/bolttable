@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -40,10 +41,14 @@ type Copy struct {
 	N          int       // its number; a higher number is newer
 }
 
-// Copies lists livePath's copies of both kinds, newest first, by the
-// exact name parse pruning uses. It reads only copies/ and needs no
-// lease; a file with no private directory answers none.
-func Copies(livePath string) ([]Copy, error) { return listCopies(livePath) }
+// Copies lists livePath's copies of both kinds, the ones PruneCopies
+// counts, highest N first. It needs no lease and creates nothing; a file
+// with no private directory answers none. It warns logger of who else can
+// reach the private directory and copies/, a nil one resolved to
+// slog.Default at each call.
+func Copies(livePath string, logger *slog.Logger) ([]Copy, error) {
+	return listCopies(livePath, openLogger(logger, ""))
+}
 
 // WorkFile creates or checks the path's private directory and its work/
 // and answers the absolute path of a fresh name work/<kind>-<n>; it

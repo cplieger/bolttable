@@ -16,7 +16,7 @@ import (
 // lockPath applies the path rules, opens the parent directory as the
 // anchor and takes the lease through it, waiting until ctx ends when wait
 // is set.
-func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
+func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) (*Lock, error) {
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
@@ -36,7 +36,7 @@ func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
 		_ = anchor.Close()
 		return nil, leaseError(ctx, name, err)
 	}
-	return &Lock{path: abs, anchor: anchor, lease: lease}, nil
+	return &Lock{path: abs, anchor: anchor, lease: lease, logger: openLogger(logger, "")}, nil
 }
 
 // leaseError translates filesafe's answer at the boundary: contention

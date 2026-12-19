@@ -79,7 +79,7 @@ func TestRunFrame(t *testing.T) {
 		if code, _, stderr := run(t, c, "probe"); code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
 		}
-		l, err := bolttable.TryLockPath(c.Offline.Accounts.Path)
+		l, err := bolttable.TryLockPath(c.Offline.Accounts.Path, nil)
 		if err != nil {
 			t.Fatalf("the accounts lease is still held: %v", err)
 		}
@@ -93,7 +93,7 @@ func TestRunFrame(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		held, err := bolttable.TryLockPath(path)
+		held, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -16,7 +16,7 @@ import (
 
 func init() {
 	childActions["lock"] = func(path string) error {
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			return err
 		}
@@ -38,7 +38,7 @@ const foreign = "a file another actor created"
 // tryLock holds path's lease until the test ends.
 func tryLock(t *testing.T, path string) {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +69,11 @@ func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) {
 func TestLeaseExcludesEveryOpener(t *testing.T) {
 	t.Run("in this process", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("second TryLockPath err = %v, want ErrLocked", err)
 		}
 		if err := l.Release(); err != nil {
@@ -92,13 +92,13 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 	t.Run("from a child process", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		startChild(t, "lock", path)
-		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath err = %v, want ErrLocked", err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		_, err := bolttable.LockPath(ctx, path)
+		_, err := bolttable.LockPath(ctx, path, nil)
 		if !errors.Is(err, bolttable.ErrLocked) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("LockPath err = %v, want ErrLocked joined with context.DeadlineExceeded", err)
 		}
@@ -109,7 +109,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 
 	t.Run("every writable opener", func(t *testing.T) {
 		path := newStore(t)
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 			t.Fatal(err)
 		}
 		openStore(t, path)
-		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath beside an open DB = %v, want ErrLocked", err)
 		}
 	})
@@ -139,7 +139,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 
 	t.Run("an adopted Lock", func(t *testing.T) {
 		path := newStore(t)
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,13 +157,13 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 			t.Errorf("a second Open under the Lock = %v, want ErrLocked", err)
 		}
 		closeDB(t, db)
-		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath after the DB closed = %v, want the Lock still held", err)
 		}
 		if err := l.Release(); err != nil {
 			t.Fatalf("Release after the DB closed = %v", err)
 		}
-		other, err := bolttable.TryLockPath(filepath.Join(filepath.Dir(path), "y.db"))
+		other, err := bolttable.TryLockPath(filepath.Join(filepath.Dir(path), "y.db"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +188,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = r.Close(closeContext(t)) }()
-		l, err := bolttable.TryLockPath(path)
+		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatalf("TryLockPath beside a reader = %v", err)
 		}
@@ -204,11 +204,11 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 
 	t.Run("LockPath takes a free lease", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		l, err := bolttable.LockPath(t.Context(), path)
+		l, err := bolttable.LockPath(t.Context(), path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath beside LockPath err = %v, want ErrLocked", err)
 		}
 		if err := l.Release(); err != nil {
@@ -283,7 +283,7 @@ func TestLeaseTakesAWideLockFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			beside, err := bolttable.TryLockPath(path)
+			beside, err := bolttable.TryLockPath(path, nil)
 			releaseIfHeld(t, beside)
 			if !errors.Is(err, bolttable.ErrLocked) {
 				t.Errorf("TryLockPath beside the lease err = %v, want ErrLocked", err)
@@ -307,8 +307,8 @@ var lockForms = []struct {
 	name string
 	lock func(context.Context, string) (*bolttable.Lock, error)
 }{
-	{"TryLockPath", func(_ context.Context, p string) (*bolttable.Lock, error) { return bolttable.TryLockPath(p) }},
-	{"LockPath", bolttable.LockPath},
+	{"TryLockPath", func(_ context.Context, p string) (*bolttable.Lock, error) { return bolttable.TryLockPath(p, nil) }},
+	{"LockPath", func(ctx context.Context, p string) (*bolttable.Lock, error) { return bolttable.LockPath(ctx, p, nil) }},
 }
 
 // misuseTouchingNothing requires LockPath and TryLockPath of path to answer
@@ -316,12 +316,12 @@ var lockForms = []struct {
 func misuseTouchingNothing(t *testing.T, dir, path string) {
 	t.Helper()
 	before := snapshot(t, dir)
-	l, err := bolttable.TryLockPath(path)
+	l, err := bolttable.TryLockPath(path, nil)
 	releaseIfHeld(t, l)
 	if !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("TryLockPath(%q) err = %v, want ErrMisuse", path, err)
 	}
-	l, err = bolttable.LockPath(t.Context(), path)
+	l, err = bolttable.LockPath(t.Context(), path, nil)
 	releaseIfHeld(t, l)
 	if !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("LockPath(%q) err = %v, want ErrMisuse", path, err)
@@ -384,7 +384,7 @@ func TestPathRules(t *testing.T) {
 	t.Run("a relative path is made absolute at the call", func(t *testing.T) {
 		here, elsewhere := t.TempDir(), t.TempDir()
 		t.Chdir(here)
-		l, err := bolttable.TryLockPath("rel.db")
+		l, err := bolttable.TryLockPath("rel.db", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -403,8 +403,8 @@ func TestPathRules(t *testing.T) {
 	t.Run("a missing parent", func(t *testing.T) {
 		path := filepath.Join(dir, "missing", "x.db")
 		for _, lock := range []func() (*bolttable.Lock, error){
-			func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path) },
-			func() (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), path) },
+			func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) },
+			func() (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), path, nil) },
 		} {
 			l, err := lock()
 			releaseIfHeld(t, l)

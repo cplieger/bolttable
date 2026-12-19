@@ -62,6 +62,7 @@ It serves:
 
 - the declarations, the opens, the `Live` handle, and `Update` and `Batch` through one writer
 - the write pipeline with indexes, counters and cascades, IDs and sequences, conditional writes, `DeleteDamaged`, the commit stamp, commit callbacks, the write fence, the lock and the durability contract
+- events on the app's logger: an open writes to its `Options.Logger`, a `Lock`'s calls to the logger `LockPath` or `TryLockPath` took, and `Copies` to its own
 - clears: `Tx.Clear`, `TableGeneration`, the reset journal an app reads with `ReadTx.PendingResets` and acknowledges with `Tx.AckClear`, the copy an open takes before it deletes rows (`Options.Reset`), and the background deletion of a cleared table's old rows
 - the change log's reads: `ReadTx.Since`, bounded by `Options.Retention`
 - space: `ReadTx.Space`, `DiskFree` and `FilesystemAt`

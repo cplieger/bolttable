@@ -148,7 +148,7 @@ func TestBackupIsSanitised(t *testing.T) {
 		return plantLibrary(tx)
 	})
 	want := engineTree(t, path, sanitisedAway)
-	c := takeCopy(t, holdLock(t, path), gen)
+	c := takeCopy(t, holdLock(t, path, nil), gen)
 
 	got := engineTree(t, c.Path, nil)
 	for k, v := range want {
@@ -188,7 +188,7 @@ func TestBackupIsSanitised(t *testing.T) {
 func TestOldCopyLeavesOutStaging(t *testing.T) {
 	path := newStore(t)
 	writeEngine(t, path, plantLibrary)
-	c := takeCopy(t, holdLock(t, path), gen)
+	c := takeCopy(t, holdLock(t, path, nil), gen)
 	readEngine(t, c.Path, func(tx *bbolt.Tx) error {
 		lib := tx.Bucket(bolttable.LibraryBucket)
 		if lib.Bucket([]byte("staging")) != nil {
@@ -216,7 +216,7 @@ func TestBackupKeepsReachableBytes(t *testing.T) {
 	if !bytes.Contains(src, freed) {
 		t.Fatal("the source's freed pages lost the marker; the test proves nothing")
 	}
-	c := takeCopy(t, holdLock(t, path), gen)
+	c := takeCopy(t, holdLock(t, path, nil), gen)
 	b, err := os.ReadFile(c.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestInlineRowsCheckedBeforeCopy(t *testing.T) {
 		patchOnce(t, path, "order-b", "order-0")
 		db := openStore(t, path)
 		closeDB(t, db)
-		l := holdLock(t, path)
+		l := holdLock(t, path, nil)
 		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "key order") {
 			t.Errorf("TakeCopy = %v, want ErrInvalidFile naming the key order", err)
 		}
@@ -377,10 +377,10 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 			return []string{path}
 		}},
 		{"TakeCopy", newStore, func(t *testing.T, path string) []string {
-			return []string{path, takeCopy(t, holdLock(t, path), gen).Path}
+			return []string{path, takeCopy(t, holdLock(t, path, nil), gen).Path}
 		}},
 		{"RewriteLayout", newStore, func(t *testing.T, path string) []string {
-			if err := seam.RewriteLayout(holdLock(t, path), 0); err != nil {
+			if err := seam.RewriteLayout(holdLock(t, path, nil), 0); err != nil {
 				t.Fatal(err)
 			}
 			return []string{path}

@@ -569,7 +569,7 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TakeCopy whose pending file's commit runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error {
+		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
 			return fmt.Errorf("filesafe: sync: %w", &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC})
 		}))
 		err := takeCopyOf(t, path)
@@ -579,7 +579,7 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TakeCopy whose pending file's sync runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error {
+		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
 			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC}}
 		}))
 		err := takeCopyOf(t, path)
@@ -589,7 +589,7 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TakeCopy whose pending file's sync runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error {
+		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
 			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT}}
 		}))
 		err := takeCopyOf(t, path)
@@ -599,11 +599,11 @@ var pathFreeFailures = []failure{
 		return err
 	}},
 	{"TakeCopy whose pending file's sync fails, the file named only by Name", syscall.EIO, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error { return &syncFailure{name: path, err: syscall.EIO} }))
+		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error { return &syncFailure{name: path, err: syscall.EIO} }))
 		return takeCopyOf(t, path)
 	}},
 	{"TakeCopy whose pending file's commit runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func() error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT} }))
+		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT} }))
 		err := takeCopyOf(t, path)
 		if !errors.Is(err, syscall.EDQUOT) {
 			t.Errorf("TakeCopy = %v, want EDQUOT", err)

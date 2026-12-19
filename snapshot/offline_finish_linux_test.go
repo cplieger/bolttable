@@ -107,8 +107,6 @@ func stageName(t *testing.T, path string) string {
 	return filepath.Base(name)
 }
 
-// reachWarnings counts the bolttable.file.reachable records of buf, those
-// about file alone when file is not empty.
 func reachWarnings(t *testing.T, buf *bytes.Buffer, file string) int {
 	t.Helper()
 	n := 0

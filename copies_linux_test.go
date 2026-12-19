@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	gofilesafe "github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -670,7 +671,7 @@ func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 		path := newStore(t)
 		rec, logger := newRecorder()
 		stray, def := newRecorder()
-		t.Cleanup(bolttable.SetDefaultLogger(def))
+		setDefaultLogger(t, def)
 		l := holdLock(t, path, logger)
 		name := stageStore(t, l, "new")
 		syncs := recordSyncs(t)
@@ -1284,4 +1285,70 @@ func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeDB(t, db) })
+}
+
+func TestLockCallsLogOnTheLocksLogger(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		engines int
+		run     func(t *testing.T, l *bolttable.Lock) error
+	}{
+		{"TakeCopy", 2, func(t *testing.T, l *bolttable.Lock) error {
+			_, err := l.TakeCopy(t.Context(), gen)
+			return err
+		}},
+		{"the layout rewrite", 1, func(_ *testing.T, l *bolttable.Lock) error { return seam.RewriteLayout(l, 0) }},
+	} {
+		t.Run(c.name+"'s engine opens", func(t *testing.T) {
+			path := newStore(t)
+			stray, def := newRecorder()
+			setDefaultLogger(t, def)
+			rec, logger := newRecorder()
+			l := holdLock(t, path, logger)
+			opts := recordEngineOptions(t)
+			if err := c.run(t, l); err != nil {
+				t.Fatal(err)
+			}
+			if len(*opts) != c.engines {
+				t.Fatalf("%d engine opens, want %d", len(*opts), c.engines)
+			}
+			for _, o := range *opts {
+				if f, err := o.OpenFile(path, os.O_RDWR, 0o600); err == nil || f != nil {
+					t.Errorf("a second OpenFile call answered %v, %v; want an error and no file", f, err)
+				}
+			}
+			reopened := 0
+			for _, r := range rec.all() {
+				if r.Message == "bolttable.engine.file_reopened" {
+					reopened++
+				}
+			}
+			if reopened != c.engines {
+				t.Errorf("%d bolttable.engine.file_reopened records on the Lock's logger, want one per engine", reopened)
+			}
+			if s := stray.all(); len(s) != 0 {
+				t.Errorf("records %v on slog.Default, want none", s)
+			}
+		})
+	}
+	t.Run("TakeCopy's pending file", func(t *testing.T) {
+		path := newStore(t)
+		stray, def := newRecorder()
+		setDefaultLogger(t, def)
+		rec, logger := newRecorder()
+		l := holdLock(t, path, logger)
+		t.Cleanup(bolttable.SetCommitPending(func(pending *os.File) error {
+			_ = pending.Close()
+			return syscall.EIO
+		}))
+		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("TakeCopy = %v, want EIO", err)
+		}
+		if r := rec.all(); !slices.ContainsFunc(r, func(r slog.Record) bool { return r.Message == "filesafe: pending file close during cleanup failed" }) {
+			t.Errorf("records %v on the Lock's logger, want the pending file's cleanup record", r)
+		}
+		if s := stray.all(); len(s) != 0 {
+			t.Errorf("records %v on slog.Default, want none", s)
+		}
+	})
 }

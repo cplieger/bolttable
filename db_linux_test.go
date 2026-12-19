@@ -74,7 +74,7 @@ func init() {
 	)
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"ErrInternal from a second OpenFile call", func(t *testing.T) error {
-			t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+			setDefaultLogger(t, slog.New(slog.DiscardHandler))
 			opts := recordEngineOptions(t)
 			path := newStore(t)
 			db := openStore(t, path)
@@ -466,7 +466,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			}
 			opts := recordEngineOptions(t)
 			rec, logger := newRecorder()
-			t.Cleanup(bolttable.SetDefaultLogger(logger))
+			setDefaultLogger(t, logger)
 			db, closeIt := c.open(t, path)
 			if len(*opts) != 1 {
 				t.Fatalf("%d engine opens, want 1", len(*opts))
@@ -765,7 +765,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		})
 	}
 	t.Run("an engine open that asks for the file twice", func(t *testing.T) {
-		t.Cleanup(bolttable.SetDefaultLogger(slog.New(slog.DiscardHandler)))
+		setDefaultLogger(t, slog.New(slog.DiscardHandler))
 		path := newStore(t)
 		t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
 			f, err := o.OpenFile(path, os.O_RDWR, mode)

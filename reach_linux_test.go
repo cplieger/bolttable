@@ -91,6 +91,16 @@ func reachableStore(t *testing.T) (path string, reach map[string]string) {
 	return path, reach
 }
 
+// reachableCopies is a closed store whose copies/ its group can enter,
+// and that folder's reach.
+func reachableCopies(t *testing.T) (path, reach string) {
+	t.Helper()
+	path = newStore(t)
+	copies := filepath.Join(privateOf(path), "copies")
+	chmodPath(t, copies, 0o770)
+	return path, reachOf(copies)
+}
+
 // only keeps the files of reach a call opens.
 func only(reach map[string]string, files ...string) map[string]string {
 	out := map[string]string{}
@@ -175,17 +185,28 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			return want{"install_mark": reachOf(filepath.Join(privateOf(path), "install.mark"))}, err
 		}},
 		{"a listing of copies", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, copies := reachableCopies(t)
+			_, err := bolttable.Copies(path, l)
+			return want{"copies": copies}, err
+		}},
+		{"a listing of copies whose private directory is reachable too", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
 			_, err := bolttable.Copies(path, l)
 			return only(reach, "private_dir", "copies"), err
 		}},
-		{"a listing of copies with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
-			path := newStore(t)
-			copies := filepath.Join(privateOf(path), "copies")
-			chmodPath(t, copies, 0o770)
-			t.Cleanup(bolttable.SetDefaultLogger(l))
+		{"two listings of copies with no logger, each on the default of its call", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, copies := reachableCopies(t)
+			first, firstLogger := newRecorder()
+			setDefaultLogger(t, firstLogger)
+			if _, err := bolttable.Copies(path, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := reachLines(t, first, filepath.Dir(t.TempDir())); len(got) != 1 || len(got["copies"]) != 1 {
+				t.Errorf("the first listing's lines %v on its default, want one about copies", got)
+			}
+			setDefaultLogger(t, l)
 			_, err := bolttable.Copies(path, nil)
-			return want{"copies": reachOf(copies)}, err
+			return want{"copies": copies}, err
 		}},
 		{"a fresh work name", func(t *testing.T, l *slog.Logger) (want, error) {
 			path := newStore(t)
@@ -203,12 +224,24 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			_, _, err = lock.InstallMark()
 			return only(reach, "private_dir"), err
 		}},
-		{"a read of the install mark through a Lock taken with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
+		{"a read of the install mark through a Lock from TryLockPath with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, reach := reachableStore(t)
-			restore := bolttable.SetDefaultLogger(l)
+			stray := setDefaultLogger(t, l)
 			lock := holdLock(t, path, nil)
-			restore()
+			slog.SetDefault(stray)
 			_, _, err := lock.InstallMark()
+			return only(reach, "private_dir"), err
+		}},
+		{"a read of the install mark through a Lock from LockPath with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
+			path, reach := reachableStore(t)
+			stray := setDefaultLogger(t, l)
+			lock, err := bolttable.LockPath(t.Context(), path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Release() })
+			slog.SetDefault(stray)
+			_, _, err = lock.InstallMark()
 			return only(reach, "private_dir"), err
 		}},
 		{"a prune of copies", func(t *testing.T, l *slog.Logger) (want, error) {
@@ -287,9 +320,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			strayRec, stray := newRecorder()
-			prev := slog.Default()
-			slog.SetDefault(stray)
-			t.Cleanup(func() { slog.SetDefault(prev) })
+			setDefaultLogger(t, stray)
 			rec, logger := newRecorder()
 			w, err := c.run(t, logger)
 			if err != nil {

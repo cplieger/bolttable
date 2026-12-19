@@ -211,9 +211,10 @@ type Lock struct {
 // when absent and never removing it, and waits while another holder has it
 // until ctx ends, answering ErrLocked joined with the context's error; a
 // ctx of a transaction tries once. path follows Open's path rules. The
-// lease excludes every writable open and LockPath of the path, in any
-// process, on a local filesystem; a read-only open takes none. Every call
-// of the Lock writes its events to logger; nil is slog.Default.
+// lease excludes every other LockPath and every writable open of the path
+// but one given the Lock as Options.Lock, in any process, on a local
+// filesystem; a read-only open takes none. The Lock's calls write their
+// events to logger, a nil one resolved to slog.Default when it is taken.
 func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
@@ -222,8 +223,8 @@ func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, err
 	return l, leaseTriedOnce(ctx, err)
 }
 
-// TryLockPath is LockPath's single attempt: ErrLocked at once while another
-// holder has the lease.
+// TryLockPath is LockPath's single attempt, with its lease and logger:
+// ErrLocked at once while another holder has the lease.
 func TryLockPath(path string, logger *slog.Logger) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
@@ -277,7 +278,7 @@ func (l *Lock) adopt(abs string) error {
 // takeLease takes abs's lease for an open under o: o.Lock adopted, else
 // one taken, tried once when o.LockWait is zero or ctx carries a marker
 // and else waiting up to o.LockWait bounded by ctx. owned reports a lease
-// the caller took and must release; a lease taken logs through lg.
+// the caller took and must release.
 func takeLease(ctx context.Context, abs string, o *Options, lg *slog.Logger) (l *Lock, owned bool, err error) {
 	if o.Lock != nil {
 		if aerr := o.Lock.adopt(abs); aerr != nil {

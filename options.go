@@ -124,17 +124,14 @@ func (o *Options) retention() uint64 {
 	return uint64(o.Retention) //nolint:gosec // G115: accepted refuses a negative Retention
 }
 
-// openLogger is the logger the library writes through: l, or the
-// default, with part when it is not empty.
+// openLogger is the logger the library writes through: l, or
+// slog.Default, with part when it is not empty.
 func openLogger(l *slog.Logger, part string) *slog.Logger {
 	if l == nil {
-		l = defaultLogger()
+		l = slog.Default()
 	}
 	if part != "" {
 		l = l.With("part", part)
 	}
 	return l
 }
-
-// defaultLogger answers slog.Default(); tests replace it.
-var defaultLogger = slog.Default

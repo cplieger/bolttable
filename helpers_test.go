@@ -53,6 +53,16 @@ func newRecorder() (*recorder, *slog.Logger) {
 	return r, slog.New(r)
 }
 
+// setDefaultLogger makes l the process's default logger until the test
+// ends and answers the one it replaced.
+func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
+	t.Helper()
+	prev = slog.Default()
+	slog.SetDefault(l)
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return prev
+}
+
 // childEnv names the action a re-executed test binary runs instead of its
 // tests (see TestMain).
 const childEnv = "BOLTTABLE_TEST_CHILD"

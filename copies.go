@@ -41,10 +41,11 @@ type Copy struct {
 	N          int       // its number; a higher number is newer
 }
 
-// Copies lists livePath's copies of both kinds, newest first, by the
-// exact name parse pruning uses. It needs no lease and creates nothing; a
-// file with no private directory answers none. It warns logger (nil is
-// slog.Default) of who else can reach the private directory and copies/.
+// Copies lists livePath's copies of both kinds, the ones PruneCopies
+// counts, highest N first. It needs no lease and creates nothing; a file
+// with no private directory answers none. It warns logger of who else can
+// reach the private directory and copies/, a nil one resolved to
+// slog.Default at each call.
 func Copies(livePath string, logger *slog.Logger) ([]Copy, error) {
 	return listCopies(livePath, openLogger(logger, ""))
 }

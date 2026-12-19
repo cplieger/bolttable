@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -77,6 +79,8 @@ type fakeHost struct {
 	loads   []string            // every table loaded into a live target
 	mounted []string            // every mount, in order
 	cmds    []string
+	ends    []time.Time // each command's context deadline, beside cmds
+	starts  []time.Time // when each command ran, beside cmds
 	cutLog  bool
 	// at, when set, runs before each command; an error fails it.
 	at func(cmd string) error
@@ -91,11 +95,15 @@ func newFakeHost(t *testing.T) *fakeHost {
 	return f
 }
 
-func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string) (string, error) {
+func (f *fakeHost) command(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
-	f.cmds = append(f.cmds, cmd)
+	end, _ := ctx.Deadline()
+	f.cmds, f.ends, f.starts = append(f.cmds, cmd), append(f.ends, end), append(f.starts, time.Now())
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("%s: %w", cmd, err)
+	}
 	if f.at != nil {
 		if err := f.at(cmd); err != nil {
 			return "", err
@@ -546,10 +554,13 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 	f := newFakeHost(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	replays := 0
+	replays, attached := 0, ""
 	f.at = func(cmd string) error {
 		if strings.HasPrefix(cmd, "losetup --find") && strings.Contains(cmd, "-point.img") {
 			if replays++; replays == 2 {
+				// The interrupt lands as this attach succeeds, so the
+				// loop it makes is the suite's to detach.
+				attached = fmt.Sprintf("/dev/loop%d", f.nextDev)
 				cancel()
 			}
 		}
@@ -558,6 +569,9 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 	rc, out := runSuite(t, ctx, privateDir(t))
 	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "interrupted") }) {
 		t.Errorf("rc %d, want an interrupted failure:\n%s", rc, out)
+	}
+	if attached == "" || !slices.Contains(f.cmds, "losetup --detach "+attached) {
+		t.Errorf("the suite never detached %q, the loop its interrupted attach made: %q", attached, f.cmds)
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the suite left %v", s)
@@ -633,6 +647,275 @@ func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the fake holds %v, want only the other runs' state %v", got, want)
+	}
+}
+
+// TestSuiteWaitsOutAHeldMountOrTarget: a check a killed run started can
+// still hold the mount, and a device probe a target, when the suite
+// removes what a killed run left or what a seed's run set up.
+func TestSuiteWaitsOutAHeldMountOrTarget(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		cmd      string
+		leftover bool
+	}{
+		{"a left mount released while the run waits", "umount ", true},
+		{"a left target released while the run waits", "dmsetup remove ", true},
+		{"a seed's target released while its teardown waits", "dmsetup remove ", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asChild(t, "open-1;ack-0")
+			withAllPhases(t)
+			f := newFakeHost(t)
+			work := privateDir(t)
+			if c.leftover {
+				prefix := prefixOf(work)
+				f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+				f.targets[prefix+"-log"] = "0 8 zero"
+				f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+			}
+			refused := 0
+			f.at = func(cmd string) error {
+				if strings.HasPrefix(cmd, c.cmd) && refused < 3 {
+					refused++
+					return fmt.Errorf("%s: target is busy", cmd)
+				}
+				return nil
+			}
+			if rc, out := runSuite(t, t.Context(), work); rc != 0 {
+				t.Errorf("rc %d, want 0:\n%s", rc, out)
+			}
+			if refused != 3 {
+				t.Errorf("%d refusals, want 3 before the release", refused)
+			}
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
+			}
+		})
+	}
+}
+
+// TestSuiteNamesAMountHeldPastTheWait: the holder outlasts the start-up
+// removal's wait, and a run that never gives up meets the release after 50
+// refusals. The bubble's clock moves only while every goroutine in it is
+// durably blocked, so the wait passes only in the run's pauses.
+func TestSuiteNamesAMountHeldPastTheWait(t *testing.T) {
+	withAllPhases(t)
+	prev := teardownWait
+	teardownWait = time.Second
+	t.Cleanup(func() { teardownWait = prev })
+	f := newFakeHost(t)
+	work := privateDir(t)
+	f.loops["/dev/loop90"] = filepath.Join(work, prefixOf(work)+"-point.img")
+	f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+	refused := 0
+	f.at = func(cmd string) error {
+		if strings.HasPrefix(cmd, "umount ") && refused < 50 {
+			refused++
+			return fmt.Errorf("%s: target is busy", cmd)
+		}
+		return nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		ran := false
+		start := time.Now()
+		rc := runIn(t.Context(), work, &out, func(*suiteRun) { ran = true })
+		if waited := time.Since(start); rc != 1 || ran || waited != teardownWait {
+			t.Errorf("rc %d after %v, body ran %v; want rc 1 at the wait's end (%v) and no body:\n%s", rc, waited, ran, teardownWait, out.String())
+		}
+		// Each retry follows a pause of 100 ms, so one wait holds at most
+		// this many attempts.
+		if most := int(teardownWait/(100*time.Millisecond)) + 1; refused < 2 || refused > most {
+			t.Errorf("%d refusals, want retries that stop at one wait's end (2 to %d)", refused, most)
+		}
+		mnt := filepath.Join(work, "mnt")
+		if !slices.ContainsFunc(errorLines(out.String()), func(l string) bool { return strings.Contains(l, "umount "+mnt+": target is busy") }) {
+			t.Errorf("no ::error names the busy mount %s:\n%s", mnt, out.String())
+		}
+	})
+}
+
+// TestSuiteGivesEachLeftoverPhaseItsOwnDeadline: a refusal in each of the
+// first two phases spends part of a wait, and each phase still starts
+// with the whole of its own.
+func TestSuiteGivesEachLeftoverPhaseItsOwnDeadline(t *testing.T) {
+	f := newFakeHost(t)
+	work := privateDir(t)
+	prefix := prefixOf(work)
+	f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+	f.targets[prefix+"-log"] = "0 8 zero"
+	f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+	refused := map[string]bool{}
+	f.at = func(cmd string) error {
+		for _, first := range []string{"umount ", "dmsetup remove "} {
+			if strings.HasPrefix(cmd, first) && !refused[first] {
+				refused[first] = true
+				return fmt.Errorf("%s: target is busy", cmd)
+			}
+		}
+		return nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := &suiteRun{ctx: t.Context(), out: io.Discard, work: work, prefix: prefix}
+		if err := s.removeLeftovers(); err != nil {
+			t.Fatalf("removeLeftovers: %v", err)
+		}
+		for _, first := range []string{"umount ", "dmsetup ls", "losetup --list"} {
+			i := slices.IndexFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, first) })
+			if i < 0 {
+				t.Fatalf("the removal ran no %q", first)
+			}
+			if left := f.ends[i].Sub(f.starts[i]); left != teardownWait {
+				t.Errorf("the phase that starts with %q had %v of its wait left at its start, want its own wait of %v", first, left, teardownWait)
+			}
+		}
+		if left := f.state(); len(left) != 0 {
+			t.Errorf("the removal left %v", left)
+		}
+	})
+}
+
+// TestConvergeAnswersWhatIsStillRefused runs converge over fake items in a
+// bubble with a deadline of a second; only a removal, or a vanish the case
+// scripts, takes an item away. A step that holds answers only once ctx
+// ends: its err, or a command ctx cut short when cut is set.
+func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
+	busy := func(item string) error { return fmt.Errorf("%s: target is busy", item) }
+	type step struct {
+		err       error
+		hold, cut bool
+	}
+	for _, c := range []struct {
+		name     string
+		start    []string
+		appear   map[int][]string // the items that appear at each list, by its number
+		vanish   map[int][]string // the items another holder removes before each list
+		cutList  int              // the list ctx cuts short, by its number
+		steps    map[string][]step
+		want     []string // the items whose refusals the answer names
+		expiry   bool     // the answer is ctx's deadline
+		wantGone []string
+		took     time.Duration // the bubble's time converge takes, when set
+	}{
+		{
+			name: "an item that refuses once, then goes", start: []string{"a"},
+			steps: map[string][]step{"a": {{err: busy("a")}, {}}}, took: 100 * time.Millisecond,
+		},
+		{
+			name: "a refusal its item's removal cleared is not answered", start: []string{"a", "b"}, appear: map[int][]string{2: {"c"}},
+			steps: map[string][]step{"a": {{err: busy("a")}, {}}, "b": {{err: busy("b")}}, "c": {{cut: true}}},
+			want:  []string{"b"},
+		},
+		{
+			name: "a refusal of an item no longer listed is not answered", start: []string{"a", "b"}, vanish: map[int][]string{2: {"a"}},
+			steps: map[string][]step{"a": {{err: busy("a")}}, "b": {{err: busy("b")}}}, want: []string{"b"},
+		},
+		{
+			name: "a refusal answered as ctx ends is kept", start: []string{"a"},
+			steps: map[string][]step{"a": {{err: busy("a"), hold: true}}}, want: []string{"a"},
+		},
+		{
+			name: "a removal that succeeds as ctx ends clears its refusal", start: []string{"a"},
+			steps: map[string][]step{"a": {{err: busy("a")}, {hold: true}}}, expiry: true, wantGone: []string{"a"},
+		},
+		{
+			name: "a list ctx cuts keeps the refusals", start: []string{"a"}, cutList: 2,
+			steps: map[string][]step{"a": {{err: busy("a")}}}, want: []string{"a"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				present := map[string]bool{}
+				for _, item := range c.start {
+					present[item] = true
+				}
+				lists, tries := 0, map[string]int{}
+				list := func(ctx context.Context) ([]string, error) {
+					lists++
+					if lists == c.cutList {
+						<-ctx.Done()
+						return nil, fmt.Errorf("dmsetup ls: %w", ctx.Err())
+					}
+					for _, item := range c.appear[lists] {
+						present[item] = true
+					}
+					for _, item := range c.vanish[lists] {
+						delete(present, item)
+					}
+					return slices.Sorted(maps.Keys(present)), nil
+				}
+				remove := func(ctx context.Context, item string) error {
+					st := c.steps[item][min(tries[item], len(c.steps[item])-1)]
+					tries[item]++
+					if st.hold || st.cut {
+						<-ctx.Done()
+					}
+					if st.cut {
+						return fmt.Errorf("dmsetup remove %s: %w", item, ctx.Err())
+					}
+					if st.err == nil {
+						delete(present, item)
+					}
+					return st.err
+				}
+				began := time.Now()
+				err := converge(ctx, "remove the targets", list, remove)
+				var named []string
+				for _, item := range []string{"a", "b", "c"} {
+					if err != nil && strings.Contains(err.Error(), item+": target is busy") {
+						named = append(named, item)
+					}
+				}
+				wantNil := len(c.want) == 0 && !c.expiry
+				if (err == nil) != wantNil || !slices.Equal(named, c.want) || errors.Is(err, context.DeadlineExceeded) != c.expiry {
+					t.Errorf("converge = %v, want the refusals of %v (expiry %v)", err, c.want, c.expiry)
+				}
+				for _, item := range c.wantGone {
+					if present[item] {
+						t.Errorf("%s is still listed, want its removal kept", item)
+					}
+				}
+				if took := time.Since(began); c.took != 0 && took != c.took {
+					t.Errorf("converge took %v of the bubble's clock, want %v: one pause after the refusing round", took, c.took)
+				}
+			})
+		})
+	}
+}
+
+func TestSuiteStopsAtAPointItCannotTearDown(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	prev := teardownWait
+	teardownWait = 300 * time.Millisecond
+	t.Cleanup(func() { teardownWait = prev })
+	f := newFakeHost(t)
+	work := privateDir(t)
+	mnt := filepath.Join(work, "mnt")
+	f.at = func(cmd string) error {
+		if stack := f.mounts[mnt]; cmd == "umount "+mnt && len(stack) > 0 && strings.HasSuffix(f.loops[stack[len(stack)-1]], "-point.img") {
+			return fmt.Errorf("umount: %s: target is busy", mnt)
+		}
+		return nil
+	}
+	rc, out := runSuite(t, t.Context(), work)
+	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "unmount failed") }) {
+		t.Errorf("rc %d, want an ::error naming the point's failed unmount:\n%s", rc, out)
+	}
+	if strings.Contains(out, "\npoint ") {
+		t.Errorf("a point line for a point whose teardown failed:\n%s", out)
+	}
+	points := 0
+	for _, cmd := range f.cmds {
+		if strings.HasPrefix(cmd, "losetup --find") && strings.Contains(cmd, "-point.img") {
+			points++
+		}
+	}
+	if points != 1 {
+		t.Errorf("%d point images attached, want the suite to stop at the first", points)
 	}
 }
 
@@ -747,6 +1030,111 @@ func TestSuiteRefusesAWorkDirOthersCanChange(t *testing.T) {
 	}
 }
 
+func watchContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// endedUnseen breaks Context's contract on purpose: Err reads as ended
+// while Done stays open, so os/exec, which watches only Done, never kills
+// the command, as when a context ends between a command's own exit and
+// the moment its runner looks.
+type endedUnseen struct{ context.Context }
+
+func (endedUnseen) Err() error { return context.Canceled }
+
+func TestRunCommandTellsACutFromARefusal(t *testing.T) {
+	t.Run("a command its context ended", func(t *testing.T) {
+		ready := filepath.Join(t.TempDir(), "ready")
+		ctx, cancel := context.WithCancel(watchContext(t))
+		defer cancel()
+		answer := make(chan error, 1)
+		go func() {
+			_, err := runCommand(ctx, "", "sh", "-c", `: >"$0" && exec sleep 600`, ready)
+			answer <- err
+		}()
+		for deadline := time.Now().Add(watchdog); ; time.Sleep(time.Millisecond) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the command never reported ready")
+			}
+		}
+		cancel()
+		var err error
+		select {
+		case err = <-answer:
+		case <-time.After(watchdog):
+			t.Fatal("runCommand still waited at the watchdog after its context ended")
+		}
+		var exit *exec.ExitError
+		if !cut(ctx, err) || !errors.Is(err, context.Canceled) || !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Errorf("runCommand = %v, want the kill of a running command wrapping its context's cancel", err)
+		}
+	})
+	t.Run("a command started on an ended context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := runCommand(ctx, "", "true"); !cut(ctx, err) {
+			t.Errorf("runCommand = %v, want a cut", err)
+		}
+	})
+	t.Run("a command that exited on its own", func(t *testing.T) {
+		ctx := watchContext(t)
+		_, err := runCommand(ctx, "", "sh", "-c", "exit 32")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 32 || cut(ctx, err) {
+			t.Errorf("runCommand = %v, want its own exit status 32", err)
+		}
+	})
+	t.Run("a command a SIGKILL of its own ended", func(t *testing.T) {
+		ctx := watchContext(t)
+		_, err := runCommand(ctx, "", "sh", "-c", `kill -KILL "$$"`)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || cut(ctx, err) {
+			t.Errorf("runCommand = %v, want its own SIGKILL, no cut", err)
+		}
+	})
+	t.Run("a command a SIGKILL of its own ended as its context ended", func(t *testing.T) {
+		ctx := endedUnseen{watchContext(t)}
+		_, err := runCommand(ctx, "", "sh", "-c", `kill -KILL "$$"`)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || cut(ctx, err) {
+			t.Errorf("runCommand = %v, want its own SIGKILL, no cut: the runner never killed it", err)
+		}
+	})
+}
+
+func TestSigkilledReadsTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		script, status string
+		want           bool
+	}{
+		{`kill -KILL "$$"`, "signal: killed", true},
+		{`kill -TERM "$$"`, "signal: terminated", false},
+		{"exit 9", "exit status 9", false},
+		{"exit 0", "exit status 0", false},
+	} {
+		ctx := watchContext(t)
+		cmd := exec.CommandContext(ctx, "sh", "-c", c.script)
+		_ = cmd.Run()
+		if ctx.Err() != nil {
+			t.Fatalf("%q still ran at the watchdog", c.script)
+		}
+		if cmd.ProcessState == nil || cmd.ProcessState.String() != c.status {
+			t.Fatalf("%q ended as %v, want %s", c.script, cmd.ProcessState, c.status)
+		}
+		if got := sigkilled(cmd.ProcessState); got != c.want {
+			t.Errorf("sigkilled after %q = %v, want %v", c.script, got, c.want)
+		}
+	}
+	if sigkilled(nil) {
+		t.Error("sigkilled(nil) = true, want false: a command that never started")
+	}
+}
+
 func TestPrefixIsTheWorkDirsHash(t *testing.T) {
 	a, b := prefixOf("/work/a"), prefixOf("/work/b")
 	if a == b || a != prefixOf("/work/a") {
@@ -791,10 +1179,29 @@ func TestSuiteLeavesNothingMapped(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		return dir
 	}
+	// Only a loop device can stay listed after the suite (detachLoops), so
+	// a mount or target left fails at once.
 	nothingLeft := func(t *testing.T, dir string) {
 		t.Helper()
-		if left, err := leftovers(t.Context(), dir, prefixOf(dir)); err != nil || len(left) != 0 {
-			t.Errorf("left %v (%v)", left, err)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		mounts, err := mountPoints()
+		mounts = slices.DeleteFunc(mounts, func(m string) bool { return m != dir && !strings.HasPrefix(m, dir+"/") })
+		if err != nil || len(mounts) != 0 {
+			t.Fatalf("left mounts %v (%v)", mounts, err)
+		}
+		if targets, err := prefixedTargets(ctx, prefixOf(dir)); err != nil || len(targets) != 0 {
+			t.Fatalf("left targets %v (%v)", targets, err)
+		}
+		for {
+			loops, err := prefixedLoops(ctx, dir, prefixOf(dir))
+			if err == nil && len(loops) == 0 {
+				return
+			}
+			if err != nil || !pause(ctx) {
+				t.Errorf("left loops %v (%v)", loops, err)
+				return
+			}
 		}
 	}
 	for _, step := range append(slices.Clone(suiteSteps), "check") {
@@ -849,8 +1256,8 @@ func TestSuiteLeavesNothingMapped(t *testing.T) {
 	t.Run("a rerun after SIGKILL", func(t *testing.T) {
 		dir := work(t)
 		signalled(t, dir, syscall.SIGKILL)
-		if left, _ := leftovers(t.Context(), dir, prefixOf(dir)); len(left) == 0 {
-			t.Error("a killed run left nothing to remove")
+		if left, err := leftovers(t.Context(), dir, prefixOf(dir)); err != nil || len(left) == 0 {
+			t.Errorf("a killed run left %v (%v), want state to remove", left, err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 		defer cancel()
@@ -1111,13 +1518,13 @@ func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 				if !errors.Is(err, c.want) {
 					t.Errorf("openPrivate = %v, want %v", err, c.want)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(watchdog):
 				// A reader blocked on a FIFO, or one reaching it later, opens
 				// while a writer holds it open.
 				if f, err := os.OpenFile(dir, os.O_RDWR, 0); err == nil {
 					select {
 					case <-done:
-					case <-time.After(10 * time.Second):
+					case <-time.After(watchdog):
 					}
 					_ = f.Close()
 				}

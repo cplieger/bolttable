@@ -1263,13 +1263,13 @@ func (l *Live) Name() string
 
 func (l *Live) OnOpen(fn func(ctx context.Context, db *DB, r Report) error) error
     OnOpen registers fn to run, in registration order, at every open of the
-    handle after its last step and before any call is admitted, with the open's
-    Report built once before the first hook. ctx carries a hook marker: writes
-    through db with it are admitted; Open, Reopen and Close of this handle
-    answer ErrReentrant, and db's Close ErrMisuse. A failed hook leaves the
-    handle closed and the next open runs every hook again, so fn must be safe
-    to rerun and must not keep db. A nil fn, or a call after the first open,
-    answers ErrMisuse.
+    handle after its last step and before any call is admitted, with its own
+    copy of the open's Report, built once before the first hook. ctx carries a
+    hook marker: writes through db with it are admitted; Open, Reopen and Close
+    of this handle answer ErrReentrant, and db's Close ErrMisuse. A failed hook
+    leaves the handle closed and the next open runs every hook again, so fn must
+    be safe to rerun and must not keep db. A nil fn, or a call after the first
+    open, answers ErrMisuse.
 
 func (l *Live) Open(ctx context.Context) error
     Open opens a handle that is not open: its first open, or one a failed open,
@@ -1587,10 +1587,8 @@ type PathReach struct {
 }
     PathReach is one store path whose reach is wider than its owner's,
     or unproven. It names no path and no principal beyond its kind. Grant is
-    health's data_reach_wide grant: by filesafe's mapping, the widest class
-    within its family (group bits under other bits; a named user under a group
-    under everyone), or unproven for ReachUnproven and for classes of both
-    families, which filesafe never answers together.
+    health's data_reach_wide grant: the reach's widest class in health's order,
+    or unproven.
 
 type Pending struct {
 	// Touched holds the subjects the run's writes and Touch calls

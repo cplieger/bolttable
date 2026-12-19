@@ -29,7 +29,7 @@ type opening struct {
 	ws      *writeState
 	plan    *plan          // the planning read's
 	cleared []JournalEntry // the entries its commit point wrote, read back
-	reach   []PathReach    // each store path the open found others can reach
+	reach   []PathReach    // Report.Reach's entries
 	live    *Live          // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string

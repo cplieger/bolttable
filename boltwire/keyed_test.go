@@ -363,6 +363,7 @@ type keyedApp struct {
 	items   *bolttable.Table[string, itemBody]
 	keepErr error
 	doc     []byte
+	names   httpserver.CredentialNames
 	runs    atomic.Int32
 	noOp    bool
 }
@@ -387,7 +388,7 @@ func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
 		Catalog: cat,
 		Schemes: []httpwire.Scheme{{Name: "session", Kind: httpwire.SchemeAPIKeyCookie, Param: "sid"}},
 		Endpoints: []httpwire.Endpoint{{
-			Name: "items.add", Method: http.MethodPost, Path: "/items", Summary: "Add an item", Description: "Adds one item.",
+			Name: "items.add", Method: http.MethodPost, Path: "/items/add", Summary: "Add an item", Description: "Adds one item.",
 			Request: reflect.TypeFor[itemBody](), Response: reflect.TypeFor[itemAnswer](), Status: http.StatusCreated,
 			Access: httpwire.Access{Class: httpwire.Session, Schemes: []string{"session"}}, Keyed: true,
 			Owners: []*httpwire.Owner{Owner()},
@@ -415,6 +416,7 @@ func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
 		})
 		return ans, err
 	}
+	app.names = table.CredentialNames()
 	app.api, err = httpwire.New(table, []httpwire.Binding{httpwire.Bind("items.add", add)},
 		httpwire.WithSchema(app.doc),
 		httpwire.WithGuard(keyedGuard{}),
@@ -429,8 +431,8 @@ func newKeyedApp(t *testing.T, faults bolttabletest.Faults) *keyedApp {
 // add sends items.add under the Idempotency-Key key.
 func (app *keyedApp) add(t *testing.T, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequestWithContext(httpserver.WithTestAuthority(t.Context(), "example.com"),
-		http.MethodPost, "/api/items", strings.NewReader(`{"name":"lamp"}`))
+	req := httptest.NewRequestWithContext(httpserver.WithTestAuthorityCovering(t.Context(), "example.com", app.names),
+		http.MethodPost, "/api/items/add", strings.NewReader(`{"name":"lamp"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", `"`+key+`"`)
 	req.Header.Set("Wire-Version", httpwire.WireVersion(app.doc))

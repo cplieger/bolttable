@@ -313,7 +313,10 @@ func TestOpenOfflineLeases(t *testing.T) {
 	t.Run("an unsafe key file refuses naming no path", func(t *testing.T) {
 		c := validConfig(t)
 		createKey(t, c.KeyFile)
-		if err := os.Chmod(c.KeyFile, 0o644); err != nil {
+		if err := os.Rename(c.KeyFile, c.KeyFile+".target"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Base(c.KeyFile)+".target", c.KeyFile); err != nil {
 			t.Fatal(err)
 		}
 		_, err := OpenOffline(t.Context(), c)

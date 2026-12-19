@@ -9,11 +9,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/ordkey"
 	"github.com/cplieger/go/sealed/v2"
 )
+
+// watchdog bounds every wait a correct run ends long before. It turns a
+// hang into a failure naming what never came, and is never a verdict.
+const watchdog = 2 * time.Minute
 
 // recordingOps passes every call to the real fileOps and records it, and
 // fails a call whose record fail names.

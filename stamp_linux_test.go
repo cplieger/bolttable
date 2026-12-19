@@ -335,7 +335,7 @@ func TestRolledBackStampIsNotKept(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	waitFor(t, "the stamping member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
+	eventually(t, "the stamping member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(tx *bolttable.Tx) error {
 			mu.Lock()
@@ -462,7 +462,7 @@ func TestBatchRerunHasNoOp(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	waitFor(t, "the member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
+	eventually(t, "the member's join", func() bool { return bolttable.FormingMembers(f.db) == 1 })
 	wg.Go(func() {
 		_ = f.db.Batch(t.Context(), func(*bolttable.Tx) error {
 			mu.Lock()

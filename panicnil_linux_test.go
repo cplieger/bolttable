@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
@@ -45,13 +44,8 @@ func TestBatchMemberPanickingNilStoresNothing(t *testing.T) {
 		returned = true
 		answer <- err
 	}()
-	select {
-	case err := <-answer:
-		if err == nil {
-			t.Error("Batch = nil, want the member's panic or a failure")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the member never answered")
+	if err := await(t, answer, "the member's answer"); err == nil {
+		t.Error("Batch = nil, want the member's panic or a failure")
 	}
 	if stored(t, db, "p") {
 		t.Error("the member that panicked stored its write")
@@ -129,7 +123,7 @@ func TestOnOpenHookPanickingNilClosesHandle(t *testing.T) {
 }
 
 func TestBatchRunnerPanickingNilGoesOn(t *testing.T) {
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), "GODEBUG=panicnil=1", childEnv+"=batch-runner-panic-nil", childEnv+"_PATH="+newStore(t))
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()

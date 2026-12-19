@@ -1033,12 +1033,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 					_, err := l.TakeCopy(t.Context(), gen)
 					done <- err
 				}()
-				var err error
-				select {
-				case err = <-done:
-				case <-time.After(30 * time.Second):
-					t.Fatal("TakeCopy blocked closing a copy engine whose rollback panicked")
-				}
+				err := await(t, done, "TakeCopy's answer after closing a copy engine whose rollback panicked")
 				restore()
 				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
 				var errno error

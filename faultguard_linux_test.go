@@ -175,7 +175,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		commitRange(t, db, users, 1, 6)
 		closeDB(t, db)
 		faultAt(t, "log trim")
-		faulted(t, bolttable.WaitLogTrim(openFault(t, path, s, 2)))
+		faulted(t, join(t, "the log trim", bolttable.WaitLogTrim, openFault(t, path, s, 2)))
 	})
 	t.Run("the retired area's deletion", func(t *testing.T) {
 		s, _, pages := faultSchema(t, false)
@@ -195,7 +195,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		faulted(t, bolttable.WaitRetiredDeletion(t.Context(), db))
+		faulted(t, join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db))
 	})
 	t.Run("the offline row repair", func(t *testing.T) {
 		path := newStore(t)
@@ -284,10 +284,10 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
 					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
 				}
-			case <-time.After(time.Minute):
+			case <-time.After(watchdog):
 				_ = cmd.Process.Kill()
 				<-done
-				t.Fatal("child still ran a minute after the fault")
+				t.Fatal("child still ran at the watchdog after the fault")
 			}
 		})
 	}
@@ -337,9 +337,7 @@ func pageZeroUnreadableChild(path string) error {
 
 func TestReadOnlyOpenReadsNoPageZeroAfterItsLibraryRead(t *testing.T) {
 	path := newStore(t)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=page-zero-unreadable", childEnv+"_PATH="+path)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("a read-only open whose page zero turned unreadable after its library read answered %v: %s", err, out)

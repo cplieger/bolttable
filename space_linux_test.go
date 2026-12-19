@@ -3,11 +3,11 @@ package bolttable_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
@@ -92,7 +92,7 @@ func viewSpace(t *testing.T, db *bolttable.DB) (sp bolttable.Space, mark int64) 
 	return sp, mark
 }
 
-// viewer is a DB or a ReadDB.
+// viewer is a handle a read runs on: a DB, a ReadDB or a Live.
 type viewer interface {
 	View(ctx context.Context, fn func(*bolttable.ReadTx) error) error
 }
@@ -435,13 +435,7 @@ func readView(t *testing.T, rdb *bolttable.ReadDB, fn func(r *bolttable.ReadTx))
 	}
 }
 
-// waitInFlight waits until db's registry holds n calls, failing the test
-// after 5 s.
 func waitInFlight(t *testing.T, db *bolttable.DB, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); bolttable.CallsInFlight(db) != n; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("calls in flight = %d, want %d", bolttable.CallsInFlight(db), n)
-		}
-	}
+	eventually(t, fmt.Sprintf("%d calls in flight", n), func() bool { return bolttable.CallsInFlight(db) == n })
 }

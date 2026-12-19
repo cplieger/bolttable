@@ -1,6 +1,9 @@
 package bolttable
 
-import "encoding/binary"
+import (
+	"context"
+	"encoding/binary"
+)
 
 // SetHeadBytes writes the head record's bytes by hand, counted as one
 // engine write.
@@ -40,14 +43,18 @@ func SetLogTrimStopHook(f func(err error)) (restore func()) {
 
 // WaitLogTrim waits for db's open's trim to stop, answering why it
 // stopped: nil when it finished or never started.
-func WaitLogTrim(db *DB) error {
+func WaitLogTrim(ctx context.Context, db *DB) error {
 	db.logTrim.mu.Lock()
 	done := db.logTrim.done
 	db.logTrim.mu.Unlock()
 	if done == nil {
 		return nil
 	}
-	<-done
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	db.logTrim.mu.Lock()
 	defer db.logTrim.mu.Unlock()
 	return db.logTrim.err

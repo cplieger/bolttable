@@ -1447,12 +1447,7 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 				closeIfOpen(t, db)
 				done <- err
 			}()
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(30 * time.Second):
-				t.Fatal("Open blocked closing an engine whose rollback panicked")
-			}
+			err := await(t, done, "Open's answer after closing an engine whose rollback panicked")
 			restore()
 			wantPanicked(t, "Open", err, c.is, c.panics)
 			if n := descriptorsUnder(t, filepath.Dir(path)); n != 0 {

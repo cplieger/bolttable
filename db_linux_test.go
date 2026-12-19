@@ -837,16 +837,13 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 	t.Run("a writer's engine lock", func(t *testing.T) {
 		path := newStore(t)
 		startChild(t, "flock", path)
-		start := time.Now()
-		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		ctx := watchContext(t)
+		db, err := bolttable.OpenReadOnly(ctx, path, storeSchema(t), bolttable.ReadOptions{})
 		if db != nil {
 			t.Fatal("answered a ReadDB")
 		}
-		if !errors.Is(err, bolttable.ErrLocked) {
-			t.Errorf("err = %v, want ErrLocked", err)
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("answered after %v, want at once", d)
+		if !errors.Is(err, bolttable.ErrLocked) || ctx.Err() != nil {
+			t.Errorf("err = %v, want ErrLocked at once", err)
 		}
 	})
 	t.Run("a writable open beside a reader", func(t *testing.T) {
@@ -857,15 +854,12 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		}
 		defer func() { _ = r.Close(closeContext(t)) }()
 		o := storeOptions()
-		o.LockWait = 5 * time.Second
-		start := time.Now()
-		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		o.LockWait = time.Hour
+		ctx := watchContext(t)
+		db, err := bolttable.Open(ctx, path, storeSchema(t), o)
 		closeIfOpen(t, db)
-		if !errors.Is(err, bolttable.ErrLocked) {
-			t.Errorf("err = %v, want ErrLocked", err)
-		}
-		if d := time.Since(start); d > 2*time.Second {
-			t.Errorf("answered after %v, want at once", d)
+		if !errors.Is(err, bolttable.ErrLocked) || ctx.Err() != nil {
+			t.Errorf("err = %v under an hour's LockWait, want ErrLocked at once", err)
 		}
 	})
 	t.Run("a reader across an Install", func(t *testing.T) {
@@ -923,9 +917,7 @@ func TestCloseWaitsForCallsInFlight(t *testing.T) {
 		})
 	}()
 	<-entered
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	err := db.Close(ctx)
+	err := expired(t, db.Close)
 	de, ok := errors.AsType[*bolttable.DrainError](err)
 	if !ok || de.Op != "close" || !errors.Is(err, context.DeadlineExceeded) || len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderView {
 		t.Errorf("Close while a View runs = %v, want a *DrainError of close naming the View, matching context.DeadlineExceeded", err)

@@ -1,7 +1,6 @@
 package bolttable_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -221,9 +219,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if n := descriptorsOn(t, path); n != reader {
 			t.Errorf("%d descriptors on the file after the refused rewrite, want the reader's %d", n, reader)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		if cerr := db.Close(ctx); cerr != nil {
+		if cerr := db.Close(closeContext(t)); cerr != nil {
 			t.Fatal(cerr)
 		}
 		if !errors.Is(err, bolttable.ErrLocked) || writes != 0 {

@@ -2324,11 +2324,11 @@ FUNCTIONS
 func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H)
     Crash stops h as a process killed after its last durable commit would stop,
     at a quiescent boundary: it admits no further call (each answers ErrClosed),
-    waits up to 10 s for the calls, pins and transactions in flight to end,
+    waits a bounded time for the calls, pins and transactions in flight to end,
     drops every OnCommit and AfterCommit delivery not yet started, then closes
     the engine, the descriptors and the lease, which releases the locks as a
     process exit does. Pending temporary files stay for the next writable open's
-    clean-up. A Live is left with no open and no lease. A wait that passes 10 s
+    clean-up. A Live is left with no open and no lease. A wait past two minutes
     fails the test naming each holder.
 
 func GoldenCounter[K, V any](t testing.TB, c *bolttable.Counter[K, V], path string, cases []IndexCase[K, V])
@@ -2337,7 +2337,8 @@ func GoldenCounter[K, V any](t testing.TB, c *bolttable.Counter[K, V], path stri
     Total its Put makes, then deletes each row in turn and checks that the
     total falls by exactly that weight. Under the revision the file records,
     a case whose weight changed fails and is never rewritten; under a changed
-    revision UPDATE_GOLDEN=1 rewrites the file.
+    revision UPDATE_GOLDEN=1 rewrites the file. A failed close of the temporary
+    store fails the test.
 
 func GoldenKeys[K any](t testing.TB, c bolttable.KeyCodec[K], path string, cases map[string]K)
     GoldenKeys pins a key codec's bytes in the committed file at path. For each
@@ -2356,6 +2357,7 @@ func GoldenOwner[PK, PV, CK, CV any](t testing.TB, parent *bolttable.Table[PK, P
     key reaches exactly the cases recording it. A cascade with neither function
     fails naming it. Under the file's revision a changed owner fails and is
     never rewritten; under a changed revision UPDATE_GOLDEN=1 rewrites the file.
+    A failed close of the temporary store fails the test.
 
 func GoldenValues[V any](t testing.TB, c bolttable.Codec[V], path string, cases map[string]V)
     GoldenValues pins the forms a value codec emits. For each case it compares
@@ -2372,8 +2374,8 @@ func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, c
 
 func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string)
     NewDB is NewStore for a plain DB: it creates a new store under t.TempDir()
-    with Create (no open creates a file) and closes it in t.Cleanup with a 10 s
-    context, returning the DB and its path.
+    with Create (no open creates a file) and closes it in t.Cleanup with a
+    two-minute context, returning the DB and its path.
 
 func SkipPublicationSyncs() (restore func())
     SkipPublicationSyncs makes every directory sync bolttable issues for a

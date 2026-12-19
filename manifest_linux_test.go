@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
@@ -51,7 +50,7 @@ func init() {
 }
 
 // readOnlyRefused requires OpenReadOnly of the file b to answer
-// ErrInvalidFile naming check within 5 s, with the file unchanged.
+// ErrInvalidFile naming check, with the file unchanged.
 func readOnlyRefused(t *testing.T, b []byte, check string) {
 	t.Helper()
 	path := writeCraft(t, b)
@@ -63,12 +62,7 @@ func readOnlyRefused(t *testing.T, b []byte, check string) {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		refusedNaming(t, err, check)
-	case <-time.After(5 * time.Second):
-		t.Fatal("OpenReadOnly did not answer within 5 s")
-	}
+	refusedNaming(t, await(t, done, "OpenReadOnly's answer"), check)
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, b) {
 		t.Errorf("the file changed (%v)", err)
 	}

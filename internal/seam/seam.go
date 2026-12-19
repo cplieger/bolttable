@@ -1,8 +1,9 @@
 // Package seam holds the test hooks through which the test kits reach the
 // core's unexported test faults and fixture rewrite, and the declaration
 // readers through which bolttabletest's golden helpers call declared
-// functions no exported handle exposes. The core assigns each one when it
-// is initialised, RewriteLayout on Linux only; nothing else assigns them.
+// functions no exported handle exposes. The core assigns each hook when it
+// is initialised, RewriteLayout on Linux only, and bolttabletest assigns
+// ErrCrash; nothing else assigns them.
 package seam
 
 import (
@@ -54,14 +55,31 @@ var CascadeChildren func(r, c any, parent []byte) ([][]byte, error)
 
 // Faults are bolttabletest.Faults as the core reads them; Commit describes
 // one physical commit attempt to BeforeMeta and AfterMeta, with
-// bolttabletest.Commit's fields.
+// bolttabletest.Commit's fields. Upgrade is asked with a Step value and
+// the step's ordinal.
 type Faults struct {
 	Commit     func(ctx context.Context) error
 	AfterMeta  func(c Commit) bool
 	BeforeMeta func(c Commit)
 	Close      func() error
 	Free       func(dir string) (int64, error)
+	Upgrade    func(step uint8, n int) error
 }
+
+// The steps of the upgrade at open at which Faults.Upgrade is asked: the
+// values of bolttabletest.UpgradeStepKind, in its order.
+const (
+	StepRetireAttempt uint8 = iota + 1
+	StepChunk
+	StepCopy
+	StepCommit
+	StepRetiredChunk
+)
+
+// ErrCrash is assigned by bolttabletest: its ErrCrash, which Faults.Upgrade
+// answers to stop the work at that step with nothing cleaned up. It stays
+// nil in a program that does not import the kit, which sets no Faults.
+var ErrCrash error
 
 // Commit is bolttabletest.Commit.
 type Commit struct {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -30,27 +31,29 @@ type storedTable struct {
 	rec   *tableRecord
 }
 
-// plan is what the comparison leaves the commit point: each declared
-// namespace's manifest when it differs from the stored one, and the
-// tables and namespaces to create at generation.
+// plan is what the comparison leaves the open's upgrade: each declared
+// namespace's manifest when it differs from the stored one, the tables and
+// namespaces to create at generation, and the structures to stage.
 type plan struct {
-	// at is the At of the commit point's clears, and attempt the attempt
-	// it took; both zero when it cleared nothing.
+	// at is the At of the commit point's clears; zero when it cleared
+	// nothing.
 	at time.Time
 
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
-	damaged       []DamagedRows // the rows the decode pass skipped, by table
+	staged        []*stagedTable // the stored tables whose structures staging builds, in schema order
+	damaged       []DamagedRows  // the rows the decode pass or staging skipped, by table
 	cleared       []clearedTable
 	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
-	attempt       uint64
-	silentOff     bool // a stored Silent table is declared without it
+	attempt       uint64 // the attempt the upgrade's library transactions ran under; 0 when it wrote nothing
+	silentOff     bool   // a stored Silent table is declared without it
 }
 
+// empty reports whether the commit point has nothing to write.
 func (p *plan) empty() bool {
-	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0
+	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0 && len(p.staged) == 0
 }
 
 // marks reports whether the commit point logs the one reserved mark: it
@@ -70,6 +73,7 @@ type comparison struct {
 	diffs   map[[2]string]*difference // by namespace and table ID
 	removed map[string]bool           // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
+	builds  []*indexDef // the indexes staging builds over a kept table's rows
 	damaged []DamagedRows
 
 	candidates map[string]*clearCandidate // by table ID
@@ -175,41 +179,65 @@ func (c *comparison) storedAt(d *tableDef) (storedTable, bool) {
 	return st, ok && st.m.namespace == d.ns.id
 }
 
-// readOnlyRefusals is a read-only open's answer for each declared table,
-// decided in tx, first match wins: the open's *ContractError for a
-// difference in the table or its namespace (a blocked clear closure's
-// included); ErrUpgradePending for a table a writable open would clear;
-// the ErrUpgradeBlocked refusal of steps this tag lacks, since the rows
-// may be under a codec it cannot decode; else absent for a table the file
-// does not store, which a read-only open never creates.
-func readOnlyRefusals(tx *bbolt.Tx, s *Schema, stored []*manifest) (func(d *tableDef) (absent bool, err error), error) {
+// readGate is a read-only open's admission of each read, decided by its
+// comparison: the tables it refuses or reads as absent, and the indexes a
+// writable open of this build would build first.
+type readGate struct {
+	s        *Schema
+	ce       *ContractError
+	blocked  map[string][]blockedStep
+	cleared  map[string]bool
+	created  []*tableDef
+	building map[*indexDef]bool
+}
+
+// readGateOf decides a read-only open's readGate in tx.
+func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) {
 	c, created, err := runComparison(tx, s, stored)
 	if err != nil {
 		return nil, err
 	}
-	ce := c.contractError()
-	blocked := map[string][]blockedStep{}
+	g := &readGate{s: s, ce: c.contractError(), blocked: map[string][]blockedStep{}, cleared: map[string]bool{}, created: created, building: map[*indexDef]bool{}}
 	for i := range c.blocked {
-		blocked[c.blocked[i].table] = append(blocked[c.blocked[i].table], c.blocked[i])
+		g.blocked[c.blocked[i].table] = append(g.blocked[c.blocked[i].table], c.blocked[i])
 	}
-	cleared := map[string]bool{}
 	for _, ct := range c.cleared {
-		cleared[ct.d.id] = true
+		g.cleared[ct.d.id] = true
 	}
-	return func(d *tableDef) (bool, error) {
-		if ce != nil && slices.ContainsFunc(ce.Differences, func(df Difference) bool {
-			return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
-		}) {
-			return false, ce.clone()
-		}
-		if cleared[d.id] {
-			return false, fmt.Errorf("%w: table %q: a writable open of this build clears it", ErrUpgradePending, d.id)
-		}
-		if steps := blocked[d.id]; len(steps) > 0 {
-			return false, s.blockedError(steps)
-		}
-		return slices.Contains(created, d), nil
-	}, nil
+	for _, ix := range c.builds {
+		g.building[ix] = true
+	}
+	return g, nil
+}
+
+// table answers a read of d, first match wins: the open's *ContractError
+// for a difference in the table or its namespace (a blocked clear
+// closure's included); ErrUpgradePending for a table a writable open would
+// clear; the ErrUpgradeBlocked refusal of steps this tag lacks, since the
+// rows may be under a codec it cannot decode; else absent for a table the
+// file does not store, which a read-only open never creates.
+func (g *readGate) table(d *tableDef) (absent bool, err error) {
+	if g.ce != nil && slices.ContainsFunc(g.ce.Differences, func(df Difference) bool {
+		return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
+	}) {
+		return false, g.ce.clone()
+	}
+	if g.cleared[d.id] {
+		return false, fmt.Errorf("%w: table %q: a writable open of this build clears it", ErrUpgradePending, d.id)
+	}
+	if steps := g.blocked[d.id]; len(steps) > 0 {
+		return false, g.s.blockedError(steps)
+	}
+	return slices.Contains(g.created, d), nil
+}
+
+// index answers ErrUpgradePending for a read through ix when the file
+// holds none of its entries until a writable open of this build builds it.
+func (g *readGate) index(ix *indexDef) error {
+	if g.building[ix] {
+		return fmt.Errorf("%w: index %q of table %q: the file holds none of its entries until a writable open of this build builds it", ErrUpgradePending, ix.name, ix.table.id)
+	}
+	return nil
 }
 
 // compareNamespace finds a declared namespace's own differences: its ID
@@ -264,8 +292,9 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 }
 
 // structures compares d's indexes and counters with the stored ones. A
-// non-unique index or counter that differs needs the rebuild, and a
-// unique index is a constraint.
+// non-unique index added under a bucket name no stored index holds is
+// staged; any other non-unique index or counter that differs needs the
+// rebuild, and a unique index is a constraint.
 func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
 	for _, id := range st.entry.derived {
@@ -281,6 +310,8 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	}
 	for _, id := range built {
 		switch {
+		case id.kind == 'i' && !slices.ContainsFunc(st.entry.derived, func(s derivedID) bool { return s.kind != 'c' && s.name == id.name }):
+			c.builds = append(c.builds, d.indexes[slices.IndexFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })])
 		case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
 			c.block(d, stepRebuild, new(d.derivedPiece(id)))
 		case id.kind != 'u':
@@ -669,6 +700,13 @@ func (c *comparison) contractError() *ContractError {
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
 	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
+	for _, ix := range c.builds {
+		i := slices.IndexFunc(p.staged, func(t *stagedTable) bool { return t.d == ix.table })
+		if i < 0 {
+			p.staged, i = append(p.staged, &stagedTable{d: ix.table}), len(p.staged)
+		}
+		p.staged[i].indexes = append(p.staged[i].indexes, ix)
+	}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))
@@ -808,35 +846,41 @@ var commitPointStatsHook func(bbolt.TxStats)
 
 // commitPoint applies p in one library write transaction; a plan that
 // changes nothing writes nothing.
-func commitPoint(h *handle, p *plan) (err error) {
+func commitPoint(h *handle, p *plan) error {
 	if p.empty() {
 		return nil
 	}
-	ph, err := h.beginWrite()
-	if err != nil {
-		return err
+	var committed *physical
+	err := libraryTx(h, seam.StepCommit, 0, func(ph *physical) error {
+		committed = ph
+		ph.writes++
+		return p.write(ph)
+	})
+	if err == nil && commitPointStatsHook != nil {
+		commitPointStatsHook(committed.tx.Stats())
 	}
-	defer func() {
-		ph.rollback()
-		err = ph.answer(err)
-	}()
-	if err := guardFault("upgrade", func() error { return p.write(ph) }); err != nil {
-		return err
-	}
-	ph.writes++
-	if err := h.commit(ph, true); err != nil {
-		return err
-	}
-	if commitPointStatsHook != nil {
-		commitPointStatsHook(ph.tx.Stats())
-	}
-	return nil
+	return err
 }
 
+// write is the commit point's transaction: moves out and in first, before
+// any write into a moved bucket, then creations, records and the clean-up.
+// Every move runs under one attempt: staging's, or one the commit point
+// takes when it clears and nothing was staged.
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
+	lib := tx.Bucket(libraryBucket)
+	if p.attempt == 0 && len(p.cleared) > 0 {
+		a, err := nextAttempt(lib)
+		if err != nil {
+			return err
+		}
+		p.attempt = a
+	}
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
+		return err
+	}
+	if err := p.moveStaged(tx); err != nil {
 		return err
 	}
 	for _, ns := range p.newNamespaces {
@@ -852,12 +896,14 @@ func (p *plan) write(ph *physical) error {
 	if err := p.recreateCleared(tx, seqs); err != nil {
 		return err
 	}
-	lib := tx.Bucket(libraryBucket)
 	if err := p.writeContract(lib); err != nil {
 		return err
 	}
 	p.at = time.Now()
 	if err := p.writeJournal(lib); err != nil {
+		return err
+	}
+	if err := endAttempt(lib); err != nil {
 		return err
 	}
 	if p.marks() {

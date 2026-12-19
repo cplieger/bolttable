@@ -41,6 +41,17 @@ func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolt
 	return db, err
 }
 
+// retiredFault returns o with Faults.Upgrade running f at each
+// transaction of the retired area's deletion.
+func retiredFault(o bolttable.Options, f func() error) bolttable.Options { //nolint:gocritic // hugeParam: Options by value, as Open takes it
+	return bolttabletest.WithFaults(o, bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
+		if step.Kind == bolttabletest.StepRetiredChunk {
+			return f()
+		}
+		return nil
+	}})
+}
+
 // retiredKeys counts the keys stored anywhere under the closed store's
 // retired area, and reports whether the area holds any bucket.
 func retiredKeys(t *testing.T, path string) (keys int, buckets bool) {
@@ -474,21 +485,26 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	holding, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
-	t.Cleanup(bolttable.SetRetiredTxFault(func() error {
+	s, all := build.declare(t)
+	db, err := bolttable.Open(t.Context(), path, s, retiredFault(bolttable.Options{Name: "app"}, func() error {
 		if txs.Add(1) == 2 {
 			close(holding)
 			<-resume
 		}
 		return nil
 	}))
-	db, tables := openUnder(t, path, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAtEnd(t, db)
+	users := all["app.t"].(*bolttable.Table[uint64, row])
 	await(t, holding, "the deletion's second transaction")
 	var during int64
 	done := make(chan error, 1)
 	go func() {
 		done <- db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			during = txs.Load()
-			return tables["app.t"].Put(tx, 1, &row{N: 1})
+			return users.Put(tx, 1, &row{N: 1})
 		})
 	}()
 	waitsForWriter(t, "bolttable/v2.(*DB).update(")
@@ -566,12 +582,11 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		release := sync.OnceFunc(func() { close(proceed) })
 		defer release()
 		var once sync.Once
-		t.Cleanup(bolttable.SetRetiredTxFault(func() error {
+		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+		db, err := openWith(t, path, build, retiredFault(bolttable.Options{}, func() error {
 			once.Do(func() { close(inTx); <-proceed })
 			return nil
 		}))
-		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
-		db, err := openWith(t, path, build, bolttable.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -598,11 +613,11 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	t.Run("Close does not wait out a retry's pause", func(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", manyRows(20_000))
-		t.Cleanup(bolttable.SetRetiredTxFault(func() error { return errors.New("no space left on device") }))
+		full := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error { return errors.New("no space left on device") })
 		// The bubble's clock moves only while every goroutine in it is
 		// durably blocked, so Close's own work takes none of it.
 		synctest.Test(t, func(t *testing.T) {
-			db, err := openWith(t, path, build, bolttable.Options{Logger: slog.New(slog.DiscardHandler)})
+			db, err := openWith(t, path, build, full)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -687,13 +702,12 @@ func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
 	failed := errors.New("the deletion's transaction failed")
 	var once sync.Once
 	restoreRollback := func() {}
-	restoreFault := bolttable.SetRetiredTxFault(func() error {
+	restore := sync.OnceFunc(func() { restoreRollback() })
+	t.Cleanup(restore)
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), retiredFault(bolttable.Options{}, func() error {
 		once.Do(func() { restoreRollback = bolttable.SetRollbackPanicFirst() })
 		return failed
-	})
-	restore := sync.OnceFunc(func() { restoreFault(); restoreRollback() })
-	t.Cleanup(restore)
-	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

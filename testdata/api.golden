@@ -2349,6 +2349,16 @@ the revision that wrote the old ones, nor keeps one its codec no longer reads:
 that fails, printing a fresh revision to declare. Every failure names the case,
 what changed and the regeneration command.
 
+VARIABLES
+
+var ErrCrash = errors.New("bolttabletest: simulated crash")
+    ErrCrash, returned by Faults.Upgrade, stops the work at that step as a
+    process kill would: nothing after the step runs, no earlier committed step
+    is rolled back or cleaned up, and an open's lease is released. An open
+    answers an error wrapping ErrCrash; the retired area's deletion stops until
+    the next open.
+
+
 FUNCTIONS
 
 func CheckCanonical[V bolttable.Canonical[V]](t testing.TB, cases [][]V)
@@ -2473,6 +2483,13 @@ type Faults struct {
 	// available; an error is answered as the call's own failure. nil asks
 	// the filesystem.
 	Free func(dir string) (int64, error)
+
+	// Upgrade is asked at each step of the open's stored-contract work
+	// and of the retired area's deletion, inside the step's transaction
+	// before it commits (before the copy starts, for StepCopy). A non-nil
+	// error fails the work at that step, as the step's own failure would;
+	// ErrCrash stops it there as a process kill would.
+	Upgrade func(step UpgradeStep) error
 }
     Faults fail chosen commits, for tests of an app's write-fault handling.
     WithFaults sets them on Options before Open or Create. A group-wide failure
@@ -2519,6 +2536,25 @@ func (st *Store) Restart(t testing.TB)
     which takes the lease again, Setup, Live.Open with cause OpenStart).
     Live then holds the fresh handle; the closed one answers ErrClosed.
 
+type UpgradeStep struct {
+	Kind UpgradeStepKind
+	// N is the ordinal of a StepChunk or StepRetiredChunk within its
+	// open, from 1; 0 for the other kinds.
+	N int
+}
+    UpgradeStep is one step Faults.Upgrade is asked at.
+
+type UpgradeStepKind uint8
+    UpgradeStepKind names a step of the upgrade at open at which Faults.Upgrade
+    is asked.
+
+const (
+	StepRetireAttempt UpgradeStepKind = iota + 1 // moving an earlier attempt's staging to the retired area
+	StepChunk                                    // one staging chunk's transaction
+	StepCopy                                     // the copies/old-<n> copy
+	StepCommit                                   // the commit point's transaction
+	StepRetiredChunk                             // one transaction of the retired area's deletion
+)
 
 ==> github.com/cplieger/bolttable/v2/internal/crashload
 Command crashload is bolttable's crash-image suite: "crashload suite -work
@@ -2638,8 +2674,21 @@ package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 Package seam holds the test hooks through which the test kits reach the core's
 unexported test faults and fixture rewrite, and the declaration readers through
 which bolttabletest's golden helpers call declared functions no exported handle
-exposes. The core assigns each one when it is initialised, RewriteLayout on
-Linux only; nothing else assigns them.
+exposes. The core assigns each hook when it is initialised, RewriteLayout on
+Linux only, and bolttabletest assigns ErrCrash; nothing else assigns them.
+
+CONSTANTS
+
+const (
+	StepRetireAttempt uint8 = iota + 1
+	StepChunk
+	StepCopy
+	StepCommit
+	StepRetiredChunk
+)
+    The steps of the upgrade at open at which Faults.Upgrade is asked: the
+    values of bolttabletest.UpgradeStepKind, in its order.
+
 
 VARIABLES
 
@@ -2670,6 +2719,11 @@ var DescribeCascade func(c any) (d Declaration, ok bool)
 var DescribeCounter func(c any) (d Declaration, ok bool)
     DescribeCounter is assigned by the core: it answers a *bolttable.Counter's
     declaration, ok false for any other value.
+
+var ErrCrash error
+    ErrCrash is assigned by bolttabletest: its ErrCrash, which Faults.Upgrade
+    answers to stop the work at that step with nothing cleaned up. It stays nil
+    in a program that does not import the kit, which sets no Faults.
 
 var RewriteLayout func(lock any, offset int) error
     RewriteLayout is assigned by the core on Linux, for the test kits' fixtures:
@@ -2716,10 +2770,12 @@ type Faults struct {
 	BeforeMeta func(c Commit)
 	Close      func() error
 	Free       func(dir string) (int64, error)
+	Upgrade    func(step uint8, n int) error
 }
     Faults are bolttabletest.Faults as the core reads them; Commit
     describes one physical commit attempt to BeforeMeta and AfterMeta, with
-    bolttabletest.Commit's fields.
+    bolttabletest.Commit's fields. Upgrade is asked with a Step value and the
+    step's ordinal.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

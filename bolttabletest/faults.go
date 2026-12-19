@@ -56,6 +56,13 @@ type Faults struct {
 	// available; an error is answered as the call's own failure. nil asks
 	// the filesystem.
 	Free func(dir string) (int64, error)
+
+	// Upgrade is asked at each step of the open's stored-contract work
+	// and of the retired area's deletion, inside the step's transaction
+	// before it commits (before the copy starts, for StepCopy). A non-nil
+	// error fails the work at that step, as the step's own failure would;
+	// ErrCrash stops it there as a process kill would.
+	Upgrade func(step UpgradeStep) error
 }
 
 // Commit describes one physical commit attempt to Faults.BeforeMeta and
@@ -74,6 +81,9 @@ func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocr
 	}
 	if f.BeforeMeta != nil {
 		sf.BeforeMeta = func(c seam.Commit) { f.BeforeMeta(Commit(c)) }
+	}
+	if f.Upgrade != nil {
+		sf.Upgrade = func(step uint8, n int) error { return f.Upgrade(UpgradeStep{Kind: UpgradeStepKind(step), N: n}) }
 	}
 	seam.SetFaults(&o, sf)
 	return o

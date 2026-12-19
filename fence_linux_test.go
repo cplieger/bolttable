@@ -953,11 +953,20 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 				}
 				return commit()
 			})
-			restoreArm := bolttable.SetRetiredTxFault(func() error { armed.Store(true); return nil })
-			restore := sync.OnceFunc(func() { restoreArm(); restoreCommit() })
+			restore := sync.OnceFunc(restoreCommit)
 			var db *bolttable.DB
 			restoreAfterClose(t, &db, restore)
-			db = openFault(t, path, s, 0)
+			o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
+				if step.Kind == bolttabletest.StepRetiredChunk {
+					armed.Store(true)
+				}
+				return nil
+			}})
+			db, err := bolttable.Open(t.Context(), path, s, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
 			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
 				t.Fatal(err)
 			}
@@ -972,7 +981,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db)
+			err = join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db)
 			restore()
 			wantInterrupted(t, "the retired area's deletion", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)

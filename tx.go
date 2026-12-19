@@ -36,12 +36,10 @@ type ReadTx struct {
 	schema *Schema
 	state  *txState // shared with the Tx it belongs to
 	data   *dataFile
-	// refused, set on a read-only open, answers a read of a table the
-	// open did not admit, or absent for one the file does not hold.
-	refused func(d *tableDef) (absent bool, err error)
-	damage  *logDamage     // the open's, nil outside an open's calls
-	epoch   [16]byte       // the open's; zero in Create's init
-	fp      fingerprintKey // the file's, read once by the open or written by the birth
+	gate   *readGate      // a read-only open's admission of each read; nil on a writable open
+	damage *logDamage     // the open's, nil outside an open's calls
+	epoch  [16]byte       // the open's; zero in Create's init
+	fp     fingerprintKey // the file's, read once by the open or written by the birth
 }
 
 // newTx is a write transaction over p whose Context is ctx, already

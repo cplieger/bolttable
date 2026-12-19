@@ -990,7 +990,6 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		name, step, table, declaration string
 		stored, build                  contract
 	}{
-		{"an index added", "the rebuild", "", "index by_n (revision i1)", base, base.declaring(index("by_n", "i1", false))},
 		{"an index under a new revision", "the rebuild", "", "index by_n (revision i2)", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
 		{"an index no longer declared", "the rebuild", "", "index [*] (revision [*])", base.declaring(index("by_n", "i1", false)), base},
 		{"a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(counter("c1"))},

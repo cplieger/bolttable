@@ -112,13 +112,18 @@ func (ix *Index[K, V]) index() *indexDef {
 	return ix.def
 }
 
-// admitIndex is admitRead for a read of ix.
+// admitIndex is admitRead for a read of ix, which a read-only open
+// refuses while a writable open of this build would build ix.
 func (r *ReadTx) admitIndex(ix *indexDef, what string) (absent bool, err error) {
 	var d *tableDef
 	if ix != nil {
 		d = ix.table
 	}
-	return r.admitRead(d, what)
+	absent, err = r.admitRead(d, what)
+	if err == nil && !absent && r.gate != nil {
+		err = r.gate.index(ix)
+	}
+	return absent, err
 }
 
 // entries answers ix's bucket, a *CorruptError CorruptMissing naming ix

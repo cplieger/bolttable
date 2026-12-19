@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
@@ -39,7 +40,7 @@ type opening struct {
 	fp      fingerprintKey // the file's, which the planning step read
 	pgSize  int            // the engine's page size
 	owned   bool
-	retired bool // retired/ holds something after the commit point
+	retired bool // retired/ holds something after the upgrade
 	logTrim bool // the log holds an entry at or below head − retention after the commit point
 }
 
@@ -380,16 +381,17 @@ func (op *opening) birth(b *birth) (err error) {
 
 // planningRead is the open's planning step: the library bucket, the stamp
 // record, every manifest and the comparison in one read transaction, then
-// the commit point.
+// the upgrade's steps.
 func (op *opening) planningRead() error {
 	var p *plan
-	stampWell := true
+	stampWell, earlier := true, false
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
 		manifests, err := checkLibrary(tx, op.schema)
 		if err == nil {
+			lib := tx.Bucket(libraryBucket)
 			op.fp = fileKey(tx)
-			op.last, stampWell = readStampRecord(tx.Bucket(libraryBucket))
-			op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
+			op.last, stampWell = readStampRecord(lib)
+			earlier = lib.Get(attemptKeyName) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
 		return err
@@ -404,28 +406,58 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
-	op.retired = op.retired || len(p.cleared) > 0
+	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
+	h.ws, h.file = op.ws, op.ef
+	if err := op.upgrade(&h, p, earlier); err != nil {
+		if errors.Is(err, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+			// unwind would drop the close's error.
+			if cerr := h.closeEngine(); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
+			op.engine = nil
+		}
+		return upgradeFailed(err)
+	}
+	return op.readBack(p)
+}
+
+// upgrade runs the upgrade's steps after the plan: an earlier attempt
+// retired, staging, the copy and the commit point. A failure after
+// staging wrote attempt retires this attempt at once, unless the failure
+// is a crash's or a commit's whose outcome is unknown, which leave it for
+// the next open.
+func (op *opening) upgrade(h *handle, p *plan, earlier bool) error {
+	if earlier {
+		if err := retireAttempt(h); err != nil {
+			return err
+		}
+	}
+	err := op.apply(h, p)
+	if _, stop := errors.AsType[halted](err); err != nil && !stop && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
+		if rerr := retireAttempt(h); rerr != nil {
+			err = errors.Join(err, upgradeFailed(rerr))
+		}
+	}
+	return err
+}
+
+// apply stages p's structures, takes the copy a clear needs and runs the
+// commit point.
+func (op *opening) apply(h *handle, p *plan) error {
+	if err := p.stage(op.ctx, h); err != nil {
+		return err
+	}
 	if len(p.cleared) > 0 {
+		if err := op.ws.upgradeFault(seam.StepCopy, 0); err != nil {
+			return err
+		}
 		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
 		if err != nil {
-			return upgradeFailed(err)
+			return err
 		}
 		op.copy = c
 	}
-	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
-	h.ws, h.file = op.ws, op.ef
-	cpErr := commitPoint(&h, p)
-	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
-		// unwind would drop the close's error.
-		if cerr := h.closeEngine(); cerr != nil {
-			cpErr = errors.Join(cpErr, cerr)
-		}
-		op.engine = nil
-	}
-	if cpErr != nil {
-		return upgradeFailed(cpErr)
-	}
-	return op.readBack(p)
+	return commitPoint(op.ctx, h, p)
 }
 
 func (op *opening) readBack(p *plan) error {
@@ -435,6 +467,7 @@ func (op *opening) readBack(p *plan) error {
 		if op.cleared, derr = p.clearedEntries(tx, op.schema); derr != nil {
 			return derr
 		}
+		op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
 		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
 		return derr
 	})
@@ -445,10 +478,12 @@ func (op *opening) readBack(p *plan) error {
 	return nil
 }
 
-// upgradeFailed is err, a failure of the open's copy or commit point,
-// joined under ErrUpgrade; a context error stays the caller's own.
+// upgradeFailed is err, a failure of the open's upgrade steps, joined
+// under ErrUpgrade; a context error stays the caller's own, and a
+// declaration's refusal, a *ContractError, stays as it is, with a failed
+// retirement after it joined under ErrUpgrade.
 func upgradeFailed(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if _, refused := errors.AsType[*ContractError](err); refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrUpgrade, err)
@@ -536,14 +571,14 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, 
 	if serr := step(ctx, "engine"); serr != nil {
 		return nil, serr
 	}
-	var refused func(*tableDef) (bool, error)
+	var gate *readGate
 	var fp fingerprintKey
 	var pending [][2]string
 	err = readLibrary(e, func(tx *bbolt.Tx) error {
 		manifests, cerr := checkLibrary(tx, s)
 		if cerr == nil {
 			fp = fileKey(tx)
-			refused, cerr = readOnlyRefusals(tx, s, manifests)
+			gate, cerr = readGateOf(tx, s, manifests)
 		}
 		if cerr == nil {
 			pending = pendingResets(tx, s)
@@ -558,7 +593,7 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, 
 		return nil, serr
 	}
 	r := &ReadDB{handle: newHandle(e, s, data.path, "", 0)}
-	r.refused, r.damage, r.fp = refused, &logDamage{logger: logger}, fp
+	r.gate, r.damage, r.fp = gate, &logDamage{logger: logger}, fp
 	r.data = data
 	_, _ = rand.Read(r.epoch[:])
 	return r, nil

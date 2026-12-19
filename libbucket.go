@@ -141,7 +141,7 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
 		return nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
 	}
-	if a := lib.Get(attemptsKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 {
+	if !recordsWell(lib) {
 		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
 	if _, err := checkedHead(tx); err != nil {
@@ -165,6 +165,24 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 		}
 	}
 	return manifests, nil
+}
+
+// recordsWell reports whether lib's fixed-width records have their widths
+// (the fingerprint key, the generation, and the attempts record where it
+// stands) and the upgrade's records their shapes: attempt, where it
+// stands, a record naming the last attempt issued, and staging a bucket
+// only beside it.
+func recordsWell(lib *bbolt.Bucket) bool {
+	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
+	switch {
+	case len(lib.Get(fpKeyName)) != len(fingerprintKey{}), len(lib.Get(generationKeyName)) != 8, a != nil && len(a) != 8:
+		return false
+	case lib.Bucket(attemptKeyName) != nil, lib.Get(stagingBucket) != nil:
+		return false
+	case r == nil:
+		return lib.Bucket(stagingBucket) == nil
+	}
+	return a != nil && bytes.Equal(r, a) && binary.BigEndian.Uint64(a) != 0
 }
 
 // crossCheck requires ns, the namespace bucket of m, to hold a bucket for

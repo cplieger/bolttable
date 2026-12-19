@@ -219,7 +219,7 @@ func TestClassificationTable(t *testing.T) {
 			},
 			{
 				name: "a non-unique index added", stored: c, build: c.declaring(nonUnique), rows: n1,
-				forward: blocked("the rebuild", "app.t", "index by_m (revision i1)"), reverse: opensUnchanged,
+				forward: opens(nil), reverse: blocked("the rebuild", "app.t", "index [*] (revision [*])"),
 			},
 			{
 				name: "a reserved unique index declared again", stored: removing(c, bolttable.RemoveIndex, "by_n", "u1"), build: c.declaring(unique("u1")),

@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -900,5 +902,56 @@ func TestTableGenerationAnswers(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	})
+}
+
+// TestTxClearAgainBeforeTheRetiredAreaGoes clears a table twice while the
+// first clear's retired bucket still stands: each clear takes its own
+// attempt number, so the second never meets the first's bucket.
+func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
+	s, _, pages := faultSchema(t, false)
+	path := newStore(t)
+	o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
+		if step.Kind == bolttabletest.StepRetiredChunk {
+			return bolttabletest.ErrCrash
+		}
+		return nil
+	}})
+	db, err := bolttable.Open(t.Context(), path, s, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAtEnd(t, db)
+	for i := range 2 {
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: i}) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := bind(tx, time.Now()); err != nil {
+				return err
+			}
+			if err := tx.Clear(pages); err != nil {
+				return err
+			}
+			return ackAll(tx)
+		}); err != nil {
+			t.Fatalf("clear %d with the first clear's retired bucket standing: %v", i+1, err)
+		}
+		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
+			t.Fatalf("the deletion after clear %d stopped with %v, want the crash that keeps the retired area", i+1, err)
+		}
+	}
+	closeDB(t, db)
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		lib := tx.Bucket(bolttable.LibraryBucket)
+		if a := lib.Get([]byte("attempts")); binary.BigEndian.Uint64(a) != 2 {
+			t.Errorf("the attempts record = %x, want 2: one attempt per clear", a)
+		}
+		for _, a := range []uint64{1, 2} {
+			if lib.Bucket([]byte("retired")).Bucket(binary.BigEndian.AppendUint64(nil, a)) == nil {
+				t.Errorf("the retired area holds no bucket for attempt %d", a)
+			}
+		}
+		return nil
 	})
 }

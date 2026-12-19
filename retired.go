@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -38,11 +39,16 @@ func nextAttempt(lib *bbolt.Bucket) (uint64, error) {
 	return last + 1, nil
 }
 
-// retiredParent answers retired/<attempt>/<namespace ID>/ under lib,
-// creating each level it lacks.
-func retiredParent(lib *bbolt.Bucket, attempt uint64, ns string) (*bbolt.Bucket, error) {
+// retiredParent answers retired/<attempt>/ under lib, then each bucket of
+// path below it, creating each level it lacks.
+func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bucket, error) {
+	names := make([][]byte, 0, 2+len(path))
+	names = append(names, retiredBucket, binary.BigEndian.AppendUint64(nil, attempt))
+	for _, n := range path {
+		names = append(names, []byte(n))
+	}
 	b := lib
-	for _, name := range [][]byte{retiredBucket, binary.BigEndian.AppendUint64(nil, attempt), []byte(ns)} {
+	for _, name := range names {
 		next, err := b.CreateBucketIfNotExists(name)
 		if err != nil {
 			return nil, engineFault("create a retired-area bucket", err)
@@ -63,20 +69,22 @@ func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 	return nil
 }
 
-// moveCleared takes the commit point's attempt number and moves each
-// cleared table's whole bucket into retired/<attempt>/<namespace ID>/
-// under its table ID, answering each moved rows bucket's sequence by
-// table ID.
+// moveCleared moves each cleared table's whole bucket into
+// retired/<attempt>/<namespace ID>/ under its table ID, taking the attempt
+// number when staging took none, and answers each moved rows bucket's
+// sequence by table ID.
 func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
 	}
 	lib := tx.Bucket(libraryBucket)
-	attempt, err := nextAttempt(lib)
-	if err != nil {
-		return nil, err
+	if p.attempt == 0 {
+		a, err := nextAttempt(lib)
+		if err != nil {
+			return nil, err
+		}
+		p.attempt = a
 	}
-	p.attempt = attempt
 	seqs := make(map[string]uint64, len(p.cleared))
 	for _, ct := range p.cleared {
 		nsb := tx.Bucket([]byte(ct.d.ns.id))
@@ -84,7 +92,7 @@ func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 		if rb := nsb.Bucket(id).Bucket(rowsBucket); rb != nil {
 			seqs[ct.d.id] = rb.Sequence()
 		}
-		to, err := retiredParent(lib, attempt, ct.d.ns.id)
+		to, err := retiredParent(lib, p.attempt, ct.d.ns.id)
 		if err != nil {
 			return nil, err
 		}
@@ -128,10 +136,6 @@ const (
 // deletion deleted, after it released the writer.
 var retiredTxHook func(keys int)
 
-// retiredTxFault, set only by tests, runs before each transaction of the
-// deletion commits; a non-nil error fails that transaction.
-var retiredTxFault func() error
-
 // retiredStopHook, set only by tests, sees the error the deletion's
 // goroutine is about to stop with, before it records the stop.
 var retiredStopHook func(err error)
@@ -143,6 +147,7 @@ type retiredRun struct {
 	done    chan struct{} // closed when the last goroutine started stopped; nil when none started
 	err     error         // why it stopped: nil when it finished
 	mu      sync.Mutex
+	chunks  int  // the transactions the open's deletion began, which the test fault counts
 	left    bool // retired/ held something when the open admitted
 	running bool
 	again   bool
@@ -235,6 +240,8 @@ func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error
 		return true, nil
 	case err == nil:
 		return false, nil
+	case errors.Is(err, seam.ErrCrash):
+		return false, err
 	case stop != nil:
 		if _, drain := errors.AsType[*ClosedError](stop); drain && !errors.Is(err, ErrClosed) {
 			return false, errors.Join(err, stop)
@@ -324,10 +331,9 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 		return nil, c.keys, false, ferr
 	}
 	p.writes = c.writes
-	if retiredTxFault != nil {
-		if err := retiredTxFault(); err != nil {
-			return nil, 0, false, err
-		}
+	db.retired.chunks++
+	if err := db.ws.upgradeFault(seam.StepRetiredChunk, db.retired.chunks); err != nil {
+		return nil, 0, false, err
 	}
 	if err := db.handle.commit(p, true); err != nil {
 		return db.latchFailed(p, err), c.keys, false, err

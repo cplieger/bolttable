@@ -33,14 +33,6 @@ func SetRetiredTxHook(f func(keys int)) (restore func()) {
 	return func() { retiredTxHook = nil }
 }
 
-// SetRetiredTxFault runs f before each transaction of the retired area's
-// deletion commits, until restore; an error f answers fails that
-// transaction.
-func SetRetiredTxFault(f func() error) (restore func()) {
-	retiredTxFault = f
-	return func() { retiredTxFault = nil }
-}
-
 // SetRetiredStopHook makes f see the error the retired area's deletion is
 // about to stop with, before it records the stop, until restore.
 func SetRetiredStopHook(f func(err error)) (restore func()) {

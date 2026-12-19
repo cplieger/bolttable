@@ -58,15 +58,15 @@ type UpgradeReport struct {
 	// Cleared holds the journal entries the open's clears wrote, each with
 	// its reason and typed findings (JournalEntry.Findings).
 	Cleared []JournalEntry
-	// Damaged lists, per table, the rows the decode pass could not parse:
-	// table ID, count, up to 8 key fingerprints.
+	// Damaged lists, per table, the rows the decode pass or staging could
+	// not read: table ID, count, up to 8 key fingerprints.
 	Damaged []DamagedRows
 	// Attempt is the attempt number the open's library transactions ran
 	// under; 0 when the open changed nothing.
 	Attempt uint64
 }
 
-// DamagedRows is one table's rows the decode pass skipped.
+// DamagedRows is one table's rows the decode pass or staging skipped.
 type DamagedRows struct {
 	Namespace, Table string
 	Keys             []string

@@ -7,6 +7,7 @@ package seam
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -54,14 +55,30 @@ var CascadeChildren func(r, c any, parent []byte) ([][]byte, error)
 
 // Faults are bolttabletest.Faults as the core reads them; Commit describes
 // one physical commit attempt to BeforeMeta and AfterMeta, with
-// bolttabletest.Commit's fields.
+// bolttabletest.Commit's fields. Upgrade is asked with a Step value and
+// the step's ordinal.
 type Faults struct {
 	Commit     func(ctx context.Context) error
 	AfterMeta  func(c Commit) bool
 	BeforeMeta func(c Commit)
 	Close      func() error
 	Free       func(dir string) (int64, error)
+	Upgrade    func(step uint8, n int) error
 }
+
+// The steps of the upgrade at open at which Faults.Upgrade is asked: the
+// values of bolttabletest.UpgradeStepKind, in its order.
+const (
+	StepRetireAttempt uint8 = iota + 1
+	StepChunk
+	StepCopy
+	StepCommit
+	StepRetiredChunk
+)
+
+// ErrCrash is bolttabletest.ErrCrash, which Faults.Upgrade answers to stop
+// the work at that step with nothing cleaned up.
+var ErrCrash = errors.New("bolttabletest: simulated crash")
 
 // Commit is bolttabletest.Commit.
 type Commit struct {

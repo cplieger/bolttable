@@ -154,14 +154,14 @@ type handle struct {
 	closing  chan struct{}
 	closer   *holder
 	closeErr error
-	refused  func(d *tableDef) (absent bool, err error) // a read-only open's, set on each ReadTx
-	resume   func()                                     // restarts library work a failed drain stopped; nil on a read-only open
-	holders  map[*holder]struct{}                       // what is in flight
-	ws       *writeState                                // a writable open's; nil on a read-only open
-	file     *os.File                                   // the data-file descriptor the engine took
-	damage   *logDamage                                 // the change-log damage this open's reads met
-	path     string                                     // the data file's absolute path, which orders writes on two files
-	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
+	gate     *readGate            // a read-only open's, set on each ReadTx
+	resume   func()               // restarts library work a failed drain stopped; nil on a read-only open
+	holders  map[*holder]struct{} // what is in flight
+	ws       *writeState          // a writable open's; nil on a read-only open
+	file     *os.File             // the data-file descriptor the engine took
+	damage   *logDamage           // the change-log damage this open's reads met
+	path     string               // the data file's absolute path, which orders writes on two files
+	stop     chan struct{}        // closed when a drain begins; a fresh one once a failed drain reopens admission
 	data     *dataFile
 	name     string
 	epoch    [16]byte       // the open's, drawn as it begins
@@ -249,7 +249,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.epoch, r.fp = h.epoch, h.fp
-	r.refused, r.damage, r.data = h.refused, h.damage, h.data
+	r.gate, r.damage, r.data = h.gate, h.damage, h.data
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

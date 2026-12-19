@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,12 +68,29 @@ var selfPath = func() string {
 // failStep, when set by a test, fails the first run of the step it names.
 var failStep string
 
+// runCommand runs name with args. A command ctx refused to start or ctx's
+// end killed answers an error wrapping ctx's, so a caller can tell it from
+// the command's own answer, which one that exited first keeps, a success
+// included.
 func runCommand(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
+	var killed atomic.Bool
+	cmd.Cancel = func() error {
+		err := cmd.Process.Kill()
+		killed.Store(err == nil)
+		return err
+	}
 	out, err := cmd.CombinedOutput()
+	switch {
+	case err == nil:
+	case cmd.ProcessState != nil && cmd.ProcessState.Success():
+		err = nil
+	case killed.Load() && !errors.Is(err, ctx.Err()):
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
 	if err != nil {
 		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -942,8 +961,7 @@ func removeIfPresent(path string) error {
 
 // removeLeftovers removes the state a killed run left, and the run's own
 // at the suite's end: every mount stacked on the suite's mount point, then
-// targets (one stacked on another goes first), then loop devices, then the
-// prefixed files. Each device phase has its own deadline, so a holder one
+// targets, then loop devices, then the prefixed files. Each device phase has its own deadline, so a holder one
 // phase waited out leaves the next its whole wait. A mount anywhere else
 // in the working directory is not the suite's, and stays.
 func (s *suiteRun) removeLeftovers() error {
@@ -958,29 +976,59 @@ func (s *suiteRun) removeLeftovers() error {
 	return s.removeFiles()
 }
 
-// retry runs attempt until it is done, pausing after one that made no
-// progress, since a check a killed run left can hold the mount and a
-// device probe a target for a moment. When ctx ends it answers the last
-// refusal made while ctx was live, so the holder stays named.
-func retry(ctx context.Context, what string, attempt func() (done, progress bool, refused error)) error {
-	var last error
+// converge removes the items list answers until it answers none, pausing
+// after a round that held a refusal, since a check a killed run left can
+// hold the mount and a device probe a target for a moment. When ctx ends
+// it answers the refusal of each item last seen refused, so the holder of
+// what is left stays named; a command ctx cut short is no refusal.
+func converge(ctx context.Context, what string, list func(context.Context) ([]string, error), remove func(context.Context, string) error) error {
+	refused := map[string]error{}
 	for ctx.Err() == nil {
-		done, progress, err := attempt()
-		if done && err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		if done {
+		items, err := list(ctx)
+		if err != nil && !cut(ctx, err) {
 			return err
 		}
-		last = cmp.Or(err, last)
-		if !progress && !pause(ctx) {
+		if err == nil && len(items) == 0 {
+			return nil
+		}
+		if err == nil {
+			maps.DeleteFunc(refused, func(item string, _ error) bool { return !slices.Contains(items, item) })
+		}
+		removeEach(ctx, items, refused, remove)
+		if ctx.Err() != nil || len(refused) > 0 && !pause(ctx) {
 			break
 		}
 	}
-	return cmp.Or(last, fmt.Errorf("%s: %w", what, ctx.Err()))
+	if len(refused) == 0 {
+		return fmt.Errorf("%s: %w", what, ctx.Err())
+	}
+	var errs []error
+	for _, item := range slices.Sorted(maps.Keys(refused)) {
+		errs = append(errs, refused[item])
+	}
+	return errors.Join(errs...)
+}
+
+// removeEach runs remove on each item while ctx lives, keeping in refused
+// each item's last refusal and dropping it at the item's removal.
+func removeEach(ctx context.Context, items []string, refused map[string]error, remove func(context.Context, string) error) {
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		switch err := remove(ctx, item); {
+		case err == nil:
+			delete(refused, item)
+		case !cut(ctx, err):
+			refused[item] = err
+		}
+	}
+}
+
+// cut reports whether err is a command's end that ctx caused rather than
+// the command's own answer, which runCommand wraps ctx's error into.
+func cut(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
 func pause(ctx context.Context) bool {
@@ -994,49 +1042,41 @@ func pause(ctx context.Context) bool {
 	}
 }
 
-// removeTargets removes the prefixed targets in rounds, since a target
-// another one is stacked on refuses its removal until that one is gone.
+// removeTargets removes the prefixed targets; one another is stacked on
+// refuses until that one is gone, and goes in a later round.
 func (s *suiteRun) removeTargets(ctx context.Context) error {
-	return retry(ctx, "remove the targets", func() (bool, bool, error) {
-		targets, err := prefixedTargets(ctx, s.prefix)
-		if err != nil || len(targets) == 0 {
-			return true, false, err
-		}
-		var errs []error
-		for _, t := range targets {
-			if _, err := theHost.command(ctx, "", "dmsetup", "remove", t); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		return len(errs) == 0, len(errs) < len(targets), errors.Join(errs...)
-	})
-}
-
-// unmount answers a teardown that unmounts every mount stacked on dir.
-func unmount(dir string) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		return retry(ctx, "unmount "+dir, func() (bool, bool, error) {
-			n, err := mountsAt(dir)
-			if err != nil || n == 0 {
-				return true, false, err
-			}
-			if _, err := theHost.command(ctx, "", "umount", dir); err != nil {
-				return false, false, err
-			}
-			return n == 1, true, nil
-		})
-	}
+	return converge(ctx, "remove the targets", func(ctx context.Context) ([]string, error) {
+		return prefixedTargets(ctx, s.prefix)
+	}, dmRemove)
 }
 
 func (s *suiteRun) removeTarget(name string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		return retry(ctx, "remove "+name, func() (bool, bool, error) {
+		return converge(ctx, "remove "+name, func(ctx context.Context) ([]string, error) {
 			targets, err := prefixedTargets(ctx, s.prefix)
-			if err != nil || !slices.Contains(targets, name) {
-				return true, false, err
+			return slices.DeleteFunc(targets, func(t string) bool { return t != name }), err
+		}, dmRemove)
+	}
+}
+
+func dmRemove(ctx context.Context, name string) error {
+	_, err := theHost.command(ctx, "", "dmsetup", "remove", name)
+	return err
+}
+
+// unmount answers a teardown that unmounts every mount stacked on dir. The
+// item is the stack's depth, so a refusal of a layer gone is dropped.
+func unmount(dir string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		return converge(ctx, "unmount "+dir, func(context.Context) ([]string, error) {
+			n, err := mountsAt(dir)
+			if n == 0 {
+				return nil, err
 			}
-			_, err = theHost.command(ctx, "", "dmsetup", "remove", name)
-			return err == nil, false, err
+			return []string{strconv.Itoa(n)}, err
+		}, func(ctx context.Context, _ string) error {
+			_, err := theHost.command(ctx, "", "umount", dir)
+			return err
 		})
 	}
 }
@@ -1061,8 +1101,8 @@ func (s *suiteRun) detachLoops(ctx context.Context) error {
 }
 
 // loopListed reports whether loop ("device file") is still listed, so a
-// failed detach of a device the kernel released after the list, as it
-// does once a lazily detached device's holder goes, counts as detached.
+// failed detach of a device the kernel released after the list counts as
+// detached (detachLoops).
 func (s *suiteRun) loopListed(ctx context.Context, loop string) bool {
 	loops, err := prefixedLoops(ctx, s.work, s.prefix)
 	return err != nil || slices.Contains(loops, loop)

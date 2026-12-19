@@ -36,6 +36,21 @@ func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
 	return deleted, err
 }
 
+// Corrupt reports damage the owner of table t finds in row k, a row the
+// core codec decodes, as the core reports a row that does not: What
+// CorruptRowValue, Namespace and Table as the build declares them, Subject
+// from k, and Key, the stored key's fingerprint under r's file. It names
+// the row for the owner's own repair. r is the transaction that read the
+// row; a nil r, or a k no row can have, leaves Subject and Key empty.
+func (t *Table[K, V]) Corrupt(r *ReadTx, k K) *CorruptError {
+	d := t.table()
+	key, err := t.encodeKey(k)
+	if err != nil || r == nil {
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptRowValue}
+	}
+	return d.undecodable(key, r.fingerprint(key))
+}
+
 // deleteDamaged is DeleteDamaged's damaged path: it plans every removal
 // before its first write. A nested bucket at the key, which no table
 // holds, is damage it removes as it removes a row that does not decode.

@@ -57,6 +57,8 @@ A row that does not decode, or an index entry or counter total that does not mat
 
 `Table.DeleteDamaged` deletes the row a `*CorruptError` reported, only when its stored value does not decode or a nested bucket stands at its key. Its index entries and cascades go with it. `DeleteUnparsableRows` deletes every row whose key does not parse, run with the app stopped.
 
+A package that decodes a row's value further after the core, and finds damage in a row the core codec decodes, returns `table.Corrupt(r, k)` from inside the read that found it. That error names the row as the core's own errors do, fingerprint included. The package repairs the row itself: `Table.Key` reads the row's key back from the error's `Subject`, and `Table.Delete` in a write transaction removes the row.
+
 ## The write pipeline
 
 Every row write runs through one pipeline, which keeps every index, counter and cascade in the row's transaction. A `Put` whose encoding equals the stored bytes is skipped, so nothing is written and no subject is recorded. A transaction whose writes were all skipped commits nothing. A codec whose value has several encodings of one meaning defeats the skip.

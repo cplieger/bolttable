@@ -28,12 +28,27 @@ func (c OpenCause) String() string {
 // Report says what an open found and did.
 type Report struct {
 	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	Upgrade       UpgradeReport
+	// Reach lists each store path (the private directory, the lock file,
+	// the data file) whose reach is wider than its owner's, or unproven, as
+	// filesafe's checks answered at this open; empty when none is.
+	Reach   []PathReach
+	Upgrade UpgradeReport
 	// UndeclaredSealed counts the tables the file stores Sealed that the
 	// build does not declare.
 	UndeclaredSealed int
 	Cause            OpenCause
 	Epoch            [16]byte // the open's epoch
+}
+
+// PathReach is one store path whose reach is wider than its owner's, or
+// unproven. It names no path and no principal beyond its kind. Grant is health's
+// data_reach_wide grant: by filesafe's mapping, the widest class within
+// its family (group bits under other bits; a named user under a group
+// under everyone), or unproven for ReachUnproven and for classes of both
+// families, which filesafe never answers together.
+type PathReach struct {
+	PathKind string // "directory" (the private directory), "lock" or "data"
+	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
 }
 
 // UpgradeReport says what an open's upgrade did. Report, the open hook's
@@ -98,5 +113,5 @@ func (db *DB) buildReport(tx *ReadTx) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	return Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending, UndeclaredSealed: db.sealed}, nil
+	return Report{Cause: db.cause, Epoch: db.epoch, Upgrade: db.UpgradeReport(), PendingResets: pending, UndeclaredSealed: db.sealed, Reach: slices.Clone(db.reach)}, nil
 }

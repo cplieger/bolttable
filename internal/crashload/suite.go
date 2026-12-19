@@ -197,7 +197,10 @@ func (s *suiteRun) setRecordDir(dir string) bool {
 
 // runIn runs fn on a suite run in work, after the host's and the phase
 // table's checks and with the state a killed run left removed, and
-// answers 1 when any of them or fn failed.
+// answers 1 when any of them or fn failed. A start-up removal that fails,
+// or that an interrupted run never starts, ends the run there: a sweep at
+// its end would wait out the same holder again, and the next run's start
+// removes that state.
 func runIn(ctx context.Context, work string, out io.Writer, fn func(s *suiteRun)) int {
 	s := &suiteRun{ctx: ctx, out: out}
 	if missing := theHost.missing(ctx); len(missing) > 0 {
@@ -940,31 +943,64 @@ func removeIfPresent(path string) error {
 // removeLeftovers removes the state a killed run left, and the run's own
 // at the suite's end: every mount stacked on the suite's mount point, then
 // targets (one stacked on another goes first), then loop devices, then the
-// prefixed files. A mount anywhere else in the working directory is not
-// the suite's, and stays.
+// prefixed files. Each device phase has its own deadline, so a holder one
+// phase waited out leaves the next its whole wait. A mount anywhere else
+// in the working directory is not the suite's, and stays.
 func (s *suiteRun) removeLeftovers() error {
-	ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
-	defer cancel()
-	if err := unmount(filepath.Join(s.work, "mnt"))(ctx); err != nil {
-		return err
-	}
-	if err := s.removeTargets(ctx); err != nil {
-		return err
-	}
-	if err := s.detachLoops(ctx); err != nil {
-		return err
+	for _, phase := range []func(context.Context) error{unmount(filepath.Join(s.work, "mnt")), s.removeTargets, s.detachLoops} {
+		ctx, cancel := context.WithTimeout(context.Background(), teardownWait)
+		err := phase(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
 	}
 	return s.removeFiles()
 }
 
-// removeTargets removes the prefixed targets, in rounds, since a target
-// another one is stacked on refuses its removal until that one is gone,
-// and a device probe can hold one for a moment.
+// retry runs attempt until it is done, pausing after one that made no
+// progress, since a check a killed run left can hold the mount and a
+// device probe a target for a moment. When ctx ends it answers the last
+// refusal made while ctx was live, so the holder stays named.
+func retry(ctx context.Context, what string, attempt func() (done, progress bool, refused error)) error {
+	var last error
+	for ctx.Err() == nil {
+		done, progress, err := attempt()
+		if done && err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if done {
+			return err
+		}
+		last = cmp.Or(err, last)
+		if !progress && !pause(ctx) {
+			break
+		}
+	}
+	return cmp.Or(last, fmt.Errorf("%s: %w", what, ctx.Err()))
+}
+
+func pause(ctx context.Context) bool {
+	t := time.NewTimer(100 * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// removeTargets removes the prefixed targets in rounds, since a target
+// another one is stacked on refuses its removal until that one is gone.
 func (s *suiteRun) removeTargets(ctx context.Context) error {
-	for {
+	return retry(ctx, "remove the targets", func() (bool, bool, error) {
 		targets, err := prefixedTargets(ctx, s.prefix)
 		if err != nil || len(targets) == 0 {
-			return err
+			return true, false, err
 		}
 		var errs []error
 		for _, t := range targets {
@@ -972,57 +1008,43 @@ func (s *suiteRun) removeTargets(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
-		if len(errs) == len(targets) && !pause(ctx) {
-			return errors.Join(errs...)
-		}
-	}
+		return len(errs) == 0, len(errs) < len(targets), errors.Join(errs...)
+	})
 }
 
-// unmount answers a teardown that unmounts every mount stacked on dir,
-// waiting for a check a killed suite left running on it.
+// unmount answers a teardown that unmounts every mount stacked on dir.
 func unmount(dir string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		var refused error
-		for prev := -1; ; {
+		return retry(ctx, "unmount "+dir, func() (bool, bool, error) {
 			n, err := mountsAt(dir)
 			if err != nil || n == 0 {
-				return err
+				return true, false, err
 			}
-			if n == prev && !pause(ctx) {
-				return cmp.Or(refused, fmt.Errorf("unmount %s: %w", dir, ctx.Err()))
+			if _, err := theHost.command(ctx, "", "umount", dir); err != nil {
+				return false, false, err
 			}
-			prev = n
-			if _, err := theHost.command(ctx, "", "umount", dir); err != nil && ctx.Err() == nil {
-				refused = err
-			}
-		}
-	}
-}
-
-// pause waits before a retry that made no progress, answering false when
-// ctx ends first.
-func pause(ctx context.Context) bool {
-	t := time.NewTimer(100 * time.Millisecond)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
+			return n == 1, true, nil
+		})
 	}
 }
 
 func (s *suiteRun) removeTarget(name string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		targets, err := prefixedTargets(ctx, s.prefix)
-		if err != nil || !slices.Contains(targets, name) {
-			return err
-		}
-		_, err = theHost.command(ctx, "", "dmsetup", "remove", name)
-		return err
+		return retry(ctx, "remove "+name, func() (bool, bool, error) {
+			targets, err := prefixedTargets(ctx, s.prefix)
+			if err != nil || !slices.Contains(targets, name) {
+				return true, false, err
+			}
+			_, err = theHost.command(ctx, "", "dmsetup", "remove", name)
+			return err == nil, false, err
+		})
 	}
 }
 
+// detachLoops detaches the prefixed loop devices. A device a probe still
+// holds needs no retry: the kernel's detach of a busy device answers
+// success and frees it once its last holder closes it (loop_clr_fd sets
+// LO_FLAGS_AUTOCLEAR: https://github.com/torvalds/linux/blob/v6.12/drivers/block/loop.c).
 func (s *suiteRun) detachLoops(ctx context.Context) error {
 	loops, err := prefixedLoops(ctx, s.work, s.prefix)
 	if err != nil {

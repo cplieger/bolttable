@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -77,6 +78,8 @@ type fakeHost struct {
 	loads   []string            // every table loaded into a live target
 	mounted []string            // every mount, in order
 	cmds    []string
+	ends    []time.Time // each command's context deadline, beside cmds
+	starts  []time.Time // when each command ran, beside cmds
 	cutLog  bool
 	// at, when set, runs before each command; an error fails it.
 	at func(cmd string) error
@@ -91,11 +94,12 @@ func newFakeHost(t *testing.T) *fakeHost {
 	return f
 }
 
-func (f *fakeHost) command(_ context.Context, stdin, name string, args ...string) (string, error) {
+func (f *fakeHost) command(ctx context.Context, stdin, name string, args ...string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
-	f.cmds = append(f.cmds, cmd)
+	end, _ := ctx.Deadline()
+	f.cmds, f.ends, f.starts = append(f.cmds, cmd), append(f.ends, end), append(f.starts, time.Now())
 	if f.at != nil {
 		if err := f.at(cmd); err != nil {
 			return "", err
@@ -636,65 +640,128 @@ func TestSuiteRemovesALeftRunsStateOnly(t *testing.T) {
 	}
 }
 
-// TestSuiteWaitsForALeftMountToBeReleased: a check a killed run started
-// can still hold the mount, and a device probe a target, when the next run
-// removes what the killed one left.
-func TestSuiteWaitsForALeftMountToBeReleased(t *testing.T) {
+// TestSuiteWaitsOutAHeldMountOrTarget: a check a killed run started can
+// still hold the mount, and a device probe a target, when the suite
+// removes what a killed run left or what a seed's run set up.
+func TestSuiteWaitsOutAHeldMountOrTarget(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		cmd    string
-		busy   int
-		wait   time.Duration
-		wantRC int
+		name     string
+		cmd      string
+		leftover bool
 	}{
-		{"a mount released while the run waits", "umount ", 3, teardownWait, 0},
-		{"a target released while the run waits", "dmsetup remove ", 3, teardownWait, 0},
-		// The holder outlasts the wait; a run that never gives up meets
-		// the release after 50 refusals and passes, so it fails here.
-		{"a mount still held when the wait ends", "umount ", 50, time.Second, 1},
+		{"a left mount released while the run waits", "umount ", true},
+		{"a left target released while the run waits", "dmsetup remove ", true},
+		{"a seed's target released while its teardown waits", "dmsetup remove ", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			asChild(t, "open-1;ack-0")
 			withAllPhases(t)
-			prev := teardownWait
-			teardownWait = c.wait
-			t.Cleanup(func() { teardownWait = prev })
 			f := newFakeHost(t)
 			work := privateDir(t)
-			prefix := prefixOf(work)
-			f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
-			f.targets[prefix+"-log"] = "0 8 zero"
-			f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+			if c.leftover {
+				prefix := prefixOf(work)
+				f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+				f.targets[prefix+"-log"] = "0 8 zero"
+				f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+			}
 			refused := 0
 			f.at = func(cmd string) error {
-				if strings.HasPrefix(cmd, c.cmd) && refused < c.busy {
+				if strings.HasPrefix(cmd, c.cmd) && refused < 3 {
 					refused++
 					return fmt.Errorf("%s: target is busy", cmd)
 				}
 				return nil
 			}
-			rc, out := runSuite(t, t.Context(), work)
-			if rc != c.wantRC {
-				t.Errorf("rc %d, want %d:\n%s", rc, c.wantRC, out)
+			if rc, out := runSuite(t, t.Context(), work); rc != 0 {
+				t.Errorf("rc %d, want 0:\n%s", rc, out)
 			}
-			if c.wantRC == 0 {
-				if refused != c.busy {
-					t.Errorf("%d refusals, want %d before the release", refused, c.busy)
-				}
-				if s := f.state(); len(s) != 0 {
-					t.Errorf("the suite left %v", s)
-				}
-				return
+			if refused != 3 {
+				t.Errorf("%d refusals, want 3 before the release", refused)
 			}
-			// Each retry follows a pause of at least 100 ms, so one wait
-			// holds at most this many attempts.
-			if most := int(c.wait/(100*time.Millisecond)) + 1; refused < 2 || refused > most {
-				t.Errorf("%d refusals, want retries that stop at one wait's end (2 to %d)", refused, most)
-			}
-			if !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "target is busy") }) {
-				t.Errorf("no ::error names the busy mount:\n%s", out)
+			if s := f.state(); len(s) != 0 {
+				t.Errorf("the suite left %v", s)
 			}
 		})
+	}
+}
+
+// TestSuiteNamesAMountHeldPastTheWait: the holder outlasts the wait, and a
+// run that never gives up meets the release after 50 refusals and passes.
+// The bubble's clock moves only while the run waits, so a slow runner
+// cannot spend the wait before the first attempt.
+func TestSuiteNamesAMountHeldPastTheWait(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	prev := teardownWait
+	teardownWait = time.Second
+	t.Cleanup(func() { teardownWait = prev })
+	f := newFakeHost(t)
+	work := privateDir(t)
+	prefix := prefixOf(work)
+	f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+	f.targets[prefix+"-log"] = "0 8 zero"
+	f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+	refused := 0
+	f.at = func(cmd string) error {
+		if strings.HasPrefix(cmd, "umount ") && refused < 50 {
+			refused++
+			return fmt.Errorf("%s: target is busy", cmd)
+		}
+		return nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		rc, out := runSuite(t, t.Context(), work)
+		if rc != 1 {
+			t.Errorf("rc %d, want 1:\n%s", rc, out)
+		}
+		// Each retry follows a pause of 100 ms, so one wait holds at most
+		// this many attempts.
+		if most := int(teardownWait/(100*time.Millisecond)) + 1; refused < 2 || refused > most {
+			t.Errorf("%d refusals, want retries that stop at one wait's end (2 to %d)", refused, most)
+		}
+		if !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "target is busy") }) {
+			t.Errorf("no ::error names the busy mount:\n%s", out)
+		}
+	})
+}
+
+func TestSuiteGivesEachLeftoverPhaseItsOwnDeadline(t *testing.T) {
+	asChild(t, "open-1;ack-0")
+	withAllPhases(t)
+	f := newFakeHost(t)
+	work := privateDir(t)
+	prefix := prefixOf(work)
+	f.loops["/dev/loop90"] = filepath.Join(work, prefix+"-point.img")
+	f.targets[prefix+"-log"] = "0 8 zero"
+	f.mounts[filepath.Join(work, "mnt")] = []string{"/dev/loop90"}
+	// One refusal in each of the first two phases puts a pause between
+	// the three phases' starts.
+	refused := map[string]bool{}
+	f.at = func(cmd string) error {
+		for _, first := range []string{"umount ", "dmsetup remove "} {
+			if strings.HasPrefix(cmd, first) && !refused[first] {
+				refused[first] = true
+				return fmt.Errorf("%s: target is busy", cmd)
+			}
+		}
+		return nil
+	}
+	if rc, out := runSuite(t, t.Context(), work); rc != 0 {
+		t.Fatalf("rc %d, want 0:\n%s", rc, out)
+	}
+	var ends []time.Time
+	for _, first := range []string{"umount ", "dmsetup ls", "losetup --list"} {
+		i := slices.IndexFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, first) })
+		if i < 0 {
+			t.Fatalf("the suite ran no %q", first)
+		}
+		if left := f.ends[i].Sub(f.starts[i]); left < teardownWait/2 {
+			t.Errorf("the phase that starts with %q had %v of its wait left at its start, want its own wait of %v", first, left, teardownWait)
+		}
+		ends = append(ends, f.ends[i])
+	}
+	if !ends[0].Before(ends[1]) || !ends[1].Before(ends[2]) {
+		t.Errorf("the leftovers' unmount, target and loop phases ran under the deadlines %v, want each phase its own, later one", ends)
 	}
 }
 
@@ -719,6 +786,15 @@ func TestSuiteStopsAtAPointItCannotTearDown(t *testing.T) {
 	}
 	if strings.Contains(out, "\npoint ") {
 		t.Errorf("a point line for a point whose teardown failed:\n%s", out)
+	}
+	points := 0
+	for _, cmd := range f.cmds {
+		if strings.HasPrefix(cmd, "losetup --find") && strings.Contains(cmd, "-point.img") {
+			points++
+		}
+	}
+	if points != 1 {
+		t.Errorf("%d point images attached, want the suite to stop at the first", points)
 	}
 }
 
@@ -877,9 +953,18 @@ func TestSuiteLeavesNothingMapped(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		return dir
 	}
+	// A loop device a probe still holds detaches lazily, and stays listed
+	// until the probe closes it.
 	nothingLeft := func(t *testing.T, dir string) {
 		t.Helper()
-		if left, err := leftovers(t.Context(), dir, prefixOf(dir)); err != nil || len(left) != 0 {
+		var left []string
+		var err error
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+			if left, err = leftovers(t.Context(), dir, prefixOf(dir)); (err == nil && len(left) == 0) || time.Now().After(deadline) {
+				break
+			}
+		}
+		if err != nil || len(left) != 0 {
 			t.Errorf("left %v (%v)", left, err)
 		}
 	}

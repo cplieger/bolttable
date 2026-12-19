@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -86,15 +87,24 @@ func runCommand(ctx context.Context, stdin, name string, args ...string) (string
 	out, err := cmd.CombinedOutput()
 	switch {
 	case err == nil:
-	case cmd.ProcessState != nil && cmd.ProcessState.Success():
+	case cmd.ProcessState != nil && cmd.ProcessState.Success() && cut(ctx, err):
 		err = nil
-	case killed.Load() && !errors.Is(err, ctx.Err()):
+	case killed.Load() && sigkilled(cmd.ProcessState) && !errors.Is(err, ctx.Err()):
 		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
 	}
 	if err != nil {
 		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+// sigkilled reports whether ps is a process a SIGKILL ended.
+func sigkilled(ps *os.ProcessState) bool {
+	if ps == nil {
+		return false
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 func readMountinfo() (string, error) {
@@ -1009,8 +1019,6 @@ func converge(ctx context.Context, what string, list func(context.Context) ([]st
 	return errors.Join(errs...)
 }
 
-// removeEach runs remove on each item while ctx lives, keeping in refused
-// each item's last refusal and dropping it at the item's removal.
 func removeEach(ctx context.Context, items []string, refused map[string]error, remove func(context.Context, string) error) {
 	for _, item := range items {
 		if ctx.Err() != nil {
@@ -1065,7 +1073,9 @@ func dmRemove(ctx context.Context, name string) error {
 }
 
 // unmount answers a teardown that unmounts every mount stacked on dir. The
-// item is the stack's depth, so a refusal of a layer gone is dropped.
+// item is the stack's depth, so a refusal of a layer gone is dropped. Only
+// the suite mounts on its own mount point, so no other mount takes a
+// refused layer's depth between two lists.
 func unmount(dir string) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		return converge(ctx, "unmount "+dir, func(context.Context) ([]string, error) {

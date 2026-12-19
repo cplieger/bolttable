@@ -554,10 +554,13 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 	f := newFakeHost(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	replays := 0
+	replays, attached := 0, ""
 	f.at = func(cmd string) error {
 		if strings.HasPrefix(cmd, "losetup --find") && strings.Contains(cmd, "-point.img") {
 			if replays++; replays == 2 {
+				// The interrupt lands as this attach succeeds, so the
+				// loop it makes is the suite's to detach.
+				attached = fmt.Sprintf("/dev/loop%d", f.nextDev)
 				cancel()
 			}
 		}
@@ -566,6 +569,9 @@ func TestSuiteTearsDownWhenInterrupted(t *testing.T) {
 	rc, out := runSuite(t, ctx, privateDir(t))
 	if rc == 0 || !slices.ContainsFunc(errorLines(out), func(l string) bool { return strings.Contains(l, "interrupted") }) {
 		t.Errorf("rc %d, want an interrupted failure:\n%s", rc, out)
+	}
+	if attached == "" || !slices.Contains(f.cmds, "losetup --detach "+attached) {
+		t.Errorf("the suite never detached %q, the loop its interrupted attach made: %q", attached, f.cmds)
 	}
 	if s := f.state(); len(s) != 0 {
 		t.Errorf("the suite left %v", s)
@@ -789,6 +795,7 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 		steps   map[string][]step
 		want    []string      // the items whose refusals the answer names
 		expiry  bool          // the answer is ctx's deadline
+		gone    []string      // the items a removal takes away
 		took    time.Duration // the bubble's time converge takes, when set
 	}{
 		{
@@ -810,7 +817,7 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 		},
 		{
 			name: "a removal that succeeds as ctx ends clears its refusal", start: []string{"a"},
-			steps: map[string][]step{"a": {{err: busy("a")}, {hold: true}}}, expiry: true,
+			steps: map[string][]step{"a": {{err: busy("a")}, {hold: true}}}, expiry: true, gone: []string{"a"},
 		},
 		{
 			name: "a list ctx cuts keeps the refusals", start: []string{"a"}, cutList: 2,
@@ -865,6 +872,11 @@ func TestConvergeAnswersWhatIsStillRefused(t *testing.T) {
 				wantNil := len(c.want) == 0 && !c.expiry
 				if (err == nil) != wantNil || !slices.Equal(named, c.want) || errors.Is(err, context.DeadlineExceeded) != c.expiry {
 					t.Errorf("converge = %v, want the refusals of %v (expiry %v)", err, c.want, c.expiry)
+				}
+				for _, item := range c.gone {
+					if present[item] {
+						t.Errorf("%s is still listed, want its removal kept", item)
+					}
 				}
 				if took := time.Since(began); c.took != 0 && took != c.took {
 					t.Errorf("converge took %v of the bubble's clock, want %v: one pause after the refusing round", took, c.took)
@@ -1024,9 +1036,9 @@ func TestRunCommandTellsACutFromARefusal(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() {
-			for {
+			defer cancel()
+			for deadline := time.Now().Add(watchdog); time.Now().Before(deadline); {
 				if _, err := os.Stat(ready); err == nil {
-					cancel()
 					return
 				}
 				select {
@@ -1035,6 +1047,7 @@ func TestRunCommandTellsACutFromARefusal(t *testing.T) {
 				case <-time.After(time.Millisecond):
 				}
 			}
+			t.Error("the command never reported ready")
 		}()
 		_, err := runCommand(ctx, "", "sh", "-c", `touch "$0" && exec sleep 600`, ready)
 		var exit *exec.ExitError
@@ -1056,6 +1069,29 @@ func TestRunCommandTellsACutFromARefusal(t *testing.T) {
 			t.Errorf("runCommand = %v, want its own exit status 32", err)
 		}
 	})
+	t.Run("a command a SIGKILL of its own ended", func(t *testing.T) {
+		_, err := runCommand(t.Context(), "", "sh", "-c", `kill -KILL "$$"`)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !sigkilled(exit.ProcessState) || errors.Is(err, context.Canceled) {
+			t.Errorf("runCommand = %v, want its own SIGKILL, no cut", err)
+		}
+	})
+}
+
+func TestSigkilledReadsTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		script string
+		want   bool
+	}{{`kill -KILL "$$"`, true}, {`kill -TERM "$$"`, false}, {"exit 9", false}, {"exit 0", false}} {
+		cmd := exec.Command("sh", "-c", c.script)
+		_ = cmd.Run()
+		if got := sigkilled(cmd.ProcessState); got != c.want {
+			t.Errorf("sigkilled after %q = %v, want %v", c.script, got, c.want)
+		}
+	}
+	if sigkilled(nil) {
+		t.Error("sigkilled(nil) = true, want false: a command that never started")
+	}
 }
 
 func TestPrefixIsTheWorkDirsHash(t *testing.T) {
@@ -1441,13 +1477,13 @@ func TestOpenPrivateRefusesAReplacedDirectory(t *testing.T) {
 				if !errors.Is(err, c.want) {
 					t.Errorf("openPrivate = %v, want %v", err, c.want)
 				}
-			case <-time.After(2 * time.Minute):
+			case <-time.After(watchdog):
 				// A reader blocked on a FIFO, or one reaching it later, opens
 				// while a writer holds it open.
 				if f, err := os.OpenFile(dir, os.O_RDWR, 0); err == nil {
 					select {
 					case <-done:
-					case <-time.After(2 * time.Minute):
+					case <-time.After(watchdog):
 					}
 					_ = f.Close()
 				}

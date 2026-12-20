@@ -1023,7 +1023,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		} {
 			t.Run("a commit that answers "+c.name, func(t *testing.T) {
 				path := newStore(t)
-				l := holdLock(t, path, nil)
+				l := boundedLock(t, path)
 				restoreCommit := bolttable.SetCopyCommitHook(c.commit)
 				restoreRollback := bolttable.SetRollbackPanicFirst()
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
@@ -1047,24 +1047,13 @@ func TestTakeCopyGeneration(t *testing.T) {
 				if n := descriptorsUnder(t, workOf(path)); n != 0 {
 					t.Errorf("%d descriptors still open under work/", n)
 				}
-				takeCopy(t, l, gen)
+				retakeCopy(t, l)
 			})
 		}
 	})
 	t.Run("a copy commit whose rollback ends the goroutine", func(t *testing.T) {
 		path := newStore(t)
-		l, err := bolttable.TryLockPath(path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Bounded: a copy stuck in its engine's close keeps the Lock busy.
-		t.Cleanup(func() {
-			released := make(chan error, 1)
-			go func() { released <- l.Release() }()
-			if err := await(t, released, "the Lock's release"); err != nil {
-				t.Error(err)
-			}
-		})
+		l := boundedLock(t, path)
 		restoreCommit := bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO })
 		restoreRollback := bolttable.SetRollbackGoexitFirst()
 		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
@@ -1075,8 +1064,41 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if n := descriptorsUnder(t, workOf(path)); n != 0 {
 			t.Errorf("%d descriptors still open under work/: the copy's engine kept its descriptor", n)
 		}
-		takeCopy(t, l, gen)
+		retakeCopy(t, l)
 	})
+}
+
+// boundedLock takes path's Lock, released when the test ends inside the
+// watchdog: a copy stuck in its engine's close keeps the Lock busy.
+func boundedLock(t *testing.T, path string) *bolttable.Lock {
+	t.Helper()
+	l, err := bolttable.TryLockPath(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		released := make(chan error, 1)
+		go func() { released <- l.Release() }()
+		if err := await(t, released, "the Lock's release"); err != nil {
+			t.Error(err)
+		}
+	})
+	return l
+}
+
+// retakeCopy takes a copy under l after a failed or ended one, bounded:
+// a regression that strands the Lock's state blocks this call, not the
+// test.
+func retakeCopy(t *testing.T, l *bolttable.Lock) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.TakeCopy(t.Context(), gen)
+		done <- err
+	}()
+	if err := await(t, done, "the next TakeCopy under the same Lock"); err != nil {
+		t.Fatalf("the next TakeCopy: %v", err)
+	}
 }
 
 // endingContext is a context whose Done closes at end; Err then answers

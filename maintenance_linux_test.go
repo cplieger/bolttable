@@ -581,54 +581,62 @@ func retiredChildren(t *testing.T, path string) (n int) {
 }
 
 func TestRetiredDeletionCountsCommittedRows(t *testing.T) {
-	path, build := clearedStore(t, 10)
-	// A first open clears the table and its deletion crashes before its
-	// commit, so the closed store holds every retired key.
-	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
-		if st.Kind == bolttabletest.StepRetiredChunk {
-			return bolttabletest.ErrCrash
-		}
-		return nil
-	}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
-		t.Fatalf("the first open's deletion answered %v, want its crash", err)
-	}
-	closeDB(t, db)
-	want, _ := retiredKeys(t, path)
-	// The reopen's first deletion transaction fails in the engine's commit,
-	// before its meta write, so its keys never left the store.
-	var armed atomic.Bool
-	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
-		if armed.CompareAndSwap(true, false) {
-			return errFull
-		}
-		return commit()
-	}))
-	rec, logger := newRecorder()
-	synctest.Test(t, func(t *testing.T) {
-		var once sync.Once
-		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
-			once.Do(func() { armed.Store(true) })
-			return nil
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
-			t.Fatal(err)
-		}
-	})
-	var rows []string
-	for _, r := range rec.all() {
-		if r.Message == "bolttable.retired.deleted" {
-			rows = append(rows, attrs(r)["rows"].String())
-		}
-	}
-	if got := messages(rec)["bolttable.retired.retried"]; want == 0 || got != 1 || !slices.Equal(rows, []string{strconv.Itoa(want)}) {
-		t.Errorf("the deletion of %d retired keys logged %d retries and rows %v, want one retry and %d: the failed commit's keys count once, when they commit", want, got, rows, want)
+	// The reopen's first deletion transaction fails in its engine commit,
+	// before its meta write, or its hook answers nil when the engine never
+	// committed: either way its keys never left the store.
+	for _, c := range []struct {
+		name string
+		fail error
+	}{{"a failed engine commit", errFull}, {"a commit hook's nil without the engine's commit", nil}} {
+		t.Run(c.name, func(t *testing.T) {
+			path, build := clearedStore(t, 10)
+			// A first open clears the table and its deletion crashes before its
+			// commit, so the closed store holds every retired key.
+			db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
+				if st.Kind == bolttabletest.StepRetiredChunk {
+					return bolttabletest.ErrCrash
+				}
+				return nil
+			}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
+				t.Fatalf("the first open's deletion answered %v, want its crash", err)
+			}
+			closeDB(t, db)
+			want, _ := retiredKeys(t, path)
+			var armed atomic.Bool
+			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+				if armed.CompareAndSwap(true, false) {
+					return c.fail
+				}
+				return commit()
+			}))
+			rec, logger := newRecorder()
+			synctest.Test(t, func(t *testing.T) {
+				var once sync.Once
+				db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
+					once.Do(func() { armed.Store(true) })
+					return nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var rows []string
+			for _, r := range rec.all() {
+				if r.Message == "bolttable.retired.deleted" {
+					rows = append(rows, attrs(r)["rows"].String())
+				}
+			}
+			if got := messages(rec)["bolttable.retired.retried"]; want == 0 || got != 1 || !slices.Equal(rows, []string{strconv.Itoa(want)}) {
+				t.Errorf("the deletion of %d retired keys logged %d retries and rows %v, want one retry and %d: the failed commit's keys count once, when they commit", want, got, rows, want)
+			}
+		})
 	}
 }
 

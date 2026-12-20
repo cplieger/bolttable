@@ -448,6 +448,26 @@ func TestInterruptedUpgrade(t *testing.T) {
 			finish(t, path)
 			sameLive(t, path, "after the next open", want)
 		})
+		t.Run("a commit hook that answers nil without the engine's commit in "+c.name, func(t *testing.T) {
+			path := upgradeFile(t)
+			if c.earlier {
+				crashedAttempt(t, path)
+			}
+			stored := liveTree(t, path)
+			var last atomic.Value
+			var fired atomic.Bool
+			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+				if last.Load() == (bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}) && fired.CompareAndSwap(false, true) {
+					return nil
+				}
+				return commit()
+			}))
+			db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
+			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommit) && !errors.Is(err, bolttable.ErrCommitUnknown), "ErrCommit joined under ErrUpgrade, its outcome known")
+			sameLive(t, path, "after the commit the engine never made", stored)
+			finish(t, path)
+			sameLive(t, path, "after the next open", want)
+		})
 		t.Run("a commit that panics in "+c.name, func(t *testing.T) {
 			path := upgradeFile(t)
 			if c.earlier {

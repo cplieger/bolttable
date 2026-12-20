@@ -150,6 +150,22 @@ func TestCreateInit(t *testing.T) {
 		}
 		closeDB(t, db)
 	})
+	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		restore := bolttable.SetCommitHook(func(func() error) error { return nil })
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		restore()
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
+			t.Errorf("Create = %v, want ErrCommit: the engine never committed the birth", err)
+		}
+		wantNoDataFile(t, path)
+		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatalf("the next Create: %v", err)
+		}
+		closeDB(t, db)
+	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
 		var failed error = syscall.EIO
 		for _, c := range []struct {

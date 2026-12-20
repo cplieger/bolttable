@@ -24,7 +24,9 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 		want error
 	}{
 		{"commit", func(*testing.T) error {
-			_, err := guardCommit(func() error { panic(nil) })
+			var st commitState
+			ended := false
+			_, err := commitEngine(nil, func(func() error) error { panic(nil) }, &st, &ended)
 			return err
 		}, nil},
 		{"read", func(*testing.T) error {

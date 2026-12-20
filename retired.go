@@ -169,8 +169,7 @@ func (db *DB) retiredTx(m *maintenance) (t turn) {
 		t.err, t.final = err, err == seam.ErrCrash
 		return t
 	}
-	if err := db.handle.commit(p, true); err != nil {
-		db.latchFailed(p, err)
+	if _, err := db.commit(p, true); err != nil {
 		t.err = err
 		return t
 	}

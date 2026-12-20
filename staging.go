@@ -273,10 +273,9 @@ func (d *tableDef) stagingRefusal(ix *indexDef, key string, err error) refusedEr
 }
 
 // upgrading is one open's upgrade on h. halt: a simulated crash, or a
-// library commit unknown or interrupted (latchFailed owns why), after
-// which the open writes nothing more on its engine and leaves its attempt
-// to the next open; unknown: such a commit's outcome is unknown. Only tx
-// and fault set them.
+// library commit unknown or interrupted, after which the open writes
+// nothing more on its engine and leaves its attempt to the next open;
+// unknown: such a commit's outcome is unknown. Only tx and fault set them.
 type upgrading struct {
 	h       *handle
 	halt    bool
@@ -318,7 +317,7 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
-	ph, berr := u.h.beginWrite(u.h.ws.abandon)
+	ph, berr := u.h.beginWrite(u.h.ws.abandonTx)
 	if berr != nil {
 		return opFailed.answer(berr, nil)
 	}
@@ -342,8 +341,8 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 		return cerr
 	}
 	err = u.h.commit(ph, true)
-	u.halt = u.halt || ph.interrupted || ph.unknown
-	u.unknown = u.unknown || ph.unknown
+	u.halt = u.halt || ph.res.fences()
+	u.unknown = u.unknown || ph.res.state == commitUnknown
 	return err
 }
 

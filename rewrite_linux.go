@@ -66,6 +66,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	if err != nil {
 		return engineCause(err)
 	}
+	var st commitState
 	committed := false
 	defer func() {
 		if committed {
@@ -82,10 +83,13 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		}
 		return engineCause(lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, layout)))
 	})
-	if err == nil {
-		_, err = commitEngine(tx, func() { committed = true })
+	if err != nil {
+		return err
 	}
-	return err
+	if _, cerr := commitEngine(tx, commitHook, &st, &committed); cerr != nil {
+		return fmt.Errorf("%w: the layout record's commit: %w", ErrCommit, cerr)
+	}
+	return nil
 }
 
 // markAbsent sets up no directory, so a copied fixture's tree stays as

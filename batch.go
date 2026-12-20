@@ -239,7 +239,7 @@ func (r *runner) runAll() {
 			r.fail(failed)
 			continue
 		}
-		d, err := r.db.commit(p)
+		d, err := r.db.commit(p, false)
 		r.release()
 		r.handOver(d, p.answer(err))
 		d.run()
@@ -359,21 +359,20 @@ func (r *runner) sendSolo() {
 }
 
 // goexit is the runner's clean-up when its goroutine ends through
-// runtime.Goexit before the group's delivery runs. A commit step that
-// owned its outcome (DB.cleanUp) answers the members through its
-// delivery, on a library goroutine. Otherwise the current member, if any,
+// runtime.Goexit before the group's delivery runs. The transaction rolls
+// back under the writer. A delivery the commit step prepared answers the
+// members, on a library goroutine. Otherwise the current member, if any,
 // answers pe and gets no solo run, and every other waiting member runs
-// alone; a rollback panic joins pe and answers the others as
-// rolledBack's do.
+// alone; a rollback panic joins pe and answers the others as rolledBack's
+// do.
 func (r *runner) goexit(pe *PanicError) {
-	// Deferred, so the members are answered even when the clean-up itself
-	// ends the goroutine.
+	// Deferred, so the members are answered even when the rollback ends
+	// the goroutine.
 	defer func() {
 		r.release()
-		if p := r.phys; p != nil && p.out != nil && !p.ran {
-			p.ran = true
-			r.handOver(p.out, p.answer(p.out.answer))
-			p.out.detach(p.out.run)
+		if d := r.phys.handOff(); d != nil {
+			r.handOver(d, r.phys.answer(r.phys.res.err))
+			d.detach(d.run)
 			return
 		}
 		var rolled *PanicError
@@ -396,7 +395,7 @@ func (r *runner) goexit(pe *PanicError) {
 		r.sendSolo()
 	}()
 	if r.phys != nil {
-		r.db.cleanUp(r.phys)
+		r.phys.rollback()
 	}
 }
 

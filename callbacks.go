@@ -94,7 +94,8 @@ type beforeCommitFunc = func(tx *Tx, p *Pending) ([]Subject, error)
 // runState is what one run of a Tx records for its change and its
 // delivery.
 type runState struct {
-	caller   context.Context //nolint:containedctx // the committing call's context, which the run's delivery derives from
+	delivery context.Context //nolint:containedctx // the run's delivery context, derived from the call's when the run begins
+	label    string          // the call's label, read when the run begins
 	seen     map[string]struct{}
 	changes  []*Change // the changes the run reserved, in revision order: a Tx.Clear's mark, then the change the finish step logged
 	subjects []Subject

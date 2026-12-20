@@ -816,6 +816,24 @@ func TestRollbackHookThatSkipsTheEngineStillRollsBack(t *testing.T) {
 	}
 }
 
+// TestRollbackHookCallsTheEngineOnce: a rollback hook that calls the
+// engine's Rollback twice gets the first call's answer again.
+func TestRollbackHookCallsTheEngineOnce(t *testing.T) {
+	db := openStore(t, newStore(t))
+	second := errors.New("not called")
+	t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
+		first := rollback()
+		second = rollback()
+		return first
+	}))
+	if err := db.Update(t.Context(), func(*bolttable.Tx) error { return nil }); err != nil {
+		t.Fatalf("Update = %v, want nil", err)
+	}
+	if second != nil {
+		t.Errorf("the hook's second Rollback answered %v, want the first call's nil: the engine's Rollback ran twice", second)
+	}
+}
+
 // valueExitContext ends the goroutine at its first Value lookup once its
 // arm is set.
 type valueExitContext struct {

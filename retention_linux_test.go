@@ -431,13 +431,27 @@ func TestRetentionTrimCommitHookNilWithoutTheEngineFails(t *testing.T) {
 		t.Errorf("the open's fence after the trim = %v, want none: a known failure fences nothing", err)
 	}
 	wantPage(t, "Since(1) after the failed trim", since(t, db, 1, 10), []uint64{2, 3, 4, 5, 6}, false)
-	// A write transaction on the same open, which logs nothing, finds the
-	// engine's writer free.
-	free := make(chan error, 1)
-	go func() { free <- db.Update(t.Context(), func(*bolttable.Tx) error { return nil }) }()
-	if err := await(t, free, "an Update after the failed trim"); err != nil {
+	// A stamp-only commit on the same open, which logs nothing, so the
+	// reopen still trims.
+	now := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	stamped := make(chan error, 1)
+	go func() {
+		stamped <- db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := bind(tx, now); err != nil {
+				return err
+			}
+			_, err := tx.Stamp()
+			return err
+		})
+	}()
+	if err := await(t, stamped, "a stamp-only Update after the failed trim"); err != nil {
 		t.Fatal(err)
 	}
+	view(t, db, func(r *bolttable.ReadTx) {
+		if at, ok, err := r.StampHead(); err != nil || !ok || !at.Equal(now) {
+			t.Errorf("StampHead after the stamp-only Update = %v, %v, %v; want %v committed", at, ok, err, now)
+		}
+	})
 	closeDB(t, db)
 	db = openRetention(t, path, s, 2)
 	waitTrim(t, db)

@@ -11,9 +11,8 @@ func (h *handle) metaBefore(attempted int) bool {
 
 // servesPredecessor reports whether served, the ID the engine serves
 // after a failed Commit, is the predecessor's (attempted-1 under the one
-// writer): the failure then came before the meta write, so nothing of the
-// transaction is visible. The attempted ID means the meta reached the
-// file, and any other cannot be placed.
+// writer): nothing of the transaction is visible then. The attempted ID
+// means it is visible, and any other ID cannot be placed.
 func servesPredecessor(served, attempted int) bool { return served == attempted-1 }
 
 func (h *handle) servedID() (int, bool) {

@@ -458,6 +458,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 		outcome int
 		exits   int32  // the exit calls the arm makes; 0 for one
 		line    string // the log line that ends the goroutine
+		dropped string // the one fence.cause_dropped code the arm logs; empty for none checked
 		faults  func(x *exitArm) bolttabletest.Faults
 		hooks   func(t *testing.T, x *exitArm)
 	}{
@@ -557,6 +558,26 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				return nil
 			}))
 		}},
+		{name: "latch step 3 after a rollback incident", outcome: unknown, dropped: "commit_unknown", hooks: func(t *testing.T, x *exitArm) {
+			// The failed commit's rollback panics and its meta check cannot
+			// read the file: one fence, the incident's, drops the unknown
+			// commit's cause before the hook ends the goroutine.
+			failCommit(t, x, errFailed)
+			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
+				_ = rollback()
+				if x.failing.Load() {
+					panic("engine rollback")
+				}
+				return nil
+			}))
+			t.Cleanup(bolttable.SetBeginHook(func() error {
+				if x.failing.CompareAndSwap(true, false) {
+					return errors.New("the meta read failed")
+				}
+				return nil
+			}))
+			exitAtLatch(3)(t, x)
+		}},
 		{name: "the meta check after a failed commit", outcome: unknown, hooks: func(t *testing.T, x *exitArm) {
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetBeginHook(func() error {
@@ -647,6 +668,17 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				}
 				if n, want := x.fired.Load()+log.exits.Load(), max(c.exits, 1); n != want {
 					t.Fatalf("the exit points made %d exit calls, want %d", n, want)
+				}
+				if c.dropped != "" {
+					var dropped []string
+					for _, r := range log.all() {
+						if r.Message == "bolttable.fence.cause_dropped" {
+							dropped = append(dropped, attrs(r)["code"].String())
+						}
+					}
+					if !slices.Equal(dropped, []string{c.dropped}) {
+						t.Errorf("cause_dropped lines carry codes %q, want one %s", dropped, c.dropped)
+					}
 				}
 				for k := 1; k <= members; k++ {
 					if n := runs[k].Load(); n != 1 {

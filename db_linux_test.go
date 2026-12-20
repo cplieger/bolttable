@@ -1092,16 +1092,7 @@ func panicValues(err error) []any {
 // caller's again, so it releases.
 func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	path := newStore(t)
-	lock, err := bolttable.TryLockPath(path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	released := false
-	t.Cleanup(func() {
-		if !released {
-			_ = lock.Release()
-		}
-	})
+	lock := boundedLock(t, path)
 	restoreStep := bolttable.SetOpenStepHook(func(step string) error {
 		if step == "library" {
 			return errors.New("stopped after the engine started")
@@ -1124,5 +1115,4 @@ func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	if err := await(t, done, "the Lock's release"); err != nil {
 		t.Errorf("Release after the ended Open = %v, want nil: the open still holds the Lock", err)
 	}
-	released = true
 }

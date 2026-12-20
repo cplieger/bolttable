@@ -41,6 +41,8 @@ func SetLogTrimStopHook(f func(err error)) (restore func()) {
 	return func() { logTrimStopHook = nil }
 }
 
-// WaitLogTrim waits within ctx for the latest worker of db's open's trim
-// to leave, answering why: nil when nothing was left or none started.
-func WaitLogTrim(ctx context.Context, db *DB) error { return waitMaintenance(ctx, db, &db.logTrim) }
+// WaitLogTrim is WaitRetiredDeletion for the latest worker of db's open's
+// trim.
+func WaitLogTrim(ctx context.Context, db *DB) (joined bool, err error) {
+	return waitMaintenance(ctx, db, &db.logTrim)
+}

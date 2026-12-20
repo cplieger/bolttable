@@ -1051,6 +1051,21 @@ func TestTakeCopyGeneration(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a copy commit whose rollback ends the goroutine", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path, nil)
+		restoreCommit := bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO })
+		restoreRollback := bolttable.SetRollbackGoexitFirst()
+		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+		t.Cleanup(restore)
+		exitsUnanswered(t, "TakeCopy", func() { _, _ = l.TakeCopy(t.Context(), gen) })
+		restore()
+		wantEmptyWork(t, path)
+		if n := descriptorsUnder(t, workOf(path)); n != 0 {
+			t.Errorf("%d descriptors still open under work/: the copy's engine kept its descriptor", n)
+		}
+		takeCopy(t, l, gen)
+	})
 }
 
 // endingContext is a context whose Done closes at end; Err then answers

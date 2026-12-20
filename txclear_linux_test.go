@@ -1000,7 +1000,7 @@ func TestTxClearDuringTheDeletionsLastWalk(t *testing.T) {
 	release := sync.OnceFunc(func() { close(proceed) })
 	defer release()
 	var once sync.Once
-	t.Cleanup(bolttable.SetRetiredStopHook(func(err error) {
+	restoreWorkerHook(t, bolttable.SetRetiredStopHook(func(err error) {
 		if err == nil {
 			once.Do(func() { close(stopping); <-proceed })
 		}
@@ -1049,7 +1049,7 @@ func TestTxClearBeforeTheDeletionRecordsItsLastWalk(t *testing.T) {
 	var once sync.Once
 	// The hook runs once the deletion's transaction released the writer,
 	// before the worker records what it left.
-	t.Cleanup(bolttable.SetRetiredTxHook(func(int) { once.Do(func() { close(walked); <-proceed }) }))
+	restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) { once.Do(func() { close(walked); <-proceed }) }))
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -1092,7 +1092,7 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 	s, _, pages := faultSchema(t, false)
 	path := newStore(t)
 	var txs atomic.Int32
-	t.Cleanup(bolttable.SetRetiredTxHook(func(int) { txs.Add(1) }))
+	restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) { txs.Add(1) }))
 	synctest.Test(t, func(t *testing.T) {
 		// The handler's channels are the bubble's, so a Handle waiting on
 		// release is durably blocked.
@@ -1106,12 +1106,16 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeAtEnd(t, db)
+		// Bounded, so a line logged under the writer fails the test rather
+		// than deadlocking the bubble.
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+		defer cancel()
 		clearTable := func(n int) {
 			t.Helper()
-			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
+			if err := db.Update(ctx, func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := db.Update(ctx, func(tx *bolttable.Tx) error {
 				if err := bind(tx, time.Now()); err != nil {
 					return err
 				}

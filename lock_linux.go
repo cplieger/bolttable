@@ -47,7 +47,7 @@ func leaseError(ctx context.Context, name string, err error) error {
 	switch {
 	case errors.Is(err, filesafe.ErrLeaseHeld), errors.Is(err, filesafe.ErrRaced):
 		return fmt.Errorf("%w: %w", ErrLocked, free(err))
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+	case endedBy(ctx, err):
 		return free(err)
 	}
 	return fileError(FileLock, name, err)

@@ -818,3 +818,59 @@ func stampedPut(key string) func(*bolttable.Tx) error {
 		return put(tx, key)
 	})
 }
+
+func TestBatchRunnerExitAnswersItsMembers(t *testing.T) {
+	t.Run("a runner that ends its goroutine as it starts", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := newFixture(t)
+		var once sync.Once
+		t.Cleanup(bolttable.SetRunnerHook(func() { once.Do(runtime.Goexit) }))
+		got := joinInOrder(t, f.db, nil,
+			func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "a"}) },
+			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+		for i, ch := range got {
+			if err := await(t, ch, "a member of the exited runner's group"); err != nil {
+				t.Errorf("member %d = %v, want nil: it runs alone", i+1, err)
+			}
+		}
+		for _, k := range []uint64{1, 2} {
+			if !hasRow(t, f.db, f.users, k) {
+				t.Errorf("row %d is not stored", k)
+			}
+		}
+	})
+	t.Run("a rollback panic whose fence notice ends the goroutine", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := newFixture(t)
+		var rollbacks, notices atomic.Int32
+		restore := sync.OnceFunc(bolttable.SetRollbackHook(func(rollback func() error) error {
+			rollbacks.Add(1)
+			_ = rollback()
+			panic("engine rollback")
+		}))
+		t.Cleanup(restore)
+		var once sync.Once
+		t.Cleanup(bolttable.SetLatchHook(func(step int) {
+			if step == 3 {
+				notices.Add(1)
+				once.Do(runtime.Goexit)
+			}
+		}))
+		got := joinInOrder(t, f.db, nil,
+			func(*bolttable.Tx) error { runtime.Goexit(); return nil },
+			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+		exiting := await(t, got[0], "the exiting member")
+		other := await(t, got[1], "the other member")
+		restore()
+		if vs := panicValues(exiting); !slices.Equal(vs, []any{bolttable.Goexit{}, "engine rollback"}) {
+			t.Errorf("the exiting member answered %v (panic values %v), want its Goexit joined with the rollback's panic", exiting, vs)
+		}
+		if !errors.Is(other, bolttable.ErrCommit) || errors.Is(other, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(other), []any{"engine rollback"}) {
+			t.Errorf("the other member = %v, want ErrCommit joined with the rollback's panic, never the fence", other)
+		}
+		if r, n := rollbacks.Load(), notices.Load(); r != 1 || n != 1 {
+			t.Errorf("%d rollbacks and %d fence notices, want one of each", r, n)
+		}
+		wantAbandonedClose(t, f.db)
+	})
+}

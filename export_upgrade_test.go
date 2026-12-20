@@ -45,25 +45,23 @@ func SetRetiredStopHook(f func(err error)) (restore func()) {
 var ErrMaintenanceExit = errMaintenanceExit
 
 // WaitRetiredDeletion waits within ctx for the latest worker of db's
-// retired area's deletion to leave and answers why: nil when nothing was
-// left or none started.
-func WaitRetiredDeletion(ctx context.Context, db *DB) error {
+// retired area's deletion to leave: joined reports that it left or none
+// started, err then why (nil when nothing was left); else err is ctx's.
+func WaitRetiredDeletion(ctx context.Context, db *DB) (joined bool, err error) {
 	return waitMaintenance(ctx, db, &db.retired)
 }
 
-// waitMaintenance waits within ctx for m's latest worker to leave and
-// answers that run's answer.
-func waitMaintenance(ctx context.Context, db *DB, m *maintenance) error {
+func waitMaintenance(ctx context.Context, db *DB, m *maintenance) (joined bool, err error) {
 	db.mu.Lock()
 	run := m.run
 	db.mu.Unlock()
 	if run == nil {
-		return nil
+		return true, nil
 	}
 	select {
 	case <-run.done:
-		return run.err
+		return true, run.err
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 }

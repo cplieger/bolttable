@@ -6,16 +6,22 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/bolttabletest"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
@@ -351,5 +357,115 @@ func breakRootPage(t *testing.T, path string) {
 	defer func() { _ = f.Close() }()
 	if _, err := f.WriteAt([]byte{0, 0}, int64(root)*int64(pageSize)+8); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestCommitStepExitKeepsItsOutcome ends the committing goroutine at each
+// call of the commit step that can end it once the engine committed. Each
+// fn runs once; a commit delivers once and never runs again; an unknown
+// one answers ErrCommitUnknown, fences the open and delivers its gap.
+func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		line    string // the log line that ends the goroutine; "" for none
+		meta    bool   // Faults.AfterMeta ends the goroutine
+		unknown bool   // Faults.AfterMeta answers the commit unknown
+		step    int    // the latch step whose hook ends the goroutine; 0 for none
+	}{
+		{name: "the drift.flagged line", line: "bolttable.drift.flagged"},
+		{name: "Faults.AfterMeta", meta: true},
+		{name: "latch step 2", unknown: true, step: 2},
+		{name: "latch step 3", unknown: true, step: 3},
+	} {
+		for _, mode := range []string{"Update", "Batch"} {
+			t.Run(c.name+" of an "+mode, func(t *testing.T) {
+				t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+				var armed atomic.Bool
+				o := storeOptions()
+				o.Logger = slog.New(&goexitLog{recorder: &recorder{}, name: c.line})
+				f := fixtureWith(t, bolttabletest.WithFaults(o, bolttabletest.Faults{AfterMeta: func(cm bolttabletest.Commit) bool {
+					if cm.Library || !armed.CompareAndSwap(true, false) {
+						return false
+					}
+					if c.meta {
+						runtime.Goexit()
+					}
+					return c.unknown
+				}}))
+				// Row 9's DeleteDamaged flags the counters, so its commit logs
+				// drift.flagged.
+				plantRow(t, f.db, f.users, u64(9), []byte("{not json"))
+				if c.step != 0 {
+					var once sync.Once
+					t.Cleanup(bolttable.SetLatchHook(func(step int) {
+						if step == c.step {
+							once.Do(runtime.Goexit)
+						}
+					}))
+				}
+				var runs [3]atomic.Int32
+				var after atomic.Int32
+				write := func(k uint64) func(*bolttable.Tx) error {
+					return func(tx *bolttable.Tx) error {
+						runs[min(k, 2)].Add(1)
+						if k == 1 && c.line != "" {
+							if _, err := f.users.DeleteDamaged(tx, 9); err != nil {
+								return err
+							}
+						}
+						if err := f.users.Put(tx, k, &user{Name: "x"}); err != nil {
+							return err
+						}
+						return tx.AfterCommit(func(context.Context) { after.Add(1) })
+					}
+				}
+				members := 1
+				before := f.db.WriteHealth().Record()
+				armed.Store(true)
+				if mode == "Update" {
+					exitsUnanswered(t, "the Update", func() { _ = f.db.Update(t.Context(), write(1)) })
+				} else {
+					members = 2
+					for i, ch := range joinInOrder(t, f.db, nil, write(1), write(2)) {
+						err := await(t, ch, "a member")
+						switch {
+						case c.unknown:
+							wantUnknown(t, fmt.Sprintf("member %d", i+1), err)
+						case err != nil:
+							t.Errorf("member %d = %v, want nil", i+1, err)
+						}
+					}
+				}
+				for k := 1; k <= members; k++ {
+					if n := runs[k].Load(); n != 1 {
+						t.Errorf("member %d's fn ran %d times, want once: a commit the engine made ran again", k, n)
+					}
+				}
+				if r := f.db.WriteHealth().Record(); c.meta && (!r.LastOK.After(before.LastOK) || r.Failing) {
+					t.Errorf("the write health after the exited AfterMeta = %+v, want the commit recorded as succeeded", r)
+				}
+				next := make(chan error, 1)
+				go func() { next <- f.db.Update(t.Context(), write(7)) }()
+				err := await(t, next, "the next Update: the exited commit's delivery never ran")
+				if c.unknown {
+					wantFenced(t, "the next Update", err)
+					if n := after.Load(); n != 0 {
+						t.Errorf("%d AfterCommit calls, want none after an unknown commit", n)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("the next Update = %v", err)
+				}
+				if n := after.Load(); int(n) != members+1 {
+					t.Errorf("%d AfterCommit calls, want %d: one per committed run", n, members+1)
+				}
+				for k := uint64(1); k <= uint64(members); k++ {
+					if !hasRow(t, f.db, f.users, k) {
+						t.Errorf("row %d is not stored", k)
+					}
+				}
+			})
+		}
 	}
 }

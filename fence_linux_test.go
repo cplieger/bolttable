@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1244,4 +1245,20 @@ func TestInterruptedCommitThatTookPagesStrandsNone(t *testing.T) {
 	}
 	closeDB(t, db)
 	wantNoStrandedPage(t, path)
+}
+
+func TestFenceLatchExitMakesTheFormingGroupDue(t *testing.T) {
+	t.Cleanup(bolttable.SetBatchBounds(10, time.Hour))
+	var f metaFault
+	db, users, _ := fencedStore(t, &f, nil)
+	forming := joinInOrder(t, db, nil, putRow(users, 1, 1))[0]
+	var once sync.Once
+	t.Cleanup(bolttable.SetLatchHook(func(step int) {
+		if step == 3 {
+			once.Do(runtime.Goexit)
+		}
+	}))
+	f.armed.Store(true)
+	exitsUnanswered(t, "the Update", func() { _ = db.Update(t.Context(), putRow(users, 2, 1)) })
+	wantFenced(t, "the forming member", await(t, forming, "the forming member: the latch left its group forming"))
 }

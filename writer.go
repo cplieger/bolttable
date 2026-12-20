@@ -96,14 +96,21 @@ func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an
 // Update, or a Batch member's solo run, whose Tx context carries the
-// batch flag. Its deferred clean-ups roll back, join a rollback's panic
-// into the answer and release the writer on every path, a panic or
-// Goexit in fn or in the rollback included.
+// batch flag. Its deferred clean-ups (DB.cleanUp) join a rollback's panic
+// into the answer, release the writer, then run a commit's delivery the
+// call has not run, on every path, a panic or Goexit in fn, in the
+// rollback or in the commit step included.
 func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err error) {
 	err = db.writer.acquire(ctx)
 	if err != nil {
 		return err
 	}
+	var owed *delivery
+	defer func() {
+		if owed != nil {
+			owed.detach(owed.run)
+		}
+	}()
 	held := true
 	defer func() {
 		if held {
@@ -113,7 +120,7 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	var p *physical
 	defer func() {
 		if p != nil {
-			p.rollback()
+			owed = db.cleanUp(p)
 			err = p.answer(err)
 		}
 	}()
@@ -141,6 +148,7 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 		return ctx.Err()
 	}
 	d, err := db.commit(p)
+	p.ran = true
 	held = false
 	db.writer.release()
 	d.run()

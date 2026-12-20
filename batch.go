@@ -54,7 +54,8 @@ var (
 	batchDelay = 10 * time.Millisecond
 )
 
-// runnerHook, nil outside tests, is called as each runner starts.
+// runnerHook, nil outside tests, is called once each runner holds the
+// writer and its group's members.
 var runnerHook func()
 
 type groupState int
@@ -183,15 +184,15 @@ func (db *DB) run(g *group, c *holder) {
 
 func (r *runner) start(g *group) {
 	db := r.db
-	if runnerHook != nil {
-		runnerHook()
-	}
 	db.writer.lock <- struct{}{}
 	r.held = true
 	db.writer.groupMu.Lock()
 	g.state = groupStarted
 	r.pending = g.members
 	db.writer.groupMu.Unlock()
+	if runnerHook != nil {
+		runnerHook()
+	}
 	if f := db.fenced(); f != nil {
 		r.release()
 		for _, m := range r.pending {
@@ -239,17 +240,23 @@ func (r *runner) runAll() {
 			continue
 		}
 		d, err := r.db.commit(p)
-		err = p.answer(err)
 		r.release()
-		d.then = func() {
-			r.answerPending(err)
-			r.sendSolo()
-		}
-		r.delivering = true
+		r.handOver(d, p.answer(err))
 		d.run()
 	}
 	r.release()
 	r.sendSolo()
+}
+
+// handOver makes d answer the pending members err once it has run, then
+// send the failed ones to run alone; from here on d's delivery answers
+// them, even when a callback ends the runner's goroutine.
+func (r *runner) handOver(d *delivery, err error) {
+	d.then = func() {
+		r.answerPending(err)
+		r.sendSolo()
+	}
+	r.delivering = true
 }
 
 // runMembers runs each pending member's fn over r.phys in join order and
@@ -352,16 +359,28 @@ func (r *runner) sendSolo() {
 	r.solo = nil
 }
 
-// goexit is the runner's clean-up when a member's fn ended the runner's
-// goroutine through runtime.Goexit: the leaving member answers pe and
-// gets no solo run, and every other waiting member runs alone. A rollback
-// panic joins pe and answers the others as rolledBack's do.
+// goexit is the runner's clean-up when its goroutine ends through
+// runtime.Goexit before the group's delivery runs. A commit the step
+// decided (DB.cleanUp) answers the members through its delivery, on a
+// library goroutine. Otherwise a member's fn ended it: that member
+// answers pe and gets no solo run, and every other waiting member runs
+// alone; a rollback panic joins pe and answers the others as
+// rolledBack's do.
 func (r *runner) goexit(pe *PanicError) {
-	var rolled *PanicError
+	var owed *delivery
 	// Deferred, so the members are answered even when the rollback itself
 	// ends the goroutine.
 	defer func() {
 		r.release()
+		if owed != nil {
+			r.handOver(owed, r.phys.answer(owed.answer))
+			owed.detach(owed.run)
+			return
+		}
+		var rolled *PanicError
+		if r.phys != nil {
+			rolled = r.phys.rolled
+		}
 		for _, m := range r.pending {
 			switch {
 			case m == r.current && rolled != nil:
@@ -378,8 +397,7 @@ func (r *runner) goexit(pe *PanicError) {
 		r.sendSolo()
 	}()
 	if r.phys != nil {
-		r.phys.rollback()
-		rolled = r.phys.rolled
+		owed = r.db.cleanUp(r.phys)
 	}
 }
 

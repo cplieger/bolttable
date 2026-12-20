@@ -485,14 +485,16 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		}
 	}
 	answers := make([]chan error, n)
+	// Half the parent's watchdog, so the parent reads the diagnostic
+	// before its own deadline kills the child.
+	deadline := time.Now().Add(watchdog / 2)
 	for i, fn := range fns {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
-		deadline := time.Now().Add(watchdog)
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
-				// Out at once: the deferred restore would race the members still running.
+				// Out at once: the deferred restore could race a member still running.
 				_, _ = fmt.Fprintf(os.Stderr, "member %d never joined\n", i)
 				os.Exit(1)
 			}
@@ -524,7 +526,11 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("child: %v: %s", err, out)
+				var stderr []byte
+				if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+					stderr = ee.Stderr
+				}
+				t.Fatalf("child: %v: %s%s", err, out, stderr)
 			}
 			for i := range 3 {
 				want := fmt.Sprintf("member %d runs %d err true commit true unknown false", i, c.runs)

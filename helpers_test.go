@@ -21,11 +21,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog bounds the waits made through the helpers below; it is never a
-// verdict. One that reaches it ends the binary by name (abortStray), since
-// what it waited for may still run and no cleanup may restore what that
-// touches. No call or wait needs a bound of its own: the binary's -timeout
-// ends a hang anywhere and names the running test with every stack.
+// watchdog bounds the waits of await, eventually and join, on the fake
+// clock inside a synctest bubble; it is never a verdict. One that reaches
+// it ends the binary by name (abortStray): what it waited for may still
+// run, and no cleanup may restore what that touches. No call or wait needs
+// a bound of its own: the binary's -timeout ends a hang anywhere with every
+// goroutine's stack and the running tests' names.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -82,8 +83,8 @@ func watchContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// join answers what wait answers for db's worker, which must leave within
-// the watchdog.
+// join answers what wait answers for db's worker, which wait must report
+// gone within the watchdog.
 func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (bool, error), db *bolttable.DB) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)

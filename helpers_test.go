@@ -108,14 +108,14 @@ func restoreWorkerHook(t testing.TB, restore func()) { t.Cleanup(restore) }
 func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 	t.Cleanup(func() {
 		if *db != nil {
-			closeJoined(t, *db)
+			closeChecked(t, *db)
 		}
 		restore()
 	})
 }
 
 // liveOpens are the opens each Live admitted, a Reopen's included, until
-// closeJoined joins their workers.
+// closeJoined takes them to join their workers.
 var liveOpens = struct {
 	m map[*bolttable.Live][]*bolttable.DB
 	sync.Mutex
@@ -127,8 +127,6 @@ func recordLiveOpen(l *bolttable.Live, db *bolttable.DB) {
 	liveOpens.m[l] = append(liveOpens.m[l], db)
 }
 
-// opensOf answers the writable opens c served: a DB itself, every open a
-// Live admitted, none for a ReadDB.
 func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
 	switch c := c.(type) {
 	case *bolttable.DB:
@@ -143,15 +141,14 @@ func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
 	return nil
 }
 
-// closeJoined closes c, a DB, a ReadDB or a Live, then joins the
-// maintenance workers of every writable open it served, which a Close
-// does not wait for once their transactions ended. A failed Close of an
-// unfenced store fails the test and answers false; a fenced store's Close
-// answers its fence and what its fault left, which the test that fenced
-// it judges. The drain and the joins wait within one context of its own,
-// since a cleanup sees t.Context ended; the engine close does not wait on
-// it.
-func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) bool {
+// closeJoined closes c, a DB, a ReadDB or a Live, joins the maintenance
+// workers of every writable open it served, which a Close does not wait
+// for once their transactions ended, and answers the Close's error. A
+// refused Close (ErrMisuse) joins nothing: the store still serves. The
+// drain and the joins' waits end at one deadline of its own, since a
+// cleanup sees t.Context ended; the engine close and the joins' lock of
+// the handle do not wait on it.
+func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
 	defer cancel()
@@ -159,22 +156,30 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) bool
 	if _, held := errors.AsType[*bolttable.DrainError](err); held {
 		abortStray(t, "the store's Close: "+err.Error())
 	}
-	ok := true
-	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
-		t.Errorf("the store's Close: %v", err)
-		ok = false
+	if errors.Is(err, bolttable.ErrMisuse) {
+		return err
 	}
 	for _, db := range opensOf(c) {
 		for what, wait := range map[string]func(context.Context, *bolttable.DB) (bool, error){
 			"the retired area's deletion": bolttable.WaitRetiredDeletion,
 			"the change log's trim":       bolttable.WaitLogTrim,
 		} {
-			if joined, err := wait(ctx, db); !joined {
-				abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
+			if joined, werr := wait(ctx, db); !joined {
+				abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, werr))
 			}
 		}
 	}
-	return ok
+	return err
+}
+
+// closeChecked is closeJoined failing the test on a close error other than
+// a fenced store's, whose answer the test that fenced it judges.
+func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
+	t.Helper()
+	err := closeJoined(t, c)
+	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
+		t.Errorf("the store's Close: %v", err)
+	}
 }
 
 // abortStray reports why under the test's name and ends the binary at
@@ -188,7 +193,7 @@ func abortStray(t testing.TB, why string) {
 }
 
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
-	t.Cleanup(func() { closeJoined(t, c) })
+	t.Cleanup(func() { closeChecked(t, c) })
 }
 
 // expiring is a context whose deadline passes when expire is called, so a
@@ -323,8 +328,7 @@ func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
 const childEnv = "BOLTTABLE_TEST_CHILD"
 
 // TestMain lets a test re-execute its own binary as a child process: with
-// childEnv set, the binary runs that action and exits. Otherwise it records
-// every Live's opens for closeJoined.
+// childEnv set, the binary runs that action and exits.
 func TestMain(m *testing.M) {
 	if action := os.Getenv(childEnv); action != "" {
 		os.Exit(runChild(action, os.Getenv(childEnv+"_PATH")))

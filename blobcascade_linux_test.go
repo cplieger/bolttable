@@ -174,7 +174,9 @@ func TestBlobReferenceSurvivesRescan(t *testing.T) {
 		}
 		_, err = bolttable.DefineCascadePrefix(items, blobs, "blobs", itemPrefix, itemOwns)
 		if err == nil {
-			_, err = bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+			var opened *bolttable.DB
+			opened, err = bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+			closeIfOpen(t, opened)
 		}
 		if !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("a durable blob table owned from a clearable namespace = %v, want ErrMisuse at the seal", err)

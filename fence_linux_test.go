@@ -572,7 +572,7 @@ func TestFencedCloseFailure(t *testing.T) {
 			f.armed.Store(fenced)
 			_ = db.Update(t.Context(), putRow(users, 1, 1))
 			f.armed.Store(false)
-			err = db.Close(closeContext(t))
+			err = closeJoined(t, db)
 			if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, closeErr) || errors.Is(err, bolttable.ErrWriteFenced) != fenced {
 				t.Errorf("Close = %v, want ErrCloseFailed over the close fault, and ErrWriteFenced %v", err, fenced)
 			}

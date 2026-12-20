@@ -440,7 +440,7 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 // prints each member's run count and answer.
 func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 	ctx := context.Background()
-	enrollBy, err := strconv.ParseInt(os.Getenv(enrollEnv), 10, 64)
+	by, err := strconv.ParseInt(os.Getenv(answerByEnv), 10, 64)
 	if err != nil {
 		return err
 	}
@@ -490,22 +490,31 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		}
 	}
 	answers := make([]chan error, n)
-	deadline := time.Unix(0, enrollBy)
+	deadline := time.Unix(0, by)
+	// Out at once on a missed deadline: the deferred restore could race a
+	// member still running.
+	missed := func(what string, i int) {
+		_, _ = fmt.Fprintf(os.Stderr, "member %d never %s\n", i, what)
+		os.Exit(1)
+	}
 	for i, fn := range fns {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
-				// Out at once: the deferred restore could race a member still running.
-				_, _ = fmt.Fprintf(os.Stderr, "member %d never joined\n", i)
-				os.Exit(1)
+				missed("joined", i)
 			}
 			time.Sleep(time.Millisecond)
 		}
 	}
 	for i, ch := range answers {
-		err := <-ch
+		var err error
+		select {
+		case err = <-ch:
+		case <-time.After(time.Until(deadline)):
+			missed("answered", i)
+		}
 		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err != nil, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
@@ -530,7 +539,7 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 			cmd := exec.CommandContext(ctx, os.Args[0])
 			// Half the watchdog before the parent's deadline, so the parent
 			// reads the child's diagnostic before that deadline kills it.
-			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+path, enrollEnv+"="+strconv.FormatInt(end.Add(-watchdog/2).UnixNano(), 10))
+			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+path, answerByEnv+"="+strconv.FormatInt(end.Add(-watchdog/2).UnixNano(), 10))
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()
 			if err != nil {
@@ -553,9 +562,10 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 	}
 }
 
-// enrollEnv carries the time, in Unix nanoseconds, by which the file-limit
-// child's Batch members must have joined their group.
-const enrollEnv = childEnv + "_ENROLL_BY"
+// answerByEnv carries the time, in Unix nanoseconds, by which the
+// file-limit child's Batch members must have joined their group and
+// answered.
+const answerByEnv = childEnv + "_ANSWER_BY"
 
 // lineStarting answers the line of out that starts with prefix.
 func lineStarting(out, prefix string) string {

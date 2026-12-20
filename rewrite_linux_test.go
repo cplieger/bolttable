@@ -150,7 +150,8 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			if err := rewrite(t, path, offset); err != nil {
 				t.Fatal(err)
 			}
-			_, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			opened, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			closeIfOpen(t, opened)
 			wantStored(t, err, offset)
 		}
 	})

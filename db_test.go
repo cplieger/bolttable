@@ -90,6 +90,8 @@ func closeIfOpen(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if db != nil {
 		t.Error("the call answered a DB")
-		closeJoined(t, db)
+		if err := closeJoined(t, db); err != nil {
+			t.Error(err)
+		}
 	}
 }

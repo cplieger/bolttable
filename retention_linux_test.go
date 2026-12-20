@@ -224,7 +224,18 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 
 		tr := recordTrim(t, true)
 		defer tr.unblock()
-		var unknown atomic.Bool
+		// The trim leaves while the fencing commit still holds the writer;
+		// only the app commit's latch waits, so the trim never waits on
+		// itself.
+		var during error
+		var unknown, latching atomic.Bool
+		restoreWorkerHook(t, bolttable.SetLatchHook(func(step int) {
+			if step == 3 && latching.CompareAndSwap(true, false) {
+				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
+				defer cancel()
+				_, during = bolttable.WaitLogTrim(ctx, db)
+			}
+		}))
 		o := storeOptions()
 		o.Retention = 2
 		db, err := bolttable.Open(t.Context(), path, s, bolttabletest.WithFaults(o, bolttabletest.Faults{
@@ -235,24 +246,13 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		}
 		closeAtEnd(t, db)
 		tr.waitFirst(t)
-
-		// The trim leaves while the fencing commit still holds the writer.
-		var during error
-		restore := sync.OnceFunc(bolttable.SetLatchHook(func(step int) {
-			if step == 3 {
-				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
-				defer cancel()
-				_, during = bolttable.WaitLogTrim(ctx, db)
-			}
-		}))
-		defer restore()
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()
 			blockedIn(t, "select", "bolttable/v2.(*writer).acquireUntil(", "bolttable/v2.(*DB).maintain(")
 			unknown.Store(true)
+			latching.Store(true)
 			return putRow(users, 2, 2)(tx)
 		})
-		restore()
 		wantUnknown(t, "the app commit", err)
 		fe := fenceOf(t, db)
 		if got, ok := errors.AsType[*bolttable.WriteFenceError](during); !ok || got != fe {

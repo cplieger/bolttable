@@ -711,7 +711,7 @@ func TestAdmissionStates(t *testing.T) {
 			return during, before
 		}
 		t.Cleanup(bolttable.SetCloseLeaseHook(func() { during = l.Err() }))
-		_ = l.Close(closeContext(t))
+		closeChecked(t, l)
 		return during, before
 	}
 	for _, call := range []string{"reopen", "close"} {

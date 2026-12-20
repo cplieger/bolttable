@@ -349,7 +349,8 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 // failures refusals: only a mode not stored and chmod's EPERM are reported.
 func TestNewFileModeFailureOtherThanEPERMRefuses(t *testing.T) {
 	t.Cleanup(bolttable.SetEnforceMode(func(*os.File, os.FileMode) (os.FileMode, error) { return 0, syscall.EACCES }))
-	_, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+	opened, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+	closeIfOpen(t, opened)
 	if !errors.Is(err, syscall.EACCES) {
 		t.Errorf("Create = %v, want it refused with EACCES", err)
 	}

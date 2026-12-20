@@ -533,7 +533,7 @@ var pathFreeFailures = []failure{
 		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
 		}))
-		err = db.Close(closeContext(t))
+		err = closeJoined(t, db)
 		if !errors.Is(err, bolttable.ErrCloseFailed) {
 			t.Errorf("Close = %v, want ErrCloseFailed", err)
 		}
@@ -548,7 +548,7 @@ var pathFreeFailures = []failure{
 		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})
 		}))
-		err = db.Close(closeContext(t))
+		err = closeJoined(t, db)
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, syscall.EIO) {
 			t.Errorf("Close = %v, want ErrCloseFailed over the errno", err)
 		}
@@ -663,7 +663,8 @@ var pathFreeFailures = []failure{
 		if err := os.Remove(dir); err != nil {
 			t.Fatal(err)
 		}
-		_, err := bolttable.Open(t.Context(), filepath.Base(path), storeSchema(t), storeOptions())
+		opened, err := bolttable.Open(t.Context(), filepath.Base(path), storeSchema(t), storeOptions())
+		closeIfOpen(t, opened)
 		var se *os.SyscallError
 		if !errors.Is(err, syscall.ENOENT) || errors.As(err, &se) {
 			t.Errorf("Open = %v, want ENOENT kept and no *os.SyscallError", err)

@@ -122,7 +122,7 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	var db *bolttable.DB
 	t.Cleanup(func() {
 		if db != nil {
-			closeJoined(t, db)
+			closeChecked(t, db)
 		}
 	})
 	calls := []struct {

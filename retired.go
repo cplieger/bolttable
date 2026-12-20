@@ -148,6 +148,7 @@ type retiredRun struct {
 	err     error         // why it stopped: nil when it finished
 	mu      sync.Mutex
 	chunks  int  // the transactions the open's deletion began, which the test fault counts
+	failed  int  // the transactions that failed in a row, across a drain's stop and resume
 	left    bool // retired/ held something when the open admitted
 	running bool
 	again   bool
@@ -198,7 +199,7 @@ func (db *DB) resumeRetired() {
 // deleteRetired is the deletion's goroutine, holding h until it stops.
 func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 	r := &db.retired
-	var deleted, failures int
+	var deleted int
 	for {
 		err := db.maintenanceStop()
 		if err == nil {
@@ -207,7 +208,7 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 			keys, finished, err = db.retiredChunk()
 			deleted += keys
 			var again bool
-			if again, err = db.retiredAfter(err, finished, &failures); again {
+			if again, err = db.retiredAfter(err, finished); again {
 				continue
 			}
 		}
@@ -234,34 +235,34 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 
 // retiredAfter decides after one transaction of the deletion: true to run
 // the next, after a retry's pause when it failed, else the error it stops
-// with, the transaction's own, nil when retired/ is gone. A drain that
-// stops a failed deletion joins its *ClosedError, which resumeRetired
-// needs to restart it.
-func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
+// with, the transaction's own, nil when retired/ is gone. A failure past
+// the retries stops it for good, a drain overlapping it included; a drain
+// that stops a failed deletion earlier joins its *ClosedError, which
+// resumeRetired needs to restart it.
+func (db *DB) retiredAfter(err error, finished bool) (bool, error) {
+	r := &db.retired
+	if err == nil {
+		r.failed = 0
+		return !finished, nil
+	}
 	switch stop := db.maintenanceStop(); {
-	case err == nil && !finished:
-		*failures = 0
-		return true, nil
-	case err == nil:
-		return false, nil
 	case errors.Is(err, seam.ErrCrash):
+		return false, err
+	case r.failed == retiredRetries:
+		eventRetiredStopped.log(db.writer.logger, errorType(err))
 		return false, err
 	case stop != nil:
 		if _, drain := errors.AsType[*ClosedError](stop); drain && !errors.Is(err, ErrClosed) {
 			return false, errors.Join(err, stop)
 		}
 		return false, err
-	case *failures < retiredRetries:
-		*failures++
-		eventRetiredRetried.log(db.writer.logger, errorType(err))
-		if db.retiredPause() {
-			return true, nil
-		}
-		return false, closedError(db.name)
-	default:
-		eventRetiredStopped.log(db.writer.logger, errorType(err))
-		return false, err
 	}
+	r.failed++
+	eventRetiredRetried.log(db.writer.logger, errorType(err))
+	if db.retiredPause() {
+		return true, nil
+	}
+	return false, closedError(db.name)
 }
 
 // retiredPause waits retiredRetryWait before a retry, answering false

@@ -450,11 +450,11 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 	}
 	if len(p.cleared) > 0 {
 		if err := u.fault(seam.StepCopy, 0); err != nil {
-			return upgradeFailed(err, nil)
+			return upgradeFailed(op.ctx, err, nil)
 		}
 		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
 		if err != nil {
-			return upgradeFailed(err, nil)
+			return upgradeFailed(op.ctx, err, nil)
 		}
 		op.copy = c
 	}

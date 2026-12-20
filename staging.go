@@ -272,13 +272,11 @@ func (d *tableDef) stagingRefusal(ix *indexDef, key string, err error) error {
 	return &ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}
 }
 
-// upgrading is one open's upgrade on h. halt records a failure after which
-// the open writes nothing more on its engine and leaves its attempt to the
-// next open: a simulated crash, or a library commit whose outcome is
-// unknown or that a fault or a panic ended inside the engine, whose
-// in-memory state may still hold the pages that commit took. unknown
-// records such a commit whose outcome is unknown. Both come from this
-// open's own steps, never from an error a callback answered.
+// upgrading is one open's upgrade on h. halt: a simulated crash, or a
+// library commit unknown or interrupted (latchFailed owns why), after
+// which the open writes nothing more on its engine and leaves its attempt
+// to the next open; unknown: such a commit's outcome is unknown. Only tx
+// and fault set them, never from an error a callback answered.
 type upgrading struct {
 	h       *handle
 	halt    bool
@@ -313,21 +311,19 @@ func (u *upgrading) retire() error {
 	})
 }
 
-// tx runs write in one library write transaction of u's handle and
-// commits it, ctx stopping it before the write and at the commit step, the
-// test fault asked at step's n-th run; a write that changes nothing commits
-// nothing. A failure is answered as upgradeFailed classes it.
+// tx runs write in one library write transaction and commits it; ctx is
+// checked before the write and at the commit step.
 func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *physical) error) (err error) {
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
 	ph, berr := u.h.beginWrite()
 	if berr != nil {
-		return upgradeFailed(berr, nil)
+		return upgradeFailed(ctx, berr, nil)
 	}
 	defer func() {
 		ph.rollback()
-		err = upgradeFailed(err, ph.rolled)
+		err = upgradeFailed(ctx, err, ph.rolled)
 	}()
 	if werr := guardFault("upgrade", func() error { return write(ph) }); werr != nil {
 		return werr
@@ -342,16 +338,17 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 }
 
 // upgradeFailed is the open's answer to one failed operation of its
-// upgrade, from its own outcome err and the panic of its transaction's
-// rollback, rolled, each classed alone: a declaration's refusal (a
-// *ContractError) and a context error stay the caller's own, any other
-// failure joins under ErrUpgrade, and rolled, a storage failure, joins
-// under ErrUpgrade beside either. nil when neither failed.
-func upgradeFailed(err error, rolled *PanicError) error {
+// upgrade under ctx, from its own outcome err and its rollback's panic
+// rolled, each classed alone: a declaration's refusal (a *ContractError)
+// and ctx's own error once ctx has ended stay the caller's, any other
+// failure joins under ErrUpgrade, and rolled joins under ErrUpgrade beside
+// either. nil when neither failed.
+func upgradeFailed(ctx context.Context, err error, rolled *PanicError) error {
 	if err == nil && rolled == nil {
 		return nil
 	}
-	if _, refused := errors.AsType[*ContractError](err); refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	_, refused := errors.AsType[*ContractError](err)
+	if cerr := ctx.Err(); refused || cerr != nil && errors.Is(err, cerr) {
 		if rolled == nil {
 			return err
 		}
@@ -363,8 +360,7 @@ func upgradeFailed(err error, rolled *PanicError) error {
 	return fmt.Errorf("%w: %w", ErrUpgrade, err)
 }
 
-// fault asks the test fault at step's n-th run; a crash it answers halts
-// the upgrade.
+// fault asks the test fault at step's n-th run.
 func (u *upgrading) fault(step uint8, n int) error {
 	err := u.h.ws.upgradeFault(step, n)
 	if errors.Is(err, seam.ErrCrash) {

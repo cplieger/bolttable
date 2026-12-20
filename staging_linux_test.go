@@ -252,6 +252,49 @@ func crashedAttempt(t *testing.T, path string) {
 	}
 }
 
+// openRefused fails the test at once when the open admitted db, since a
+// raw read of the file waits on an admitted engine, and reports err unless
+// ok.
+func openRefused(t *testing.T, db *bolttable.DB, err error, ok bool, want string) {
+	t.Helper()
+	if db != nil {
+		t.Fatalf("the open admitted, want %s", want)
+	}
+	if !ok {
+		t.Errorf("the open = %v, want %s", err, want)
+	}
+}
+
+// retiredStaged counts the entries under each retired/<attempt>/staging of
+// the closed store, by attempt.
+func retiredStaged(t *testing.T, path string) map[uint64]int {
+	t.Helper()
+	out := map[uint64]int{}
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		r := tx.Bucket(bolttable.LibraryBucket).Bucket([]byte("retired"))
+		if r == nil {
+			return nil
+		}
+		return r.ForEach(func(k, _ []byte) error {
+			var walk func(b *bbolt.Bucket) error
+			walk = func(b *bbolt.Bucket) error {
+				return b.ForEach(func(name, v []byte) error {
+					if v == nil {
+						return walk(b.Bucket(name))
+					}
+					out[binary.BigEndian.Uint64(k)]++
+					return nil
+				})
+			}
+			if st := r.Bucket(k).Bucket([]byte("staging")); st != nil {
+				return walk(st)
+			}
+			return nil
+		})
+	})
+	return out
+}
+
 // retiredAttempts reads the closed store's retired area: the names of the
 // buckets under each retired/<attempt>/, by attempt.
 func retiredAttempts(t *testing.T, path string) map[uint64][]string {
@@ -372,10 +415,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 				}
 				return commit()
 			}))
-			_, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
-			if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
-				t.Fatalf("the open = %v, want ErrCommit joined under ErrUpgrade, its outcome known", err)
-			}
+			db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
+			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommit) && !errors.Is(err, bolttable.ErrCommitUnknown), "ErrCommit joined under ErrUpgrade, its outcome known")
 			sameLive(t, path, "after the failed commit", stored)
 			if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] != c.earlier || left["staging"] != c.earlier {
 				t.Errorf("the refused open left %v, want attempt and staging %v: this open's attempt retired at once, an earlier one kept by its failed retirement", left, c.earlier)
@@ -397,10 +438,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 				}
 				return commit()
 			}))
-			_, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
-			if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrCommit) {
-				t.Fatalf("the open = %v, want ErrCommit joined under ErrUpgrade", err)
-			}
+			db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
+			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommit), "ErrCommit joined under ErrUpgrade")
 			sameLive(t, path, "after the interrupted commit", stored)
 			if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
 				t.Errorf("the open interrupted in the engine left %v, want an attempt for the next open: it writes nothing more on that engine", left)
@@ -422,6 +461,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 			var last atomic.Value
 			var cancelled atomic.Bool
 			var numbered, later atomic.Int32
+			var mu sync.Mutex
+			var ordinals []uint64
 			o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{
 				Upgrade: func(s bolttabletest.UpgradeStep) error {
 					last.Store(s)
@@ -435,6 +476,9 @@ func TestInterruptedUpgrade(t *testing.T) {
 					return nil
 				},
 				BeforeMeta: func(m bolttabletest.Commit) {
+					mu.Lock()
+					ordinals = append(ordinals, m.N)
+					mu.Unlock()
 					if m.Library && last.Load() == (bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}) {
 						numbered.Add(1)
 					}
@@ -444,14 +488,18 @@ func TestInterruptedUpgrade(t *testing.T) {
 			if db != nil {
 				closeAtEnd(t, db)
 			}
-			if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrUpgrade) {
-				t.Fatalf("the open = %v, want its context's cancellation alone", err)
-			}
+			openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
 			if n := numbered.Load(); n != 0 {
 				t.Errorf("the cancelled step's commit reached BeforeMeta %d times, want none: the commit step checks the context before it numbers the attempt", n)
 			}
 			if n := later.Load(); n != 0 {
 				t.Errorf("the cancelled open asked %d later steps, want none: each library transaction checks the context before its write", n)
+			}
+			for i, n := range ordinals {
+				if n != uint64(i+1) {
+					t.Errorf("the commits BeforeMeta saw were numbered %v, want 1, 2, 3 and on: a cancelled commit takes no number", ordinals)
+					break
+				}
 			}
 			sameLive(t, path, "after the cancelled open", stored)
 			if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
@@ -464,6 +512,89 @@ func TestInterruptedUpgrade(t *testing.T) {
 			sameLive(t, path, "after the next open", want)
 		})
 	}
+	t.Run("a cancellation inside a chunk's commit", func(t *testing.T) {
+		path := upgradeFile(t)
+		stored := liveTree(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := bolttabletest.UpgradeStep{Kind: bolttabletest.StepChunk, N: 1}
+		var last atomic.Value
+		var cancelled atomic.Bool
+		var later atomic.Int32
+		db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{
+			Upgrade: func(s bolttabletest.UpgradeStep) error {
+				last.Store(s)
+				if cancelled.Load() && s.Kind != bolttabletest.StepRetireAttempt {
+					later.Add(1)
+				}
+				return nil
+			},
+			BeforeMeta: func(m bolttabletest.Commit) {
+				if m.Library && last.Load() == first {
+					cancel()
+					cancelled.Store(true)
+				}
+			},
+		}))
+		if db != nil {
+			closeAtEnd(t, db)
+		}
+		openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
+		if n := later.Load(); n != 0 {
+			t.Errorf("after the cancellation inside chunk 1's commit the open asked %d later steps, want none: chunk 2 checks the context before its write", n)
+		}
+		sameLive(t, path, "after the cancelled open", stored)
+		if got := retiredStaged(t, path); !maps.Equal(got, map[uint64]int{1: 10_000}) {
+			t.Errorf("the retired area's staging entries = %v, want chunk 1's 10,000 under attempt 1: the cancellation came after its commit", got)
+		}
+		finish(t, path)
+		sameLive(t, path, "after the next open", want)
+	})
+	t.Run("a retirement commit that answers a cancellation of its own", func(t *testing.T) {
+		path := upgradeFile(t)
+		crashedAttempt(t, path)
+		var last atomic.Value
+		var fired atomic.Bool
+		t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+			if last.Load() == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepRetireAttempt}) && fired.CompareAndSwap(false, true) {
+				if err := commit(); err != nil {
+					return err
+				}
+				return context.Canceled
+			}
+			return commit()
+		}))
+		db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }})
+		openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommitUnknown) && errors.Is(err, context.Canceled), "the commit's failure, its own cause kept, under ErrUpgrade: the open's context is live")
+		finish(t, path)
+		sameLive(t, path, "after the next open", want)
+	})
+	t.Run("a cancellation inside the copy", func(t *testing.T) {
+		path := upgradeFile(t)
+		stored := liveTree(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		restore := bolttable.SetCopyCommitHook(func(int) error {
+			cancel()
+			return ctx.Err()
+		})
+		t.Cleanup(restore)
+		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+		if db != nil {
+			closeAtEnd(t, db)
+		}
+		openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
+		sameLive(t, path, "after the cancelled copy", stored)
+		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+			t.Errorf("the open cancelled inside its copy left %v, want its attempt retired", left)
+		}
+		if n := copyNumbers(t, path); len(n) != 0 {
+			t.Errorf("the cancelled copy published copies %v, want none", n)
+		}
+		restore()
+		finish(t, path)
+		sameLive(t, path, "after the next open", want)
+	})
 	t.Run("a cancellation during an earlier attempt's retirement of a quiet open", func(t *testing.T) {
 		path := upgradeFile(t)
 		crashedAttempt(t, path)
@@ -479,9 +610,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 		if db != nil {
 			closeAtEnd(t, db)
 		}
-		if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrUpgrade) {
-			t.Fatalf("the quiet open cancelled during its retirement = %v, want its context's cancellation before admission", err)
-		}
+		openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation before admission")
 		sameLive(t, path, "after the cancelled quiet open", stored)
 		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
 			t.Errorf("the cancelled quiet open left %v, want the earlier attempt retired: no context stops step 2", left)
@@ -506,9 +635,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 		if db != nil {
 			closeAtEnd(t, db)
 		}
-		if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrUpgrade) {
-			t.Fatalf("the open cancelled at its copy = %v, want its context's cancellation alone", err)
-		}
+		openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
 		sameLive(t, path, "after the cancelled copy", stored)
 		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
 			t.Errorf("the open cancelled at its copy left %v, want its attempt retired", left)
@@ -557,9 +684,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 			if db != nil {
 				closeAtEnd(t, db)
 			}
-			if !errors.Is(err, context.Canceled) || !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, c.want) {
-				t.Fatalf("the open = %v, want its cancellation joined with the retirement's failure under ErrUpgrade (%v)", err, c.want)
-			}
+			openRefused(t, db, err, errors.Is(err, context.Canceled) && errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, c.want), fmt.Sprintf("its cancellation joined with the retirement's failure under ErrUpgrade (%v)", c.want))
 			sameLive(t, path, "after the cancelled open", stored)
 			if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
 				t.Errorf("the open whose retirement failed left %v, want its attempt and staging for the next open", left)
@@ -585,9 +710,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 		if db != nil {
 			closeAtEnd(t, db)
 		}
-		if _, ok := errors.AsType[*bolttable.PanicError](err); !ok || !errors.Is(err, context.Canceled) || !errors.Is(err, bolttable.ErrUpgrade) {
-			t.Fatalf("the open = %v, want its cancellation joined with the rollback's panic under ErrUpgrade", err)
-		}
+		_, panicked := errors.AsType[*bolttable.PanicError](err)
+		openRefused(t, db, err, panicked && errors.Is(err, context.Canceled) && errors.Is(err, bolttable.ErrUpgrade), "its cancellation joined with the rollback's panic under ErrUpgrade")
 		sameLive(t, path, "after the abandoned open", stored)
 		if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
 			t.Errorf("the open whose rollback panicked left %v, want its attempt for the next open: it writes nothing more on that engine", left)
@@ -616,16 +740,14 @@ func TestInterruptedUpgrade(t *testing.T) {
 			}
 			stored := liveTree(t, path)
 			var last atomic.Value
-			_, err := openBuilt(t, path, bolttabletest.Faults{
+			db, err := openBuilt(t, path, bolttabletest.Faults{
 				Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil },
 				AfterMeta: func(m bolttabletest.Commit) bool {
 					return m.Library && last.Load() == bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}
 				},
 				Close: func() error { return c.closeErr },
 			})
-			if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrCommitUnknown) {
-				t.Fatalf("the open = %v, want ErrCommitUnknown joined under ErrUpgrade", err)
-			}
+			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommitUnknown), "ErrCommitUnknown joined under ErrUpgrade")
 			if c.closeErr != nil && (!errors.Is(err, c.closeErr) || !errors.Is(err, bolttable.ErrCloseFailed)) {
 				t.Errorf("the open = %v, want the engine's failed close joined beside the upgrade's failure", err)
 			}
@@ -1070,6 +1192,9 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 			if got := retiredAttempts(t, path); !maps.EqualFunc(got, want, slices.Equal) {
 				t.Errorf("after refused open %d the retired area holds %v, want %v: each attempt's staging under its own number", a, got, want)
 			}
+			if got := retiredStaged(t, path); len(got) != int(a) || got[a] != 10_000 {
+				t.Errorf("after refused open %d the retired staging entries are %v, want chunk 1's 10,000 under each attempt", a, got)
+			}
 		}
 		readEngine(t, path, func(tx *bbolt.Tx) error {
 			if a := tx.Bucket(bolttable.LibraryBucket).Get([]byte("attempts")); binary.BigEndian.Uint64(a) != 2 {
@@ -1083,6 +1208,29 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	another := map[string]error{"unknown commit": fmt.Errorf("another store: %w", bolttable.ErrCommitUnknown)}
 	crashed := upgradeFile(t)
 	_, another["crash"] = openBuilt(t, crashed, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	if !errors.Is(another["crash"], bolttabletest.ErrCrash) {
+		t.Fatalf("the other open answered %v, want ErrCrash", another["crash"])
+	}
+	t.Run("the refusal's rollback panics", func(t *testing.T) {
+		path := upgradeFile(t)
+		stored := liveTree(t, path)
+		restore := bolttable.SetRollbackPanic()
+		t.Cleanup(restore)
+		db, err := bolttable.Open(t.Context(), path, declare(t, failed).s, storeOptions())
+		restore()
+		if db != nil {
+			closeAtEnd(t, db)
+		}
+		refusal(t, path, err, failed)
+		if _, panicked := errors.AsType[*bolttable.PanicError](err); !panicked || !errors.Is(err, bolttable.ErrUpgrade) {
+			t.Errorf("the open = %v, want the refusal joined with the rollback's panic under ErrUpgrade", err)
+		}
+		sameLive(t, path, "after the abandoned open", stored)
+		if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
+			t.Errorf("the abandoned open left %v, want its attempt for the next open", left)
+		}
+		published(t, path)
+	})
 	for _, name := range []string{"unknown commit", "crash"} {
 		t.Run("an index function answering another open's "+name, func(t *testing.T) {
 			fail := fmt.Errorf("the index function: %w", another[name])

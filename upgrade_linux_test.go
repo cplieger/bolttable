@@ -957,16 +957,23 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		failures int32
+		drain    bool // a Close whose drain fails during the first retry pause
 		want     error
 	}{
 		{name: "three failures in a row, then a commit", failures: 3},
 		{name: "a fourth failure in a row", failures: 4, want: full},
+		{name: "a fourth failure across a failed drain", failures: 4, drain: true, want: full},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, cl)
 			putRows(t, path, "app", "app.t", manyRows(10))
 			var txs atomic.Int32
+			var mu sync.Mutex
+			var at []time.Time
 			o := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error {
+				mu.Lock()
+				at = append(at, time.Now())
+				mu.Unlock()
 				if txs.Add(1) <= c.failures {
 					return full
 				}
@@ -976,6 +983,9 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 				db, err := openWith(t, path, revised(cl, "app.t", "b"), o)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if c.drain {
+					failDrain(t, db)
 				}
 				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, c.want) {
 					t.Errorf("the deletion stopped with %v, want %v: a failed transaction is retried three times", err, c.want)
@@ -987,9 +997,46 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 			if n := txs.Load(); n != 4 {
 				t.Errorf("the deletion ran %d transactions, want 4: the first and three retries", n)
 			}
+			for i := 1; i < len(at) && !c.drain; i++ {
+				if gap := at[i].Sub(at[i-1]); gap != time.Second {
+					t.Errorf("transaction %d began %v after the one before, want the one-second retry pause", i+1, gap)
+				}
+			}
 			if left, _ := retiredKeys(t, path); (left == 0) != (c.want == nil) {
 				t.Errorf("%d retired keys left, want them gone only when a retry committed", left)
 			}
 		})
+	}
+}
+
+// failDrain runs a Close of db whose drain fails, inside the caller's
+// synctest bubble: a View holds the handle while Close begins, the
+// deletion parked in its retry pause sees the drain and stops, then Close's
+// context ends and the View leaves, so the handle serves again.
+func failDrain(t *testing.T, db *bolttable.DB) {
+	t.Helper()
+	synctest.Wait()
+	inView, leave := make(chan struct{}), make(chan struct{})
+	viewDone := make(chan error, 1)
+	go func() {
+		viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
+			close(inView)
+			<-leave
+			return nil
+		})
+	}()
+	<-inView
+	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(ctx) }()
+	synctest.Wait()
+	cancel()
+	if err := <-closed; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Close with a View in flight = %v, want its drain failed by its cancelled context", err)
+	}
+	close(leave)
+	if err := <-viewDone; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -323,7 +323,8 @@ func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
 
 type goexitLog struct {
 	*recorder
-	name string
+	name  string
+	exits atomic.Int32
 }
 
 func (g *goexitLog) WithAttrs([]slog.Attr) slog.Handler { return g }
@@ -331,6 +332,7 @@ func (g *goexitLog) WithGroup(string) slog.Handler      { return g }
 
 func (g *goexitLog) Handle(ctx context.Context, r slog.Record) error {
 	if r.Message == g.name {
+		g.exits.Add(1)
 		runtime.Goexit()
 	}
 	return g.recorder.Handle(ctx, r)

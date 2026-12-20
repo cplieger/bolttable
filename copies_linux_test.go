@@ -1053,7 +1053,18 @@ func TestTakeCopyGeneration(t *testing.T) {
 	})
 	t.Run("a copy commit whose rollback ends the goroutine", func(t *testing.T) {
 		path := newStore(t)
-		l := holdLock(t, path, nil)
+		l, err := bolttable.TryLockPath(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bounded: a copy stuck in its engine's close keeps the Lock busy.
+		t.Cleanup(func() {
+			released := make(chan error, 1)
+			go func() { released <- l.Release() }()
+			if err := await(t, released, "the Lock's release"); err != nil {
+				t.Error(err)
+			}
+		})
 		restoreCommit := bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO })
 		restoreRollback := bolttable.SetRollbackGoexitFirst()
 		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })

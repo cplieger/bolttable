@@ -115,11 +115,21 @@ func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 
 // closeJoined closes c and waits for its workers to leave, which a Close
 // does not wait for once their transactions ended. It runs in a cleanup,
-// where t.Context() has ended, so it bounds itself, and fails the test
-// when a worker outlived the Close.
+// where t.Context() has ended, so it bounds itself, the Close included,
+// and fails the test when a worker or the Close outlived it.
 func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
-	if _, outlived := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t))); outlived {
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close(closeContext(t)) }()
+	var err error
+	select {
+	case err = <-closed:
+	case <-time.After(watchdog):
+		workerOutlived.Store(true)
+		t.Error("the store's Close never returned")
+		return
+	}
+	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
 		workerOutlived.Store(true)
 		t.Error("a worker outlived the store's Close")
 		return
@@ -141,7 +151,6 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 	}
 }
 
-// closeAtEnd is closeJoined when the test ends.
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Cleanup(func() { closeJoined(t, c) })
 }

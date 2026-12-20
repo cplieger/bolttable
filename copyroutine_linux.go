@@ -102,26 +102,26 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 }
 
 // endedBy reports whether ctx has ended and err is its error alone, as it
-// stands or wrapped; a join that holds any other failure is that failure.
+// stands or wrapped: every branch of err's tree reaches ctx's error, so a
+// join that holds any other failure is that failure.
 func endedBy(ctx context.Context, err error) bool {
 	end := ctx.Err()
-	return end != nil && err != nil && onlyCause(err, end)
-}
-
-// onlyCause reports whether every branch of err's tree reaches cause.
-func onlyCause(err, cause error) bool {
-	if err == cause { //nolint:errorlint // a node of the tree, compared as errors.Is compares it
-		return true
+	var only func(error) bool
+	only = func(e error) bool {
+		if e == end { //nolint:errorlint // a node of the tree, compared as errors.Is compares it
+			return true
+		}
+		switch u := e.(type) { //nolint:errorlint // a walk of the tree itself
+		case interface{ Unwrap() []error }:
+			errs := u.Unwrap()
+			return len(errs) > 0 && !slices.ContainsFunc(errs, func(e error) bool { return !only(e) })
+		case interface{ Unwrap() error }:
+			next := u.Unwrap()
+			return next != nil && only(next)
+		}
+		return false
 	}
-	switch u := err.(type) { //nolint:errorlint // a walk of the tree itself
-	case interface{ Unwrap() []error }:
-		errs := u.Unwrap()
-		return len(errs) > 0 && !slices.ContainsFunc(errs, func(e error) bool { return !onlyCause(e, cause) })
-	case interface{ Unwrap() error }:
-		next := u.Unwrap()
-		return next != nil && onlyCause(next, cause)
-	}
-	return false
+	return end != nil && err != nil && only(err)
 }
 
 // copyEstimate is the copy's need: read's in-use pages, less those of
@@ -173,7 +173,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 		}
 	}()
 	defer func() {
-		if pe := w.rollback(func(*PanicError) { abandoned = true }); pe != nil {
+		if pe := w.rollback(func(*PanicError, bool) { abandoned = true }); pe != nil {
 			err = errors.Join(err, pe)
 		}
 	}()
@@ -347,7 +347,7 @@ func (w *copyWriter) commit() error {
 
 // rollback rolls the open transaction back, if any, answering a panic in
 // the engine's rollback; abandon is rollbackEngine's.
-func (w *copyWriter) rollback(abandon func(*PanicError)) *PanicError {
+func (w *copyWriter) rollback(abandon func(*PanicError, bool)) *PanicError {
 	tx := w.tx
 	if tx == nil {
 		return nil

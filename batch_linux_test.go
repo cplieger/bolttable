@@ -824,7 +824,8 @@ func TestBatchRunnerExitAnswersItsMembers(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
 		f := newFixture(t)
 		var once sync.Once
-		t.Cleanup(bolttable.SetRunnerHook(func() { once.Do(runtime.Goexit) }))
+		var exited atomic.Bool
+		t.Cleanup(bolttable.SetRunnerHook(func() { once.Do(func() { exited.Store(true); runtime.Goexit() }) }))
 		got := joinInOrder(t, f.db, nil,
 			func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "a"}) },
 			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
@@ -837,6 +838,9 @@ func TestBatchRunnerExitAnswersItsMembers(t *testing.T) {
 			if !hasRow(t, f.db, f.users, k) {
 				t.Errorf("row %d is not stored", k)
 			}
+		}
+		if !exited.Load() {
+			t.Error("the runner hook never ended a runner's goroutine")
 		}
 	})
 	t.Run("a rollback panic whose fence notice ends the goroutine", func(t *testing.T) {

@@ -152,7 +152,7 @@ func ownerOnly(l *slog.Logger, f *os.File, file string) (*filesafe.Reach, error)
 
 // releaseEngineFile unlocks and closes f, the descriptor an abandoned
 // engine took, so the next open can lock the file: the engine's close is
-// never called after its rollback panicked.
+// never called after its rollback panicked or ended its goroutine.
 func releaseEngineFile(f *os.File) {
 	if f == nil {
 		return

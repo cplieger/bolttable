@@ -809,8 +809,6 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 }
 
 func TestWriteHookGoexitLeavesNoEngineWriterHeld(t *testing.T) {
-	// observerExit ends the goroutine at the first transaction ID, and
-	// records that it did.
 	observerExit := func(observed *atomic.Bool) func() {
 		var once sync.Once
 		return bolttable.SetTxIDRecorder(func(int) { once.Do(func() { observed.Store(true); runtime.Goexit() }) })

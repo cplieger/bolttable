@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -360,55 +361,130 @@ func breakRootPage(t *testing.T, path string) {
 	}
 }
 
+// exitArm is the state an exit point of TestCommitStepExitKeepsItsOutcome
+// shares with its hooks: armed selects the test's write, fired counts the
+// exits, failing marks a failed commit whose meta check comes next.
+type exitArm struct {
+	armed, failing atomic.Bool
+	fired          atomic.Int32
+}
+
+// exit ends the goroutine once the test's write reaches the exit point.
+func (x *exitArm) exit() {
+	x.fired.Add(1)
+	runtime.Goexit()
+}
+
 // TestCommitStepExitKeepsItsOutcome ends the committing goroutine at each
-// call of the commit step that can end it once the engine committed. Each
-// fn runs once; a commit delivers once and never runs again; an unknown
-// one answers ErrCommitUnknown, fences the open and delivers its gap.
+// call of the commit step that can end it once the engine's Commit ran.
+// Each fn runs once; a commit the engine made delivers once and never runs
+// again; an unknown one answers ErrCommitUnknown, fences the open and
+// delivers its gap; an interrupted one answers ErrCommit and fences.
 func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
+	errFailed := errors.New("the commit failed")
+	const (
+		committed = iota
+		unknown
+		interrupted
+	)
 	for _, c := range []struct {
 		name    string
-		line    string // the log line that ends the goroutine; "" for none
-		meta    bool   // Faults.AfterMeta ends the goroutine
-		unknown bool   // Faults.AfterMeta answers the commit unknown
-		step    int    // the latch step whose hook ends the goroutine; 0 for none
+		outcome int
+		line    string // the log line that ends the goroutine
+		faults  func(x *exitArm) bolttabletest.Faults
+		hooks   func(t *testing.T, x *exitArm)
 	}{
 		{name: "the drift.flagged line", line: "bolttable.drift.flagged"},
-		{name: "Faults.AfterMeta", meta: true},
-		{name: "latch step 2", unknown: true, step: 2},
-		{name: "latch step 3", unknown: true, step: 3},
+		{name: "Faults.AfterMeta", faults: func(x *exitArm) bolttabletest.Faults {
+			return bolttabletest.Faults{AfterMeta: func(cm bolttabletest.Commit) bool {
+				if !cm.Library && x.armed.CompareAndSwap(true, false) {
+					x.exit()
+				}
+				return false
+			}}
+		}},
+		{name: "the commit hook after the engine's commit", hooks: func(t *testing.T, x *exitArm) {
+			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+				err := commit()
+				if err == nil && x.armed.CompareAndSwap(true, false) {
+					x.exit()
+				}
+				return err
+			}))
+		}},
+		{name: "latch step 2", outcome: unknown, faults: unknownAfterMeta, hooks: exitAtLatch(2)},
+		{name: "latch step 3", outcome: unknown, faults: unknownAfterMeta, hooks: exitAtLatch(3)},
+		{name: "latch step 3 of an interrupted commit", outcome: interrupted, hooks: func(t *testing.T, x *exitArm) {
+			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+				if x.armed.CompareAndSwap(true, false) {
+					panic("engine commit")
+				}
+				return commit()
+			}))
+			exitAtLatch(3)(t, x)
+		}},
+		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", hooks: func(t *testing.T, x *exitArm) {
+			// The failed commit's rollback panics, fencing the open first,
+			// and its meta check cannot read the file: an unknown commit
+			// whose own latch drops its cause.
+			failCommit(t, x, errFailed)
+			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
+				_ = rollback()
+				if x.failing.Load() {
+					panic("engine rollback")
+				}
+				return nil
+			}))
+			t.Cleanup(bolttable.SetBeginHook(func() error {
+				if x.failing.CompareAndSwap(true, false) {
+					return errors.New("the meta read failed")
+				}
+				return nil
+			}))
+		}},
+		{name: "the meta check after a failed commit", outcome: unknown, hooks: func(t *testing.T, x *exitArm) {
+			failCommit(t, x, errFailed)
+			t.Cleanup(bolttable.SetBeginHook(func() error {
+				if x.failing.CompareAndSwap(true, false) {
+					x.exit()
+				}
+				return nil
+			}))
+		}},
+		{name: "the rollback after a failed commit", outcome: unknown, hooks: func(t *testing.T, x *exitArm) {
+			failCommit(t, x, errFailed)
+			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
+				if x.failing.CompareAndSwap(true, false) {
+					x.exit()
+				}
+				return rollback()
+			}))
+		}},
 	} {
 		for _, mode := range []string{"Update", "Batch"} {
-			t.Run(c.name+" of an "+mode, func(t *testing.T) {
+			t.Run(c.name+", "+mode, func(t *testing.T) {
 				t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-				var armed atomic.Bool
+				x := &exitArm{}
+				log := &goexitLog{recorder: &recorder{}, name: c.line}
+				var seen changes
 				o := storeOptions()
-				o.Logger = slog.New(&goexitLog{recorder: &recorder{}, name: c.line})
-				f := fixtureWith(t, bolttabletest.WithFaults(o, bolttabletest.Faults{AfterMeta: func(cm bolttabletest.Commit) bool {
-					if cm.Library || !armed.CompareAndSwap(true, false) {
-						return false
-					}
-					if c.meta {
-						runtime.Goexit()
-					}
-					return c.unknown
-				}}))
+				o.Logger, o.OnCommit = slog.New(log), seen.onCommit
+				if c.faults != nil {
+					o = bolttabletest.WithFaults(o, c.faults(x))
+				}
+				f := fixtureWith(t, o)
 				// Row 9's DeleteDamaged flags the counters, so its commit logs
 				// drift.flagged.
 				plantRow(t, f.db, f.users, u64(9), []byte("{not json"))
-				if c.step != 0 {
-					var once sync.Once
-					t.Cleanup(bolttable.SetLatchHook(func(step int) {
-						if step == c.step {
-							once.Do(runtime.Goexit)
-						}
-					}))
+				if c.hooks != nil {
+					c.hooks(t, x)
 				}
 				var runs [3]atomic.Int32
 				var after atomic.Int32
 				write := func(k uint64) func(*bolttable.Tx) error {
 					return func(tx *bolttable.Tx) error {
 						runs[min(k, 2)].Add(1)
-						if k == 1 && c.line != "" {
+						if k == 1 && c.line == "bolttable.drift.flagged" {
 							if _, err := f.users.DeleteDamaged(tx, 9); err != nil {
 								return err
 							}
@@ -421,36 +497,46 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				}
 				members := 1
 				before := f.db.WriteHealth().Record()
-				armed.Store(true)
+				x.armed.Store(true)
 				if mode == "Update" {
 					exitsUnanswered(t, "the Update", func() { _ = f.db.Update(t.Context(), write(1)) })
 				} else {
 					members = 2
 					for i, ch := range joinInOrder(t, f.db, nil, write(1), write(2)) {
-						err := await(t, ch, "a member")
-						switch {
-						case c.unknown:
-							wantUnknown(t, fmt.Sprintf("member %d", i+1), err)
+						what := fmt.Sprintf("member %d", i+1)
+						switch err := await(t, ch, "a member"); {
+						case c.outcome == unknown:
+							wantUnknown(t, what, err)
+						case c.outcome == interrupted:
+							wantInterrupted(t, what, err, nil)
 						case err != nil:
-							t.Errorf("member %d = %v, want nil", i+1, err)
+							t.Errorf("%s = %v, want nil", what, err)
 						}
 					}
+				}
+				if n := x.fired.Load() + log.exits.Load(); n != 1 {
+					t.Fatalf("the exit point ended %d goroutines, want 1", n)
 				}
 				for k := 1; k <= members; k++ {
 					if n := runs[k].Load(); n != 1 {
 						t.Errorf("member %d's fn ran %d times, want once: a commit the engine made ran again", k, n)
 					}
 				}
-				if r := f.db.WriteHealth().Record(); c.meta && (!r.LastOK.After(before.LastOK) || r.Failing) {
-					t.Errorf("the write health after the exited AfterMeta = %+v, want the commit recorded as succeeded", r)
+				if r := f.db.WriteHealth().Record(); c.outcome == committed && (!r.LastOK.After(before.LastOK) || r.Failing) {
+					t.Errorf("the write health after the exit = %+v, want the commit recorded as succeeded", r)
 				}
 				next := make(chan error, 1)
 				go func() { next <- f.db.Update(t.Context(), write(7)) }()
 				err := await(t, next, "the next Update: the exited commit's delivery never ran")
-				if c.unknown {
+				if c.outcome != committed {
 					wantFenced(t, "the next Update", err)
 					if n := after.Load(); n != 0 {
-						t.Errorf("%d AfterCommit calls, want none after an unknown commit", n)
+						t.Errorf("%d AfterCommit calls, want none after a failed commit", n)
+					}
+					if gaps := slices.DeleteFunc(seen.all(), func(ch bolttable.Change) bool {
+						return ch.Reserved == nil || ch.Reserved.Kind != bolttable.ReservedGap
+					}); len(gaps) != map[bool]int{true: 1, false: 0}[c.outcome == unknown] {
+						t.Errorf("OnCommit received gap changes %+v, want one for an unknown commit and none for an interrupted one", gaps)
 					}
 					return
 				}
@@ -467,5 +553,68 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// unknownAfterMeta answers the test's write as a commit of unknown outcome.
+func unknownAfterMeta(x *exitArm) bolttabletest.Faults {
+	return bolttabletest.Faults{AfterMeta: func(cm bolttabletest.Commit) bool {
+		return !cm.Library && x.armed.CompareAndSwap(true, false)
+	}}
+}
+
+func exitAtLatch(step int) func(t *testing.T, x *exitArm) {
+	return func(t *testing.T, x *exitArm) {
+		var once sync.Once
+		t.Cleanup(bolttable.SetLatchHook(func(s int) {
+			if s == step {
+				once.Do(x.exit)
+			}
+		}))
+	}
+}
+
+// failCommit fails the engine's Commit of the test's write with err,
+// before it writes anything, and marks the meta check that follows.
+func failCommit(t *testing.T, x *exitArm, err error) {
+	t.Helper()
+	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+		if x.armed.CompareAndSwap(true, false) {
+			x.failing.Store(true)
+			return err
+		}
+		return commit()
+	}))
+}
+
+func TestDetachedDeliveryHoldsClose(t *testing.T) {
+	var armed atomic.Bool
+	db, users := callbackStore(t, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{AfterMeta: func(cm bolttabletest.Commit) bool {
+		if !cm.Library && armed.CompareAndSwap(true, false) {
+			runtime.Goexit()
+		}
+		return false
+	}}))
+	entered, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	armed.Store(true)
+	exitsUnanswered(t, "the Update", func() {
+		_ = db.Update(t.Context(), afterCommit(users, 1, func(context.Context) {
+			close(entered)
+			<-release
+		}))
+	})
+	await(t, entered, "the exited commit's AfterCommit")
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(closeContext(t)) }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close answered %v while the exited commit's delivery ran", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	releaseOnce()
+	if err := await(t, closed, "Close"); err != nil {
+		t.Errorf("Close = %v, want nil once the delivery finished", err)
 	}
 }

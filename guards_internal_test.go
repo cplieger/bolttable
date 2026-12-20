@@ -47,7 +47,7 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 			prev := rollbackHook
 			rollbackHook = func(func() error) error { panic(nil) }
 			defer func() { rollbackHook = prev }()
-			if pe := rollbackEngine(nil, func(*PanicError) {}); pe != nil {
+			if pe := rollbackEngine(nil, func(*PanicError, bool) {}); pe != nil {
 				return pe
 			}
 			return nil

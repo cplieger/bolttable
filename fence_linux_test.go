@@ -1262,3 +1262,16 @@ func TestFenceLatchExitMakesTheFormingGroupDue(t *testing.T) {
 	exitsUnanswered(t, "the Update", func() { _ = db.Update(t.Context(), putRow(users, 2, 1)) })
 	wantFenced(t, "the forming member", await(t, forming, "the forming member: the latch left its group forming"))
 }
+
+func TestRollbackPanicWithTheGoexitValueIsAPanic(t *testing.T) {
+	db, _ := callbackStore(t, storeOptions())
+	t.Cleanup(bolttable.SetRollbackPanicWith(bolttable.Goexit{}))
+	var ran atomic.Bool
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tx.AfterCommit(func(context.Context) { ran.Store(true) }) })
+	if !errors.Is(err, bolttable.ErrCommit) || !slices.Equal(panicValues(err), []any{bolttable.Goexit{}}) {
+		t.Errorf("Update = %v, want ErrCommit joined with the rollback's panic, whose value is Goexit", err)
+	}
+	if ran.Load() {
+		t.Error("the AfterCommit of a transaction whose rollback panicked ran")
+	}
+}

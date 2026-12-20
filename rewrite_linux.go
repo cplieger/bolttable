@@ -71,7 +71,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		if committed {
 			return
 		}
-		if pe := rollbackEngine(tx, func(*PanicError) { abandoned = true }); pe != nil {
+		if pe := rollbackEngine(tx, func(*PanicError, bool) { abandoned = true }); pe != nil {
 			err = errors.Join(err, pe)
 		}
 	}()
@@ -83,8 +83,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		return engineCause(lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, layout)))
 	})
 	if err == nil {
-		_, err = commitEngine(tx)
-		committed = err == nil
+		_, err = commitEngine(tx, func() { committed = true })
 	}
 	return err
 }

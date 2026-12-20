@@ -357,17 +357,16 @@ func (op *opening) birth(b *birth) (err error) {
 		if committed {
 			return
 		}
-		if pe := rollbackEngine(tx, op.ws.abandon); pe != nil {
+		if pe := rollbackEngine(tx, op.ws.abandonOnRollback); pe != nil {
 			err = errors.Join(err, pe)
 		}
 	}()
 	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
 		return werr
 	}
-	if _, cerr := commitEngine(tx); cerr != nil {
+	if _, cerr := commitEngine(tx, func() { committed = true }); cerr != nil {
 		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, cerr)
 	}
-	committed = true
 	return nil
 }
 

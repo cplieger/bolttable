@@ -240,6 +240,7 @@ func (r *runner) runAll() {
 			continue
 		}
 		d, err := r.db.commit(p)
+		p.ran = true
 		r.release()
 		r.handOver(d, p.answer(err))
 		d.run()
@@ -248,9 +249,8 @@ func (r *runner) runAll() {
 	r.sendSolo()
 }
 
-// handOver makes d answer the pending members err once it has run, then
-// send the failed ones to run alone; from here on d's delivery answers
-// them, even when a callback ends the runner's goroutine.
+// handOver makes d answer the pending members err, then send the failed
+// ones to run alone, once it has run: from here on d answers them.
 func (r *runner) handOver(d *delivery, err error) {
 	d.then = func() {
 		r.answerPending(err)
@@ -360,21 +360,21 @@ func (r *runner) sendSolo() {
 }
 
 // goexit is the runner's clean-up when its goroutine ends through
-// runtime.Goexit before the group's delivery runs. A commit the step
-// decided (DB.cleanUp) answers the members through its delivery, on a
-// library goroutine. Otherwise a member's fn ended it: that member
+// runtime.Goexit before the group's delivery runs. A commit step that
+// owned its outcome (DB.cleanUp) answers the members through its
+// delivery, on a library goroutine. Otherwise the current member, if any,
 // answers pe and gets no solo run, and every other waiting member runs
 // alone; a rollback panic joins pe and answers the others as
 // rolledBack's do.
 func (r *runner) goexit(pe *PanicError) {
-	var owed *delivery
-	// Deferred, so the members are answered even when the rollback itself
+	// Deferred, so the members are answered even when the clean-up itself
 	// ends the goroutine.
 	defer func() {
 		r.release()
-		if owed != nil {
-			r.handOver(owed, r.phys.answer(owed.answer))
-			owed.detach(owed.run)
+		if p := r.phys; p != nil && p.out != nil && !p.ran {
+			p.ran = true
+			r.handOver(p.out, p.answer(p.out.answer))
+			p.out.detach(p.out.run)
 			return
 		}
 		var rolled *PanicError
@@ -397,7 +397,7 @@ func (r *runner) goexit(pe *PanicError) {
 		r.sendSolo()
 	}()
 	if r.phys != nil {
-		owed = r.db.cleanUp(r.phys)
+		r.db.cleanUp(r.phys)
 	}
 }
 

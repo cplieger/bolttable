@@ -33,7 +33,7 @@ type physical struct {
 	// unknown, so it may be on disk.
 	interrupted bool
 	unknown     bool
-	committed   bool // the engine's Commit succeeded
+	committed   bool // the engine's own Commit returned nil
 	ran         bool // out's owner ran it or handed it on
 	cleared     bool // a run's Tx.Clear moved buckets into the retired area
 	stamped     bool
@@ -51,8 +51,8 @@ var (
 )
 
 // errAbandoned is the begin refused on an abandoned engine, whose writer
-// lock a panicked rollback still holds.
-var errAbandoned = errors.New("the engine's rollback panicked")
+// lock a rollback that panicked or ended its goroutine still holds.
+var errAbandoned = errors.New("the engine's rollback panicked or ended its goroutine")
 
 // beginWrite begins an engine write transaction whose rollback panic goes
 // to panicked; the caller holds the writer. A test's ID observer that ends
@@ -84,6 +84,9 @@ func (h *handle) beginWrite(panicked func(*PanicError)) (*physical, error) {
 // the rollback left held.
 func (ws *writeState) abandon(*PanicError) { ws.abandoned.Store(true) }
 
+// abandonOnRollback is abandon as rollbackEngine calls it.
+func (ws *writeState) abandonOnRollback(pe *PanicError, _ bool) { ws.abandon(pe) }
+
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
 func (db *DB) beginWrite() (*physical, error) {
@@ -95,23 +98,24 @@ func (db *DB) beginWrite() (*physical, error) {
 	return p, nil
 }
 
-// commit is the commit step under the writer for p's runs: the stamp
-// record, the engine commit, then settle, then one drift.flagged line per
-// table whose flags the commit made durable, all before the caller
-// releases the writer and runs the delivery. A failed or unknown commit
-// logs no line, leaves the last stamp unchanged and delivers no run;
-// latchFailed fences the open after an unknown or interrupted one. The
-// caller joins a rollback's panic into the answer (physical.answer).
+// commit is the commit step under the writer for p's runs. Each outcome
+// is owned as p.out before any call that can end the goroutine: a
+// success is settled before its drift.flagged lines, a failure's delivery
+// before latchFailed fences the open. A failed commit leaves the last
+// stamp unchanged and delivers no run. The caller joins a rollback's
+// panic into the answer (physical.answer).
 func (db *DB) commit(p *physical) (*delivery, error) {
 	if err := p.writeStamp(); err != nil {
+		db.failed(p, err)
 		p.rollback()
-		return db.writer.waiting(db), err
+		return p.out, err
 	}
 	if err := db.handle.commit(p, false); err != nil {
-		if d := db.latchFailed(p, err); d != nil {
-			return d, err
+		if !p.unknown {
+			db.failed(p, err)
 		}
-		return db.writer.waiting(db), err
+		db.latchFailed(p, err)
+		return p.out, err
 	}
 	d := db.settle(p)
 	for _, f := range p.flagged {
@@ -135,21 +139,34 @@ func (db *DB) settle(p *physical) *delivery {
 	return p.out
 }
 
+// failed owns the delivery of p's failed commit as p.out: it waits for
+// the chain and answers err.
+func (db *DB) failed(p *physical, err error) {
+	p.out = db.writer.waiting(db)
+	p.out.answer = err
+}
+
+// errCommitCut answers the calls of a failed commit whose step ended
+// before the meta check placed the failure.
+var errCommitCut = fmt.Errorf("%w: the commit step ended before its outcome was known", ErrCommitUnknown)
+
 // cleanUp is the clean-up of p's owner on its way out, under the writer:
-// p rolled back unless its engine commit succeeded, and a commit cut
-// before it settled (a Faults.AfterMeta that ended the goroutine) settled.
-// It answers the delivery the owner has not run, nil for none, for the
-// owner to run once it releases the writer.
-func (db *DB) cleanUp(p *physical) *delivery {
+// p rolled back unless the engine committed it, and a commit step cut
+// before it owned its outcome given one. A commit the engine made (a hook
+// ended the goroutine after it) is settled; a failed commit the meta check
+// never placed is an unknown commit. The owner then runs p.out, unless it
+// already ran it (p.ran), once it releases the writer.
+func (db *DB) cleanUp(p *physical) {
 	p.rollback()
-	if p.committed && p.out == nil {
+	switch {
+	case p.out != nil:
+	case p.committed:
+		db.ws.health.succeeded()
 		db.settle(p)
+	case p.unknown && len(p.runs) > 0:
+		db.ws.health.failed(errCommitCut)
+		db.latchUnknown(p, errCommitCut)
 	}
-	if p.out == nil || p.ran {
-		return nil
-	}
-	p.ran = true
-	return p.out
 }
 
 // rollback rolls the engine transaction back once; a panic in the
@@ -160,8 +177,8 @@ func (p *physical) rollback() {
 		return
 	}
 	p.ended = true
-	_ = rollbackEngine(p.tx, func(pe *PanicError) {
-		if _, exit := pe.Value.(Goexit); !exit {
+	_ = rollbackEngine(p.tx, func(pe *PanicError, exited bool) {
+		if !exited {
 			p.rolled = pe
 		}
 		p.panicked(pe)
@@ -180,14 +197,14 @@ func (p *physical) answer(err error) error {
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
 // Either a panic or a Goexit there may leave the engine's writer lock
-// held, so it first goes to abandon: a Goexit's report before the
-// goroutine unwinds past this call, so every owner's clean-up sees the
-// engine abandoned.
-func rollbackEngine(tx *bbolt.Tx, abandon func(*PanicError)) *PanicError {
+// held, so it first goes to abandon, exited telling the two apart: a
+// Goexit's report before the goroutine unwinds past this call, so every
+// owner's clean-up sees the engine abandoned.
+func rollbackEngine(tx *bbolt.Tx, abandon func(pe *PanicError, exited bool)) *PanicError {
 	returned := false
 	defer func() {
 		if !returned {
-			abandon(recoveredPanic(Goexit{}))
+			abandon(recoveredPanic(Goexit{}), true)
 		}
 	}()
 	pe := enginePanic(catch(func() {
@@ -199,7 +216,7 @@ func rollbackEngine(tx *bbolt.Tx, abandon func(*PanicError)) *PanicError {
 	}))
 	returned = true
 	if pe != nil {
-		abandon(pe)
+		abandon(pe, false)
 	}
 	return pe
 }
@@ -240,10 +257,9 @@ func (h *handle) commit(p *physical, library bool) error {
 		ws.faults.BeforeMeta(a)
 	}
 	attempted := p.tx.ID()
-	recovered, cause := commitEngine(p.tx)
+	recovered, cause := commitEngine(p.tx, func() { p.ended, p.committed = true, true })
 	var err error
 	if cause == nil {
-		p.ended, p.committed = true, true
 		if !ws.afterMeta(a) {
 			ws.health.succeeded()
 			return nil
@@ -251,13 +267,13 @@ func (h *handle) commit(p *physical, library bool) error {
 		err = errAfterMetaFault
 		p.unknown = true
 	} else {
+		p.unknown = true // until the meta check places the failure (DB.cleanUp)
 		p.rollback()
 		if h.metaCheck(attempted) == commitKnown {
 			err = fmt.Errorf("%w: %w", ErrCommit, cause)
-			p.interrupted = recovered
+			p.unknown, p.interrupted = false, recovered
 		} else {
 			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
-			p.unknown = true
 		}
 	}
 	ws.health.failed(err)
@@ -293,12 +309,21 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine commits tx, through commitHook when a test set one.
-func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
-	if commitHook != nil {
-		return guardCommit(func() error { return commitHook(tx.Commit) })
+// commitEngine commits tx, through commitHook when a test set one, calling
+// committed as soon as the engine's own Commit returns nil, so a hook
+// that then ends the goroutine leaves it known.
+func commitEngine(tx *bbolt.Tx, committed func()) (recovered bool, err error) {
+	commit := func() error {
+		err := tx.Commit()
+		if err == nil {
+			committed()
+		}
+		return err
 	}
-	return guardCommit(tx.Commit)
+	if commitHook != nil {
+		return guardCommit(func() error { return commitHook(commit) })
+	}
+	return guardCommit(commit)
 }
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault

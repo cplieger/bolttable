@@ -354,10 +354,13 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 			path, build := clearedStore(t, 10)
 			f := &failingFirst{n: c.failures}
 			var committing atomic.Bool
+			var exitAt atomic.Int64
 			fault := f.fault
 			switch {
 			case c.meta:
-				fault = func() error { committing.Store(true); return f.fault() }
+				// A second of bubble time first, so the open's own records
+				// are older than the deletion's.
+				fault = func() error { time.Sleep(time.Second); committing.Store(true); return f.fault() }
 			case c.line == "":
 				fault = func() error { f.fault(); runtime.Goexit(); return nil }
 			}
@@ -372,6 +375,7 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 					},
 					AfterMeta: func(cm bolttabletest.Commit) bool {
 						if cm.Library && committing.CompareAndSwap(true, false) {
+							exitAt.Store(time.Now().UnixNano())
 							runtime.Goexit()
 						}
 						return false
@@ -382,6 +386,9 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 				db, err := openWith(t, path, build, o)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if c.meta {
+					time.Sleep(2 * time.Second) // past the fault's second
 				}
 				synctest.Wait()
 				closed := make(chan error, 1)
@@ -398,7 +405,7 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrMaintenanceExit) {
 					t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
 				}
-				if r := db.WriteHealth().Record(); c.meta && (r.LastOK.IsZero() || r.Failing) {
+				if r := db.WriteHealth().Record(); c.meta && (r.LastOK.Before(time.Unix(0, exitAt.Load())) || r.Failing) {
 					t.Errorf("the write health after the exited AfterMeta = %+v, want its commit recorded as succeeded", r)
 				}
 			})

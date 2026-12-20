@@ -240,7 +240,6 @@ func (r *runner) runAll() {
 			continue
 		}
 		d, err := r.db.commit(p)
-		p.ran = true
 		r.release()
 		r.handOver(d, p.answer(err))
 		d.run()
@@ -249,8 +248,8 @@ func (r *runner) runAll() {
 	r.sendSolo()
 }
 
-// handOver makes d answer the pending members err, then send the failed
-// ones to run alone, once it has run: from here on d answers them.
+// handOver gives d, once it has run, the pending members' answer err and
+// the failed members' solo runs: from here on d owns them.
 func (r *runner) handOver(d *delivery, err error) {
 	d.then = func() {
 		r.answerPending(err)

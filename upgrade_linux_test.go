@@ -928,3 +928,68 @@ func TestUpgradeReport(t *testing.T) {
 		t.Errorf("the next clear's Attempt = %d, want 2", next.Attempt)
 	}
 }
+
+func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	// Two 600 KiB rows pass the 1 MiB bound together, and the 1.5 MiB row
+	// is past it alone: each is deleted in a transaction of its own.
+	big, larger := string(make([]byte, 600<<10)), string(make([]byte, 3<<19))
+	putRows(t, path, "app", "app.t", map[uint64]string{1: big, 2: big, 3: larger})
+	rec := &retiredTxs{}
+	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if keys := rec.seen(); !slices.Equal(keys, []int{1, 1, 1}) {
+		t.Errorf("the deletion's transactions deleted %v keys, want [1 1 1]: no transaction passes 1 MiB but by its first key", keys)
+	}
+}
+
+func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
+	cl := clearable()
+	full := errors.New("no space left on device")
+	for _, c := range []struct {
+		name     string
+		failures int32
+		want     error
+	}{
+		{name: "three failures in a row, then a commit", failures: 3},
+		{name: "a fourth failure in a row", failures: 4, want: full},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := createContract(t, cl)
+			putRows(t, path, "app", "app.t", manyRows(10))
+			var txs atomic.Int32
+			o := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error {
+				if txs.Add(1) <= c.failures {
+					return full
+				}
+				return nil
+			})
+			synctest.Test(t, func(t *testing.T) {
+				db, err := openWith(t, path, revised(cl, "app.t", "b"), o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, c.want) {
+					t.Errorf("the deletion stopped with %v, want %v: a failed transaction is retried three times", err, c.want)
+				}
+				if err := db.Close(closeContext(t)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if n := txs.Load(); n != 4 {
+				t.Errorf("the deletion ran %d transactions, want 4: the first and three retries", n)
+			}
+			if left, _ := retiredKeys(t, path); (left == 0) != (c.want == nil) {
+				t.Errorf("%d retired keys left, want them gone only when a retry committed", left)
+			}
+		})
+	}
+}

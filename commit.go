@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -27,8 +28,10 @@ type physical struct {
 	keep     uint64 // the handle's, which logChange and logMark trim by
 	ended    bool
 	// interrupted: a fault or a panic ended the engine's Commit, which the
-	// meta check read as not committed.
+	// meta check read as not committed; unknown: the Commit's outcome is
+	// unknown, so it may be on disk.
 	interrupted bool
+	unknown     bool
 	cleared     bool // a run's Tx.Clear moved buckets into the retired area
 	stamped     bool
 	headRead    bool
@@ -92,7 +95,7 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 		p.rollback()
 		return db.writer.waiting(db), err
 	}
-	if err := db.handle.commit(p, false); err != nil {
+	if err := db.handle.commit(context.Background(), p, false); err != nil {
 		if d := db.latchFailed(p, err); d != nil {
 			return d, err
 		}
@@ -161,18 +164,24 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 
 // commit is the commit step for p, whose runs all succeeded, under the
 // writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown, each
-// recorded in the open's write health with the attempt the faults see. A
-// transaction with no engine write rolls back, records nothing and
-// answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
-// pages even when nothing changed (tx.go, commitFreelist); a panic in that
-// rollback answers ErrCommit, beside which the caller joins the panic.
-func (h *handle) commit(p *physical, library bool) error {
+// recorded in the open's write health with the attempt the faults see, or
+// ctx's error when it ended first, which rolls p back before the attempt
+// is numbered. A transaction with no engine write rolls back, records
+// nothing and answers nil, since bbolt v1.5.1's Tx.Commit syncs the
+// freelist and meta pages even when nothing changed (tx.go,
+// commitFreelist); a panic in that rollback answers ErrCommit, beside
+// which the caller joins the panic.
+func (h *handle) commit(ctx context.Context, p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
 		if p.rolled != nil {
 			return fmt.Errorf("%w: the rollback of a transaction with no write panicked", ErrCommit)
 		}
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		p.rollback()
+		return err
 	}
 	ws := h.ws
 	a := ws.attempt(p.runs, library)
@@ -189,6 +198,7 @@ func (h *handle) commit(p *physical, library bool) error {
 			return nil
 		}
 		err = errAfterMetaFault
+		p.unknown = true
 	} else {
 		p.rollback()
 		if h.metaCheck(attempted) == commitKnown {
@@ -196,6 +206,7 @@ func (h *handle) commit(p *physical, library bool) error {
 			p.interrupted = recovered
 		} else {
 			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
+			p.unknown = true
 		}
 	}
 	ws.health.failed(err)

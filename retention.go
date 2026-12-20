@@ -170,7 +170,7 @@ func (db *DB) logTrimTx() (_ *delivery, _ logTrimTx, err error) {
 		return nil, logTrimTx{}, err
 	}
 	p.writes = c.keys
-	if err := db.handle.commit(p, true); err != nil {
+	if err := db.handle.commit(context.Background(), p, true); err != nil {
 		return db.latchFailed(p, err), logTrimTx{}, err
 	}
 	return nil, c, nil

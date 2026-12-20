@@ -156,7 +156,7 @@ func (db *DB) latchUnknown(runs []*Tx, cause error) *delivery {
 // other failure fences nothing.
 func (db *DB) latchFailed(p *physical, err error) *delivery {
 	switch {
-	case errors.Is(err, ErrCommitUnknown):
+	case p.unknown:
 		return db.latchUnknown(p.runs, err)
 	case p.interrupted:
 		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)

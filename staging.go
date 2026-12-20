@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -53,10 +54,10 @@ func stagedTables(builds []*indexDef) []*stagedTable {
 // transaction; the first takes the attempt number and writes attempt. A
 // row that does not parse or decode gives no entries and is counted
 // damaged, and a staged table's damage replaces the decode pass's.
-func (p *plan) stage(ctx context.Context, h *handle) error {
+func (p *plan) stage(ctx context.Context, u *upgrading) error {
 	n := 0
 	for _, t := range p.staged {
-		if err := p.stageTable(ctx, h, t, &n); err != nil {
+		if err := p.stageTable(ctx, u, t, &n); err != nil {
 			return err
 		}
 	}
@@ -74,15 +75,12 @@ func (p *plan) stage(ctx context.Context, h *handle) error {
 
 // stageTable runs t's chunks until its rows end, n counting the open's
 // chunks.
-func (p *plan) stageTable(ctx context.Context, h *handle, t *stagedTable, n *int) error {
+func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *int) error {
 	var after []byte
 	for done := false; !done; {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		*n++
 		var c chunkResult
-		if err := libraryTx(ctx, h, seam.StepChunk, *n, func(ph *physical) (err error) {
+		if err := u.tx(ctx, seam.StepChunk, *n, func(ph *physical) (err error) {
 			c, err = p.chunk(ph, t, after)
 			return err
 		}); err != nil {
@@ -274,12 +272,25 @@ func (d *tableDef) stagingRefusal(ix *indexDef, key string, err error) error {
 	return &ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}
 }
 
-// retireAttempt is step 2 of the upgrade at open: in one library write
+// upgrading is one open's upgrade on h. halt records a failure after which
+// the open writes nothing more on its engine and leaves its attempt to the
+// next open: a simulated crash, or a library commit whose outcome is
+// unknown or that a fault or a panic ended inside the engine, whose
+// in-memory state may still hold the pages that commit took. unknown
+// records such a commit whose outcome is unknown. Both come from this
+// open's own steps, never from an error a callback answered.
+type upgrading struct {
+	h       *handle
+	halt    bool
+	unknown bool
+}
+
+// retire is step 2 of the upgrade at open: in one library write
 // transaction it moves an earlier attempt's staging bucket whole into
 // retired/<attempt>/ under its own name and deletes attempt. A file with no
 // attempt writes nothing, and no context stops it.
-func retireAttempt(h *handle) error {
-	return libraryTx(context.Background(), h, seam.StepRetireAttempt, 0, func(ph *physical) error {
+func (u *upgrading) retire() error {
+	return u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
 		lib := ph.tx.Bucket(libraryBucket)
 		a := lib.Get(attemptKeyName)
 		if a == nil {
@@ -302,56 +313,72 @@ func retireAttempt(h *handle) error {
 	})
 }
 
-// libraryTx runs write in one library write transaction of h and commits
-// it, asking the test fault at step's n-th run and checking ctx just before
-// the commit; a write that changes nothing commits nothing.
-func libraryTx(ctx context.Context, h *handle, step uint8, n int, write func(ph *physical) error) (err error) {
-	ph, err := h.beginWrite()
-	if err != nil {
-		return err
+// tx runs write in one library write transaction of u's handle and
+// commits it, ctx stopping it before the write and at the commit step, the
+// test fault asked at step's n-th run; a write that changes nothing commits
+// nothing. A failure is answered as upgradeFailed classes it.
+func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *physical) error) (err error) {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	ph, berr := u.h.beginWrite()
+	if berr != nil {
+		return upgradeFailed(berr, nil)
 	}
 	defer func() {
 		ph.rollback()
-		err = ph.answer(err)
+		err = upgradeFailed(err, ph.rolled)
 	}()
-	if err := guardFault("upgrade", func() error { return write(ph) }); err != nil {
-		return err
+	if werr := guardFault("upgrade", func() error { return write(ph) }); werr != nil {
+		return werr
 	}
-	if err := h.ws.upgradeFault(step, n); err != nil {
-		return err
+	if ferr := u.fault(step, n); ferr != nil {
+		return ferr
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := h.commit(ph, true); err != nil {
-		if ph.interrupted || errors.Is(err, ErrCommitUnknown) {
-			return halted{err}
-		}
-		return err
-	}
-	return nil
+	err = u.h.commit(ctx, ph, true)
+	u.halt = u.halt || ph.interrupted || ph.unknown
+	u.unknown = u.unknown || ph.unknown
+	return err
 }
 
-// halted is a failure after which an open writes nothing more on its
-// engine and leaves its attempt to the next open: a simulated crash, or a
-// library commit whose outcome is unknown or that a fault or a panic ended
-// inside the engine, whose in-memory state may still hold the pages that
-// commit took.
-type halted struct{ error }
+// upgradeFailed is the open's answer to one failed operation of its
+// upgrade, from its own outcome err and the panic of its transaction's
+// rollback, rolled, each classed alone: a declaration's refusal (a
+// *ContractError) and a context error stay the caller's own, any other
+// failure joins under ErrUpgrade, and rolled, a storage failure, joins
+// under ErrUpgrade beside either. nil when neither failed.
+func upgradeFailed(err error, rolled *PanicError) error {
+	if err == nil && rolled == nil {
+		return nil
+	}
+	if _, refused := errors.AsType[*ContractError](err); refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if rolled == nil {
+			return err
+		}
+		return errors.Join(err, fmt.Errorf("%w: %w", ErrUpgrade, rolled))
+	}
+	if rolled != nil {
+		err = errors.Join(err, rolled)
+	}
+	return fmt.Errorf("%w: %w", ErrUpgrade, err)
+}
 
-func (e halted) Unwrap() error { return e.error }
+// fault asks the test fault at step's n-th run; a crash it answers halts
+// the upgrade.
+func (u *upgrading) fault(step uint8, n int) error {
+	err := u.h.ws.upgradeFault(step, n)
+	if errors.Is(err, seam.ErrCrash) {
+		u.halt = true
+	}
+	return err
+}
 
-// upgradeFault asks the test fault at step's n-th run, a crash it answers
-// halting the work; nil outside tests.
+// upgradeFault asks the test fault at step's n-th run; nil outside tests.
 func (ws *writeState) upgradeFault(step uint8, n int) error {
 	if ws.faults.Upgrade == nil {
 		return nil
 	}
-	err := ws.faults.Upgrade(step, n)
-	if errors.Is(err, seam.ErrCrash) {
-		return halted{err}
-	}
-	return err
+	return ws.faults.Upgrade(step, n)
 }
 
 // moveStaged moves each staged bucket of p from staging into its live

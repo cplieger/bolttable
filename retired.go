@@ -120,15 +120,15 @@ func (p *plan) recreateCleared(tx *bbolt.Tx, seqs map[string]uint64) error {
 }
 
 // The retired area's deletion's bounds: each transaction deletes at
-// most retiredChunkKeys keys or retiredChunkBytes bytes, because it runs
-// beside the app's calls and a writer queued behind it waits at most one
-// transaction; a failed transaction is retried after retiredRetryWait,
-// and the retiredFailures-th failure in a row stops the deletion until
-// the next open.
+// most retiredChunkKeys keys or retiredChunkBytes bytes, a single larger
+// entry alone, because it runs beside the app's calls and a writer queued
+// behind it waits at most one transaction; a failed transaction is retried
+// after retiredRetryWait up to retiredRetries times in a row, and the
+// failure after them stops the deletion until the next open.
 const (
 	retiredChunkKeys  = 1000
 	retiredChunkBytes = 1 << 20
-	retiredFailures   = 3
+	retiredRetries    = 3
 	retiredRetryWait  = time.Second
 )
 
@@ -152,6 +152,7 @@ type retiredRun struct {
 	running bool
 	again   bool
 	closing bool // it stopped because the handle was draining or closed
+	stopped bool // it stopped for good, until the next open: no start runs it again
 }
 
 // admitRetired starts the deletion at the open's admission when retired/
@@ -163,11 +164,14 @@ func (db *DB) admitRetired() {
 }
 
 // startRetired starts the deletion, or makes the running one walk
-// retired/ again.
+// retired/ again; a deletion that stopped for good stays stopped.
 func (db *DB) startRetired() {
 	r := &db.retired
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopped {
+		return
+	}
 	if r.running {
 		r.again = true
 		return
@@ -217,7 +221,7 @@ func (db *DB) deleteRetired(h *holder, done chan struct{}) {
 			r.mu.Unlock()
 			continue
 		}
-		r.running, r.err, r.closing = false, err, closing
+		r.running, r.err, r.closing, r.stopped = false, err, closing, err != nil && !closing
 		r.mu.Unlock()
 		if err == nil {
 			eventRetiredDeleted.log(db.writer.logger, strconv.Itoa(deleted))
@@ -247,7 +251,7 @@ func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error
 			return false, errors.Join(err, stop)
 		}
 		return false, err
-	case *failures+1 < retiredFailures:
+	case *failures < retiredRetries:
 		*failures++
 		eventRetiredRetried.log(db.writer.logger, errorType(err))
 		if db.retiredPause() {
@@ -335,7 +339,7 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 	if err := db.ws.upgradeFault(seam.StepRetiredChunk, db.retired.chunks); err != nil {
 		return nil, 0, false, err
 	}
-	if err := db.handle.commit(p, true); err != nil {
+	if err := db.handle.commit(context.Background(), p, true); err != nil {
 		return db.latchFailed(p, err), c.keys, false, err
 	}
 	return nil, c.keys, finished, nil
@@ -344,8 +348,10 @@ func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
 // retiredChunk counts one transaction's deletions against its bounds.
 type retiredChunk struct{ keys, bytes, writes int }
 
-func (c *retiredChunk) full() bool {
-	return c.keys >= retiredChunkKeys || c.bytes >= retiredChunkBytes
+// fits reports whether the transaction can delete one more entry of n
+// bytes within its bounds; its first entry always fits.
+func (c *retiredChunk) fits(n int) bool {
+	return c.keys == 0 || c.keys < retiredChunkKeys && c.bytes+n <= retiredChunkBytes
 }
 
 // retire deletes retired/ under lib as far as the chunk's bounds allow,
@@ -384,7 +390,7 @@ func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 			c.writes++
 			continue
 		}
-		if c.full() {
+		if !c.fits(len(k) + len(v)) {
 			return false, nil
 		}
 		if err := cur.Delete(); err != nil {

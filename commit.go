@@ -22,10 +22,10 @@ type physical struct {
 	rolled   *PanicError                  // that panic: the call that owns p answers it, a DB's fence carries it
 	incident *PanicError                  // a rollback's panic or Goexit inside the commit step, which the step's placement fences
 	out      *delivery                    // the delivery the commit step prepared, taken once by its owner (handOff)
+	res      commitResult                 // the commit step's result
 	flagged  []driftFlag                  // the tables whose drift flags this transaction wrote, each once
 	runs     []*Tx                        // the runs that succeeded in this transaction, in join order
 	head     head                         // the head as the last run reserved it, read once
-	res      commitResult                 // the commit step's result
 	stamp    int64
 	writes   int
 	keep     uint64 // the handle's, which logChange and logMark trim by
@@ -55,8 +55,8 @@ const (
 // commitResult is the commit step's result: its state and the answer to
 // its calls, nil for commitNoWrite and commitDone.
 type commitResult struct {
-	state commitState
 	err   error
+	state commitState
 }
 
 // fences reports whether r fences the open.
@@ -152,7 +152,7 @@ func (db *DB) attempt(p *physical, library bool) {
 	p.inStep = true
 	defer db.place(p, library)
 	if err := p.writeStamp(); err != nil {
-		p.res = commitResult{commitRejected, err}
+		p.res = commitResult{state: commitRejected, err: err}
 		return
 	}
 	_ = db.handle.commit(p, library)
@@ -323,7 +323,7 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 // freelist and meta pages even then (tx.go, commitFreelist).
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
-		p.res = commitResult{commitRejected, errNoWriteRollback}
+		p.res = commitResult{state: commitRejected, err: errNoWriteRollback}
 		p.rollback()
 		if p.rolled == nil {
 			p.res = commitResult{state: commitNoWrite}
@@ -340,18 +340,18 @@ func (h *handle) commit(p *physical, library bool) error {
 	recovered, cause := commitEngine(p.tx, commitHook, &p.res.state, &p.ended)
 	switch {
 	case cause == nil && ws.faults.AfterMeta != nil && ws.faults.AfterMeta(a):
-		p.res = commitResult{commitUnknown, errAfterMetaFault}
+		p.res = commitResult{state: commitUnknown, err: errAfterMetaFault}
 	case cause == nil:
 		p.res.state = commitDone
 	default:
 		p.rollback()
 		switch {
 		case !h.metaBefore(attempted):
-			p.res = commitResult{commitUnknown, fmt.Errorf("%w: %w", ErrCommitUnknown, cause)}
+			p.res = commitResult{state: commitUnknown, err: fmt.Errorf("%w: %w", ErrCommitUnknown, cause)}
 		case recovered:
-			p.res = commitResult{commitInterrupted, fmt.Errorf("%w: %w", ErrCommit, cause)}
+			p.res = commitResult{state: commitInterrupted, err: fmt.Errorf("%w: %w", ErrCommit, cause)}
 		default:
-			p.res = commitResult{commitRejected, fmt.Errorf("%w: %w", ErrCommit, cause)}
+			p.res = commitResult{state: commitRejected, err: fmt.Errorf("%w: %w", ErrCommit, cause)}
 		}
 	}
 	return p.res.err
@@ -364,7 +364,7 @@ func (h *handle) commit(p *physical, library bool) error {
 func (ws *writeState) recorded(r *commitResult) {
 	switch r.state {
 	case commitInFlight:
-		*r = commitResult{commitUnknown, errCommitCut}
+		*r = commitResult{state: commitUnknown, err: errCommitCut}
 	case commitEngineOK:
 		r.state = commitDone
 	}

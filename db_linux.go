@@ -97,9 +97,8 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	return op.newDB(as, epoch), nil
 }
 
-// newDB is the DB of the open op completed, serving as. A plain open
-// admits it here, so its retired deletion and log trim start; a Live's
-// start at the Live's admission.
+// newDB is the DB of the open op completed, serving as, its retired
+// deletion and log trim pending until the open admits calls.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
@@ -122,15 +121,9 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
 	db.damage = &logDamage{logger: op.logger}
-	db.retired.left, db.logTrim.left = op.retired, op.logTrim
-	db.resume = func() {
-		db.resumeRetired()
-		db.resumeLogTrim()
-	}
-	if as.live == nil {
-		db.admitRetired()
-		db.admitLogTrim()
-	}
+	db.retired = maintenance{work: &retiredWork, pending: op.retired}
+	db.logTrim = maintenance{work: &logTrimWork, pending: op.logTrim}
+	db.resume = db.resumeMaintenance
 	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.pgSize}
 	return db
 }
@@ -423,8 +416,8 @@ func (op *opening) planningRead() error {
 }
 
 // upgrade runs the upgrade's steps after the plan: an earlier attempt
-// retired, staging, the copy and the commit point, each failure answered
-// as upgradeFailed classes it. A failure after staging wrote attempt
+// retired, staging, the copy and the commit point, each failure classed
+// by its own outcome. A failure after staging wrote attempt
 // retires this attempt at once, unless u halted, which leaves it for the
 // next open.
 func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
@@ -450,11 +443,14 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 	}
 	if len(p.cleared) > 0 {
 		if err := u.fault(seam.StepCopy, 0); err != nil {
-			return upgradeFailed(op.ctx, err, nil)
+			return opFailed.answer(err, nil)
 		}
-		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
-		if err != nil {
-			return upgradeFailed(op.ctx, err, nil)
+		c, ended, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
+		switch {
+		case ended:
+			return opCancelled.answer(err, nil)
+		case err != nil:
+			return opFailed.answer(err, nil)
 		}
 		op.copy = c
 	}

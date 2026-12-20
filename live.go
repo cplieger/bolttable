@@ -400,8 +400,7 @@ func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 	l.mu.Lock()
 	l.open, l.admitting, l.err, l.drained = db, true, nil, nil
 	l.mu.Unlock()
-	db.admitRetired()
-	db.admitLogTrim()
+	db.admitMaintenance()
 	return nil
 }
 

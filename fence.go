@@ -80,6 +80,7 @@ func (f *fence) refuse(ctx context.Context) error {
 // forever on its own writer lock.
 type writeState struct {
 	fence     atomic.Pointer[fence]
+	fenced    chan struct{} // closed when the first fence is published
 	faults    seam.Faults
 	health    *WriteHealth
 	attempts  uint64
@@ -89,7 +90,7 @@ type writeState struct {
 // newWriteState is an open's write state recording into h, whose fence
 // becomes the open's.
 func newWriteState(f seam.Faults, h *WriteHealth) *writeState {
-	ws := &writeState{faults: f, health: h}
+	ws := &writeState{faults: f, health: h, fenced: make(chan struct{})}
 	h.fence.Store(&ws.fence)
 	return ws
 }
@@ -148,16 +149,19 @@ func (db *DB) latchUnknown(runs []*Tx, cause error) *delivery {
 }
 
 // latchFailed fences the open after p's commit failed with err, under the
-// writer: an unknown commit over its gap delivery, which it answers for
-// the caller to run once it releases the writer; a commit the engine did
-// not finish with no delivery, since bbolt's public Rollback keeps the
-// pages that commit took out of its in-memory freelist (bbolt v1.5.1
-// tx.go, nonPhysicalRollback), which a later commit would store. Any
-// other failure fences nothing.
+// writer: an unknown commit of runs over its gap delivery, which it
+// answers for the caller to run once it releases the writer; an unknown
+// library commit, which has no revision to report, and a commit the
+// engine did not finish, over the delivery tail with no delivery of their
+// own. bbolt's public Rollback keeps the pages an unfinished commit took
+// out of its in-memory freelist (bbolt v1.5.1 tx.go, nonPhysicalRollback),
+// which a later commit would store. Any other failure fences nothing.
 func (db *DB) latchFailed(p *physical, err error) *delivery {
 	switch {
-	case p.unknown:
+	case p.unknown && len(p.runs) > 0:
 		return db.latchUnknown(p.runs, err)
+	case p.unknown:
+		db.latch(err, "commit_unknown", nil, db.writer.tail)
 	case p.interrupted:
 		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)
 	}
@@ -169,11 +173,15 @@ func (db *DB) latchFailed(p *physical, err error) *delivery {
 // is logged and dropped, and the fence then waits for its delivery too.
 func (db *DB) latch(cause error, code string, labels []string, delivered <-chan struct{}) {
 	f := &fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: delivered}
-	if old := db.ws.fence.Load(); old != nil {
+	old := db.ws.fence.Load()
+	if old != nil {
 		eventFenceCauseDropped.log(db.writer.logger, code)
 		f.err = old.err
 	}
 	db.ws.fence.Store(f)
+	if old == nil {
+		close(db.ws.fenced)
+	}
 	if latchHook != nil {
 		latchHook(3)
 	}

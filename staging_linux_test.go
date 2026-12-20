@@ -550,6 +550,67 @@ func TestInterruptedUpgrade(t *testing.T) {
 		finish(t, path)
 		sameLive(t, path, "after the next open", want)
 	})
+	// A hook that ends the open's context and answers its error fails the
+	// operation it runs in: only the open's own two checks answer a
+	// cancellation.
+	for _, c := range []struct {
+		name string
+		kind bolttabletest.UpgradeStepKind
+		in   string // "commit": the engine's commit answers it; "step": the step's fault does
+	}{
+		{name: "a chunk's commit failure as the context ends", kind: bolttabletest.StepChunk, in: "commit"},
+		{name: "a chunk's fault as the context ends", kind: bolttabletest.StepChunk, in: "step"},
+		{name: "the commit point's commit failure as the context ends", kind: bolttabletest.StepCommit, in: "commit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := upgradeFile(t)
+			stored := liveTree(t, path)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var last atomic.Value
+			var fired atomic.Bool
+			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+				if c.in == "commit" && last.Load() == (bolttabletest.UpgradeStep{Kind: c.kind, N: map[bool]int{true: 1}[c.kind == bolttabletest.StepChunk]}) && fired.CompareAndSwap(false, true) {
+					cancel()
+					return ctx.Err()
+				}
+				return commit()
+			}))
+			db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				last.Store(s)
+				if c.in == "step" && s.Kind == c.kind && fired.CompareAndSwap(false, true) {
+					cancel()
+					return ctx.Err()
+				}
+				return nil
+			}}))
+			if db != nil {
+				closeAtEnd(t, db)
+			}
+			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, context.Canceled), "the operation's failure under ErrUpgrade, its cause kept")
+			if !fired.Load() {
+				t.Fatal("the hook never fired")
+			}
+			sameLive(t, path, "after the failed open", stored)
+			finish(t, path)
+			sameLive(t, path, "after the next open", want)
+		})
+	}
+	t.Run("a fault wrapping ErrCrash is a failure", func(t *testing.T) {
+		path := upgradeFile(t)
+		db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+			if s.Kind == bolttabletest.StepChunk && s.N == 2 {
+				return fmt.Errorf("a wrapped crash: %w", bolttabletest.ErrCrash)
+			}
+			return nil
+		}})
+		openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade), "the chunk's failure under ErrUpgrade")
+		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+			t.Errorf("the failed open left %v, want its attempt retired at once: only ErrCrash itself stops the open as a kill would", left)
+		}
+		finish(t, path)
+		sameLive(t, path, "after the next open", want)
+	})
 	t.Run("a retirement commit that answers a cancellation of its own", func(t *testing.T) {
 		path := upgradeFile(t)
 		crashedAttempt(t, path)
@@ -569,32 +630,58 @@ func TestInterruptedUpgrade(t *testing.T) {
 		finish(t, path)
 		sameLive(t, path, "after the next open", want)
 	})
-	t.Run("a cancellation inside the copy", func(t *testing.T) {
-		path := upgradeFile(t)
-		stored := liveTree(t, path)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		restore := bolttable.SetCopyCommitHook(func(int) error {
-			cancel()
-			return ctx.Err()
+	// The copy's own context check, between its engine's commits, owns
+	// its cancellation; a hook's error is a failure even when the context
+	// ended too.
+	for _, c := range []struct {
+		name   string
+		answer bool // the copy's first commit answers the context's error
+	}{
+		{name: "a cancellation inside the copy"},
+		{name: "a copy failure as the context ends", answer: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := upgradeFile(t)
+			putRows(t, path, "app", "app.u", manyRows(900_000))
+			stored := liveTree(t, path)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var commits atomic.Int32
+			restore := bolttable.SetCopyCommitHook(func(int) error {
+				commits.Add(1)
+				cancel()
+				if c.answer {
+					return ctx.Err()
+				}
+				return nil
+			})
+			t.Cleanup(restore)
+			db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+			if db != nil {
+				closeAtEnd(t, db)
+			}
+			if c.answer {
+				openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, context.Canceled), "the copy's failure under ErrUpgrade")
+			} else {
+				openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
+			}
+			if n := commits.Load(); n != 1 {
+				t.Errorf("the copy's engine was asked to commit %d times, want once: the second commit is never asked after the context ended", n)
+			}
+			sameLive(t, path, "after the cancelled copy", stored)
+			if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+				t.Errorf("the open cancelled inside its copy left %v, want its attempt retired", left)
+			}
+			if n := copyNumbers(t, path); len(n) != 0 {
+				t.Errorf("the cancelled copy published copies %v, want none", n)
+			}
+			if work, err := os.ReadDir(filepath.Join(filepath.Dir(path), ".x.db.bolttable", "work")); err != nil || len(work) != 0 {
+				t.Errorf("the cancelled copy left %v in work/ (%v), want its pending file discarded", work, err)
+			}
+			restore()
+			finish(t, path)
 		})
-		t.Cleanup(restore)
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
-		if db != nil {
-			closeAtEnd(t, db)
-		}
-		openRefused(t, db, err, errors.Is(err, context.Canceled) && !errors.Is(err, bolttable.ErrUpgrade), "its context's cancellation alone")
-		sameLive(t, path, "after the cancelled copy", stored)
-		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
-			t.Errorf("the open cancelled inside its copy left %v, want its attempt retired", left)
-		}
-		if n := copyNumbers(t, path); len(n) != 0 {
-			t.Errorf("the cancelled copy published copies %v, want none", n)
-		}
-		restore()
-		finish(t, path)
-		sameLive(t, path, "after the next open", want)
-	})
+	}
 	t.Run("a cancellation during an earlier attempt's retirement of a quiet open", func(t *testing.T) {
 		path := upgradeFile(t)
 		crashedAttempt(t, path)

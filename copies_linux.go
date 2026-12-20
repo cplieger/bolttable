@@ -217,7 +217,7 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 				_ = e.Close()
 			}
 		}()
-		work, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
+		work, _, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
 		closing = true
 		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
 			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
@@ -258,27 +258,28 @@ var upgradeCopyHook func(name string)
 // oldCopy is the copy an open whose plan deletes rows takes before its
 // commit point: the copy routine writes e's live tables into work/, the
 // copy is published as the next copies/old-<n>, and copies/ is pruned to
-// keep. It answers the published copy's path.
-func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (string, error) {
-	work, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
+// keep. It answers the published copy's path, and ended as copyStore
+// does.
+func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (path string, ended bool, err error) {
+	work, ended, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
 	if err != nil {
-		return "", err
+		return "", ended, err
 	}
 	n, err := nextCopyNumber(p.copies)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	name := fmt.Sprintf("old-%d", n)
 	if upgradeCopyHook != nil {
 		upgradeCopyHook(joinRoot(p.copies.Root, name))
 	}
 	if err := publishNew(p.root, filepath.Join(workDir, work), filepath.Join(copiesDir, name), p.copies, p.work, lg); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := prune(p.copies, keep); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return joinRoot(p.copies.Root, name), nil
+	return joinRoot(p.copies.Root, name), false, nil
 }
 
 // nextCopyNumber is 1 plus the highest number among copies' names, 1 when

@@ -1,7 +1,6 @@
 package bolttable
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -95,7 +94,7 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 		p.rollback()
 		return db.writer.waiting(db), err
 	}
-	if err := db.handle.commit(context.Background(), p, false); err != nil {
+	if err := db.handle.commit(p, false); err != nil {
 		if d := db.latchFailed(p, err); d != nil {
 			return d, err
 		}
@@ -108,7 +107,7 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
 	}
 	if p.cleared {
-		db.startRetired()
+		db.startMaintenance(&db.retired)
 	}
 	return db.appendDelivery(p.runs), nil
 }
@@ -163,23 +162,19 @@ func enginePanic(pe *PanicError) *PanicError {
 var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a test fault)", ErrCommitUnknown)
 
 // commit is the commit step for p, whose runs all succeeded, under the
-// writer: nil, ctx's error before the attempt is numbered, or an error
-// wrapping ErrCommit or ErrCommitUnknown recorded in the write health. A
-// transaction with no engine write rolls back and answers nil, since bbolt
-// v1.5.1's Tx.Commit syncs the freelist and meta pages even when nothing
-// changed (tx.go, commitFreelist); a panic in that rollback answers
-// ErrCommit, beside which the caller joins the panic.
-func (h *handle) commit(ctx context.Context, p *physical, library bool) error {
+// writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown recorded
+// in the write health. A transaction with no engine write rolls back and
+// answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
+// pages even when nothing changed (tx.go, commitFreelist); a panic in
+// that rollback answers ErrCommit, beside which the caller joins the
+// panic.
+func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
 		if p.rolled != nil {
 			return fmt.Errorf("%w: the rollback of a transaction with no write panicked", ErrCommit)
 		}
 		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		p.rollback()
-		return err
 	}
 	ws := h.ws
 	a := ws.attempt(p.runs, library)

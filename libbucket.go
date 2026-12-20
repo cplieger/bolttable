@@ -171,8 +171,7 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 // (the fingerprint key, the generation, and the attempts record, non-zero,
 // where it stands) and the upgrade's records their shapes: attempt, where
 // it stands, a record naming the last attempt issued, staging a bucket only
-// beside it, and retired a bucket of buckets each named by an issued
-// attempt other than the one attempt names.
+// beside it, and retired as retiredWell checks it.
 func recordsWell(lib *bbolt.Bucket) bool {
 	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
 	switch {

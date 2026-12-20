@@ -33,29 +33,37 @@ func SetRetiredTxHook(f func(keys int)) (restore func()) {
 	return func() { retiredTxHook = nil }
 }
 
-// SetRetiredStopHook makes f see the error the retired area's deletion is
-// about to stop with, before it records the stop, until restore.
+// SetRetiredStopHook makes f see why the retired area's deletion's worker
+// is about to leave, before it decides, until restore.
 func SetRetiredStopHook(f func(err error)) (restore func()) {
 	retiredStopHook = f
 	return func() { retiredStopHook = nil }
 }
 
-// WaitRetiredDeletion waits within ctx for db's retired area's deletion to
-// stop and answers why: nil when it finished or none started.
+// ErrMaintenanceExit is the end of a maintenance goroutine that left by
+// runtime.Goexit.
+var ErrMaintenanceExit = errMaintenanceExit
+
+// WaitRetiredDeletion waits within ctx for the latest worker of db's
+// retired area's deletion to leave and answers why: nil when nothing was
+// left or none started.
 func WaitRetiredDeletion(ctx context.Context, db *DB) error {
-	r := &db.retired
-	r.mu.Lock()
-	done := r.done
-	r.mu.Unlock()
-	if done == nil {
+	return waitMaintenance(ctx, db, &db.retired)
+}
+
+// waitMaintenance waits within ctx for m's latest worker to leave and
+// answers that run's answer.
+func waitMaintenance(ctx context.Context, db *DB, m *maintenance) error {
+	db.mu.Lock()
+	run := m.run
+	db.mu.Unlock()
+	if run == nil {
 		return nil
 	}
 	select {
-	case <-done:
+	case <-run.done:
+		return run.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.err
 }

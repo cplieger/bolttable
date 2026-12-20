@@ -237,7 +237,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()
-			waitsForWriter(t, "bolttable/v2.(*DB).logTrimChunk(")
+			blockedIn(t, "select", "bolttable/v2.(*writer).acquireUntil(", "bolttable/v2.(*DB).maintain(")
 			unknown.Store(true)
 			return putRow(users, 2, 2)(tx)
 		})

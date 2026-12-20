@@ -622,7 +622,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			if !parked("select", "bolttable/v2.(*DB).retiredPause(", "bolttable/v2.(*DB).deleteRetired(") {
+			if !parked("select", "bolttable/v2.(*DB).pauseUntil(", "bolttable/v2.(*DB).maintain(") {
 				t.Fatal("the failing deletion is not in its retry pause")
 			}
 			start := time.Now()
@@ -933,7 +933,8 @@ func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
 	// Two 600 KiB rows pass the 1 MiB bound together, and the 1.5 MiB row
-	// is past it alone: each is deleted in a transaction of its own.
+	// is past it alone: each is deleted in a transaction of its own, and
+	// the emptied buckets, charged to the bound, in one more.
 	big, larger := string(make([]byte, 600<<10)), string(make([]byte, 3<<19))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: big, 2: big, 3: larger})
 	rec := &retiredTxs{}
@@ -946,8 +947,8 @@ func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeDB(t, db)
-	if keys := rec.seen(); !slices.Equal(keys, []int{1, 1, 1}) {
-		t.Errorf("the deletion's transactions deleted %v keys, want [1 1 1]: no transaction passes 1 MiB but by its first key", keys)
+	if keys := rec.seen(); !slices.Equal(keys, []int{1, 1, 1, 0}) {
+		t.Errorf("the deletion's transactions deleted %v keys, want [1 1 1 0]: no transaction passes 1 MiB but by its first entry, a bucket's removal included", keys)
 	}
 }
 
@@ -997,7 +998,7 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 			if n := txs.Load(); n != 4 {
 				t.Errorf("the deletion ran %d transactions, want 4: the first and three retries", n)
 			}
-			for i := 1; i < len(at) && !c.drain; i++ {
+			for i := 1; i < len(at); i++ {
 				if gap := at[i].Sub(at[i-1]); gap != time.Second {
 					t.Errorf("transaction %d began %v after the one before, want the one-second retry pause", i+1, gap)
 				}
@@ -1010,10 +1011,11 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 }
 
 // failDrain runs a Close of db whose drain fails, inside the caller's
-// synctest bubble: a View holds the handle while Close begins, the
-// deletion parked in its retry pause sees the drain and stops, then Close's
-// context ends and the View leaves, so the handle serves again.
-func failDrain(t *testing.T, db *bolttable.DB) {
+// synctest bubble, and answers the holders its *DrainError named: a View
+// holds the handle while Close begins, the deletion parked in its retry
+// pause sees the drain and leaves, then Close's context ends and the View
+// leaves, so the handle serves again.
+func failDrain(t *testing.T, db *bolttable.DB) []bolttable.Holder {
 	t.Helper()
 	synctest.Wait()
 	inView, leave := make(chan struct{}), make(chan struct{})
@@ -1032,11 +1034,14 @@ func failDrain(t *testing.T, db *bolttable.DB) {
 	go func() { closed <- db.Close(ctx) }()
 	synctest.Wait()
 	cancel()
-	if err := <-closed; !errors.Is(err, context.Canceled) {
+	err := <-closed
+	de, ok := errors.AsType[*bolttable.DrainError](err)
+	if !ok || !errors.Is(err, context.Canceled) {
 		t.Fatalf("the Close with a View in flight = %v, want its drain failed by its cancelled context", err)
 	}
 	close(leave)
 	if err := <-viewDone; err != nil {
 		t.Fatal(err)
 	}
+	return de.Holders
 }

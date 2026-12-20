@@ -80,6 +80,17 @@ func (w *writer) acquire(ctx context.Context) error {
 	}
 }
 
+// acquireUntil waits for the writer until stop closes, answering whether
+// it took it.
+func (w *writer) acquireUntil(stop <-chan struct{}) bool {
+	select {
+	case w.lock <- struct{}{}:
+		return true
+	case <-stop:
+		return false
+	}
+}
+
 func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an

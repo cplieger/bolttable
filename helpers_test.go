@@ -144,19 +144,20 @@ func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
 // closeJoined closes c, a DB, a ReadDB or a Live, joins the maintenance
 // workers of every writable open it served, which a Close does not wait
 // for once their transactions ended, and answers the Close's error. A
-// refused Close (ErrMisuse) joins nothing: the store still serves. The
-// drain and the joins' waits end at one deadline of its own, since a
-// cleanup sees t.Context ended; the engine close and the joins' lock of
-// the handle do not wait on it.
+// refused Close (ErrMisuse, no ErrCloseFailed) joins nothing: the store
+// still serves. The drain and the joins' waits end at one deadline of its
+// own, since a cleanup sees t.Context ended; the engine close and the
+// joins' lock of the handle do not wait on it.
 func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
 	defer cancel()
 	err := c.Close(ctx)
-	if _, held := errors.AsType[*bolttable.DrainError](err); held {
+	closed := errors.Is(err, bolttable.ErrCloseFailed)
+	if _, held := errors.AsType[*bolttable.DrainError](err); held && !closed {
 		abortStray(t, "the store's Close: "+err.Error())
 	}
-	if errors.Is(err, bolttable.ErrMisuse) {
+	if errors.Is(err, bolttable.ErrMisuse) && !closed {
 		return err
 	}
 	for _, db := range opensOf(c) {

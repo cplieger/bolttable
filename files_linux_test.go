@@ -9,7 +9,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -98,7 +97,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		}
 		// The child holds the lease outside the bubble, whose clock moves
 		// only while LockPath waits between its tries.
-		synctest.Test(t, func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 			defer cancel()
 			start := time.Now()

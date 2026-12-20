@@ -41,9 +41,11 @@ func put(tx *bolttable.Tx, key string) error {
 func stored(t *testing.T, db *bolttable.DB, key string) bool {
 	t.Helper()
 	var ok bool
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		_, ok = bolttable.TxGet(r, []byte(key))
-		return nil
+	if err := returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			_, ok = bolttable.TxGet(r, []byte(key))
+			return nil
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,9 +82,12 @@ func joinInOrder(t *testing.T, db *bolttable.DB, ctxs []context.Context, fns ...
 		if ctxs != nil && ctxs[i] != nil {
 			ctx = ctxs[i]
 		}
-		before := bolttable.FormingMembers(db)
+		forming := func() int {
+			return returns(t, "the forming group's count", func() int { return bolttable.FormingMembers(db) })
+		}
+		before := forming()
 		out = append(out, goBatch(ctx, db, fn))
-		eventually(t, "the call joining the group", func() bool { return bolttable.FormingMembers(db) != before })
+		eventually(t, "the call joining the group", func() bool { return forming() != before })
 	}
 	return out
 }
@@ -241,7 +246,7 @@ func TestBatchGroupBounds(t *testing.T) {
 	// durably blocked, so a call's enrollment never outlasts a delay.
 	t.Run("fewer calls run after the delay", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(3, 100*time.Millisecond))
-		synctest.Test(t, func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
 			db := openStore(t, newStore(t))
 			start := time.Now()
 			ids := runGroup(t, db, 2)
@@ -255,7 +260,7 @@ func TestBatchGroupBounds(t *testing.T) {
 	})
 	t.Run("a call arriving at a full group starts the next", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(2, 200*time.Millisecond))
-		synctest.Test(t, func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
 			db := openStore(t, newStore(t))
 			release := holdWriter(t, db, viaUpdate)
 			ids := make([]int, 3)

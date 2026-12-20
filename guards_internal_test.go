@@ -9,6 +9,22 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+// TestHandOffGivesTheDeliveryOnce: the commit step's prepared delivery
+// goes to one owner, so a second hand-off answers none.
+func TestHandOffGivesTheDeliveryOnce(t *testing.T) {
+	d := &delivery{}
+	p := &physical{out: d}
+	if got := p.handOff(); got != d {
+		t.Fatalf("the first handOff = %p, want the prepared delivery %p", got, d)
+	}
+	if got := p.handOff(); got != nil {
+		t.Errorf("the second handOff = %p, want nil: the delivery was given out twice", got)
+	}
+	if got := (*physical)(nil).handOff(); got != nil {
+		t.Errorf("handOff of no transaction = %p, want nil", got)
+	}
+}
+
 // TestGuardsAnswerPanicNil runs each recover guard over a call that panics
 // with nil under GODEBUG=panicnil=1, where recover answers nil as it does
 // for no panic: each must answer its failure or pass the panic on, never

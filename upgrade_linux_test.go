@@ -34,7 +34,7 @@ func manyRows(n int) map[uint64]string {
 func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolttable.DB, error) {
 	t.Helper()
 	o.Name = "app"
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), o)
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, c.schema(t), o) })
 	if db != nil {
 		closeAtEnd(t, db)
 	}
@@ -616,7 +616,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		full := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error { return errors.New("no space left on device") })
 		// The bubble's clock moves only while every goroutine in it is
 		// durably blocked, so Close's own work takes none of it.
-		synctest.Test(t, func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
 			db, err := openWith(t, path, build, full)
 			if err != nil {
 				t.Fatal(err)
@@ -980,7 +980,7 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 				}
 				return nil
 			})
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				db, err := openWith(t, path, revised(cl, "app.t", "b"), o)
 				if err != nil {
 					t.Fatal(err)

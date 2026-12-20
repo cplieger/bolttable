@@ -97,7 +97,9 @@ func TestCreateInit(t *testing.T) {
 	t.Run("an init error", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		appErr := errors.New("app")
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { return appErr })
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { return appErr })
+		})
 		closeIfOpen(t, db)
 		if err != appErr {
 			t.Errorf("Create = %v, want init's error as is", err)
@@ -109,7 +111,9 @@ func TestCreateInit(t *testing.T) {
 	})
 	t.Run("an init panic", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { panic("boom") })
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { panic("boom") })
+		})
 		closeIfOpen(t, db)
 		ce, ok := errors.AsType[*bolttable.CallbackError](err)
 		if !ok || ce.Kind != bolttable.CallbackCreate {
@@ -137,14 +141,18 @@ func TestCreateInit(t *testing.T) {
 			return nil
 		})
 		t.Cleanup(restore)
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		})
 		restore()
 		closeIfOpen(t, db)
 		if !errors.Is(err, injected) {
 			t.Fatalf("Create = %v, want the injected fault", err)
 		}
 		wantNoDataFile(t, path)
-		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err = returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		})
 		if err != nil {
 			t.Fatalf("the next Create: %v", err)
 		}
@@ -153,14 +161,18 @@ func TestCreateInit(t *testing.T) {
 	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		restore := bolttable.SetCommitHook(func(func() error) error { return nil })
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		})
 		restore()
 		closeIfOpen(t, db)
 		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 			t.Errorf("Create = %v, want ErrCommit: the engine never committed the birth", err)
 		}
 		wantNoDataFile(t, path)
-		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err = returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		})
 		if err != nil {
 			t.Fatalf("the next Create: %v", err)
 		}
@@ -196,7 +208,7 @@ func TestCreateInit(t *testing.T) {
 				}
 				done := make(chan created, 1)
 				go func() {
-					db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+					db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 					done <- created{db, err}
 				}()
 				got := await(t, done, "Create's answer after closing an engine whose rollback panicked")
@@ -207,7 +219,7 @@ func TestCreateInit(t *testing.T) {
 					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
 				}
 				wantNoDataFile(t, path)
-				db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+				db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 				if err != nil {
 					t.Fatalf("the next Create, which needs the lease released: %v", err)
 				}
@@ -234,7 +246,7 @@ func TestCreateInit(t *testing.T) {
 			t.Errorf("the engine's descriptor after the ended Create: Stat = %v, want it closed", err)
 		}
 		wantNoDataFile(t, path)
-		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 		if err != nil {
 			t.Fatalf("the next Create, which needs the lease released: %v", err)
 		}
@@ -243,13 +255,15 @@ func TestCreateInit(t *testing.T) {
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s := storeSchema(t)
-		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
-			got, err := tx.Read().Declarations()
-			want, _ := s.Declarations()
-			if err == nil && !slices.Equal(got, want) {
-				t.Errorf("init's Declarations = %v, want %v", got, want)
-			}
-			return err
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
+				got, err := tx.Read().Declarations()
+				want, _ := s.Declarations()
+				if err == nil && !slices.Equal(got, want) {
+					t.Errorf("init's Declarations = %v, want %v", got, want)
+				}
+				return err
+			})
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -260,7 +274,9 @@ func TestCreateInit(t *testing.T) {
 	t.Run("a row init wrote reads after a later Open", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s, users := storeTables(t)
-		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +293,7 @@ func TestCreateInit(t *testing.T) {
 			return p.Touched, nil
 		}
 		o.OnCommit = func(context.Context, bolttable.Change) { delivered.Add(1) }
-		db, err := bolttable.Create(t.Context(), path, s, o, writeInitRow(users))
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, o, writeInitRow(users)) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,9 +312,11 @@ func TestCreateInit(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		var ran atomic.Bool
 		var answered error
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(tx *bolttable.Tx) error {
-			answered = tx.AfterCommit(func(context.Context) { ran.Store(true) })
-			return answered
+		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(tx *bolttable.Tx) error {
+				answered = tx.AfterCommit(func(context.Context) { ran.Store(true) })
+				return answered
+			})
 		})
 		closeIfOpen(t, db)
 		if !errors.Is(answered, bolttable.ErrMisuse) || err != answered {

@@ -266,7 +266,9 @@ func storedPair() contract {
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +279,9 @@ func createContract(t *testing.T, c contract) string {
 // openContract closes the DB before it returns.
 func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	})
 	if db != nil {
 		closeDB(t, db)
 	}

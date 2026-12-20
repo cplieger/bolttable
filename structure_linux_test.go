@@ -65,7 +65,7 @@ func createWith(t *testing.T, o bolttable.Options, define func(ns *bolttable.Nam
 	s := mustSchema(t, "app")
 	define(mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, o, nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, o, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,9 +103,11 @@ func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
 // view runs fn in a View of db, failing the test on View's error.
 func view(t *testing.T, db *bolttable.DB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		fn(r)
-		return nil
+	if err := returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			fn(r)
+			return nil
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}

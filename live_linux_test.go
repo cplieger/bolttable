@@ -31,7 +31,7 @@ func liveStore(t *testing.T) (string, *bolttable.Schema, *bolttable.Table[uint64
 	t.Helper()
 	s, users := storeTables(t)
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func TestAdmissionStates(t *testing.T) {
 	// The bubble's clock moves only while every goroutine in it is durably
 	// blocked, so a call that waited for the drain would move it.
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		bubble(t, func(t *testing.T) {
 			l, users := openLive(t, storeOptions())
 			_, held, err := l.Pin(t.Context())
 			if err != nil {

@@ -339,7 +339,7 @@ func (h *handle) closeEngine() error {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked or ended its goroutine, so its close was skipped", ErrCloseFailed)
 	}
-	err := engineCause(engineClose(h.engine.Close))
+	err := engineCause(engineClose(h.engine))
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
@@ -360,18 +360,22 @@ func (h *handle) beginFailure(what string, err error) error {
 	return engineFault(what, err)
 }
 
-// beginHook, nil outside tests, answers an error in place of every engine
-// transaction begin while it returns one.
+// beginHook, nil outside tests, answers an error in place of every begin
+// of a handle's engine transactions and of every meta check while it
+// returns one.
 var beginHook func() error
 
 // begin begins an engine transaction.
-func (h *handle) begin(writable bool) (*bbolt.Tx, error) {
+func (h *handle) begin(writable bool) (*bbolt.Tx, error) { return beginTx(h.engine, writable) }
+
+// beginTx begins a transaction of e, or answers beginHook's error.
+func beginTx(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
 	if beginHook != nil {
 		if err := beginHook(); err != nil {
 			return nil, err
 		}
 	}
-	return beginEngine(h.engine, writable)
+	return beginEngine(e, writable)
 }
 
 // beginEngine begins a transaction of e with a memory fault left to end
@@ -387,8 +391,18 @@ func beginEngine(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
 	return e.Begin(writable)
 }
 
-// engineClose closes an engine; tests replace it.
-var engineClose = func(closeEngine func() error) error { return closeEngine() }
+// engineClose closes e. A test's engineCloseHook then answers in place of
+// the close, so a fault or an exit it makes follows the real close.
+func engineClose(e *bbolt.DB) error {
+	err := e.Close()
+	if engineCloseHook != nil {
+		return engineCloseHook(err)
+	}
+	return err
+}
+
+// engineCloseHook, nil outside tests, gets each engine close's answer.
+var engineCloseHook func(err error) error
 
 // engineOpen is every engine open the package makes; tests replace it.
 var engineOpen = bbolt.Open

@@ -96,6 +96,6 @@ func (db *DB) crashDrain(wait time.Duration) error {
 		releaseEngineFile(db.file)
 		return nil
 	}
-	_ = engineClose(db.engine.Close)
+	_ = engineClose(db.engine)
 	return nil
 }

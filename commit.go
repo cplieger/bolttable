@@ -113,11 +113,11 @@ func (h *handle) beginWrite(panicked func(*physical, *PanicError)) (*physical, e
 // abandon marks the engine abandoned after its rollback panicked or ended
 // the goroutine: the engine's close would wait forever on the writer lock
 // the rollback left held.
-func (ws *writeState) abandon(*PanicError) { ws.abandoned.Store(true) }
+func (ws *writeState) abandon() { ws.abandoned.Store(true) }
 
-func (ws *writeState) abandonOnRollback(pe *PanicError, _ bool) { ws.abandon(pe) }
+func (ws *writeState) abandonOnRollback(*PanicError, bool) { ws.abandon() }
 
-func (ws *writeState) abandonTx(_ *physical, pe *PanicError) { ws.abandon(pe) }
+func (ws *writeState) abandonTx(*physical, *PanicError) { ws.abandon() }
 
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
@@ -155,7 +155,7 @@ func (db *DB) attempt(p *physical, library bool) {
 		p.res = commitResult{state: commitRejected, err: err}
 		return
 	}
-	_ = db.handle.commit(p, library)
+	db.handle.commit(p, library)
 }
 
 // place is the commit step's placement under the writer: the engine
@@ -171,8 +171,8 @@ func (db *DB) place(p *physical, library bool) {
 // commit's gap, or else a delivery that only waits for the chain's last;
 // a library commit delivers nothing. Then the fences over the barrier a
 // refused writer waits for: one fence, its cause a rollback incident's
-// before the commit's own. It runs no app code, and the latch's log line
-// and test hooks come after the fence they follow.
+// before the commit's own. The fence is published before any app code
+// runs: the latch's log line and test hooks come after it.
 func (db *DB) publish(p *physical, library bool) {
 	p.inStep = false
 	delivered := db.writer.tail
@@ -212,9 +212,10 @@ func (db *DB) fence(p *physical, library bool, delivered <-chan struct{}) {
 	}
 }
 
-// settle is a committed app transaction's state under the writer: the
-// open's last stamp, the retired area's deletion asked for, and the
-// delivery of its runs appended as p.out.
+// settle is the state under the writer of an app transaction that
+// committed or rolled back with no write: the open's last stamp, the
+// retired area's deletion asked for, and the delivery of its runs
+// appended as p.out.
 func (db *DB) settle(p *physical) {
 	if p.stamped {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
@@ -268,13 +269,11 @@ func (p *physical) answer(err error) error {
 	return err
 }
 
-// rollbackEngine calls the engine's Rollback once, through rollbackHook
-// when a test set one and itself when that hook returned without it, so a
-// returning hook never leaves the engine's writer lock held; later calls
-// answer the first's result or panic again. It answers a panic inside it. Either a panic or a Goexit there may leave the lock
-// held, so it first goes to abandon, exited telling the two apart: a
-// Goexit's report before the goroutine unwinds past this call, so every
-// owner's clean-up sees the engine abandoned.
+// rollbackEngine runs the engine's Rollback once, through rollbackHook
+// when a test set one and itself when that hook returned without it, and
+// answers a panic inside it. A panic or a Goexit there may leave the
+// engine's writer lock held, so abandon hears of it, exited telling the
+// two apart, before any owner's clean-up runs.
 func rollbackEngine(tx *bbolt.Tx, abandon func(pe *PanicError, exited bool)) *PanicError {
 	returned := false
 	defer func() {
@@ -317,18 +316,18 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 
 // commit is the engine attempt of the commit step for p, whose runs all
 // succeeded, under the writer, library marking a commit of the library's
-// own: p.res placed on every way out, and the write health recorded once
-// for each engine attempt (writeState.recorded). With no engine write it
-// rolls back and answers nil, since bbolt v1.5.1's Tx.Commit syncs the
-// freelist and meta pages even then (tx.go, commitFreelist).
-func (h *handle) commit(p *physical, library bool) error {
+// own: its result is p.res on every way out, and the write health records
+// each engine attempt once (writeState.recorded). With no engine write it
+// rolls back, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
+// pages even then (tx.go, commitFreelist).
+func (h *handle) commit(p *physical, library bool) {
 	if p.writes == 0 {
 		p.res = commitResult{state: commitRejected, err: errNoWriteRollback}
 		p.rollback()
 		if p.rolled == nil {
 			p.res = commitResult{state: commitNoWrite}
 		}
-		return p.res.err
+		return
 	}
 	ws := h.ws
 	a := ws.attempt(p.runs, library)
@@ -346,7 +345,7 @@ func (h *handle) commit(p *physical, library bool) error {
 	default:
 		p.rollback()
 		switch {
-		case !h.metaBefore(attempted):
+		case !metaBefore(h.engine, attempted):
 			p.res = commitResult{state: commitUnknown, err: fmt.Errorf("%w: %w", ErrCommitUnknown, cause)}
 		case recovered:
 			p.res = commitResult{state: commitInterrupted, err: fmt.Errorf("%w: %w", ErrCommit, cause)}
@@ -354,7 +353,6 @@ func (h *handle) commit(p *physical, library bool) error {
 			p.res = commitResult{state: commitRejected, err: fmt.Errorf("%w: %w", ErrCommit, cause)}
 		}
 	}
-	return p.res.err
 }
 
 // recorded ends an engine attempt whose result is r, deferred so it runs

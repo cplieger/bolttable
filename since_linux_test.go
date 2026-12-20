@@ -15,7 +15,7 @@ import (
 func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], n uint64) {
 	t.Helper()
 	for k := uint64(1); k <= n; k++ {
-		if err := db.Update(t.Context(), putRow(users, k, int(k))); err != nil {
+		if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, k, int(k))) }); err != nil {
 			t.Fatal(err)
 		}
 	}

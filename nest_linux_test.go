@@ -17,12 +17,7 @@ import (
 // sign of a call that waits for the transaction it runs in.
 func returnsWithin(t *testing.T, name string, fn func()) {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn()
-	}()
-	await(t, done, name+"'s return")
+	returns(t, name, func() struct{} { fn(); return struct{}{} })
 }
 
 // wantReentrant fails unless err matches ErrReentrant with a message

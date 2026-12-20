@@ -340,10 +340,10 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 		how = opCancelled
 		return cerr
 	}
-	err = u.h.commit(ph, true)
+	u.h.commit(ph, true)
 	u.halt = u.halt || ph.res.fences()
 	u.unknown = u.unknown || ph.res.state == commitUnknown
-	return err
+	return ph.res.err
 }
 
 // outcome is how one failed operation of the upgrade ended, which its

@@ -46,7 +46,9 @@ func tenantStore(t *testing.T) string {
 // createAt creates a store at path and closes it.
 func createAt(t *testing.T, path string) {
 	t.Helper()
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,23 +57,29 @@ func createAt(t *testing.T, path string) {
 
 func openTenant(t *testing.T, path string) error {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	})
 	closeIfOpen(t, db)
 	return err
 }
 
 func createTenant(t *testing.T, path string) error {
 	t.Helper()
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	})
 	closeIfOpen(t, db)
 	return err
 }
 
 func readTenant(t *testing.T, path string) error {
 	t.Helper()
-	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	r, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+		return bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	})
 	if r != nil {
-		_ = r.Close(closeContext(t))
+		_ = returns(t, "the store's Close", func() error { return r.Close(closeContext(t)) })
 	}
 	return err
 }
@@ -79,12 +87,12 @@ func readTenant(t *testing.T, path string) error {
 // underLock runs fn under a Lock of path and releases it.
 func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) error {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
+	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := l.Release(); err != nil {
+		if err := returns(t, "the Lock's release", l.Release); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -530,8 +538,7 @@ var pathFreeFailures = []failure{
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
-			_ = closeEngine()
+		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
 		}))
 		err = db.Close(closeContext(t))
@@ -546,8 +553,7 @@ var pathFreeFailures = []failure{
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
-			_ = closeEngine()
+		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})
 		}))
 		err = db.Close(closeContext(t))
@@ -641,8 +647,7 @@ var pathFreeFailures = []failure{
 	}},
 	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)
-		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
-			_ = closeEngine()
+		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
 		}))
 		return underLock(t, path, func(l *bolttable.Lock) error {

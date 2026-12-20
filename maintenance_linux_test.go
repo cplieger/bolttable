@@ -70,7 +70,7 @@ func TestRetiredDeletionKeepsItsRetryAcrossADrain(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	f := &failingFirst{n: 1}
 	o := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, f.fault)
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		db, err := openWith(t, path, build, o)
 		if err != nil {
 			t.Fatal(err)
@@ -99,7 +99,7 @@ const retryPart = 400 * time.Millisecond
 func TestRetiredDeletionLeavesItsPauseAtClose(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	f := &failingFirst{n: 1}
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, f.fault))
 		if err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestRetiredDeletionStopsWhenADrainMeetsItsFourthFailure(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	rec, logger := newRecorder()
 	var txs atomic.Int32
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		// The fault's channels are the bubble's, so the parked transaction
 		// is durably blocked.
 		parked, fail := make(chan struct{}), make(chan struct{})
@@ -193,7 +193,7 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 			rec, logger := newRecorder()
 			s, all := build.declare(t)
 			users := all["app.t"].(*bolttable.Table[uint64, row])
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				db, err := bolttable.Open(t.Context(), path, s, retiredFault(bolttable.Options{Name: "app", Logger: logger}, f.fault))
 				if err != nil {
 					t.Fatal(err)
@@ -292,7 +292,7 @@ func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			path, build := clearedStore(t, 10)
 			f := &failingFirst{n: c.failures}
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				// The handler's channels are the bubble's, so a Handle waiting
 				// on release is durably blocked.
 				h := &blockingLog{recorder: &recorder{}, name: c.line, entered: make(chan struct{}), release: make(chan struct{})}
@@ -382,7 +382,7 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 					},
 				})
 			}
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				db, err := openWith(t, path, build, o)
 				if err != nil {
 					t.Fatal(err)
@@ -419,7 +419,7 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 func TestRetiredDeletionLogsACompletionADrainOverlaps(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	rec, logger := newRecorder()
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		ready := make(chan *bolttable.DB, 1)
 		closed := make(chan error, 1)
 		var once sync.Once
@@ -457,7 +457,7 @@ func TestOnOpenClearWaitsForAdmission(t *testing.T) {
 		}
 		return nil
 	}})
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		l := newLive(t, path, s, o)
 		var db *bolttable.DB
 		mustOnOpen(t, l, func(ctx context.Context, d *bolttable.DB, _ bolttable.Report) error {
@@ -614,7 +614,7 @@ func TestRetiredDeletionCountsCommittedRows(t *testing.T) {
 				return commit()
 			}))
 			rec, logger := newRecorder()
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				var once sync.Once
 				db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
 					once.Do(func() { armed.Store(true) })
@@ -646,7 +646,7 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 	users := all["app.t"].(*bolttable.Table[uint64, row])
 	var unknown atomic.Bool
 	f := &failingFirst{n: 1}
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		// The callback's channels are the bubble's, so a callback waiting
 		// on leave is durably blocked.
 		entered, leave := make(chan struct{}), make(chan struct{})

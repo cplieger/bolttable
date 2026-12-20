@@ -77,7 +77,7 @@ func faultedCommit(t *testing.T) error {
 		memoryFault()
 		return nil
 	}))
-	return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+	return returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) })
 }
 
 // commitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE at
@@ -265,7 +265,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		db := openStore(t, newStore(t))
 		restore := bolttable.SetCommitHook(func(func() error) error { panic("engine") })
 		t.Cleanup(restore)
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+		err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) })
 		restore()
 		pe, ok := errors.AsType[*bolttable.PanicError](err)
 		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) || !ok || pe.Value != "engine" {
@@ -274,7 +274,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		if stored(t, db, "x") {
 			t.Error("the failed commit stored its key")
 		}
-		wantFenced(t, "the next Update", db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }))
+		wantFenced(t, "the next Update", returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }) }))
 	})
 	t.Run("after the engine's Commit", func(t *testing.T) {
 		db := openStore(t, newStore(t))
@@ -285,7 +285,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 			panic("engine")
 		})
 		t.Cleanup(restore)
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+		err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) })
 		restore()
 		if !errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrCommit) {
 			t.Errorf("Update = %v, want ErrCommitUnknown and not ErrCommit", err)
@@ -309,7 +309,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 			memoryFault()
 			return nil
 		})
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+		err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) })
 		restore()
 		if !errors.Is(err, bolttable.ErrCommitUnknown) || !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrCommit) {
 			t.Errorf("Update = %v, want ErrCommitUnknown and ErrReadFault and not ErrCommit", err)
@@ -368,7 +368,7 @@ func TestCommitHookNilWithoutTheEngineFails(t *testing.T) {
 			if mode == "Batch" {
 				call = f.db.Batch
 			}
-			if err := call(t.Context(), write(1)); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
+			if err := returns(t, "the "+mode, func() error { return call(t.Context(), write(1)) }); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 				t.Fatalf("%s = %v, want ErrCommit, its outcome known", mode, err)
 			}
 			if hasRow(t, f.db, f.users, 1) {
@@ -380,7 +380,7 @@ func TestCommitHookNilWithoutTheEngineFails(t *testing.T) {
 			if r := f.db.WriteHealth().Record(); !r.Failing || !errors.Is(r.LastErr, bolttable.ErrCommit) || r.Failures != before.Failures+1 {
 				t.Errorf("the write health = %+v, want one ErrCommit failure recorded", r)
 			}
-			if err := call(t.Context(), write(2)); err != nil {
+			if err := returns(t, "the next "+mode, func() error { return call(t.Context(), write(2)) }); err != nil {
 				t.Fatalf("the next %s = %v, want nil: a known failure fences nothing", mode, err)
 			}
 			if !hasRow(t, f.db, f.users, 2) || after.Load() != 1 {
@@ -540,9 +540,9 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			exitAtLatch(3)(t, x)
 		}},
 		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", hooks: func(t *testing.T, x *exitArm) {
-			// The failed commit's rollback panics, fencing the open first,
-			// and its meta check cannot read the file: an unknown commit
-			// whose own latch drops its cause.
+			// The failed commit's rollback panics and its meta check cannot
+			// read the file: an unknown commit, whose one fence carries the
+			// rollback's panic and logs the commit's own cause as dropped.
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
 				_ = rollback()
@@ -624,7 +624,9 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				plantRow(t, f.db, f.users, u64(9), []byte("{not json"))
 				// A public write first, so the arm's revisions follow one the
 				// observer saw.
-				if err := f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Put(tx, 5, &user{Name: "seed"}) }); err != nil {
+				if err := returns(t, "the Update", func() error {
+					return f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Put(tx, 5, &user{Name: "seed"}) })
+				}); err != nil {
 					t.Fatal(err)
 				}
 				if c.hooks != nil {
@@ -832,7 +834,7 @@ func TestRollbackHookThatSkipsTheEngineStillRollsBack(t *testing.T) {
 			db := openStore(t, newStore(t))
 			restore := bolttable.SetRollbackHook(func(func() error) error { return nil })
 			t.Cleanup(restore)
-			if err := db.Update(t.Context(), c.fn); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
+			if err := returns(t, "the Update", func() error { return db.Update(t.Context(), c.fn) }); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
 				t.Fatalf("Update = %v, want %v", err, c.want)
 			}
 			restore()
@@ -858,7 +860,7 @@ func TestRollbackHookCallsTheEngineOnce(t *testing.T) {
 		second = rollback()
 		return first
 	}))
-	if err := db.Update(t.Context(), func(*bolttable.Tx) error { return nil }); err != nil {
+	if err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(*bolttable.Tx) error { return nil }) }); err != nil {
 		t.Fatalf("Update = %v, want nil", err)
 	}
 	if second != nil {
@@ -956,7 +958,7 @@ func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 			t.Errorf("member %d's fn ran %d times, want once", i+1, n)
 		}
 	}
-	wantFenced(t, "the next Update", db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }))
+	wantFenced(t, "the next Update", returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) }))
 }
 
 // TestRollbackIncidentFenceWaitsForTheGap fails an app commit's engine
@@ -965,7 +967,7 @@ func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 // refused then, nor while the gap's delivery runs, only once it finished,
 // and the fence's cause is the rollback's panic, the first incident.
 func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		entered, leave := make(chan struct{}), make(chan struct{})
 		release := sync.OnceFunc(func() { close(leave) })
 		defer release()

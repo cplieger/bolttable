@@ -89,7 +89,7 @@ const pkgPath = "github.com/cplieger/bolttable/v2_test"
 
 func update(t *testing.T, db *bolttable.DB, fn func(tx *bolttable.Tx) error) error {
 	t.Helper()
-	return db.Update(t.Context(), fn)
+	return returns(t, "the Update", func() error { return db.Update(t.Context(), fn) })
 }
 
 func mustPut(t *testing.T, f *fixture, k uint64, v user) {

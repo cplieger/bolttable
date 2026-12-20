@@ -137,7 +137,7 @@ func (op *opening) unwind() {
 	case op.engine != nil && op.ws.abandoned.Load():
 		releaseEngineFile(op.ef)
 	case op.engine != nil:
-		_ = engineClose(op.engine.Close)
+		_ = engineClose(op.engine)
 	case op.file != nil:
 		closeDescriptor(op.file)
 	}
@@ -558,7 +558,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
 	defer func() {
 		if db == nil {
-			_ = engineClose(e.Close)
+			_ = engineClose(e)
 		}
 	}()
 	if serr := step(ctx, "engine"); serr != nil {

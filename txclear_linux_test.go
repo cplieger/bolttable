@@ -262,7 +262,7 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 		putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`, 2: `{"n":1}`})
 	}
 	o.Name = "app"
-	db, err := bolttable.Open(t.Context(), path, s, o)
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -930,7 +930,7 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 				return nil
 			}})
 			o.Logger = slog.New(slog.DiscardHandler)
-			synctest.Test(t, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
 				db, err := bolttable.Open(t.Context(), path, s, o)
 				if err != nil {
 					t.Fatal(err)
@@ -1093,7 +1093,7 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 	path := newStore(t)
 	var txs atomic.Int32
 	restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) { txs.Add(1) }))
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		// The handler's channels are the bubble's, so a Handle waiting on
 		// release is durably blocked.
 		h := &blockingLog{recorder: &recorder{}, name: "bolttable.retired.deleted", entered: make(chan struct{}), release: make(chan struct{})}

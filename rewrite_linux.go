@@ -50,7 +50,9 @@ func rewriteLayout(lock any, offset int) (err error) {
 // writeLayout writes the layout record in one write transaction of e, which
 // runs on f, then closes e; after a rollback that panicked or ended the
 // goroutine it releases f instead, since the engine's close would wait
-// forever on the writer lock the rollback left held.
+// forever on the writer lock the rollback left held. A failed commit is
+// placed as an open's is: ErrCommit when e serves its predecessor, else
+// ErrCommitUnknown.
 func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	abandoned := false
 	defer func() {
@@ -58,7 +60,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 			releaseEngineFile(f)
 			return
 		}
-		if cerr := engineClose(e.Close); cerr != nil {
+		if cerr := engineClose(e); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("%w: %w", ErrCloseFailed, engineCause(cerr)))
 		}
 	}()
@@ -67,13 +69,18 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		return engineCause(err)
 	}
 	var st commitState
-	committed := false
-	defer func() {
-		if committed {
-			return
+	ended := false
+	var rolled *PanicError
+	rollback := func() {
+		if !ended {
+			ended = true
+			rolled = rollbackEngine(tx, func(*PanicError, bool) { abandoned = true })
 		}
-		if pe := rollbackEngine(tx, func(*PanicError, bool) { abandoned = true }); pe != nil {
-			err = errors.Join(err, pe)
+	}
+	defer func() {
+		rollback()
+		if rolled != nil {
+			err = errors.Join(err, rolled)
 		}
 	}()
 	err = guardFault("layout rewrite", func() error {
@@ -86,10 +93,16 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	if err != nil {
 		return err
 	}
-	if _, cerr := commitEngine(tx, commitHook, &st, &committed); cerr != nil {
-		return fmt.Errorf("%w: the layout record's commit: %w", ErrCommit, cerr)
+	attempted := tx.ID()
+	_, cerr := commitEngine(tx, commitHook, &st, &ended)
+	if cerr == nil {
+		return nil
 	}
-	return nil
+	rollback()
+	if !metaBefore(e, attempted) {
+		return fmt.Errorf("%w: the layout record's commit: %w", ErrCommitUnknown, cerr)
+	}
+	return fmt.Errorf("%w: the layout record's commit: %w", ErrCommit, cerr)
 }
 
 // markAbsent sets up no directory, so a copied fixture's tree stays as

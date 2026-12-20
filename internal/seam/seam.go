@@ -101,6 +101,7 @@ var Crash func(h any, wait time.Duration) error
 // layout of the stopped store file that lock, a held *bolttable.Lock,
 // leases. The caller has made the store file's name durable first. It
 // answers ErrLocked while a DB or Live runs under lock or another open
-// holds the file, and a *bolttable.FileError with FileInstall while the
-// path's install mark stands.
+// holds the file, a *bolttable.FileError with FileInstall while the
+// path's install mark stands, and for a failed commit of the layout
+// record ErrCommit when nothing of it is visible, else ErrCommitUnknown.
 var RewriteLayout func(lock any, offset int) error

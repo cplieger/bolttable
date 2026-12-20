@@ -116,7 +116,10 @@ func upgradeFile(t *testing.T) string {
 // closes when the test ends.
 func openBuilt(t *testing.T, path string, f bolttabletest.Faults) (*bolttable.DB, error) {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), f))
+	s := mustUpgradeFixture(t, true).s
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, s, bolttabletest.WithFaults(storeOptions(), f))
+	})
 	if db != nil {
 		closeAtEnd(t, db)
 	}
@@ -528,7 +531,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 					}
 				},
 			})
-			db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, o)
+			db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(ctx, path, indexOnlyFixture(t).s, o) })
 			if db != nil {
 				closeAtEnd(t, db)
 			}
@@ -575,21 +578,23 @@ func TestInterruptedUpgrade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		db, err := bolttable.Open(ctx, path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{
-			Upgrade: func(s bolttabletest.UpgradeStep) error {
-				last.Store(s)
-				if cancelled.Load() && s.Kind != bolttabletest.StepRetireAttempt {
-					later.Add(1)
-				}
-				return nil
-			},
-			BeforeMeta: func(m bolttabletest.Commit) {
-				if m.Library && last.Load() == first {
-					cancel()
-					cancelled.Store(true)
-				}
-			},
-		}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{
+				Upgrade: func(s bolttabletest.UpgradeStep) error {
+					last.Store(s)
+					if cancelled.Load() && s.Kind != bolttabletest.StepRetireAttempt {
+						later.Add(1)
+					}
+					return nil
+				},
+				BeforeMeta: func(m bolttabletest.Commit) {
+					if m.Library && last.Load() == first {
+						cancel()
+						cancelled.Store(true)
+					}
+				},
+			}))
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -641,14 +646,16 @@ func TestInterruptedUpgrade(t *testing.T) {
 				}
 				return commit()
 			}))
-			db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-				last.Store(s)
-				if c.in == "step" && s.Kind == c.kind && fired.CompareAndSwap(false, true) {
-					cancel()
-					return ctx.Err()
-				}
-				return nil
-			}}))
+			db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+				return bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+					last.Store(s)
+					if c.in == "step" && s.Kind == c.kind && fired.CompareAndSwap(false, true) {
+						cancel()
+						return ctx.Err()
+					}
+					return nil
+				}}))
+			})
 			if db != nil {
 				closeAtEnd(t, db)
 			}
@@ -704,7 +711,9 @@ func TestInterruptedUpgrade(t *testing.T) {
 			}
 			return commit()
 		}))
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil }}))
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -733,15 +742,17 @@ func TestInterruptedUpgrade(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var copied atomic.Bool
-		db, err := bolttable.Open(ctx, path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-			switch {
-			case s.Kind == bolttabletest.StepChunk && s.N == (stagedRows+9_999)/10_000:
-				cancel()
-			case s.Kind == bolttabletest.StepCopy:
-				copied.Store(true)
-			}
-			return nil
-		}}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				switch {
+				case s.Kind == bolttabletest.StepChunk && s.N == (stagedRows+9_999)/10_000:
+					cancel()
+				case s.Kind == bolttabletest.StepCopy:
+					copied.Store(true)
+				}
+				return nil
+			}}))
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -800,7 +811,9 @@ func TestInterruptedUpgrade(t *testing.T) {
 				return nil
 			})
 			t.Cleanup(restore)
-			db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+			db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+				return bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+			})
 			if db != nil {
 				closeAtEnd(t, db)
 			}
@@ -836,7 +849,9 @@ func TestInterruptedUpgrade(t *testing.T) {
 			return errors.Join(ctx.Err(), syscall.EIO)
 		})
 		t.Cleanup(restore)
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -855,12 +870,14 @@ func TestInterruptedUpgrade(t *testing.T) {
 		stored := liveTree(t, path)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, false).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-			if s.Kind == bolttabletest.StepRetireAttempt {
-				cancel()
-			}
-			return nil
-		}}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, mustUpgradeFixture(t, false).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				if s.Kind == bolttabletest.StepRetireAttempt {
+					cancel()
+				}
+				return nil
+			}}))
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -880,12 +897,14 @@ func TestInterruptedUpgrade(t *testing.T) {
 		stored := liveTree(t, path)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-			if s.Kind == bolttabletest.StepCopy {
-				cancel()
-			}
-			return nil
-		}}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				if s.Kind == bolttabletest.StepCopy {
+					cancel()
+				}
+				return nil
+			}}))
+		})
 		if db != nil {
 			closeAtEnd(t, db)
 		}
@@ -925,16 +944,18 @@ func TestInterruptedUpgrade(t *testing.T) {
 					return commit()
 				}))
 			}
-			db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-				last.Store(s)
-				switch s {
-				case lastChunk:
-					cancel()
-				case bolttabletest.UpgradeStep{Kind: bolttabletest.StepRetireAttempt}:
-					return c.fault
-				}
-				return nil
-			}}))
+			db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+				return bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+					last.Store(s)
+					switch s {
+					case lastChunk:
+						cancel()
+					case bolttabletest.UpgradeStep{Kind: bolttabletest.StepRetireAttempt}:
+						return c.fault
+					}
+					return nil
+				}}))
+			})
 			if db != nil {
 				closeAtEnd(t, db)
 			}
@@ -954,12 +975,14 @@ func TestInterruptedUpgrade(t *testing.T) {
 		defer cancel()
 		restore := bolttable.SetRollbackPanic()
 		t.Cleanup(restore)
-		db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
-			if s == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepChunk, N: 2}) {
-				cancel()
-			}
-			return nil
-		}}))
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+			return bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+				if s == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepChunk, N: 2}) {
+					cancel()
+				}
+				return nil
+			}}))
+		})
 		restore()
 		if db != nil {
 			closeAtEnd(t, db)

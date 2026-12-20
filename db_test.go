@@ -90,7 +90,7 @@ func closeIfOpen(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if db != nil {
 		t.Error("the call answered a DB")
-		if err := db.Close(closeContext(t)); err != nil {
+		if err := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); err != nil {
 			t.Error(err)
 		}
 	}

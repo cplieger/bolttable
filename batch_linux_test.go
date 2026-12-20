@@ -492,7 +492,9 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		deadline := time.Now().Add(watchdog)
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
-				return fmt.Errorf("member %d never joined", i)
+				// Out at once: the deferred restore would race the members still running.
+				_, _ = fmt.Fprintf(os.Stderr, "member %d never joined\n", i)
+				os.Exit(1)
 			}
 			time.Sleep(time.Millisecond)
 		}

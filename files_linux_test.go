@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -38,12 +39,12 @@ const foreign = "a file another actor created"
 // tryLock holds path's lease until the test ends.
 func tryLock(t *testing.T, path string) {
 	t.Helper()
-	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
+	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := returns(t, "the Lock's release", l.Release); err != nil {
+		if err := l.Release(); err != nil {
 			t.Error(err)
 		}
 	})
@@ -97,7 +98,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		}
 		// The child holds the lease outside the bubble, whose clock moves
 		// only while LockPath waits between its tries.
-		bubble(t, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 			defer cancel()
 			start := time.Now()
@@ -317,12 +318,12 @@ var lockForms = []struct {
 func misuseTouchingNothing(t *testing.T, dir, path string) {
 	t.Helper()
 	before := snapshot(t, dir)
-	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
+	l, err := bolttable.TryLockPath(path, nil)
 	releaseIfHeld(t, l)
 	if !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("TryLockPath(%q) err = %v, want ErrMisuse", path, err)
 	}
-	l, err = returns2(t, "LockPath", func() (*bolttable.Lock, error) { return bolttable.LockPath(t.Context(), path, nil) })
+	l, err = bolttable.LockPath(t.Context(), path, nil)
 	releaseIfHeld(t, l)
 	if !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("LockPath(%q) err = %v, want ErrMisuse", path, err)

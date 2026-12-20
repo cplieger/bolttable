@@ -54,7 +54,7 @@ func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
 	t.Helper()
 	if l != nil {
 		t.Error("the call answered a Lock")
-		if err := returns(t, "the Lock's release", l.Release); err != nil {
+		if err := l.Release(); err != nil {
 			t.Error(err)
 		}
 	}

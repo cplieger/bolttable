@@ -330,14 +330,10 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	if _, err := f.count.Total(kept.Read()); !errors.Is(err, bolttable.ErrTxDone) {
 		t.Errorf("a read through the kept Read() = %v, want ErrTxDone", err)
 	}
-	returnsWithin(t, "a View given the kept Context", func() {
-		wantReentrant(t, f.db.View(kept.Context(), viewNothing), "View")
-	})
+	wantReentrant(t, f.db.View(kept.Context(), viewNothing), "View")
 	var keptView context.Context
 	view(t, f.db, func(r *bolttable.ReadTx) { keptView = r.Context() })
-	returnsWithin(t, "an Update given a kept View's Context", func() {
-		wantReentrant(t, f.db.Update(keptView, func(*bolttable.Tx) error { return nil }), "Update")
-	})
+	wantReentrant(t, f.db.Update(keptView, func(*bolttable.Tx) error { return nil }), "Update")
 }
 
 // TestLeakedReadTxNeverReadsReleasedMemory reads through a View's ReadTx
@@ -408,7 +404,7 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	})
 	select {
 	case <-finished:
-	case <-time.After(waitLimit()):
+	case <-time.After(watchdog):
 		close(stop)
 		t.Fatal("the leaked reader never saw ErrTxDone")
 	}

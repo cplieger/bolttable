@@ -106,7 +106,7 @@ func TestPinRelease(t *testing.T) {
 	// The bubble's clock moves only while every goroutine in it is durably
 	// blocked, so a Pin that waited for the drain would move it.
 	t.Run("during a reopen's drain", func(t *testing.T) {
-		bubble(t, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
 			l, _ := openLive(t, storeOptions())
 			_, held, err := l.Pin(t.Context())
 			if err != nil {

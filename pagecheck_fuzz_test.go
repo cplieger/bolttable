@@ -101,10 +101,8 @@ func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 			return walk(b.Bucket(k))
 		})
 	}
-	_ = returns(t, "the View", func() error {
-		return db.View(func(tx *bbolt.Tx) error {
-			return tx.ForEach(func(_ []byte, b *bbolt.Bucket) error { return walk(b) })
-		})
+	_ = db.View(func(tx *bbolt.Tx) error {
+		return tx.ForEach(func(_ []byte, b *bbolt.Bucket) error { return walk(b) })
 	})
 }
 

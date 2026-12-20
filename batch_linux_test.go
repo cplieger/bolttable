@@ -39,7 +39,7 @@ func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	rec, l := newRecorder()
 	o := storeOptions()
 	o.Logger = l
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
+	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,14 +485,18 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		}
 	}
 	answers := make([]chan error, n)
+	// Half the parent's watchdog, so the parent reads the diagnostic
+	// before its own deadline kills the child.
+	deadline := time.Now().Add(watchdog / 2)
 	for i, fn := range fns {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
-		deadline := time.Now().Add(waitLimit())
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
-				return fmt.Errorf("member %d never joined", i)
+				// Out at once: the deferred restore could race a member still running.
+				_, _ = fmt.Fprintf(os.Stderr, "member %d never joined\n", i)
+				os.Exit(1)
 			}
 			time.Sleep(time.Millisecond)
 		}
@@ -501,7 +505,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		err := <-ch
 		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err != nil, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, waitLimit())
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err
@@ -522,7 +526,11 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("child: %v: %s", err, out)
+				var stderr []byte
+				if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+					stderr = ee.Stderr
+				}
+				t.Fatalf("child: %v: %s%s", err, out, stderr)
 			}
 			for i := range 3 {
 				want := fmt.Sprintf("member %d runs %d err true commit true unknown false", i, c.runs)
@@ -780,14 +788,12 @@ func TestBatchPoisonedMemberWithEndedContext(t *testing.T) {
 func batchPanicDiagnostics(t *testing.T) ([]error, []string) {
 	db, rec := loggedStore(t)
 	runs := 0
-	err := returns(t, "the Batch", func() error {
-		return db.Batch(t.Context(), func(tx *bolttable.Tx) error {
-			runs++
-			if runs == 1 {
-				panic("row " + storedMarker)
-			}
-			return put(tx, "a")
-		})
+	err := db.Batch(t.Context(), func(tx *bolttable.Tx) error {
+		runs++
+		if runs == 1 {
+			panic("row " + storedMarker)
+		}
+		return put(tx, "a")
 	})
 	if err != nil {
 		t.Errorf("Batch = %v, want its solo run's nil", err)

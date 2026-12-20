@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,42 +16,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog bounds each wait a test puts it on, which a correct run ends
-// long before. It turns a hang into a failure naming what never came, and
-// is never a verdict.
+// watchdog bounds the waits of await, eventually and join, on the fake
+// clock inside a synctest bubble; it is never a verdict. One that reaches
+// it ends the binary by name (abortStray): what it waited for may still
+// run, and no cleanup may restore what that touches. No call or wait needs
+// a bound of its own: the binary's -timeout ends a hang anywhere with every
+// goroutine's stack and the running tests' names.
 const watchdog = 2 * time.Minute
 
-// reportMargin is what every wait leaves of the test binary's -timeout,
-// so waits that add up past it fail by name before the timeout ends the
-// run and its unprinted failures.
-const reportMargin = 20 * time.Second
-
-// binaryDeadline is the test binary's -timeout deadline, read in TestMain;
-// zero when it has none.
-var binaryDeadline time.Time
-
-// waitLimit is how long one wait may last: the watchdog, cut so it ends
-// reportMargin before the test binary's deadline.
-func waitLimit() time.Duration {
-	if binaryDeadline.IsZero() {
-		return watchdog
-	}
-	return max(min(watchdog, time.Until(binaryDeadline)-reportMargin), 0)
-}
-
-// receive answers what ch gives within the wait limit; ok is false when
-// the limit passed first.
+// receive answers what ch gives within the watchdog; ok is false when it
+// passed first.
 func receive[T any](ch <-chan T) (v T, ok bool) {
 	select {
 	case v = <-ch:
 		return v, true
-	case <-time.After(waitLimit()):
+	case <-time.After(watchdog):
 		return v, false
 	}
 }
@@ -60,79 +44,9 @@ func await[T any](t testing.TB, ch <-chan T, what string) T {
 	t.Helper()
 	v, ok := receive(ch)
 	if !ok {
-		t.Fatalf("%s never came", what)
+		abortStray(t, what+" never came")
 	}
 	return v
-}
-
-// returns runs call on a goroutine of its own and answers what it
-// returned, failing the test when the wait limit passes first: a
-// regression that strands a lock blocks that goroutine, not the test. A
-// panic in call goes on in the caller; a call that ends its goroutine, as
-// a t.Fatal inside it does, ends the test.
-func returns[T any](t testing.TB, what string, call func() T) T {
-	t.Helper()
-	type ending struct {
-		v        T
-		panicked any
-		returned bool
-	}
-	ended := make(chan ending, 1)
-	go func() {
-		var e ending
-		defer func() {
-			if !e.returned {
-				e.panicked = recover()
-			}
-			ended <- e
-		}()
-		e.v = call()
-		e.returned = true
-	}()
-	e, ok := receive(ended)
-	switch {
-	case !ok:
-		t.Fatalf("%s never returned", what)
-	case e.panicked != nil:
-		panic(e.panicked)
-	case !e.returned:
-		if !t.Failed() {
-			t.Errorf("%s ended its goroutine", what)
-		}
-		t.FailNow()
-	}
-	return e.v
-}
-
-// result is a call's two answers, for returns.
-type result[T any] struct {
-	v   T
-	err error
-}
-
-// returns2 is returns for a call that answers a value and an error.
-func returns2[T any](t testing.TB, what string, call func() (T, error)) (T, error) {
-	t.Helper()
-	r := returns(t, what, func() result[T] {
-		v, err := call()
-		return result[T]{v, err}
-	})
-	return r.v, r.err
-}
-
-// bubble runs f in a synctest bubble, bounded in real time: a goroutine
-// the bubble cannot count as durably blocked, one waiting on a mutex,
-// stops its fake clock and so every wait inside it. Past the wait limit
-// the test binary ends with every goroutine's stack and the test's name.
-func bubble(t *testing.T, f func(t *testing.T)) {
-	t.Helper()
-	stop := time.AfterFunc(waitLimit(), func() {
-		buf := make([]byte, 1<<20)
-		_, _ = os.Stderr.Write(buf[:runtime.Stack(buf, true)])
-		panic(t.Name() + ": the synctest bubble outlived the watchdog")
-	})
-	defer stop.Stop()
-	synctest.Test(t, f)
 }
 
 // exitsUnanswered runs f on a goroutine of its own and fails the test
@@ -156,105 +70,88 @@ func exitsUnanswered(t testing.TB, what string, f func()) {
 // synctest.Wait and one check replace it.
 func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(waitLimit()); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(watchdog); !cond(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s never held", what)
+			abortStray(t, what+" never held")
 		}
 	}
 }
 
 func watchContext(t testing.TB) context.Context {
-	ctx, cancel := context.WithTimeout(t.Context(), waitLimit())
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	t.Cleanup(cancel)
 	return ctx
 }
 
-// join answers what wait answers for db's worker, failing the test when
-// the wait limit ended the wait, since that worker may still run.
+// join answers what wait answers for db's worker, which wait must report
+// gone within the watchdog.
 func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (bool, error), db *bolttable.DB) error {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), waitLimit())
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	defer cancel()
-	j := returns(t, what+"'s join", func() result[bool] {
-		joined, err := wait(ctx, db)
-		return result[bool]{joined, err}
-	})
-	if !j.v {
-		t.Fatalf("%s never ended", what)
+	joined, err := wait(ctx, db)
+	if !joined {
+		abortStray(t, fmt.Sprintf("%s never ended: %v", what, err))
 	}
-	return j.err
+	return err
 }
-
-// workerOutlived is set once a maintenance worker of this test binary
-// outlived its store's Close: from then on no hook a worker calls is
-// restored, since restoring it would race that worker.
-var workerOutlived atomic.Bool
 
 // restoreWorkerHook restores, at the test's end, a library hook a
-// maintenance worker calls, unless a worker outlived a Close
-// (workerOutlived). Registered before the store's open, it runs after the
-// open helper's closeAtEnd.
-func restoreWorkerHook(t testing.TB, restore func()) {
-	t.Cleanup(func() {
-		if !workerOutlived.Load() {
-			restore()
-		}
-	})
-}
+// maintenance worker calls. Registered before the store's open, it runs
+// after the open helper's closeAtEnd, which ended the binary if a worker
+// outlived the Close.
+func restoreWorkerHook(t testing.TB, restore func()) { t.Cleanup(restore) }
 
-// restoreAfterClose is restoreWorkerHook once a Close of the store *db then
-// holds has stopped every worker that may call the hook. Called before the
-// open, it closes *db after the open helper's closeAtEnd.
+// restoreAfterClose closes the store *db then holds, then restores a hook
+// its workers call. Called before the open, it runs after the open
+// helper's closeAtEnd.
 func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 	t.Cleanup(func() {
 		if *db != nil {
 			closeJoined(t, *db)
 		}
-		if !workerOutlived.Load() {
-			restore()
-		}
+		restore()
 	})
 }
 
 // closeJoined closes c and waits for its workers to leave, which a Close
 // does not wait for once their transactions ended. It runs in a cleanup,
-// where t.Context() has ended, so it bounds itself, the Close included,
-// and fails the test when a worker or the Close outlived it.
+// where t.Context() has ended, so one context of its own bounds the Close
+// and the joins. A fenced store's Close answers its fence and what its
+// fault left, such as a skipped engine close, which the test that fenced
+// it judges; a failed Close of any other store fails the test.
 func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
-	closed := make(chan error, 1)
-	go func() { closed <- c.Close(closeContext(t)) }()
-	err, ok := receive(closed)
-	if !ok {
-		workerOutlived.Store(true)
-		t.Error("the store's Close never returned")
-		return
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
+	defer cancel()
+	err := c.Close(ctx)
 	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
-		workerOutlived.Store(true)
-		t.Error("a worker outlived the store's Close")
-		return
+		abortStray(t, "a worker outlived the store's Close")
+	}
+	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
+		t.Errorf("the store's Close: %v", err)
 	}
 	db, ok := c.(*bolttable.DB)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit())
-	defer cancel()
 	for what, wait := range map[string]func(context.Context, *bolttable.DB) (bool, error){
 		"the retired area's deletion": bolttable.WaitRetiredDeletion,
 		"the change log's trim":       bolttable.WaitLogTrim,
 	} {
-		ch := make(chan bool, 1)
-		go func() {
-			joined, _ := wait(ctx, db)
-			ch <- joined
-		}()
-		if joined, ok := receive(ch); !ok || !joined {
-			workerOutlived.Store(true)
-			t.Errorf("%s outlived the store's Close", what)
+		if joined, err := wait(ctx, db); !joined {
+			abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
 		}
 	}
+}
+
+// abortStray reports why under the test's name and ends the binary at
+// once: a panic would still run the cleanups that restore what a stray
+// worker or child may touch.
+func abortStray(t testing.TB, why string) {
+	t.Helper()
+	fmt.Printf("--- FAIL: %s (stray)\n    %s\n", t.Name(), why)
+	os.Exit(1)
 }
 
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
@@ -398,10 +295,6 @@ func TestMain(m *testing.M) {
 	if action := os.Getenv(childEnv); action != "" {
 		os.Exit(runChild(action, os.Getenv(childEnv+"_PATH")))
 	}
-	flag.Parse()
-	if d, err := time.ParseDuration(flag.Lookup("test.timeout").Value.String()); err == nil && d > 0 {
-		binaryDeadline = time.Now().Add(d)
-	}
 	os.Exit(m.Run())
 }
 
@@ -447,25 +340,34 @@ func startChild(t *testing.T, action, path string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// A child that never reports ready is killed at the watchdog, which
-	// ends the read; a ready line read as it fires is not taken.
-	kill := time.AfterFunc(waitLimit(), func() { _ = cmd.Process.Kill() })
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	late := !kill.Stop()
-	if late || err != nil || line != "ready\n" {
+	// One goroutine reads the ready line, then owns the child's Wait,
+	// which os/exec allows only once the reads are done.
+	lines := make(chan string, 1)
+	exited := make(chan error, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		lines <- line
+		exited <- cmd.Wait()
+	}()
+	if line, ok := receive(lines); !ok || line != "ready\n" {
 		_ = cmd.Process.Kill()
-		werr := cmd.Wait() // stderr is complete only once the child has been waited for
-		t.Fatalf("child %s answered %q (%v, at the watchdog %v), then %v: %s", action, line, err, late, werr, stderr.String())
+		if werr, ok := receive(exited); ok { // stderr is complete only once Wait returned
+			t.Fatalf("child %s answered %q, then %v: %s", action, line, werr, stderr.String())
+		}
+		abortStray(t, fmt.Sprintf("child %s answered %q and outlived its kill", action, line))
 	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
-		kill := time.AfterFunc(waitLimit(), func() { _ = cmd.Process.Kill() })
-		err := cmd.Wait()
+		werr, ok := receive(exited)
 		switch {
-		case !kill.Stop():
-			t.Errorf("child %s still ran at the watchdog after its stdin closed: %s", action, stderr.String())
-		case err != nil:
-			t.Errorf("child %s: %v: %s", action, err, stderr.String())
+		case !ok:
+			_ = cmd.Process.Kill()
+			t.Errorf("child %s still ran at the watchdog after its stdin closed", action)
+			if _, ok := receive(exited); !ok {
+				abortStray(t, "child "+action+" outlived its kill")
+			}
+		case werr != nil:
+			t.Errorf("child %s: %v: %s", action, werr, stderr.String())
 		}
 	})
 }

@@ -51,14 +51,12 @@ func TestEveryEntryPointChecksMarkers(t *testing.T) {
 			}()
 			<-held
 			restore()
-			returnsWithin(t, c.name+" inside a View", func() {
-				if err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-					wantReentrant(t, c.call(r.Context(), f.db), c.name)
-					return nil
-				}); err != nil {
-					t.Error(err)
-				}
-			})
+			if err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+				wantReentrant(t, c.call(r.Context(), f.db), c.name)
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
 			close(release)
 			if err := <-committed; err != nil {
 				t.Errorf("the held commit = %v, want it to complete", err)

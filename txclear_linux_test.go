@@ -262,7 +262,7 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 		putRows(t, path, d.ns, d.id, map[uint64]string{1: `{"n":1}`, 2: `{"n":1}`})
 	}
 	o.Name = "app"
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
+	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -586,7 +586,9 @@ func testTxClearCleanRun(t *testing.T) {
 	epoch := db.Epoch()
 	copiesBefore := listDir(t, copiesOf(path))
 	now := time.Now().Add(-time.Hour).Truncate(time.Second)
-	held, release, seen := make(chan struct{}), make(chan struct{}), make(chan string, 4)
+	held, release, seen, read := make(chan struct{}), make(chan struct{}), make(chan string, 4), make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
 	go func() {
 		_ = db.View(t.Context(), func(r *bolttable.ReadTx) error {
 			close(held)
@@ -600,8 +602,9 @@ func testTxClearCleanRun(t *testing.T) {
 			close(seen)
 			return nil
 		})
+		close(read)
 	}()
-	<-held
+	await(t, held, "the held read")
 	var entries []bolttable.JournalEntry
 	if err := update(t, db, func(tx *bolttable.Tx) error {
 		if err := bind(tx, now); err != nil {
@@ -627,7 +630,8 @@ func testTxClearCleanRun(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("the clearing Update = %v", err)
 	}
-	close(release)
+	unhold()
+	await(t, read, "the held read's end")
 	for msg := range seen {
 		t.Error(msg)
 	}
@@ -722,19 +726,17 @@ func testTxClearCommitUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.armed.Store(true)
-	err := returns(t, "the Update", func() error {
-		return l.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := bind(tx, time.Now()); err != nil {
-				return err
-			}
-			if err := tx.Clear(tables["app.t"]); err != nil {
-				return err
-			}
-			if err := tables["app.k1"].Put(tx, 1, &row{N: 2}); err != nil {
-				return err
-			}
-			return ackAll(tx)
-		})
+	err := l.Update(t.Context(), func(tx *bolttable.Tx) error {
+		if err := bind(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := tx.Clear(tables["app.t"]); err != nil {
+			return err
+		}
+		if err := tables["app.k1"].Put(tx, 1, &row{N: 2}); err != nil {
+			return err
+		}
+		return ackAll(tx)
 	})
 	f.armed.Store(false)
 	wantUnknown(t, "the clearing commit", err)
@@ -744,27 +746,23 @@ func testTxClearCommitUnknown(t *testing.T) {
 	if err := l.Reopen(closeContext(t)); err != nil {
 		t.Fatalf("Live.Reopen: %v", err)
 	}
-	if err := returns(t, "the View", func() error {
-		return l.View(t.Context(), func(r *bolttable.ReadTx) error {
-			if p, err := r.PendingResets(); err != nil || len(p) != 0 {
-				t.Errorf("PendingResets after the reopen = %+v, %v; want none", p, err)
+	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+		if p, err := r.PendingResets(); err != nil || len(p) != 0 {
+			t.Errorf("PendingResets after the reopen = %+v, %v; want none", p, err)
+		}
+		for _, id := range []string{"app.t", "app.c", "app.v"} {
+			if _, ok, err := tables[id].Get(r, 1); err != nil || ok {
+				t.Errorf("%s's row 1 after the reopen: found %v, %v; want cleared", id, ok, err)
 			}
-			for _, id := range []string{"app.t", "app.c", "app.v"} {
-				if _, ok, err := tables[id].Get(r, 1); err != nil || ok {
-					t.Errorf("%s's row 1 after the reopen: found %v, %v; want cleared", id, ok, err)
-				}
-			}
-			if v, _, err := tables["app.k1"].Get(r, 1); err != nil || v.N != 2 {
-				t.Errorf("the kept row after the reopen = %+v, %v; want n 2", v, err)
-			}
-			return nil
-		})
+		}
+		if v, _, err := tables["app.k1"].Get(r, 1); err != nil || v.N != 2 {
+			t.Errorf("the kept row after the reopen = %+v, %v; want n 2", v, err)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
-		return bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
-	})
+	db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
 	if err != nil {
 		t.Fatalf("Open of the image before the commit: %v", err)
 	}
@@ -936,7 +934,7 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 				return nil
 			}})
 			o.Logger = slog.New(slog.DiscardHandler)
-			bubble(t, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
 				db, err := bolttable.Open(t.Context(), path, s, o)
 				if err != nil {
 					t.Fatal(err)
@@ -1062,7 +1060,7 @@ func TestTxClearBeforeTheDeletionRecordsItsLastWalk(t *testing.T) {
 	}
 	closeAtEnd(t, db)
 	// Bounded, so a hook that ran under the writer fails the test.
-	ctx, cancel := context.WithTimeout(t.Context(), waitLimit())
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	defer cancel()
 	clearTable := func(n int) {
 		t.Helper()
@@ -1099,9 +1097,7 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 	path := newStore(t)
 	var txs atomic.Int32
 	restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) { txs.Add(1) }))
-	bubble(t, func(t *testing.T) {
-		// The handler's channels are the bubble's, so a Handle waiting on
-		// release is durably blocked.
+	synctest.Test(t, func(t *testing.T) {
 		h := &blockingLog{recorder: &recorder{}, name: "bolttable.retired.deleted", entered: make(chan struct{}), release: make(chan struct{})}
 		release := sync.OnceFunc(func() { close(h.release) })
 		defer release()
@@ -1112,9 +1108,7 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 			t.Fatal(err)
 		}
 		closeAtEnd(t, db)
-		// Bounded, so a line logged under the writer fails the test rather
-		// than deadlocking the bubble.
-		ctx, cancel := context.WithTimeout(t.Context(), waitLimit())
+		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 		defer cancel()
 		clearTable := func(n int) {
 			t.Helper()

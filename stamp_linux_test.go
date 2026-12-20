@@ -97,7 +97,7 @@ func recordOf(ms int64) []byte { return binary.BigEndian.AppendUint64(nil, uint6
 func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o bolttable.Options) *bolttable.DB {
 	t.Helper()
 	closeDB(t, db)
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
+	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func stampStore(t *testing.T, b []byte, logger *slog.Logger) (*fixture, *bolttab
 	s := mustSchema(t, "app")
 	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	f.path = filepath.Join(t.TempDir(), "x.db")
-	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), f.path, s, storeOptions(), nil) })
+	db, err := bolttable.Create(t.Context(), f.path, s, storeOptions(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,11 +669,9 @@ func readSchema(t *testing.T) *bolttable.Schema {
 // which is not 8 bytes, so the open logs its replacement.
 func markedStampRecord(t *testing.T, marker string, logger *slog.Logger) error {
 	_, db := stampStore(t, []byte(marker), logger)
-	return returns(t, "the View", func() error {
-		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			_, _, err := r.StampHead()
-			return err
-		})
+	return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		_, _, err := r.StampHead()
+		return err
 	})
 }
 

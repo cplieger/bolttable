@@ -344,9 +344,9 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	return true, step(op.ctx, "unlink")
 }
 
-// birth runs the birth transaction, before any writer exists. A panic in
-// its rollback abandons the engine, whose close would wait on the writer
-// lock the panic left held.
+// birth runs the birth transaction, before any writer exists. A panic or
+// a Goexit in its rollback abandons the engine (writeState.abandon), which
+// unwind then releases.
 func (op *opening) birth(b *birth) (err error) {
 	tx, err := beginEngine(op.engine, true)
 	if err != nil {
@@ -357,18 +357,16 @@ func (op *opening) birth(b *birth) (err error) {
 		if committed {
 			return
 		}
-		if pe := rollbackEngine(tx); pe != nil {
-			op.ws.abandoned.Store(true)
+		if pe := rollbackEngine(tx, op.ws.abandonOnRollback); pe != nil {
 			err = errors.Join(err, pe)
 		}
 	}()
 	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
 		return werr
 	}
-	if _, cerr := commitEngine(tx); cerr != nil {
+	if _, cerr := commitEngine(tx, func() { committed = true }); cerr != nil {
 		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, cerr)
 	}
-	committed = true
 	return nil
 }
 

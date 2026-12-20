@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -511,4 +512,22 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRewriteLayoutRollbackGoexitReleasesTheFile(t *testing.T) {
+	path := newStore(t)
+	lock, err := bolttable.TryLockPath(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreCommit := bolttable.SetCommitHook(func(func() error) error { return syscall.EIO })
+	restoreRollback := bolttable.SetRollbackGoexitFirst()
+	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+	t.Cleanup(restore)
+	exitsUnanswered(t, "the layout rewrite", func() { _ = seam.RewriteLayout(lock, 0) })
+	restore()
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, openStore(t, path))
 }

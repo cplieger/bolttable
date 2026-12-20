@@ -80,12 +80,12 @@ func recordTrim(t *testing.T, block bool) *trimRecorder {
 		tr.unblock()
 	}
 	t.Cleanup(tr.unblock)
-	t.Cleanup(bolttable.SetTxIDRecorder(func(id int) {
+	restoreWorkerHook(t, bolttable.SetTxIDRecorder(func(id int) {
 		tr.mu.Lock()
 		tr.ids = append(tr.ids, id)
 		tr.mu.Unlock()
 	}))
-	t.Cleanup(bolttable.SetLogTrimTxHook(func(id int, from, through uint64) {
+	restoreWorkerHook(t, bolttable.SetLogTrimTxHook(func(id int, from, through uint64) {
 		tr.mu.Lock()
 		tr.txs = append(tr.txs, trimTx{id, from, through})
 		n := len(tr.txs)
@@ -241,7 +241,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			if step == 3 {
 				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
 				defer cancel()
-				during = bolttable.WaitLogTrim(ctx, db)
+				_, during = bolttable.WaitLogTrim(ctx, db)
 			}
 		}))
 		defer restore()
@@ -272,7 +272,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 
 		stopping, proceed := make(chan struct{}), make(chan struct{})
 		var once sync.Once
-		t.Cleanup(bolttable.SetLogTrimStopHook(func(err error) {
+		restoreWorkerHook(t, bolttable.SetLogTrimStopHook(func(err error) {
 			if _, ok := errors.AsType[*bolttable.ClosedError](err); ok {
 				once.Do(func() { close(stopping) })
 				<-proceed

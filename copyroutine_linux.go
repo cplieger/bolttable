@@ -28,7 +28,7 @@ var copyCommitHook func(n int) error
 // failure is ctx's end; a test replaces it.
 var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) (ended bool, err error) {
 	_, err = pf.Commit(ctx)
-	return err != nil && endedBy(ctx, err), err
+	return endedBy(ctx, err), err
 }
 
 // errCopyEnded stops a copy's walk whose context is done.
@@ -38,11 +38,10 @@ var errCopyEnded = errors.New("bolttable: the copy's context ended")
 // no copy holds.
 var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 
-// copyStore copies src, a read-only open, into a fresh work/copy-<n>,
-// which it answers, once work's free space is checked; op names the
-// operation in a *SpaceError. Every failure discards the pending file.
-// ended reports that ctx ended at one of the copy's checks, err then
-// ctx's error.
+// copyStore copies src through a read transaction into a fresh
+// work/copy-<n>, which it answers, once work's free space is checked; op
+// names the operation in a *SpaceError. ended reports that ctx ended at
+// one of the copy's checks, err then ctx's error.
 func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *slog.Logger) (name string, ended bool, err error) {
 	read, err := beginEngine(src, false)
 	if err != nil {
@@ -102,9 +101,27 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 	return name, false, nil
 }
 
-// endedBy reports whether err is the error of ctx, which has ended.
+// endedBy reports whether ctx has ended and err is its error alone, as it
+// stands or wrapped: every branch of err's tree reaches ctx's error, so a
+// join that holds any other failure is that failure.
 func endedBy(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+	end := ctx.Err()
+	var only func(error) bool
+	only = func(e error) bool {
+		if e == end { //nolint:errorlint // a node of the tree, compared as errors.Is compares it
+			return true
+		}
+		switch u := e.(type) { //nolint:errorlint // a walk of the tree itself
+		case interface{ Unwrap() []error }:
+			errs := u.Unwrap()
+			return len(errs) > 0 && !slices.ContainsFunc(errs, func(e error) bool { return !only(e) })
+		case interface{ Unwrap() error }:
+			next := u.Unwrap()
+			return next != nil && only(next)
+		}
+		return false
+	}
+	return end != nil && err != nil && only(err)
 }
 
 // copyEstimate is the copy's need: read's in-use pages, less those of
@@ -143,16 +160,21 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 		return false, spaceError(err)
 	}
 	w := &copyWriter{done: ctx.Done(), dst: e}
+	abandoned := false
 	defer func() {
-		if pe := w.rollback(); pe != nil {
+		if abandoned {
 			// The engine's close would wait forever on the writer lock the
-			// panic left held.
+			// rollback left held.
 			releaseEngineFile(f)
-			err = errors.Join(err, pe)
 			return
 		}
 		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
 			err = cerr
+		}
+	}()
+	defer func() {
+		if pe := w.rollback(func(*PanicError, bool) { abandoned = true }); pe != nil {
+			err = errors.Join(err, pe)
 		}
 	}()
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
@@ -324,14 +346,14 @@ func (w *copyWriter) commit() error {
 }
 
 // rollback rolls the open transaction back, if any, answering a panic in
-// the engine's rollback.
-func (w *copyWriter) rollback() *PanicError {
+// the engine's rollback; abandon is rollbackEngine's.
+func (w *copyWriter) rollback(abandon func(*PanicError, bool)) *PanicError {
 	tx := w.tx
 	if tx == nil {
 		return nil
 	}
 	w.tx = nil
-	return rollbackEngine(tx)
+	return rollbackEngine(tx, abandon)
 }
 
 // keyAbove refuses k when it is not above prev, so a damaged page never

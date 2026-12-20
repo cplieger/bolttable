@@ -21,6 +21,7 @@ type delivery struct {
 	prev   <-chan struct{}
 	done   chan struct{}
 	then   func()      // answers the commit's calls, run once the delivery has finished
+	answer error       // the commit's answer to its calls: nil, or an unknown commit's failure
 	goexit *PanicError // the running callback's report when it called runtime.Goexit
 	calls  []callback
 }
@@ -119,11 +120,7 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 			c := d.calls[resume-1]
 			next = &callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Rev: c.rev, Label: labelOf(c.ctx), Panic: d.goexit}}
 		}
-		h := d.db.hold(HolderDelivery, "delivery")
-		go func() {
-			defer d.db.leave(h)
-			d.runFrom(resume, next)
-		}()
+		d.detach(func() { d.runFrom(resume, next) })
 	}()
 	if pending != nil {
 		reporting = true
@@ -146,6 +143,16 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 	if d.then != nil {
 		d.then()
 	}
+}
+
+// detach runs run, a part of d, on a library goroutine holding its own
+// holder, so Close still waits for it.
+func (d *delivery) detach(run func()) {
+	h := d.db.hold(HolderDelivery, "delivery")
+	go func() {
+		defer d.db.leave(h)
+		run()
+	}()
 }
 
 // invoke runs one callback, answering its recovered panic; a Goexit

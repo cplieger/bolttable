@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1244,4 +1245,33 @@ func TestInterruptedCommitThatTookPagesStrandsNone(t *testing.T) {
 	}
 	closeDB(t, db)
 	wantNoStrandedPage(t, path)
+}
+
+func TestFenceLatchExitMakesTheFormingGroupDue(t *testing.T) {
+	t.Cleanup(bolttable.SetBatchBounds(10, time.Hour))
+	var f metaFault
+	db, users, _ := fencedStore(t, &f, nil)
+	forming := joinInOrder(t, db, nil, putRow(users, 1, 1))[0]
+	var once sync.Once
+	t.Cleanup(bolttable.SetLatchHook(func(step int) {
+		if step == 3 {
+			once.Do(runtime.Goexit)
+		}
+	}))
+	f.armed.Store(true)
+	exitsUnanswered(t, "the Update", func() { _ = db.Update(t.Context(), putRow(users, 2, 1)) })
+	wantFenced(t, "the forming member", await(t, forming, "the forming member: the latch left its group forming"))
+}
+
+func TestRollbackPanicWithTheGoexitValueIsAPanic(t *testing.T) {
+	db, _ := callbackStore(t, storeOptions())
+	t.Cleanup(bolttable.SetRollbackPanicWith(bolttable.Goexit{}))
+	var ran atomic.Bool
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tx.AfterCommit(func(context.Context) { ran.Store(true) }) })
+	if !errors.Is(err, bolttable.ErrCommit) || !slices.Equal(panicValues(err), []any{bolttable.Goexit{}}) {
+		t.Errorf("Update = %v, want ErrCommit joined with the rollback's panic, whose value is Goexit", err)
+	}
+	if ran.Load() {
+		t.Error("the AfterCommit of a transaction whose rollback panicked ran")
+	}
 }

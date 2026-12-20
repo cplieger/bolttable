@@ -330,13 +330,14 @@ func (h *handle) close(ctx context.Context, release func()) error {
 }
 
 // closeEngine closes the engine, then asks Faults.Close; either failure
-// answers an error wrapping ErrCloseFailed. After an engine rollback
-// panicked the engine's close is never called: the descriptor is unlocked
-// and closed instead, and the close is reported incomplete.
+// answers an error wrapping ErrCloseFailed. After an engine rollback that
+// panicked or ended its goroutine the engine's close is never called: the
+// descriptor is unlocked and closed instead, and the close is reported
+// incomplete.
 func (h *handle) closeEngine() error {
 	if h.ws != nil && h.ws.abandoned.Load() {
 		releaseEngineFile(h.file)
-		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
+		return fmt.Errorf("%w: the engine's rollback panicked or ended its goroutine, so its close was skipped", ErrCloseFailed)
 	}
 	err := engineCause(engineClose(h.engine.Close))
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {

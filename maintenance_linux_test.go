@@ -105,15 +105,15 @@ func TestRetiredDeletionLeavesItsPauseAtClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
+		start := time.Now()
 		if err := db.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}
-		start := time.Now()
 		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrClosed) {
 			t.Errorf("the deletion closed in its retry pause answered %v, want ErrClosed", err)
 		}
 		if waited := time.Since(start); waited != 0 {
-			t.Errorf("the deletion left %v after Close, want at once: the drain's stop ends its pause", waited)
+			t.Errorf("Close and the deletion's leaving took %v, want no time: the drain's stop ends its pause", waited)
 		}
 	})
 	if n := len(f.began()); n != 1 {
@@ -201,6 +201,8 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 				time.Sleep(2*time.Second + time.Second/2)
 				synctest.Wait()
 				inUpdate, leave := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(leave) })
+				defer release()
 				updated := make(chan error, 1)
 				go func() {
 					updated <- db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -218,7 +220,7 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 				go func() { closed <- db.Close(ctx) }()
 				synctest.Wait()
 				queued, cancelQueued := context.WithTimeout(t.Context(), time.Millisecond)
-				if err := bolttable.WaitRetiredDeletion(queued, db); !errors.Is(err, bolttable.ErrClosed) {
+				if _, err := bolttable.WaitRetiredDeletion(queued, db); !errors.Is(err, bolttable.ErrClosed) {
 					t.Errorf("while the drain waits for the Update the deletion answered %v, want ErrClosed: the drain's stop ends its writer wait", err)
 				}
 				cancelQueued()
@@ -229,7 +231,7 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 						t.Errorf("the failed drain answered %v, want the Update alone: the deletion queued for the writer left at the drain", de)
 					}
 				}
-				close(leave)
+				release()
 				if err := await(t, updated, "the Update"); err != nil {
 					t.Fatal(err)
 				}
@@ -319,11 +321,10 @@ func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
 	}
 }
 
-// goexitLog is a log handler that ends its caller's goroutine through
-// runtime.Goexit at the record named name.
 type goexitLog struct {
 	*recorder
-	name string
+	name  string
+	exits atomic.Int32
 }
 
 func (g *goexitLog) WithAttrs([]slog.Attr) slog.Handler { return g }
@@ -331,6 +332,7 @@ func (g *goexitLog) WithGroup(string) slog.Handler      { return g }
 
 func (g *goexitLog) Handle(ctx context.Context, r slog.Record) error {
 	if r.Message == g.name {
+		g.exits.Add(1)
 		runtime.Goexit()
 	}
 	return g.recorder.Handle(ctx, r)
@@ -340,24 +342,53 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		line     string // the log line that exits; empty for the transaction's fault
+		meta     bool   // Faults.AfterMeta of its commit exits instead
 		failures int
 	}{
 		{name: "in its transaction"},
+		{name: "in Faults.AfterMeta of its commit", meta: true},
 		{name: "in a retry's log line", line: "bolttable.retired.retried", failures: 1},
 		{name: "in its last log line", line: "bolttable.retired.deleted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path, build := clearedStore(t, 10)
 			f := &failingFirst{n: c.failures}
+			var committing atomic.Bool
+			var exitAt atomic.Int64
 			fault := f.fault
-			if c.line == "" {
+			switch {
+			case c.meta:
+				// A second of bubble time first, so the open's own records
+				// are older than the deletion's.
+				fault = func() error { time.Sleep(time.Second); committing.Store(true); return f.fault() }
+			case c.line == "":
 				fault = func() error { f.fault(); runtime.Goexit(); return nil }
 			}
 			o := retiredFault(bolttable.Options{Logger: slog.New(&goexitLog{recorder: &recorder{}, name: c.line})}, fault)
+			if c.meta {
+				o = bolttabletest.WithFaults(o, bolttabletest.Faults{
+					Upgrade: func(st bolttabletest.UpgradeStep) error {
+						if st.Kind == bolttabletest.StepRetiredChunk {
+							return fault()
+						}
+						return nil
+					},
+					AfterMeta: func(cm bolttabletest.Commit) bool {
+						if cm.Library && committing.CompareAndSwap(true, false) {
+							exitAt.Store(time.Now().UnixNano())
+							runtime.Goexit()
+						}
+						return false
+					},
+				})
+			}
 			synctest.Test(t, func(t *testing.T) {
 				db, err := openWith(t, path, build, o)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if c.meta {
+					time.Sleep(2 * time.Second) // past the fault's second
 				}
 				synctest.Wait()
 				closed := make(chan error, 1)
@@ -374,6 +405,9 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrMaintenanceExit) {
 					t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
 				}
+				if r := db.WriteHealth().Record(); c.meta && (r.LastOK.Before(time.Unix(0, exitAt.Load())) || r.Failing) {
+					t.Errorf("the write health after the exited AfterMeta = %+v, want its commit recorded as succeeded", r)
+				}
 			})
 			if n := len(f.began()); n != 1 {
 				t.Errorf("the deletion began %d transactions, want 1: an abnormal exit ends it for good", n)
@@ -389,7 +423,7 @@ func TestRetiredDeletionLogsACompletionADrainOverlaps(t *testing.T) {
 		ready := make(chan *bolttable.DB, 1)
 		closed := make(chan error, 1)
 		var once sync.Once
-		t.Cleanup(bolttable.SetRetiredTxHook(func(int) {
+		restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) {
 			once.Do(func() {
 				db := <-ready
 				go func() { closed <- db.Close(closeContext(t)) }()
@@ -497,7 +531,7 @@ func TestRetiredDeletionBoundsBucketRemovals(t *testing.T) {
 				return nil
 			})
 			rec := &retiredTxs{}
-			t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+			restoreWorkerHook(t, bolttable.SetRetiredTxHook(rec.record))
 			db, err := openWith(t, path, cl, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
 				if st.Kind == bolttabletest.StepRetiredChunk && st.N == c.crash {
 					return bolttabletest.ErrCrash
@@ -634,7 +668,10 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 		}()
 		await(t, entered, "the app's callback")
 		ended := make(chan error, 1)
-		go func() { ended <- bolttable.WaitRetiredDeletion(t.Context(), db) }()
+		go func() {
+			_, err := bolttable.WaitRetiredDeletion(t.Context(), db)
+			ended <- err
+		}()
 		time.Sleep(time.Second)
 		synctest.Wait()
 		waiting := false

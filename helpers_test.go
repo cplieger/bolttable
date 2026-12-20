@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,23 @@ func await[T any](t testing.TB, ch <-chan T, what string) (v T) {
 	return v
 }
 
+// exitsUnanswered runs f on a goroutine of its own and fails the test
+// unless that goroutine ends without f returning: a test hook ended it.
+func exitsUnanswered(t testing.TB, what string, f func()) {
+	t.Helper()
+	exited := make(chan struct{})
+	var returned atomic.Bool
+	go func() {
+		defer close(exited)
+		f()
+		returned.Store(true)
+	}()
+	await(t, exited, what+"'s goroutine")
+	if returned.Load() {
+		t.Errorf("%s returned, want its goroutine ended", what)
+	}
+}
+
 // eventually polls cond, which must return at once. In a synctest bubble,
 // synctest.Wait and one check replace it.
 func eventually(t testing.TB, what string, cond func() bool) {
@@ -53,66 +71,88 @@ func watchContext(t testing.TB) context.Context {
 
 // join answers what wait answers for db's worker, failing the test when
 // the watchdog ended the wait, since that worker may still run.
-func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) error, db *bolttable.DB) error {
+func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (bool, error), db *bolttable.DB) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	defer cancel()
-	err := wait(ctx, db)
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	joined, err := wait(ctx, db)
+	if !joined {
 		t.Fatalf("%s never ended", what)
 	}
 	return err
 }
 
-// restoreAfterClose restores a library hook at the test's end, once a
-// Close of the store *db then holds has stopped every worker that may call
-// it, or at once when no open set *db. Called before the open, it restores
-// after an open that fails the test too, and closes *db after the open
-// helper's closeAtEnd. A worker that outlives either Close fails the test;
-// one that outlives both keeps the hook set, since restoring it would race
-// that worker.
-func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
+// workerOutlived is set once a maintenance worker of this test binary
+// outlived its store's Close: from then on no hook a worker calls is
+// restored, since restoring it would race that worker.
+var workerOutlived atomic.Bool
+
+// restoreWorkerHook restores, at the test's end, a library hook a
+// maintenance worker calls, unless a worker outlived a Close
+// (workerOutlived). Registered before the store's open, it runs after the
+// open helper's closeAtEnd.
+func restoreWorkerHook(t testing.TB, restore func()) {
 	t.Cleanup(func() {
-		if *db != nil {
-			if _, ok := errors.AsType[*bolttable.DrainError]((*db).Close(closeContext(t))); ok {
-				t.Error("a worker outlived the store's Close, so its hook stays set")
-				return
-			}
-			joinMaintenance(t, *db)
+		if !workerOutlived.Load() {
+			restore()
 		}
-		restore()
 	})
 }
 
-// joinMaintenance waits for db's background workers to leave, which a
-// Close does not wait for once their transactions ended. It runs in a
-// cleanup, where t.Context() has ended, so it bounds itself.
-func joinMaintenance(t testing.TB, db *bolttable.DB) {
+// restoreAfterClose is restoreWorkerHook once a Close of the store *db then
+// holds has stopped every worker that may call the hook. Called before the
+// open, it closes *db after the open helper's closeAtEnd.
+func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
+	t.Cleanup(func() {
+		if *db != nil {
+			closeJoined(t, *db)
+		}
+		if !workerOutlived.Load() {
+			restore()
+		}
+	})
+}
+
+// closeJoined closes c and waits for its workers to leave, which a Close
+// does not wait for once their transactions ended. It runs in a cleanup,
+// where t.Context() has ended, so it bounds itself, the Close included,
+// and fails the test when a worker or the Close outlived it.
+func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close(closeContext(t)) }()
+	var err error
+	select {
+	case err = <-closed:
+	case <-time.After(watchdog):
+		workerOutlived.Store(true)
+		t.Error("the store's Close never returned")
+		return
+	}
+	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
+		workerOutlived.Store(true)
+		t.Error("a worker outlived the store's Close")
+		return
+	}
+	db, ok := c.(*bolttable.DB)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
 	defer cancel()
-	for what, wait := range map[string]func(context.Context, *bolttable.DB) error{
+	for what, wait := range map[string]func(context.Context, *bolttable.DB) (bool, error){
 		"the retired area's deletion": bolttable.WaitRetiredDeletion,
 		"the change log's trim":       bolttable.WaitLogTrim,
 	} {
-		if err := wait(ctx, db); ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		if joined, _ := wait(ctx, db); !joined {
+			workerOutlived.Store(true)
 			t.Errorf("%s outlived the store's Close", what)
 		}
 	}
 }
 
-// closeAtEnd closes c when the test ends and fails the test when a worker
-// outlived that Close.
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
-	t.Cleanup(func() {
-		_, outlived := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t)))
-		if db, ok := c.(*bolttable.DB); ok && !outlived {
-			joinMaintenance(t, db)
-		}
-		if outlived {
-			t.Error("a worker outlived the store's Close")
-		}
-	})
+	t.Cleanup(func() { closeJoined(t, c) })
 }
 
 // expiring is a context whose deadline passes when expire is called, so a

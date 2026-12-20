@@ -480,7 +480,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 	putRows(t, path, "app", "app.t", manyRows(200_000))
 	build := revised(cl, "app.t", "b")
 	rec := &retiredTxs{}
-	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+	restoreWorkerHook(t, bolttable.SetRetiredTxHook(rec.record))
 	var txs atomic.Int64
 	holding, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
@@ -582,7 +582,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		release := sync.OnceFunc(func() { close(proceed) })
 		defer release()
 		var once sync.Once
-		t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+		restoreWorkerHook(t, bolttable.SetRetiredTxHook(rec.record))
 		db, err := openWith(t, path, build, retiredFault(bolttable.Options{}, func() error {
 			once.Do(func() { close(inTx); <-proceed })
 			return nil
@@ -647,7 +647,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		release := sync.OnceFunc(func() { close(proceed) })
 		defer release()
 		var once sync.Once
-		t.Cleanup(bolttable.SetRetiredStopHook(func(err error) {
+		restoreWorkerHook(t, bolttable.SetRetiredStopHook(func(err error) {
 			if _, ok := errors.AsType[*bolttable.ClosedError](err); ok {
 				once.Do(func() { close(stopping) })
 				<-proceed
@@ -938,7 +938,7 @@ func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
 	big, larger := string(make([]byte, 600<<10)), string(make([]byte, 3<<19))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: big, 2: big, 3: larger})
 	rec := &retiredTxs{}
-	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+	restoreWorkerHook(t, bolttable.SetRetiredTxHook(rec.record))
 	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	if err != nil {
 		t.Fatal(err)

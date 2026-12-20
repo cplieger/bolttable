@@ -76,8 +76,8 @@ func (f *fence) refuse(ctx context.Context) error {
 // writeState is what every physical commit of a writable open reads and
 // records: the test faults, the attempt ordinal (written under the
 // writer), the fence and the write health. abandoned is set once an
-// engine rollback panicked, after which the engine's close would wait
-// forever on its own writer lock.
+// engine rollback panicked or ended its goroutine, after which the
+// engine's close would wait forever on its own writer lock.
 type writeState struct {
 	fence     atomic.Pointer[fence]
 	fenced    chan struct{} // closed when the first fence is published
@@ -135,69 +135,71 @@ func runLabels(runs []*Tx) []string {
 // delivery appended) and 3 (the fence published).
 var latchHook func(step int)
 
-// latchUnknown is the fence latch of an unknown commit of runs, under the
-// writer: the gap delivery appended, then the fence published over its
-// completion channel, then every forming group made due. The caller
-// releases the writer and runs the delivery it answers.
-func (db *DB) latchUnknown(runs []*Tx, cause error) *delivery {
-	d := db.appendGap(runs)
+// latchUnknown is the fence latch of an unknown commit of p's runs, under
+// the writer: the gap delivery appended as p.out, then the latch over its
+// completion channel, deferred so a hook between them that ends the
+// goroutine still leaves the open fenced.
+func (db *DB) latchUnknown(p *physical, cause error) {
+	p.out = db.appendGap(p.runs)
+	p.out.answer = cause
+	defer db.latch(cause, "commit_unknown", runLabels(p.runs), p.out.done)
 	if latchHook != nil {
 		latchHook(2)
 	}
-	db.latch(cause, "commit_unknown", runLabels(runs), d.done)
-	return d
 }
 
 // latchFailed fences the open after p's commit failed with err, under the
-// writer: an unknown commit of runs over its gap delivery, which it
-// answers for the caller to run once it releases the writer; an unknown
-// library commit, which has no revision to report, and a commit the
-// engine did not finish, over the delivery tail with no delivery of their
-// own. bbolt's public Rollback keeps the pages an unfinished commit took
-// out of its in-memory freelist (bbolt v1.5.1 tx.go, nonPhysicalRollback),
-// which a later commit would store. Any other failure fences nothing.
-func (db *DB) latchFailed(p *physical, err error) *delivery {
+// writer: an unknown commit of runs over its gap delivery (p.out); an
+// unknown library commit, which has no revision to report, and a commit
+// the engine did not finish, over the delivery tail. bbolt's public
+// Rollback keeps the pages an unfinished commit took out of its in-memory
+// freelist (bbolt v1.5.1 tx.go, nonPhysicalRollback), which a later
+// commit would store. Any other failure fences nothing.
+func (db *DB) latchFailed(p *physical, err error) {
 	switch {
 	case p.unknown && len(p.runs) > 0:
-		return db.latchUnknown(p.runs, err)
+		db.latchUnknown(p, err)
 	case p.unknown:
 		db.latch(err, "commit_unknown", nil, db.writer.tail)
 	case p.interrupted:
 		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)
 	}
-	return nil
 }
 
 // latch publishes the open's fence under the writer, with delivered the
-// channel a refused writer waits for. The first cause wins; a later one
-// is logged and dropped, and the fence then waits for its delivery too.
+// channel a refused writer waits for, and makes the forming group due.
+// The first cause wins; a later one is logged and dropped, and the fence
+// then waits for its delivery too. The log line and the test hook come
+// last, so one that ends the goroutine leaves the latch done.
 func (db *DB) latch(cause error, code string, labels []string, delivered <-chan struct{}) {
 	f := &fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: delivered}
 	old := db.ws.fence.Load()
 	if old != nil {
-		eventFenceCauseDropped.log(db.writer.logger, code)
 		f.err = old.err
 	}
 	db.ws.fence.Store(f)
 	if old == nil {
 		close(db.ws.fenced)
 	}
-	if latchHook != nil {
-		latchHook(3)
-	}
 	db.writer.groupMu.Lock()
-	defer db.writer.groupMu.Unlock()
 	if g := db.writer.forming; g != nil {
 		g.timer.Stop()
 		db.dueLocked(g)
 	}
+	db.writer.groupMu.Unlock()
+	if old != nil {
+		eventFenceCauseDropped.log(db.writer.logger, code)
+	}
+	if latchHook != nil {
+		latchHook(3)
+	}
 }
 
 // rollbackPanicked abandons the engine and fences the open after an
-// engine rollback panicked, under the writer: the engine's state is
-// unknown.
+// engine rollback panicked or ended its goroutine, under the writer: the
+// engine's state is unknown.
 func (db *DB) rollbackPanicked(pe *PanicError) {
-	db.abandon(pe)
+	db.ws.abandon(pe)
 	db.latch(pe, "rollback_panic", nil, db.writer.tail)
 }
 

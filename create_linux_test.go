@@ -199,6 +199,31 @@ func TestCreateInit(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a rollback that ends the goroutine after a failed birth commit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s := storeSchema(t)
+		var engineFile *os.File
+		t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
+			if event == "handed" {
+				engineFile = f
+			}
+		}))
+		restoreCommit := bolttable.SetCommitHook(func(func() error) error { return syscall.EIO })
+		restoreRollback := bolttable.SetRollbackGoexitFirst()
+		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
+		t.Cleanup(restore)
+		exitsUnanswered(t, "Create", func() { _, _ = bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
+		restore()
+		if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("the engine's descriptor after the ended Create: Stat = %v, want it closed", err)
+		}
+		wantNoDataFile(t, path)
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+		if err != nil {
+			t.Fatalf("the next Create, which needs the lease released: %v", err)
+		}
+		closeDB(t, db)
+	})
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s := storeSchema(t)

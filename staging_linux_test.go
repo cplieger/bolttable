@@ -1072,7 +1072,7 @@ func init() {
 		if err != nil {
 			return err
 		}
-		if err := bolttable.WaitRetiredDeletion(context.Background(), db); err != nil {
+		if _, err := bolttable.WaitRetiredDeletion(context.Background(), db); err != nil {
 			return err
 		}
 		return errors.New("the upgrade finished before the step")

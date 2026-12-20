@@ -48,9 +48,9 @@ func rewriteLayout(lock any, offset int) (err error) {
 }
 
 // writeLayout writes the layout record in one write transaction of e, which
-// runs on f, then closes e; after a rollback that panicked it releases f
-// instead, since the engine's close would wait forever on the writer lock
-// the panic left held.
+// runs on f, then closes e; after a rollback that panicked or ended the
+// goroutine it releases f instead, since the engine's close would wait
+// forever on the writer lock the rollback left held.
 func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	abandoned := false
 	defer func() {
@@ -71,8 +71,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		if committed {
 			return
 		}
-		if pe := rollbackEngine(tx); pe != nil {
-			abandoned = true
+		if pe := rollbackEngine(tx, func(*PanicError, bool) { abandoned = true }); pe != nil {
 			err = errors.Join(err, pe)
 		}
 	}()
@@ -84,8 +83,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		return engineCause(lib.Put(layoutKeyName, binary.BigEndian.AppendUint32(nil, layout)))
 	})
 	if err == nil {
-		_, err = commitEngine(tx)
-		committed = err == nil
+		_, err = commitEngine(tx, func() { committed = true })
 	}
 	return err
 }

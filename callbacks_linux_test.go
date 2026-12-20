@@ -140,7 +140,7 @@ func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttab
 	t.Helper()
 	s, users := storeTables(t)
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, o, nil) })
+	db, err := bolttable.Create(t.Context(), path, s, o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,20 +334,18 @@ func TestPanicReporterReentrance(t *testing.T) {
 	}
 	db, users = callbackStore(t, o)
 	var next atomic.Bool
-	returnsWithin(t, "the delivery with a reentrant reporter", func() {
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := users.Put(tx, 1, &row{N: 1}); err != nil {
-				return err
-			}
-			if err := tx.AfterCommit(func(context.Context) { panic("boom") }); err != nil {
-				return err
-			}
-			return tx.AfterCommit(func(context.Context) { next.Store(true) })
-		})
-		if err != nil {
-			t.Errorf("Update = %v, want nil", err)
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		if err := users.Put(tx, 1, &row{N: 1}); err != nil {
+			return err
 		}
+		if err := tx.AfterCommit(func(context.Context) { panic("boom") }); err != nil {
+			return err
+		}
+		return tx.AfterCommit(func(context.Context) { next.Store(true) })
 	})
+	if err != nil {
+		t.Errorf("Update = %v, want nil", err)
+	}
 	wantReentrant(t, <-inner, "Update")
 	if !next.Load() {
 		t.Error("the delivery did not finish")
@@ -1049,11 +1047,9 @@ func TestWriteFromCallbackIsReentrant(t *testing.T) {
 	o := storeOptions()
 	o.OnCommit = func(ctx context.Context, _ bolttable.Change) { try("OnCommit", ctx) }
 	db, users = callbackStore(t, o)
-	returnsWithin(t, "writes from callbacks", func() {
-		if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { try("AfterCommit", ctx) })); err != nil {
-			t.Error(err)
-		}
-	})
+	if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { try("AfterCommit", ctx) })); err != nil {
+		t.Error(err)
+	}
 	if g := got.all(); len(g) != 0 {
 		t.Errorf("callback calls answered %q, want ErrReentrant for writes and nil for View", g)
 	}

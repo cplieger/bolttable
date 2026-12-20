@@ -171,8 +171,7 @@ func (db *DB) place(p *physical, library bool) {
 // commit's gap, or else a delivery that only waits for the chain's last;
 // a library commit delivers nothing. Then the fences over the barrier a
 // refused writer waits for: one fence, its cause a rollback incident's
-// before the commit's own. No app code runs before the fence is
-// published: the latch's log line comes after it.
+// before the commit's own.
 func (db *DB) publish(p *physical, library bool) {
 	p.inStep = false
 	delivered := db.writer.tail
@@ -267,11 +266,11 @@ func (p *physical) answer(err error) error {
 	return err
 }
 
-// rollbackEngine runs the engine's Rollback once, through rollbackHook
-// when a test set one and itself when that hook returned without it, and
-// answers a panic inside it. A panic or a Goexit there may leave the
-// engine's writer lock held, so abandon hears of it, exited telling the
-// two apart, before any owner's clean-up runs.
+// rollbackEngine runs the engine's Rollback at most once, through
+// rollbackHook when a test set one and itself when that hook returned
+// without it, and answers a panic inside it. A panic or a Goexit there may
+// leave the engine's writer lock held, so abandon hears of it, exited
+// telling the two apart, before any owner's clean-up runs.
 func rollbackEngine(tx *bbolt.Tx, abandon func(pe *PanicError, exited bool)) *PanicError {
 	returned := false
 	defer func() {

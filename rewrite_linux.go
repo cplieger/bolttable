@@ -51,8 +51,7 @@ func rewriteLayout(lock any, offset int) (err error) {
 // runs on f, then closes e; after a rollback that panicked or ended the
 // goroutine it releases f instead, since the engine's close would wait
 // forever on the writer lock the rollback left held. A failed commit is
-// placed as an open's is: ErrCommit when e serves its predecessor, else
-// ErrCommitUnknown.
+// placed as an open's is.
 func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	abandoned := false
 	defer func() {

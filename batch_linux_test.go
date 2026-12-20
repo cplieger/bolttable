@@ -39,7 +39,7 @@ func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	rec, l := newRecorder()
 	o := storeOptions()
 	o.Logger = l
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
+	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
 		go func() { answers[i] <- db.Batch(ctx, fn) }()
-		deadline := time.Now().Add(waitLimit())
+		deadline := time.Now().Add(watchdog)
 		for bolttable.FormingMembers(db) == before && i < n-1 {
 			if time.Now().After(deadline) {
 				return fmt.Errorf("member %d never joined", i)
@@ -501,7 +501,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		err := <-ch
 		fmt.Printf("member %d runs %d err %v commit %v unknown %v\n", i, runs[i].Load(), err != nil, errors.Is(err, bolttable.ErrCommit), errors.Is(err, bolttable.ErrCommitUnknown))
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, waitLimit())
+	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err
@@ -780,14 +780,12 @@ func TestBatchPoisonedMemberWithEndedContext(t *testing.T) {
 func batchPanicDiagnostics(t *testing.T) ([]error, []string) {
 	db, rec := loggedStore(t)
 	runs := 0
-	err := returns(t, "the Batch", func() error {
-		return db.Batch(t.Context(), func(tx *bolttable.Tx) error {
-			runs++
-			if runs == 1 {
-				panic("row " + storedMarker)
-			}
-			return put(tx, "a")
-		})
+	err := db.Batch(t.Context(), func(tx *bolttable.Tx) error {
+		runs++
+		if runs == 1 {
+			panic("row " + storedMarker)
+		}
+		return put(tx, "a")
 	})
 	if err != nil {
 		t.Errorf("Batch = %v, want its solo run's nil", err)

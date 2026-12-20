@@ -89,7 +89,7 @@ const pkgPath = "github.com/cplieger/bolttable/v2_test"
 
 func update(t *testing.T, db *bolttable.DB, fn func(tx *bolttable.Tx) error) error {
 	t.Helper()
-	return returns(t, "the Update", func() error { return db.Update(t.Context(), fn) })
+	return db.Update(t.Context(), fn)
 }
 
 func mustPut(t *testing.T, f *fixture, k uint64, v user) {
@@ -1187,14 +1187,14 @@ func fingerprintWriteArm(t *testing.T) {
 	if fa == fb || !fingerprintForm.MatchString(fa) || !fingerprintForm.MatchString(fb) {
 		t.Errorf("one key in two files gives fingerprints %q and %q, want two of 16 hex digits", fa, fb)
 	}
-	if err := returns(t, "the store's Close", func() error { return a.db.Close(closeContext(t)) }); err != nil {
+	if err := a.db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
 	reopened := &fixture{path: a.path}
 	declareFixture(t, reopened, ns)
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), a.path, s, storeOptions()) })
+	db, err := bolttable.Open(t.Context(), a.path, s, storeOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

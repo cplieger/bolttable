@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -17,12 +18,10 @@ func init() {
 	entryPointHandles["r.Space() without waiting"] = func(t *testing.T, _ []entryPointCase) {
 		f := newFixture(t)
 		release := holdCommit(t, f)
-		returnsWithin(t, "r.Space() inside a View", func() {
-			view(t, f.db, func(r *bolttable.ReadTx) {
-				if _, err := r.Space(); err != nil {
-					t.Errorf("r.Space() during a held commit = %v", err)
-				}
-			})
+		view(t, f.db, func(r *bolttable.ReadTx) {
+			if _, err := r.Space(); err != nil {
+				t.Errorf("r.Space() during a held commit = %v", err)
+			}
 		})
 		release()
 	}
@@ -39,15 +38,17 @@ func holdCommit(t *testing.T, f *fixture) (release func()) {
 		return commit()
 	})
 	t.Cleanup(restore)
+	unhold := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(unhold)
 	committed := make(chan error, 1)
 	go func() {
-		committed <- update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) })
+		committed <- f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) })
 	}()
-	<-held
+	await(t, held, "the held write's engine commit")
 	restore()
 	return func() {
-		close(released)
-		if err := <-committed; err != nil {
+		unhold()
+		if err := await(t, committed, "the held commit's answer"); err != nil {
 			t.Errorf("the held commit = %v, want it to complete", err)
 		}
 	}
@@ -102,7 +103,7 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	size := 4 * os.Getpagesize()
 	repaged := path + ".repaged"
 	repage := func() error {
-		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
+		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
 		if err != nil {
 			return err
 		}
@@ -370,11 +371,9 @@ func TestSpaceInsideWriteNeverWaits(t *testing.T) {
 			waitInFlight(t, f.db, 3) // the View, this Update and the one that waits for the writer
 			restore := bolttable.SetBeginHook(func() error { begins.Add(1); return nil })
 			defer restore()
-			returnsWithin(t, "tx.Space() inside an Update", func() {
-				if _, err := tx.Space(); err != nil {
-					t.Errorf("tx.Space() = %v", err)
-				}
-			})
+			if _, err := tx.Space(); err != nil {
+				t.Errorf("tx.Space() = %v", err)
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -397,11 +396,9 @@ func TestSpaceInsideWriteNeverWaits(t *testing.T) {
 		view(t, f.db, func(r *bolttable.ReadTx) {
 			restore := bolttable.SetBeginHook(func() error { begins.Add(1); return nil })
 			defer restore()
-			returnsWithin(t, "r.Space() inside a View", func() {
-				if _, err := r.Space(); err != nil {
-					t.Errorf("r.Space() = %v", err)
-				}
-			})
+			if _, err := r.Space(); err != nil {
+				t.Errorf("r.Space() = %v", err)
+			}
 		})
 		release()
 		if n := begins.Load(); n != 0 {
@@ -416,9 +413,7 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	t.Helper()
 	s := mustSchema(t, "app")
 	declareFixture(t, &fixture{}, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
-	rdb, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
-		return bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-	})
+	rdb, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,11 +424,9 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 // readView runs fn in a View of rdb, failing the test on View's error.
 func readView(t *testing.T, rdb *bolttable.ReadDB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
-	if err := returns(t, "the View", func() error {
-		return rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
-			fn(r)
-			return nil
-		})
+	if err := rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
+		fn(r)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

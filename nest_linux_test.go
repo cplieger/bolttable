@@ -13,13 +13,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// returnsWithin runs fn and fails the test when it never returns, the
-// sign of a call that waits for the transaction it runs in.
-func returnsWithin(t *testing.T, name string, fn func()) {
-	t.Helper()
-	returns(t, name, func() struct{} { fn(); return struct{}{} })
-}
-
 // wantReentrant fails unless err matches ErrReentrant with a message
 // naming the refused call.
 func wantReentrant(t *testing.T, err error, call string) {
@@ -36,56 +29,48 @@ func TestNestedTxRefused(t *testing.T) {
 	putInner := func(tx *bolttable.Tx) error { return f.users.Put(tx, 90, &user{Name: "inner"}) }
 	outerWrites := func(name string, w write) {
 		t.Run("View inside "+name, func(t *testing.T) {
-			returnsWithin(t, "the nested View", func() {
-				if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
-					err := f.db.View(tx.Context(), viewNothing)
-					wantReentrant(t, err, "View")
-					if err != nil && !strings.Contains(err.Error(), "use tx.Read()") {
-						t.Errorf("View inside a write = %v, want the text to point at tx.Read()", err)
-					}
-					wantReentrant(t, f.db.View(tx.Read().Context(), viewNothing), "View")
-					return f.users.Put(tx, 1, &user{Name: "outer " + name})
-				}); err != nil {
-					t.Errorf("the outer %s = %v, want it to commit", name, err)
+			if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
+				err := f.db.View(tx.Context(), viewNothing)
+				wantReentrant(t, err, "View")
+				if err != nil && !strings.Contains(err.Error(), "use tx.Read()") {
+					t.Errorf("View inside a write = %v, want the text to point at tx.Read()", err)
 				}
-			})
+				wantReentrant(t, f.db.View(tx.Read().Context(), viewNothing), "View")
+				return f.users.Put(tx, 1, &user{Name: "outer " + name})
+			}); err != nil {
+				t.Errorf("the outer %s = %v, want it to commit", name, err)
+			}
 		})
 		t.Run(name+" inside "+name, func(t *testing.T) {
-			returnsWithin(t, "the nested write", func() {
-				if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
-					wantReentrant(t, f.db.Update(tx.Context(), putInner), "Update")
-					wantReentrant(t, f.db.Batch(tx.Context(), putInner), "Batch")
-					return f.users.Put(tx, 2, &user{Name: "outer " + name})
-				}); err != nil {
-					t.Errorf("the outer %s = %v, want it to commit", name, err)
-				}
-			})
+			if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
+				wantReentrant(t, f.db.Update(tx.Context(), putInner), "Update")
+				wantReentrant(t, f.db.Batch(tx.Context(), putInner), "Batch")
+				return f.users.Put(tx, 2, &user{Name: "outer " + name})
+			}); err != nil {
+				t.Errorf("the outer %s = %v, want it to commit", name, err)
+			}
 		})
 	}
 	for _, w := range writers {
 		outerWrites(w.name, w.w)
 	}
 	t.Run("inside View", func(t *testing.T) {
-		returnsWithin(t, "the nested calls", func() {
-			if err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-				wantReentrant(t, f.db.Update(r.Context(), putInner), "Update")
-				wantReentrant(t, f.db.Batch(r.Context(), putInner), "Batch")
-				wantReentrant(t, f.db.View(r.Context(), viewNothing), "View")
-				_, err := r.Declarations()
-				return err
-			}); err != nil {
-				t.Errorf("the outer View = %v, want it to stay usable", err)
-			}
-		})
+		if err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			wantReentrant(t, f.db.Update(r.Context(), putInner), "Update")
+			wantReentrant(t, f.db.Batch(r.Context(), putInner), "Batch")
+			wantReentrant(t, f.db.View(r.Context(), viewNothing), "View")
+			_, err := r.Declarations()
+			return err
+		}); err != nil {
+			t.Errorf("the outer View = %v, want it to stay usable", err)
+		}
 	})
 	t.Run("a context derived from a marked one", func(t *testing.T) {
-		returnsWithin(t, "the nested View", func() {
-			_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), waitLimit())
-				defer cancel()
-				wantReentrant(t, f.db.View(ctx, viewNothing), "View")
-				return nil
-			})
+		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), watchdog)
+			defer cancel()
+			wantReentrant(t, f.db.View(ctx, viewNothing), "View")
+			return nil
 		})
 	})
 	t.Run("a delivery's context of an earlier open of a Live", func(t *testing.T) {
@@ -103,19 +88,17 @@ func TestNestedTxRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		returnsWithin(t, "the writes from the kept context", func() {
-			viaLive := l.Update(ctx, putRow(users, 2, 2))
-			direct := db.Update(ctx, putRow(users, 2, 2))
-			for _, err := range []error{viaLive, direct} {
-				wantReentrant(t, err, "Update")
-				if err != nil && !strings.Contains(err.Error(), "of the same handle") {
-					t.Errorf("Update from an earlier open's delivery = %v, want the text to name the same handle", err)
-				}
+		viaLive := l.Update(ctx, putRow(users, 2, 2))
+		direct := db.Update(ctx, putRow(users, 2, 2))
+		for _, err := range []error{viaLive, direct} {
+			wantReentrant(t, err, "Update")
+			if err != nil && !strings.Contains(err.Error(), "of the same handle") {
+				t.Errorf("Update from an earlier open's delivery = %v, want the text to name the same handle", err)
 			}
-			if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
-				t.Errorf("Live.Update = %v, the new open's DB.Update = %v, want one answer", viaLive, direct)
-			}
-		})
+		}
+		if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
+			t.Errorf("Live.Update = %v, the new open's DB.Update = %v, want one answer", viaLive, direct)
+		}
 	})
 	t.Run("the texts name the handle", func(t *testing.T) {
 		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -144,14 +127,12 @@ func TestNestedTxRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ro.Close(closeContext(t)) }()
-	returnsWithin(t, "a View inside a read-only View", func() {
-		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
-			wantReentrant(t, ro.View(r.Context(), viewNothing), "View")
-			return nil
-		}); err != nil {
-			t.Error(err)
-		}
-	})
+	if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
+		wantReentrant(t, ro.View(r.Context(), viewNothing), "View")
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
 }
 
 // pathOrdered answers two fixtures, the first's path sorting before the
@@ -183,17 +164,15 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 	t.Run("a write in path order", func(t *testing.T) {
 		a, b := pathOrdered(t)
 		before := servedID(t, b.db)
-		returnsWithin(t, "the nested Update on another file", func() {
-			if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				return b.db.Update(tx.Context(), func(inner *bolttable.Tx) error {
-					wantReentrant(t, a.db.View(inner.Context(), viewNothing), "View")
-					wantReentrant(t, b.db.View(inner.Context(), viewNothing), "View")
-					return b.users.Put(inner, 1, &user{Name: "b"})
-				})
-			}); err != nil {
-				t.Errorf("an Update on B inside an Update on A = %v, want nil", err)
-			}
-		})
+		if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			return b.db.Update(tx.Context(), func(inner *bolttable.Tx) error {
+				wantReentrant(t, a.db.View(inner.Context(), viewNothing), "View")
+				wantReentrant(t, b.db.View(inner.Context(), viewNothing), "View")
+				return b.users.Put(inner, 1, &user{Name: "b"})
+			})
+		}); err != nil {
+			t.Errorf("an Update on B inside an Update on A = %v, want nil", err)
+		}
 		if after := servedID(t, b.db); after != before+1 {
 			t.Errorf("B's served transaction ID moved from %d to %d, want one commit", before, after)
 		}
@@ -205,16 +184,14 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 			outer, inner *fixture
 		}{{"B inside A", a, b}, {"A inside B", b, a}} {
 			before := servedID(t, c.outer.db)
-			returnsWithin(t, "the nested View on another file", func() {
-				if err := c.outer.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-					if err := c.inner.db.View(tx.Context(), viewNothing); err != nil {
-						t.Errorf("%s: the View = %v, want nil", c.name, err)
-					}
-					return c.outer.users.Put(tx, 1, &user{Name: "outer"})
-				}); err != nil {
-					t.Errorf("%s: the outer Update = %v, want nil", c.name, err)
+			if err := c.outer.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+				if err := c.inner.db.View(tx.Context(), viewNothing); err != nil {
+					t.Errorf("%s: the View = %v, want nil", c.name, err)
 				}
-			})
+				return c.outer.users.Put(tx, 1, &user{Name: "outer"})
+			}); err != nil {
+				t.Errorf("%s: the outer Update = %v, want nil", c.name, err)
+			}
 			if after := servedID(t, c.outer.db); after != before+1 {
 				t.Errorf("%s: the outer file's served transaction ID moved from %d to %d, want one commit", c.name, before, after)
 			}
@@ -229,13 +206,11 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 		}
 		defer func() { _ = ro.Close(closeContext(t)) }()
 		before := servedID(t, live.db)
-		returnsWithin(t, "the Update inside a read-only View", func() {
-			if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
-				return live.db.Update(r.Context(), func(tx *bolttable.Tx) error { return live.users.Put(tx, 1, &user{Name: "live"}) })
-			}); err != nil {
-				t.Errorf("an Update on the live file inside a ReadDB's View = %v, want nil", err)
-			}
-		})
+		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
+			return live.db.Update(r.Context(), func(tx *bolttable.Tx) error { return live.users.Put(tx, 1, &user{Name: "live"}) })
+		}); err != nil {
+			t.Errorf("an Update on the live file inside a ReadDB's View = %v, want nil", err)
+		}
 		if after := servedID(t, live.db); after != before+1 {
 			t.Errorf("the live file's served transaction ID moved from %d to %d, want one commit", before, after)
 		}
@@ -257,34 +232,30 @@ func TestCrossFileNestingRefused(t *testing.T) {
 	}
 	beforeA, beforeB := servedID(t, a.db), servedID(t, b.db)
 	t.Run("inside a View", func(t *testing.T) {
-		returnsWithin(t, "the calls on B", func() {
-			if err := a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-				refusedInRead(t, r.Context())
-				_, err := r.Declarations()
-				return err
-			}); err != nil {
-				t.Errorf("the outer View = %v, want it to stay usable", err)
-			}
-		})
+		if err := a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			refusedInRead(t, r.Context())
+			_, err := r.Declarations()
+			return err
+		}); err != nil {
+			t.Errorf("the outer View = %v, want it to stay usable", err)
+		}
 	})
 	t.Run("inside a delivery's read", func(t *testing.T) {
 		delivered := make(chan struct{})
-		returnsWithin(t, "the delivery", func() {
-			if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				return tx.AfterCommit(func(ctx context.Context) {
-					defer close(delivered)
-					if err := a.db.View(ctx, func(r *bolttable.ReadTx) error {
-						refusedInRead(t, r.Context())
-						return nil
-					}); err != nil {
-						t.Errorf("the delivery's View = %v, want nil", err)
-					}
-				})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			<-delivered
-		})
+		if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			return tx.AfterCommit(func(ctx context.Context) {
+				defer close(delivered)
+				if err := a.db.View(ctx, func(r *bolttable.ReadTx) error {
+					refusedInRead(t, r.Context())
+					return nil
+				}); err != nil {
+					t.Errorf("the delivery's View = %v, want nil", err)
+				}
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		<-delivered
 	})
 	t.Run("a write out of path order", func(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
@@ -297,15 +268,13 @@ func TestCrossFileNestingRefused(t *testing.T) {
 			})
 		})
 		<-held
-		returnsWithin(t, "the writes on A while A's writer is held", func() {
-			if err := b.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				wantCrossFile(t, a.db.Update(tx.Context(), put(a)), "Update", outOfOrder)
-				wantCrossFile(t, a.db.Batch(tx.Context(), put(a)), "Batch", outOfOrder)
-				return nil
-			}); err != nil {
-				t.Errorf("the outer Update on B = %v, want nil", err)
-			}
-		})
+		if err := b.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			wantCrossFile(t, a.db.Update(tx.Context(), put(a)), "Update", outOfOrder)
+			wantCrossFile(t, a.db.Batch(tx.Context(), put(a)), "Batch", outOfOrder)
+			return nil
+		}); err != nil {
+			t.Errorf("the outer Update on B = %v, want nil", err)
+		}
 		close(release)
 		wg.Wait()
 	})
@@ -324,11 +293,9 @@ func TestCrossFileNestingRefused(t *testing.T) {
 			}
 		})
 		<-held
-		returnsWithin(t, "G's Update on B inside its read of A", func() {
-			_ = a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-				wantCrossFile(t, b.db.Update(r.Context(), put(b)), "Update", inRead)
-				return nil
-			})
+		_ = a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			wantCrossFile(t, b.db.Update(r.Context(), put(b)), "Update", inRead)
+			return nil
 		})
 		close(answered)
 		wg.Wait()
@@ -351,20 +318,18 @@ func TestCrossFileNestingRefused(t *testing.T) {
 				t.Errorf("Live.%s = %v, the DB's %s = %v, want one answer", call, viaLive, call, direct)
 			}
 		}
-		returnsWithin(t, "the Live's calls", func() {
-			_ = outer.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-				ctx := r.Context()
-				oneAnswer(t, "View", inRead, l.View(ctx, viewNothing), db.View(ctx, viewNothing))
-				oneAnswer(t, "Update", inRead, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
-				oneAnswer(t, "Batch", inRead, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
-				return nil
-			})
-			_ = outer.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				ctx := tx.Context()
-				oneAnswer(t, "Update", outOfOrder, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
-				oneAnswer(t, "Batch", outOfOrder, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
-				return nil
-			})
+		_ = outer.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			ctx := r.Context()
+			oneAnswer(t, "View", inRead, l.View(ctx, viewNothing), db.View(ctx, viewNothing))
+			oneAnswer(t, "Update", inRead, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
+			oneAnswer(t, "Batch", inRead, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
+			return nil
+		})
+		_ = outer.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			ctx := tx.Context()
+			oneAnswer(t, "Update", outOfOrder, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
+			oneAnswer(t, "Batch", outOfOrder, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
+			return nil
 		})
 		if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
 			if _, ok := bolttable.StoredRow(r, users, u64(1)); ok {
@@ -393,30 +358,24 @@ func TestCrossFileNestingRefused(t *testing.T) {
 func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 	f := newFixture(t)
 	closeFrom := func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, waitLimit())
+		ctx, cancel := context.WithTimeout(ctx, watchdog)
 		defer cancel()
 		return f.db.Close(ctx)
 	}
-	returnsWithin(t, "Close from a write transaction", func() {
-		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			wantReentrant(t, closeFrom(tx.Context()), "Close")
-			return nil
-		})
+	_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		wantReentrant(t, closeFrom(tx.Context()), "Close")
+		return nil
 	})
-	returnsWithin(t, "Close from a read transaction", func() {
-		_ = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			wantReentrant(t, closeFrom(r.Context()), "Close")
-			return nil
-		})
+	_ = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		wantReentrant(t, closeFrom(r.Context()), "Close")
+		return nil
 	})
 	other := newFixture(t)
-	returnsWithin(t, "Close from a transaction of another file", func() {
-		_ = other.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			if err := closeFrom(r.Context()); err != nil {
-				t.Errorf("Close from a transaction of another file = %v, want nil", err)
-			}
-			return nil
-		})
+	_ = other.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		if err := closeFrom(r.Context()); err != nil {
+			t.Errorf("Close from a transaction of another file = %v, want nil", err)
+		}
+		return nil
 	})
 	if err := f.db.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("View after the allowed Close = %v, want ErrClosed", err)
@@ -442,7 +401,7 @@ func waitingCallsFromDelivery(t *testing.T) {
 	var db *bolttable.DB
 	var got events
 	closeFrom := func(hook string, ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, waitLimit())
+		ctx, cancel := context.WithTimeout(ctx, watchdog)
 		defer cancel()
 		if err := db.Close(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), "Close") {
 			got.add("Close from %s = %v", hook, err)
@@ -451,17 +410,13 @@ func waitingCallsFromDelivery(t *testing.T) {
 	o := storeOptions()
 	o.OnCommit = func(ctx context.Context, _ bolttable.Change) { closeFrom("OnCommit", ctx) }
 	db, users := callbackStore(t, o)
-	returnsWithin(t, "Close from a delivery", func() {
-		if err := returns(t, "the Update", func() error {
-			return db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) }))
-		}); err != nil {
-			t.Error(err)
-		}
-	})
+	if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) })); err != nil {
+		t.Error(err)
+	}
 	if g := got.all(); len(g) != 0 {
 		t.Errorf("%q, want ErrReentrant naming Close", g)
 	}
-	if err := returns(t, "the View", func() error { return db.View(t.Context(), viewNothing) }); err != nil {
+	if err := db.View(t.Context(), viewNothing); err != nil {
 		t.Errorf("View after the refused Closes = %v, want the store still open", err)
 	}
 }
@@ -488,7 +443,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		}
 	}
 	try := func(t *testing.T, marked context.Context) {
-		ctx, cancel := context.WithTimeout(marked, waitLimit())
+		ctx, cancel := context.WithTimeout(marked, watchdog)
 		defer cancel()
 		o := storeOptions()
 		o.LockWait = time.Hour
@@ -528,20 +483,16 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	returnsWithin(t, "the lease calls from an Update", func() {
-		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			try(t, tx.Context())
-			return nil
-		})
+	_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		try(t, tx.Context())
+		return nil
 	})
-	returnsWithin(t, "the lease calls from a View", func() {
-		_ = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			try(t, r.Context())
-			return nil
-		})
+	_ = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		try(t, r.Context())
+		return nil
 	})
 	for name, arm := range leaseContexts {
-		returnsWithin(t, "the lease calls from "+name, func() { arm(t, try) })
+		t.Run(name, func(t *testing.T) { arm(t, try) })
 	}
 }
 

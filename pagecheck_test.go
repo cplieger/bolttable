@@ -420,7 +420,7 @@ func engineFile(t testing.TB, fill func(tx *bbolt.Tx) error) []byte {
 		t.Fatal(err)
 	}
 	if fill != nil {
-		if err := returns(t, "the Update", func() error { return db.Update(fill) }); err != nil {
+		if err := db.Update(fill); err != nil {
 			t.Fatal(err)
 		}
 	}

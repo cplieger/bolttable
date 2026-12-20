@@ -19,38 +19,29 @@ import (
 )
 
 func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
-	held := func(t *testing.T, path string) *bolttable.Lock {
-		t.Helper()
-		return boundedLock(t, path)
-	}
 	release := func(t *testing.T, lock *bolttable.Lock) {
 		t.Helper()
-		if err := returns(t, "the Lock's release", lock.Release); err != nil {
+		if err := lock.Release(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// layout is RewriteLayout under lock, bounded.
-	layout := func(t *testing.T, lock any, offset int) error {
-		t.Helper()
-		return returns(t, "RewriteLayout", func() error { return seam.RewriteLayout(lock, offset) })
-	}
 	rewrite := func(t *testing.T, path string, offset int) error {
 		t.Helper()
-		lock, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
-			if err := returns(t, "the Lock's release", lock.Release); err != nil {
+			if err := lock.Release(); err != nil {
 				t.Error(err)
 			}
 		}()
-		return layout(t, lock, offset)
+		return seam.RewriteLayout(lock, offset)
 	}
 	createdWith := func(t *testing.T, s *bolttable.Schema) string {
 		t.Helper()
 		path := tenantStore(t)
-		db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,9 +51,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	created := func(t *testing.T) string { t.Helper(); return createdWith(t, storeSchema(t)) }
 	open := func(t *testing.T, path string) error {
 		t.Helper()
-		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
-			return bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		})
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		if err == nil {
 			closeDB(t, db)
 		}
@@ -161,42 +150,42 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			if err := rewrite(t, path, offset); err != nil {
 				t.Fatal(err)
 			}
-			_, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, storeOptions()) })
+			_, err := bolttable.Open(t.Context(), path, s, storeOptions())
 			wantStored(t, err, offset)
 		}
 	})
 	t.Run("a store held open", func(t *testing.T) {
 		path := created(t)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		o := storeOptions()
 		o.Lock = lock
-		db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, storeSchema(t), o) })
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = layout(t, lock, 1)
-		if rerr := returns(t, "the Lock's release", lock.Release); !errors.Is(rerr, bolttable.ErrMisuse) {
+		err = seam.RewriteLayout(lock, 1)
+		if rerr := lock.Release(); !errors.Is(rerr, bolttable.ErrMisuse) {
 			t.Errorf("Release beside the open DB after the refused rewrite = %v, want ErrMisuse", rerr)
 		}
 		closeDB(t, db)
 		if !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("RewriteLayout = %v, want ErrLocked", err)
 		}
-		if err := layout(t, lock, 1); err != nil {
+		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Errorf("RewriteLayout after the DB closed = %v, want nil", err)
 		}
 	})
 	t.Run("a lease no longer held", func(t *testing.T) {
 		path := created(t)
-		lock, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
+		lock, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := returns(t, "the Lock's release", lock.Release); err != nil {
+		if err := lock.Release(); err != nil {
 			t.Fatal(err)
 		}
 		for _, l := range []any{lock, path, (*bolttable.Lock)(nil), &bolttable.Lock{}} {
-			if err := layout(t, l, 1); !errors.Is(err, bolttable.ErrMisuse) {
+			if err := seam.RewriteLayout(l, 1); !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("RewriteLayout(%T) = %v, want ErrMisuse", l, err)
 			}
 		}
@@ -206,9 +195,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	})
 	t.Run("a store open read-only, the meta write failing", func(t *testing.T) {
 		path := created(t)
-		db, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
-			return bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		})
+		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +208,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if n := descriptorsOn(t, path); n != reader {
 			t.Errorf("%d descriptors on the file after the refused rewrite, want the reader's %d", n, reader)
 		}
-		if cerr := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); cerr != nil {
+		if cerr := db.Close(closeContext(t)); cerr != nil {
 			t.Fatal(cerr)
 		}
 		if !errors.Is(err, bolttable.ErrLocked) || writes != 0 {
@@ -241,15 +228,15 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				path := created(t)
 				before := read(t, path)
-				lock := held(t, path)
+				lock := holdLockChecked(t, path)
 				engines := engineOpens(t)
-				err := func() error { defer arm(func() error { return syscall.EIO })(); return layout(t, lock, 1) }()
+				err := func() error { defer arm(func() error { return syscall.EIO })(); return seam.RewriteLayout(lock, 1) }()
 				wantMetaRefusal(t, err, syscall.EIO)
 				wantBytes(t, path, before)
 				if *engines != 0 || descriptorsOn(t, path) != 0 {
 					t.Errorf("the refused rewrite opened the engine %d times and left %d descriptors, want 0 and 0", *engines, descriptorsOn(t, path))
 				}
-				if err := layout(t, lock, 1); err != nil {
+				if err := seam.RewriteLayout(lock, 1); err != nil {
 					t.Fatalf("RewriteLayout again under the same lease = %v, want nil", err)
 				}
 				release(t, lock)
@@ -278,14 +265,12 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(parent, "app.db")
-		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
-			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		})
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		moved := filepath.Join(dir, "b")
 		if err := os.Rename(parent, moved); err != nil {
 			t.Fatal(err)
@@ -293,9 +278,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := os.Mkdir(parent, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		other, err := returns2(t, "Create", func() (*bolttable.DB, error) {
-			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		})
+		other, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +288,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("other")) }); err != nil {
 			t.Fatal(err)
 		}
-		if err := layout(t, lock, 1); err != nil {
+		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Fatal(err)
 		}
 		release(t, lock)
@@ -320,11 +303,11 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	t.Run("a standing install mark", func(t *testing.T) {
 		path := created(t)
 		before := read(t, path)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		if err := lock.MarkInstall([]byte("install")); err != nil {
 			t.Fatal(err)
 		}
-		err := layout(t, lock, 1)
+		err := seam.RewriteLayout(lock, 1)
 		if n := descriptorsOn(t, privateOf(path)); n != 0 {
 			t.Errorf("%d descriptors left on the private directory, want 0", n)
 		}
@@ -342,7 +325,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err := lock.ClearInstall(); err != nil {
 			t.Fatal(err)
 		}
-		if err := layout(t, lock, 1); err != nil {
+		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Errorf("RewriteLayout after the mark cleared = %v, want nil", err)
 		}
 	})
@@ -385,7 +368,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	t.Run("a private directory gone after its check", func(t *testing.T) {
 		path := created(t)
 		before := read(t, path)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
 			if rel == bolttable.PrivateDirName(filepath.Base(path)) {
 				if err := os.RemoveAll(privateOf(path)); err != nil {
@@ -393,7 +376,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 				}
 			}
 		}))
-		err := layout(t, lock, 1)
+		err := seam.RewriteLayout(lock, 1)
 		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir {
 			t.Errorf("RewriteLayout = %v, want a *FileError for the private directory", err)
 		}
@@ -437,14 +420,12 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		// The file's one-letter name, e, occurs in EIO's own words, so a
 		// projection that cut the name out of the text would break them.
 		path := filepath.Join(filepath.Dir(tenantStore(t)), "e")
-		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
-			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		})
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		closeDB(t, db)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		closes := 0
 		err = func() error {
 			defer bolttable.SetCloseDescriptor(func(*os.File) { closes++ })()
@@ -457,7 +438,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 				}
 				return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.EIO}
 			})()
-			return layout(t, lock, 1)
+			return seam.RewriteLayout(lock, 1)
 		}()
 		if !errors.Is(err, syscall.EIO) || !strings.Contains(fmt.Sprint(err), syscall.EIO.Error()) {
 			t.Errorf("RewriteLayout = %v, want EIO in its own words", err)
@@ -466,13 +447,13 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if closes != 0 {
 			t.Errorf("the library closed %d descriptors it had handed to the engine, want 0", closes)
 		}
-		if err := layout(t, lock, 1); err != nil {
+		if err := seam.RewriteLayout(lock, 1); err != nil {
 			t.Errorf("RewriteLayout again under the same lease = %v, want nil", err)
 		}
 	})
 	t.Run("an engine close failing", func(t *testing.T) {
 		path := created(t)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		err := func() error {
 			defer bolttable.SetEngineClose(func(err error) error {
 				if err != nil {
@@ -480,7 +461,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 				}
 				return &fs.PathError{Op: "close", Path: path, Err: syscall.EIO}
 			})()
-			return layout(t, lock, 1)
+			return seam.RewriteLayout(lock, 1)
 		}()
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, syscall.EIO) {
 			t.Errorf("RewriteLayout = %v, want ErrCloseFailed with EIO", err)
@@ -491,10 +472,10 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	})
 	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
 		path := created(t)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		err := func() error {
 			defer bolttable.SetCommitHook(func(func() error) error { return nil })()
-			return layout(t, lock, 1)
+			return seam.RewriteLayout(lock, 1)
 		}()
 		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 			t.Errorf("RewriteLayout = %v, want ErrCommit: the engine never committed the layout record", err)
@@ -506,7 +487,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	})
 	t.Run("a commit hook that panics after the engine's commit", func(t *testing.T) {
 		path := created(t)
-		lock := held(t, path)
+		lock := holdLockChecked(t, path)
 		err := func() error {
 			defer bolttable.SetCommitHook(func(commit func() error) error {
 				if err := commit(); err != nil {
@@ -514,7 +495,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 				}
 				panic("engine")
 			})()
-			return layout(t, lock, 1)
+			return seam.RewriteLayout(lock, 1)
 		}()
 		if !errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrCommit) {
 			t.Errorf("RewriteLayout = %v, want ErrCommitUnknown: the engine committed the layout record", err)
@@ -556,14 +537,14 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 
 func TestRewriteLayoutRollbackGoexitReleasesTheFile(t *testing.T) {
 	path := newStore(t)
-	lock := boundedLock(t, path)
+	lock := holdLockChecked(t, path)
 	restoreCommit := bolttable.SetCommitHook(func(func() error) error { return syscall.EIO })
 	restoreRollback := bolttable.SetRollbackGoexitFirst()
 	restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 	t.Cleanup(restore)
 	exitsUnanswered(t, "the layout rewrite", func() { _ = seam.RewriteLayout(lock, 0) })
 	restore()
-	if err := returns(t, "the Lock's release", lock.Release); err != nil {
+	if err := lock.Release(); err != nil {
 		t.Fatal(err)
 	}
 	closeDB(t, openStore(t, path))
@@ -574,7 +555,7 @@ func TestRewriteLayoutRollbackGoexitReleasesTheFile(t *testing.T) {
 // lease are free for the next rewrite.
 func TestRewriteLayoutCloseExitReleasesTheFile(t *testing.T) {
 	path := newStore(t)
-	lock := boundedLock(t, path)
+	lock := holdLockChecked(t, path)
 	restore := sync.OnceFunc(bolttable.SetEngineClose(func(error) error {
 		runtime.Goexit()
 		return nil
@@ -582,7 +563,7 @@ func TestRewriteLayoutCloseExitReleasesTheFile(t *testing.T) {
 	t.Cleanup(restore)
 	exitsUnanswered(t, "the layout rewrite", func() { _ = seam.RewriteLayout(lock, 0) })
 	restore()
-	if err := returns(t, "RewriteLayout", func() error { return seam.RewriteLayout(lock, 0) }); err != nil {
+	if err := seam.RewriteLayout(lock, 0); err != nil {
 		t.Errorf("RewriteLayout again under the same lease = %v, want nil: the ended rewrite kept the file", err)
 	}
 }

@@ -42,16 +42,14 @@ func bornFile(t *testing.T) (fp func([]byte) string, stored []byte) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	err = returns(t, "the Update", func() error {
-		return db.Update(func(tx *bbolt.Tx) error {
-			var err error
-			fp, err = bolttable.BirthFingerprintKey(tx)
-			if err != nil {
-				return err
-			}
-			stored = append([]byte(nil), tx.Bucket(bolttable.LibraryBucket).Get(bolttable.FingerprintKeyName)...)
-			return nil
-		})
+	err = db.Update(func(tx *bbolt.Tx) error {
+		var err error
+		fp, err = bolttable.BirthFingerprintKey(tx)
+		if err != nil {
+			return err
+		}
+		stored = append([]byte(nil), tx.Bucket(bolttable.LibraryBucket).Get(bolttable.FingerprintKeyName)...)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

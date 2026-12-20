@@ -93,9 +93,7 @@ func init() {
 func newStore(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
-		return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-	})
+	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +104,7 @@ func newStore(t *testing.T) string {
 // openStore opens path under storeSchema and closes it when the test ends.
 func openStore(t *testing.T, path string) *bolttable.DB {
 	t.Helper()
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
-		return bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	})
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +114,7 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 
 func closeDB(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	if err := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); err != nil {
+	if err := db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -354,12 +350,12 @@ func TestOptionsAreCopiedOnAccept(t *testing.T) {
 // readEngine reads the closed store at path through the engine directly.
 func readEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 	t.Helper()
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = e.Close() }()
-	if err := returns(t, "the View", func() error { return e.View(fn) }); err != nil {
+	if err := e.View(fn); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -367,12 +363,12 @@ func readEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 // writeEngine changes the closed store at path through the engine directly.
 func writeEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 	t.Helper()
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: waitLimit()})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: watchdog})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = e.Close() }()
-	if err := returns(t, "the Update", func() error { return e.Update(fn) }); err != nil {
+	if err := e.Update(fn); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1044,7 +1040,7 @@ func wantNoStrandedPage(t *testing.T, path string) {
 // engineCheck answers what bbolt's consistency check finds in the closed
 // file at path.
 func engineCheck(path string) (found []error, err error) {
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
 	if err != nil {
 		return nil, err
 	}
@@ -1093,7 +1089,7 @@ func panicValues(err error) []any {
 // caller's again, so it releases.
 func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	path := newStore(t)
-	lock := boundedLock(t, path)
+	lock := holdLockChecked(t, path)
 	restoreStep := bolttable.SetOpenStepHook(func(step string) error {
 		if step == "library" {
 			return errors.New("stopped after the engine started")
@@ -1110,7 +1106,7 @@ func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	o.Lock = lock
 	exitsUnanswered(t, "Open", func() { _, _ = bolttable.Open(t.Context(), path, storeSchema(t), o) })
 	restore()
-	if err := returns(t, "the Lock's release", lock.Release); err != nil {
+	if err := lock.Release(); err != nil {
 		t.Fatalf("Release after the ended Open = %v, want nil: the open still holds the Lock", err)
 	}
 	closeDB(t, openStore(t, path))

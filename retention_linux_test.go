@@ -21,7 +21,7 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 	t.Helper()
 	o := storeOptions()
 	o.Retention = retention
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
+	db, err := bolttable.Open(t.Context(), path, s, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 func commitRange(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], from, through uint64) {
 	t.Helper()
 	for k := from; k <= through; k++ {
-		if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, k, int(k))) }); err != nil {
+		if err := db.Update(t.Context(), putRow(users, k, int(k))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,7 +240,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		var during error
 		restore := sync.OnceFunc(bolttable.SetLatchHook(func(step int) {
 			if step == 3 {
-				ctx, cancel := context.WithTimeout(t.Context(), waitLimit()/2)
+				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
 				defer cancel()
 				_, during = bolttable.WaitLogTrim(ctx, db)
 			}
@@ -457,7 +457,7 @@ func TestRetentionTrimCommitHookNilWithoutTheEngineFails(t *testing.T) {
 	waitTrim(t, db)
 	wantPage(t, "Since(4) after the reopen's trim", since(t, db, 4, 10), []uint64{5, 6}, false)
 	wantFull(t, "Since(3) after the reopen's trim", since(t, db, 3, 10))
-	if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, 9, 1)) }); err != nil {
+	if err := db.Update(t.Context(), putRow(users, 9, 1)); err != nil {
 		t.Errorf("a later Update = %v, want nil", err)
 	}
 }
@@ -521,8 +521,8 @@ func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 	}
-	wantFenced(t, "a later Update", returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, 9, 1)) }))
-	if err := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 9, 1)))
+	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
 		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
 	}
 	restore()

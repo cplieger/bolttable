@@ -150,16 +150,18 @@ func drainNamesMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	block.Store(true)
+	leave := sync.OnceFunc(func() { close(leaveHook) })
+	t.Cleanup(leave)
 	reopened := make(chan error, 1)
 	go func() { reopened <- l.Reopen(closeContext(t)) }()
-	<-inHook
+	await(t, inHook, "the reopen's open hook")
 	de := wantDrainError(t, expired(t, l.Close), "close")
 	holderOf(t, de, bolttable.HolderMaintenance)
-	close(leaveHook)
-	if err := <-reopened; err != nil {
+	leave()
+	if err := await(t, reopened, "the Reopen's answer"); err != nil {
 		t.Fatal(err)
 	}
-	if err := returns(t, "the store's Close", func() error { return l.Close(closeContext(t)) }); err != nil {
+	if err := l.Close(closeContext(t)); err != nil {
 		t.Errorf("Close after the hook returned = %v", err)
 	}
 }

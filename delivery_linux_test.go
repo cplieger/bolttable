@@ -162,12 +162,10 @@ func unknownClear(t *testing.T) (l *bolttable.Live, s *bolttable.Schema, image s
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := returns(t, "the View", func() error {
-		return l.View(t.Context(), func(r *bolttable.ReadTx) error {
-			var err error
-			head0, err = r.Rev()
-			return err
-		})
+	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+		var err error
+		head0, err = r.Rev()
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -177,19 +175,17 @@ func unknownClear(t *testing.T) (l *bolttable.Live, s *bolttable.Schema, image s
 	}
 	epoch = l.Epoch()
 	f.armed.Store(true)
-	err := returns(t, "the Update", func() error {
-		return l.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := bind(tx, time.Now()); err != nil {
-				return err
-			}
-			if err := tx.Clear(tables["app.t"]); err != nil {
-				return err
-			}
-			if err := ackAll(tx); err != nil {
-				return err
-			}
-			return tables["app.k1"].Put(tx, 1, &row{N: 2})
-		})
+	err := l.Update(t.Context(), func(tx *bolttable.Tx) error {
+		if err := bind(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := tx.Clear(tables["app.t"]); err != nil {
+			return err
+		}
+		if err := ackAll(tx); err != nil {
+			return err
+		}
+		return tables["app.k1"].Put(tx, 1, &row{N: 2})
 	})
 	f.armed.Store(false)
 	wantUnknown(t, "the clearing commit", err)
@@ -264,25 +260,21 @@ func testClearMarkEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var head0 uint64
-	if err := returns(t, "the View", func() error {
-		return l.View(t.Context(), func(r *bolttable.ReadTx) error {
-			var err error
-			head0, err = r.Rev()
-			return err
-		})
+	if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+		var err error
+		head0, err = r.Rev()
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := returns(t, "the Update", func() error {
-		return l.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := bind(tx, time.Now()); err != nil {
-				return err
-			}
-			if err := tx.Clear(tables["app.t"]); err != nil {
-				return err
-			}
-			return ackAll(tx)
-		})
+	if err := l.Update(t.Context(), func(tx *bolttable.Tx) error {
+		if err := bind(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := tx.Clear(tables["app.t"]); err != nil {
+			return err
+		}
+		return ackAll(tx)
 	}); err != nil {
 		t.Fatalf("the clearing Update: %v", err)
 	}

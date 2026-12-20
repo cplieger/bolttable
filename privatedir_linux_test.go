@@ -187,9 +187,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	dir := t.TempDir()
 	if viaOpen {
-		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
-			return bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
-		})
+		db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,9 +200,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		}
 		o := storeOptions()
 		o.Logger = l
-		db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
-			return bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
-		})
+		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
 		if err == nil {
 			closeDB(t, db)
 		}
@@ -389,7 +385,7 @@ func waitForDeadHolder(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	deadline := time.Now().Add(waitLimit())
+	deadline := time.Now().Add(watchdog)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {

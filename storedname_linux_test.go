@@ -129,30 +129,24 @@ type openLoggers struct{ writable, readOnly *slog.Logger }
 func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable, all error) {
 	t.Helper()
 	s, tables := c.declare(t)
-	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
-		return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logs.writable})
-	})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logs.writable})
 	if db != nil {
 		closeDB(t, db)
 	}
-	r, rerr := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
-		return bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logs.readOnly})
-	})
+	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logs.readOnly})
 	var reads error
 	if r != nil {
-		reads = returns(t, "the View", func() error {
-			return r.View(t.Context(), func(rt *bolttable.ReadTx) error {
-				var errs []error
-				for _, id := range slices.Sorted(maps.Keys(tables)) {
-					if tb, ok := tables[id].(*bolttable.Table[uint64, row]); ok {
-						_, _, gerr := tb.Get(rt, 1)
-						errs = append(errs, gerr)
-					}
+		reads = r.View(t.Context(), func(rt *bolttable.ReadTx) error {
+			var errs []error
+			for _, id := range slices.Sorted(maps.Keys(tables)) {
+				if tb, ok := tables[id].(*bolttable.Table[uint64, row]); ok {
+					_, _, gerr := tb.Get(rt, 1)
+					errs = append(errs, gerr)
 				}
-				return errors.Join(errs...)
-			})
+			}
+			return errors.Join(errs...)
 		})
-		if cerr := returns(t, "the store's Close", func() error { return r.Close(closeContext(t)) }); cerr != nil {
+		if cerr := r.Close(closeContext(t)); cerr != nil {
 			t.Error(cerr)
 		}
 	}

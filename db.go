@@ -401,7 +401,10 @@ func engineClose(e *bbolt.DB) error {
 	return err
 }
 
-// engineCloseHook, nil outside tests, gets each engine close's answer.
+// engineCloseHook, nil outside tests, gets the answer of each close made
+// through engineClose. A hook that ends its goroutine leaves only the
+// clean-up its caller defers: a failed open's unwind, the rewrite's and a
+// copy's.
 var engineCloseHook func(err error) error
 
 // engineOpen is every engine open the package makes; tests replace it.

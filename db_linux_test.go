@@ -112,14 +112,11 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 	return db
 }
 
+// closeDB is closeJoined for a test that goes on after the close.
 func closeDB(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	err := db.Close(closeContext(t))
-	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
-		abortStray(t, "a worker outlived the store's Close: "+err.Error())
-	}
-	if err != nil {
-		t.Fatal(err)
+	if !closeJoined(t, db) {
+		t.FailNow()
 	}
 }
 
@@ -278,7 +275,7 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 			{"NewLive", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
 				l, err := bolttable.NewLive(ctx, path, s, o)
 				if l != nil {
-					_ = l.Close(closeContext(t))
+					closeJoined(t, l)
 					return nil, errors.New("NewLive answered a Live")
 				}
 				return nil, err

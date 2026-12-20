@@ -1371,11 +1371,7 @@ func TestNoAdmissionDuringUpgrade(t *testing.T) {
 		}
 		return nil
 	}})
-	l, err := bolttable.NewLive(t.Context(), path, f.s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, l)
+	l := newLive(t, path, f.s, o)
 	opened := make(chan error, 1)
 	go func() { opened <- l.Open(t.Context()) }()
 	await(t, staging, "the first staging chunk")

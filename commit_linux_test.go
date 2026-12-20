@@ -1032,15 +1032,15 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 // settled as on its return, so the next write at the same Now stamps above
 // it, and the retired area's deletion runs to its end.
 func TestCommitExitAfterAStampedClearSettles(t *testing.T) {
-	db, tables, path := newTxClearStore(t, bolttable.Options{})
 	var armed atomic.Bool
-	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+	restoreWorkerHook(t, bolttable.SetCommitHook(func(commit func() error) error {
 		err := commit()
 		if err == nil && armed.CompareAndSwap(true, false) {
 			runtime.Goexit()
 		}
 		return err
 	}))
+	db, tables, path := newTxClearStore(t, bolttable.Options{})
 	now := time.Now().Add(time.Hour).Truncate(time.Millisecond)
 	stamped := func(write func(*bolttable.Tx) error) func(*bolttable.Tx) error {
 		return func(tx *bolttable.Tx) error {

@@ -383,11 +383,8 @@ func TestLiveOpenNeverCreates(t *testing.T) {
 	_, s, _ := liveStore(t)
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.db")
-	l, err := bolttable.NewLive(t.Context(), missing, s, storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = l.Open(t.Context())
+	l := newLive(t, missing, s, storeOptions())
+	err := l.Open(t.Context())
 	fe, ok := errors.AsType[*bolttable.FileError](err)
 	if !ok || fe.Check != bolttable.FileData || !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Open of a missing file = %v, want a FileData *FileError matching fs.ErrNotExist", err)
@@ -523,10 +520,7 @@ func TestLockReleaseAfterLiveClose(t *testing.T) {
 	}
 	o := storeOptions()
 	o.Lock = lock
-	l, err := bolttable.NewLive(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := newLive(t, path, s, o)
 	if err := l.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}

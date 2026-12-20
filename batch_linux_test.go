@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,7 @@ func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closeDB(t, db) })
+	closeAtEnd(t, db)
 	return db, rec
 }
 
@@ -439,6 +440,10 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 // prints each member's run count and answer.
 func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 	ctx := context.Background()
+	enrollBy, err := strconv.ParseInt(os.Getenv(enrollEnv), 10, 64)
+	if err != nil {
+		return err
+	}
 	s, err := newStoreSchema()
 	if err != nil {
 		return err
@@ -485,9 +490,7 @@ func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 		}
 	}
 	answers := make([]chan error, n)
-	// Half the parent's watchdog, so the parent reads the diagnostic
-	// before its own deadline kills the child.
-	deadline := time.Now().Add(watchdog / 2)
+	deadline := time.Unix(0, enrollBy)
 	for i, fn := range fns {
 		before := bolttable.FormingMembers(db)
 		answers[i] = make(chan error, 1)
@@ -521,8 +524,13 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 		rerun  bool
 	}{{"batch-commit-past-fsize", 1, false}, {"batch-commit-past-fsize-rerun", 2, true}} {
 		t.Run(c.action, func(t *testing.T) {
-			cmd := exec.CommandContext(watchContext(t), os.Args[0])
-			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+newStore(t))
+			path := newStore(t)
+			ctx := watchContext(t)
+			end, _ := ctx.Deadline()
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			// Half the watchdog before the parent's deadline, so the parent
+			// reads the child's diagnostic before that deadline kills it.
+			cmd.Env = append(os.Environ(), childEnv+"="+c.action, childEnv+"_PATH="+path, enrollEnv+"="+strconv.FormatInt(end.Add(-watchdog/2).UnixNano(), 10))
 			cmd.Stdin = strings.NewReader("")
 			out, err := cmd.Output()
 			if err != nil {
@@ -544,6 +552,10 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 		})
 	}
 }
+
+// enrollEnv carries the time, in Unix nanoseconds, by which the file-limit
+// child's Batch members must have joined their group.
+const enrollEnv = childEnv + "_ENROLL_BY"
 
 // lineStarting answers the line of out that starts with prefix.
 func lineStarting(out, prefix string) string {

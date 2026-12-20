@@ -98,8 +98,8 @@ func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (
 
 // restoreWorkerHook restores, at the test's end, a library hook a
 // maintenance worker calls. Registered before the store's open, it runs
-// after the open helper's closeAtEnd, which ended the binary if a worker
-// outlived the Close.
+// after the open helper's closeAtEnd, whose joins have seen the store's
+// workers leave.
 func restoreWorkerHook(t testing.TB, restore func()) { t.Cleanup(restore) }
 
 // restoreAfterClose closes the store *db then holds, then restores a hook
@@ -114,40 +114,73 @@ func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 	})
 }
 
-// closeJoined closes c and waits for its workers to leave, which a Close
-// does not wait for once their transactions ended. It runs in a cleanup,
-// where t.Context() has ended, so one context of its own bounds the Close
-// and the joins. A fenced store's Close answers its fence and what its
-// fault left, such as a skipped engine close, which the test that fenced
-// it judges; a failed Close of any other store fails the test.
-func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
+// liveOpens are the opens each Live admitted, a Reopen's included, until
+// closeJoined joins their workers.
+var liveOpens = struct {
+	m map[*bolttable.Live][]*bolttable.DB
+	sync.Mutex
+}{m: map[*bolttable.Live][]*bolttable.DB{}}
+
+func recordLiveOpen(l *bolttable.Live, db *bolttable.DB) {
+	liveOpens.Lock()
+	defer liveOpens.Unlock()
+	liveOpens.m[l] = append(liveOpens.m[l], db)
+}
+
+// opensOf answers the writable opens c served: a DB itself, every open a
+// Live admitted, none for a ReadDB.
+func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
+	switch c := c.(type) {
+	case *bolttable.DB:
+		return []*bolttable.DB{c}
+	case *bolttable.Live:
+		liveOpens.Lock()
+		defer liveOpens.Unlock()
+		opens := liveOpens.m[c]
+		delete(liveOpens.m, c)
+		return opens
+	}
+	return nil
+}
+
+// closeJoined closes c, a DB, a ReadDB or a Live, then joins the
+// maintenance workers of every writable open it served, which a Close
+// does not wait for once their transactions ended. A failed Close of an
+// unfenced store fails the test and answers false; a fenced store's Close
+// answers its fence and what its fault left, which the test that fenced
+// it judges. The drain and the joins wait within one context of its own,
+// since a cleanup sees t.Context ended; the engine close does not wait on
+// it.
+func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
 	defer cancel()
 	err := c.Close(ctx)
-	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
-		abortStray(t, "a worker outlived the store's Close")
+	if _, held := errors.AsType[*bolttable.DrainError](err); held {
+		abortStray(t, "the store's Close: "+err.Error())
 	}
+	ok := true
 	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
 		t.Errorf("the store's Close: %v", err)
+		ok = false
 	}
-	db, ok := c.(*bolttable.DB)
-	if !ok {
-		return
-	}
-	for what, wait := range map[string]func(context.Context, *bolttable.DB) (bool, error){
-		"the retired area's deletion": bolttable.WaitRetiredDeletion,
-		"the change log's trim":       bolttable.WaitLogTrim,
-	} {
-		if joined, err := wait(ctx, db); !joined {
-			abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
+	for _, db := range opensOf(c) {
+		for what, wait := range map[string]func(context.Context, *bolttable.DB) (bool, error){
+			"the retired area's deletion": bolttable.WaitRetiredDeletion,
+			"the change log's trim":       bolttable.WaitLogTrim,
+		} {
+			if joined, err := wait(ctx, db); !joined {
+				abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
+			}
 		}
 	}
+	return ok
 }
 
 // abortStray reports why under the test's name and ends the binary at
 // once: a panic would still run the cleanups that restore what a stray
-// worker or child may touch.
+// worker or child may touch. Without -v the test's earlier output is lost,
+// so why carries what the test would have reported.
 func abortStray(t testing.TB, why string) {
 	t.Helper()
 	fmt.Printf("--- FAIL: %s (stray)\n    %s\n", t.Name(), why)
@@ -290,11 +323,13 @@ func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
 const childEnv = "BOLTTABLE_TEST_CHILD"
 
 // TestMain lets a test re-execute its own binary as a child process: with
-// childEnv set, the binary runs that action and exits.
+// childEnv set, the binary runs that action and exits. Otherwise it records
+// every Live's opens for closeJoined.
 func TestMain(m *testing.M) {
 	if action := os.Getenv(childEnv); action != "" {
 		os.Exit(runChild(action, os.Getenv(childEnv+"_PATH")))
 	}
+	bolttable.SetLiveOpenHook(recordLiveOpen)
 	os.Exit(m.Run())
 }
 
@@ -362,10 +397,10 @@ func startChild(t *testing.T, action, path string) {
 		switch {
 		case !ok:
 			_ = cmd.Process.Kill()
-			t.Errorf("child %s still ran at the watchdog after its stdin closed", action)
 			if _, ok := receive(exited); !ok {
-				abortStray(t, "child "+action+" outlived its kill")
+				abortStray(t, "child "+action+" still ran at the watchdog after its stdin closed, and outlived its kill")
 			}
+			t.Errorf("child %s still ran at the watchdog after its stdin closed", action)
 		case werr != nil:
 			t.Errorf("child %s: %v: %s", action, werr, stderr.String())
 		}

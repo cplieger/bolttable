@@ -17,3 +17,7 @@ func SetCloseLeaseHook(fn func()) (restore func()) {
 	closeLeaseHook = fn
 	return func() { closeLeaseHook = prev }
 }
+
+// SetLiveOpenHook makes fn see each open a Live admits, for the test
+// binary's life.
+func SetLiveOpenHook(fn func(*Live, *DB)) { liveOpenHook = fn }

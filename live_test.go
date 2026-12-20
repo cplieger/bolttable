@@ -17,7 +17,7 @@ func init() {
 		l, err := bolttable.NewLive(t.Context(), path, storeSchema(t), storeOptions())
 		if l != nil {
 			t.Error("the call answered a Live")
-			_ = l.Close(closeContext(t))
+			closeJoined(t, l)
 		}
 		return err
 	}})

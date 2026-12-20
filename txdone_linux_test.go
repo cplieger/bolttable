@@ -122,7 +122,7 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	var db *bolttable.DB
 	t.Cleanup(func() {
 		if db != nil {
-			_ = db.Close(closeContext(t))
+			closeJoined(t, db)
 		}
 	})
 	calls := []struct {
@@ -162,8 +162,9 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 				}()
 				select {
 				case err := <-answered:
-					close(gate.release)
-					t.Fatalf("%s answered %v while a Put on its Tx was in progress", c.name, err)
+					// The Put stays held: released, it would read the gate the
+					// next case rewrites.
+					abortStray(t, fmt.Sprintf("%s answered %v while a Put on its Tx was in progress", c.name, err))
 				case <-time.After(100 * time.Millisecond):
 				}
 				close(gate.release)
@@ -262,7 +263,7 @@ func TestViewEndWaitsForReadsInProgress(t *testing.T) {
 			case err := <-answered:
 				// The read stays held: released after its View ended, it
 				// would read an engine transaction rolled back under it.
-				t.Fatalf("View answered %v while the leaked %s on its ReadTx was in progress", err, c.name)
+				abortStray(t, fmt.Sprintf("View answered %v while the leaked %s on its ReadTx was in progress", err, c.name))
 			case <-time.After(100 * time.Millisecond):
 			}
 			close(release)

@@ -151,9 +151,9 @@ var errCommitCut = fmt.Errorf("%w: the commit step ended before its outcome was 
 // a commit step cut before it owned its outcome gets the one p records,
 // then p rolls back unless it ended. An outcome still unknown is an
 // unknown commit, failure first; a commit the engine made is settled. The
-// rollback is deferred, so an exit in the latch still releases the
-// engine's writer lock. The owner then runs p.out, unless it already ran
-// it (p.ran), once it releases the writer.
+// rollback is deferred, so an exit in the latch still attempts it. The
+// owner then runs p.out, unless it already ran it (p.ran), once it
+// releases the writer.
 func (db *DB) cleanUp(p *physical) {
 	defer p.rollback()
 	switch {
@@ -229,19 +229,21 @@ func enginePanic(pe *PanicError) *PanicError {
 	return pe
 }
 
+// errHookNoCommit is the failure of a test's commit hook that answered nil
+// without the engine's Commit succeeding.
+var errHookNoCommit = errors.New("the commit hook answered without the engine's commit")
+
 // errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
 var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a test fault)", ErrCommitUnknown)
 
 // commit is the commit step for p, whose runs all succeeded, under the
-// writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown recorded
-// in the write health. A transaction with no engine write rolls back and
+// writer: nil, or ErrCommit or ErrCommitUnknown, recorded once in the
+// write health on every way out. With no engine write it rolls back and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
-// pages even when nothing changed (tx.go, commitFreelist); a panic in
-// that rollback answers ErrCommit, beside which the caller joins the
-// panic. From the engine's Commit on, p.unknown holds until the step
-// places the outcome, and the health records it on every way out, so a
-// goroutine that ends meanwhile leaves an unknown commit (errCommitCut)
-// unless the engine's own Commit succeeded and nothing failed after it.
+// pages even then (tx.go, commitFreelist). From the engine's Commit on,
+// p.unknown holds until the outcome is placed: an exit meanwhile leaves
+// an unknown commit (errCommitCut) unless the engine's own Commit
+// succeeded and nothing failed after it.
 func (h *handle) commit(p *physical, library bool) (err error) {
 	if p.writes == 0 {
 		p.rollback()
@@ -268,6 +270,9 @@ func (h *handle) commit(p *physical, library bool) (err error) {
 		}
 	}()
 	recovered, cause := commitEngine(p.tx, func() { p.ended, p.committed, p.unknown = true, true, false })
+	if cause == nil && !p.committed {
+		cause = errHookNoCommit
+	}
 	if cause == nil {
 		if ws.faults.AfterMeta != nil && ws.faults.AfterMeta(a) {
 			p.unknown = true

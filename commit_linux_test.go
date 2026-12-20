@@ -386,7 +386,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		outcome int
-		exits   int32  // the goroutines the arm ends; 0 for one
+		exits   int32  // the exit calls the arm makes; 0 for one
 		line    string // the log line that ends the goroutine
 		faults  func(x *exitArm) bolttabletest.Faults
 		hooks   func(t *testing.T, x *exitArm)
@@ -543,7 +543,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				}
 				members := 1
 				before := f.db.WriteHealth().Record()
-				last := slices.Max(append(seen.revs(), 0))
+				last, delivered := slices.Max(append(seen.revs(), 0)), len(seen.all())
 				x.armed.Store(true)
 				if mode == "Update" {
 					exitsUnanswered(t, "the Update", func() { _ = f.db.Update(t.Context(), write(1)) })
@@ -586,12 +586,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 					if n := after.Load(); n != 0 {
 						t.Errorf("%d AfterCommit calls, want none after a failed commit", n)
 					}
-					var after []bolttable.Change
-					for _, ch := range seen.all() {
-						if ch.Rev > last {
-							after = append(after, ch)
-						}
-					}
+					after := seen.all()[delivered:]
 					switch {
 					case c.outcome == interrupted && len(after) != 0:
 						t.Errorf("OnCommit received %+v after an interrupted commit, want nothing", after)
@@ -675,7 +670,9 @@ func TestDetachedDeliveryHoldsClose(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	err := db.Close(ctx)
+	drained := make(chan error, 1)
+	go func() { drained <- db.Close(ctx) }()
+	err := await(t, drained, "the Close with a 50 ms drain")
 	if de, ok := errors.AsType[*bolttable.DrainError](err); !ok || !slices.ContainsFunc(de.Holders, func(h bolttable.Holder) bool {
 		return h.Kind == bolttable.HolderDelivery && h.Label == "delivery"
 	}) {
@@ -686,7 +683,9 @@ func TestDetachedDeliveryHoldsClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the exited commit's AfterCommit", ran.Load)
-	if err := db.Close(closeContext(t)); err != nil {
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(closeContext(t)) }()
+	if err := await(t, closed, "Close"); err != nil {
 		t.Errorf("Close = %v, want nil once the deliveries finished", err)
 	}
 }

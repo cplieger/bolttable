@@ -811,13 +811,14 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
     its Goexit's *PanicError, joined with that panic.
 
 func (db *DB) Close(ctx context.Context) error
-    Close stops admission, waits for the calls, pins and callbacks in flight
-    within ctx, which must carry a deadline (else ErrMisuse), closes the file
-    and releases the lease Open took; ctx ending first answers a *DrainError
-    and the handle keeps serving. A second Close returns nil. A failed engine
-    close wraps ErrCloseFailed; a fenced open answers its *WriteFenceError,
-    joined with that error. A ctx of this open's transaction or callback answers
-    ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
+    Close stops admission, waits within ctx, which must carry a deadline (else
+    ErrMisuse), for the calls, pins, callbacks and library transactions in
+    flight, closes the file and releases the lease Open took; ctx ending first
+    answers a *DrainError and the handle keeps serving. A second Close returns
+    nil. A failed engine close wraps ErrCloseFailed; a fenced open answers its
+    *WriteFenceError, joined with that error. A ctx of this open's transaction
+    or callback answers ErrReentrant; a Live's open, pinned or a hook's,
+    ErrMisuse.
 
 func (db *DB) DiskFree() (int64, error)
     DiskFree answers the bytes available to the process in the data file's
@@ -2477,8 +2478,10 @@ type Faults struct {
 	// AfterMeta is asked once per physical commit that succeeded, library
 	// transactions included. true makes it answer as if its sync failed
 	// after the meta write: the commit is on disk, every call of it
-	// answers an error wrapping ErrCommitUnknown, its revisions are
-	// delivered as one gap change, and the open is fenced.
+	// answers an error wrapping ErrCommitUnknown, and the open is fenced.
+	// The app revisions it reserved are delivered as one gap change; a
+	// library transaction, which reserves none, fences over the changes
+	// already queued for delivery.
 	AfterMeta func(c Commit) bool
 
 	// BeforeMeta observes each physical commit attempt, library

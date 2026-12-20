@@ -318,7 +318,7 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
-	ph, berr := u.h.beginWrite()
+	ph, berr := u.h.beginWrite(u.h.abandon)
 	if berr != nil {
 		return opFailed.answer(berr, nil)
 	}

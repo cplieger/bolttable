@@ -50,9 +50,10 @@ var (
 // lock a panicked rollback still holds.
 var errAbandoned = errors.New("the engine's rollback panicked")
 
-// beginWrite begins an engine write transaction; the caller holds the
-// writer. A test's ID observer that ends the goroutine rolls it back.
-func (h *handle) beginWrite() (*physical, error) {
+// beginWrite begins an engine write transaction whose rollback panic goes
+// to panicked; the caller holds the writer. A test's ID observer that ends
+// the goroutine rolls it back.
+func (h *handle) beginWrite(panicked func(*PanicError)) (*physical, error) {
 	if h.ws.abandoned.Load() {
 		return nil, h.beginFailure("begin a write transaction", errAbandoned)
 	}
@@ -60,7 +61,7 @@ func (h *handle) beginWrite() (*physical, error) {
 	if err != nil {
 		return nil, h.beginFailure("begin a write transaction", err)
 	}
-	p := &physical{tx: tx, keep: h.keep, panicked: h.abandon}
+	p := &physical{tx: tx, keep: h.keep, panicked: panicked}
 	if txIDHook != nil {
 		observed := false
 		defer func() {
@@ -81,11 +82,11 @@ func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
 func (db *DB) beginWrite() (*physical, error) {
-	p, err := db.handle.beginWrite()
+	p, err := db.handle.beginWrite(db.rollbackPanicked)
 	if err != nil {
 		return nil, err
 	}
-	p.last, p.panicked = &db.writer.last, db.rollbackPanicked
+	p.last = &db.writer.last
 	return p, nil
 }
 
@@ -135,11 +136,12 @@ func (p *physical) rollback() {
 			p.panicked(recoveredPanic(Goexit{}))
 		}
 	}()
-	if pe := rollbackEngine(p.tx); pe != nil {
+	pe := rollbackEngine(p.tx)
+	returned = true
+	if pe != nil {
 		p.rolled = pe
 		p.panicked(pe)
 	}
-	returned = true
 }
 
 // answer is err, the answer of the call that owns p, joined with the

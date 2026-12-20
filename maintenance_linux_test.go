@@ -96,6 +96,31 @@ func TestRetiredDeletionKeepsItsRetryAcrossADrain(t *testing.T) {
 // begins its drain.
 const retryPart = 400 * time.Millisecond
 
+func TestRetiredDeletionLeavesItsPauseAtClose(t *testing.T) {
+	path, build := clearedStore(t, 10)
+	f := &failingFirst{n: 1}
+	synctest.Test(t, func(t *testing.T) {
+		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, f.fault))
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrClosed) {
+			t.Errorf("the deletion closed in its retry pause answered %v, want ErrClosed", err)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("the deletion left %v after Close, want at once: the drain's stop ends its pause", waited)
+		}
+	})
+	if n := len(f.began()); n != 1 {
+		t.Errorf("the deletion began %d transactions, want the one that failed", n)
+	}
+}
+
 func TestRetiredDeletionStopsWhenADrainMeetsItsFourthFailure(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	rec, logger := newRecorder()
@@ -104,6 +129,8 @@ func TestRetiredDeletionStopsWhenADrainMeetsItsFourthFailure(t *testing.T) {
 		// The fault's channels are the bubble's, so the parked transaction
 		// is durably blocked.
 		parked, fail := make(chan struct{}), make(chan struct{})
+		release4 := sync.OnceFunc(func() { close(fail) })
+		defer release4()
 		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
 			if txs.Add(1) == 4 {
 				close(parked)
@@ -132,7 +159,7 @@ func TestRetiredDeletionStopsWhenADrainMeetsItsFourthFailure(t *testing.T) {
 		closed := make(chan error, 1)
 		go func() { closed <- db.Close(ctx) }()
 		synctest.Wait()
-		close(fail)
+		release4()
 		synctest.Wait()
 		cancel()
 		if de, ok := errors.AsType[*bolttable.DrainError](await(t, closed, "Close")); !ok || len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderView {
@@ -190,6 +217,11 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 				closed := make(chan error, 1)
 				go func() { closed <- db.Close(ctx) }()
 				synctest.Wait()
+				queued, cancelQueued := context.WithTimeout(t.Context(), time.Millisecond)
+				if err := bolttable.WaitRetiredDeletion(queued, db); !errors.Is(err, bolttable.ErrClosed) {
+					t.Errorf("while the drain waits for the Update the deletion answered %v, want ErrClosed: the drain's stop ends its writer wait", err)
+				}
+				cancelQueued()
 				if drainFails {
 					cancel()
 					de, ok := errors.AsType[*bolttable.DrainError](await(t, closed, "Close"))
@@ -287,36 +319,74 @@ func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
 	}
 }
 
+// goexitLog is a log handler that ends its caller's goroutine through
+// runtime.Goexit at the record named name.
+type goexitLog struct {
+	*recorder
+	name string
+}
+
+func (g *goexitLog) WithAttrs([]slog.Attr) slog.Handler { return g }
+func (g *goexitLog) WithGroup(string) slog.Handler      { return g }
+
+func (g *goexitLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == g.name {
+		runtime.Goexit()
+	}
+	return g.recorder.Handle(ctx, r)
+}
+
 func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
-	path, build := clearedStore(t, 10)
-	synctest.Test(t, func(t *testing.T) {
-		db, err := openWith(t, path, build, retiredFault(bolttable.Options{}, func() error { runtime.Goexit(); return nil }))
-		if err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-		closed := make(chan error, 1)
-		go func() { closed <- db.Close(closeContext(t)) }()
-		synctest.Wait()
-		select {
-		case err := <-closed:
-			if err != nil {
-				t.Errorf("Close after the deletion's goroutine exited = %v", err)
+	for _, c := range []struct {
+		name     string
+		line     string // the log line that exits; empty for the transaction's fault
+		failures int
+	}{
+		{name: "in its transaction"},
+		{name: "in a retry's log line", line: "bolttable.retired.retried", failures: 1},
+		{name: "in its last log line", line: "bolttable.retired.deleted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, build := clearedStore(t, 10)
+			f := &failingFirst{n: c.failures}
+			fault := f.fault
+			if c.line == "" {
+				fault = func() error { f.fault(); runtime.Goexit(); return nil }
 			}
-		default:
-			t.Fatal("Close waits on the holder of a deletion whose goroutine exited")
-		}
-		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrMaintenanceExit) {
-			t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
-		}
-	})
+			o := retiredFault(bolttable.Options{Logger: slog.New(&goexitLog{recorder: &recorder{}, name: c.line})}, fault)
+			synctest.Test(t, func(t *testing.T) {
+				db, err := openWith(t, path, build, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				closed := make(chan error, 1)
+				go func() { closed <- db.Close(closeContext(t)) }()
+				synctest.Wait()
+				select {
+				case err := <-closed:
+					if err != nil {
+						t.Errorf("Close after the deletion's goroutine exited = %v", err)
+					}
+				default:
+					t.Fatal("Close waits on a deletion whose goroutine exited")
+				}
+				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrMaintenanceExit) {
+					t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
+				}
+			})
+			if n := len(f.began()); n != 1 {
+				t.Errorf("the deletion began %d transactions, want 1: an abnormal exit ends it for good", n)
+			}
+		})
+	}
 }
 
 func TestRetiredDeletionLogsACompletionADrainOverlaps(t *testing.T) {
 	path, build := clearedStore(t, 10)
 	rec, logger := newRecorder()
 	synctest.Test(t, func(t *testing.T) {
-		ready := make(chan *bolttable.DB)
+		ready := make(chan *bolttable.DB, 1)
 		closed := make(chan error, 1)
 		var once sync.Once
 		t.Cleanup(bolttable.SetRetiredTxHook(func(int) {

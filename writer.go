@@ -96,23 +96,25 @@ func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an
 // Update, or a Batch member's solo run, whose Tx context carries the
-// batch flag. Its deferred clean-up rolls back, joins a rollback's panic
-// into the answer and releases the writer on every path, a panic or
-// Goexit in fn included.
+// batch flag. Its deferred clean-ups roll back, join a rollback's panic
+// into the answer and release the writer on every path, a panic or
+// Goexit in fn or in the rollback included.
 func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err error) {
 	err = db.writer.acquire(ctx)
 	if err != nil {
 		return err
 	}
 	held := true
+	defer func() {
+		if held {
+			db.writer.release()
+		}
+	}()
 	var p *physical
 	defer func() {
 		if p != nil {
 			p.rollback()
 			err = p.answer(err)
-		}
-		if held {
-			db.writer.release()
 		}
 	}()
 	if ctx.Err() != nil {

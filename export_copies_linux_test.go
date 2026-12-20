@@ -34,7 +34,7 @@ func SetUpgradeCopyHook(f func(name string)) (restore func()) {
 // place of committing, f given the pending file, until restore.
 func SetCommitPending(f func(pending *os.File) error) (restore func()) {
 	prev := commitPending
-	commitPending = func(_ context.Context, pf *filesafe.PendingFile) error { return f(pf.File) }
+	commitPending = func(_ context.Context, pf *filesafe.PendingFile) (bool, error) { return false, f(pf.File) }
 	return func() { commitPending = prev }
 }
 

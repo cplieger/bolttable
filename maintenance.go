@@ -50,9 +50,7 @@ type turn struct {
 // runtime.Goexit in a test's hook or in the app's log handler.
 var errMaintenanceExit = errors.New("bolttable: a maintenance goroutine exited abnormally")
 
-// startMaintenance asks for m's work: a worker starts unless one runs, the
-// open has not admitted calls, the work ended, the open is fenced or a
-// drain or close is under way.
+// startMaintenance asks for m's work.
 func (db *DB) startMaintenance(m *maintenance) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -98,9 +96,9 @@ func (db *DB) spawnLocked(m *maintenance) {
 // maintain is m's worker. It holds the slot until it leaves at a
 // transaction boundary (the work ended, a drain or close began, or nothing
 // is left), after its last log line, and a drain's holder only while a
-// transaction runs, so no log handler holds up a drain. A failed
-// transaction is retried once retryAt passes, which a drain's stop and
-// resume keeps.
+// transaction runs, so its retried, stopped and deleted lines never hold
+// up a drain. A failed transaction is retried once retryAt passes, which
+// a drain's stop and resume keeps.
 func (db *DB) maintain(m *maintenance, run *maintenanceRun) {
 	why := errMaintenanceExit
 	defer func() { db.depart(m, run, why) }()

@@ -519,8 +519,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 			if n := later.Load(); n != 0 {
 				t.Errorf("the cancelled open asked %d later steps, want none: each library transaction checks the context before its write", n)
 			}
-			// Chunks 1 to 3 then the commit point; the attempt's retirement
-			// commits last.
+			// The commits that run take ordinals in turn: the cancelled step's
+			// takes none, and the attempt's retirement takes the last.
 			if wantN := map[bolttabletest.UpgradeStepKind][]uint64{bolttabletest.StepChunk: {1, 2, 3}, bolttabletest.StepCommit: {1, 2, 3, 4}}[c.kind]; !slices.Equal(ordinals, wantN) {
 				t.Errorf("the commits BeforeMeta saw were numbered %v, want %v: a cancelled commit takes no number", ordinals, wantN)
 			}
@@ -806,6 +806,29 @@ func TestInterruptedUpgrade(t *testing.T) {
 			finish(t, path)
 		})
 	}
+	t.Run("a pending file's commit failure as the context ends", func(t *testing.T) {
+		path := upgradeFile(t)
+		stored := liveTree(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		restore := bolttable.SetCommitPending(func(*os.File) error {
+			cancel()
+			return errors.Join(ctx.Err(), syscall.EIO)
+		})
+		t.Cleanup(restore)
+		db, err := bolttable.Open(ctx, path, mustUpgradeFixture(t, true).s, storeOptions())
+		if db != nil {
+			closeAtEnd(t, db)
+		}
+		openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, syscall.EIO) && errors.Is(err, context.Canceled), "the copy's failure under ErrUpgrade, its causes kept")
+		sameLive(t, path, "after the failed copy", stored)
+		if n := copyNumbers(t, path); len(n) != 0 {
+			t.Errorf("the failed copy published copies %v, want none", n)
+		}
+		restore()
+		finish(t, path)
+		sameLive(t, path, "after the next open", want)
+	})
 	t.Run("a cancellation during an earlier attempt's retirement of a quiet open", func(t *testing.T) {
 		path := upgradeFile(t)
 		crashedAttempt(t, path)

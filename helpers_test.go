@@ -78,16 +78,38 @@ func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 				t.Error("a worker outlived the store's Close, so its hook stays set")
 				return
 			}
+			joinMaintenance(t, *db)
 		}
 		restore()
 	})
+}
+
+// joinMaintenance waits for db's background workers to leave, which a
+// Close does not wait for once their transactions ended. It runs in a
+// cleanup, where t.Context() has ended, so it bounds itself.
+func joinMaintenance(t testing.TB, db *bolttable.DB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
+	defer cancel()
+	for what, wait := range map[string]func(context.Context, *bolttable.DB) error{
+		"the retired area's deletion": bolttable.WaitRetiredDeletion,
+		"the change log's trim":       bolttable.WaitLogTrim,
+	} {
+		if err := wait(ctx, db); ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			t.Errorf("%s outlived the store's Close", what)
+		}
+	}
 }
 
 // closeAtEnd closes c when the test ends and fails the test when a worker
 // outlived that Close.
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Cleanup(func() {
-		if _, ok := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t))); ok {
+		_, outlived := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t)))
+		if db, ok := c.(*bolttable.DB); ok && !outlived {
+			joinMaintenance(t, db)
+		}
+		if outlived {
 			t.Error("a worker outlived the store's Close")
 		}
 	})

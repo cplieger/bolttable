@@ -24,10 +24,11 @@ const copyCommitBytes = 16 << 20
 // copy's engine, from 1; an error it answers replaces the commit.
 var copyCommitHook func(n int) error
 
-// commitPending commits a copy's pending file; a test replaces it.
-var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
-	_, err := pf.Commit(ctx)
-	return err
+// commitPending commits a copy's pending file, ended reporting that its
+// failure is ctx's end; a test replaces it.
+var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) (ended bool, err error) {
+	_, err = pf.Commit(ctx)
+	return err != nil && endedBy(ctx, err), err
 }
 
 // errCopyEnded stops a copy's walk whose context is done.
@@ -37,12 +38,11 @@ var errCopyEnded = errors.New("bolttable: the copy's context ended")
 // no copy holds.
 var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 
-// copyStore is the copy routine over src, a read-only open: it checks
-// work's free space, walks one read of src into a pending file in work
-// through an engine of its own, and commits the file to a fresh
-// work/copy-<n> name, which it answers; op names the operation in a
-// *SpaceError. Every failure discards the pending file. ended reports
-// that ctx ended at one of the copy's checks, err then ctx's error.
+// copyStore copies src, a read-only open, into a fresh work/copy-<n>,
+// which it answers, once work's free space is checked; op names the
+// operation in a *SpaceError. Every failure discards the pending file.
+// ended reports that ctx ended at one of the copy's checks, err then
+// ctx's error.
 func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *slog.Logger) (name string, ended bool, err error) {
 	read, err := beginEngine(src, false)
 	if err != nil {
@@ -92,11 +92,12 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 	case err != nil:
 		return "", false, failed("write", err)
 	}
-	if err := commitPending(ctx, pf); err != nil {
-		if endedBy(ctx, err) {
+	var cerr error
+	if ended, cerr = commitPending(ctx, pf); cerr != nil {
+		if ended {
 			return "", true, ctx.Err()
 		}
-		return "", false, failed("commit", free(err))
+		return "", false, failed("commit", free(cerr))
 	}
 	return name, false, nil
 }
@@ -125,13 +126,12 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	return max(pages, 0)*ps + int64(src.AllocSize)
 }
 
-// writeCopy writes every bucket, key, value and bucket sequence read
-// reaches into dst in key order, leaving out the left-out keys, through an
-// engine of its own on a close-on-exec duplicate of dst's descriptor,
-// closed on every way out while dst stays open for its publication. Its
-// errors are projected, an ENOSPC or EDQUOT a *SpaceError for the caller
-// to complete, joined with the engine rollback's panic if any; ended
-// reports that the walk's check found ctx ended.
+// writeCopy writes what read reaches, in key order and without the
+// left-out keys, into dst through an engine of its own on a close-on-exec
+// duplicate of dst's descriptor, so dst stays open for its publication.
+// Its errors are projected, an ENOSPC or EDQUOT a *SpaceError for the
+// caller to complete, joined with the engine rollback's panic if any;
+// ended reports that the walk's check found ctx ended.
 func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (ended bool, err error) {
 	fd, err := unix.FcntlInt(dst.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {

@@ -354,12 +354,12 @@ func TestOptionsAreCopiedOnAccept(t *testing.T) {
 // readEngine reads the closed store at path through the engine directly.
 func readEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 	t.Helper()
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = e.Close() }()
-	if err := e.View(fn); err != nil {
+	if err := returns(t, "the View", func() error { return e.View(fn) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -367,12 +367,12 @@ func readEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 // writeEngine changes the closed store at path through the engine directly.
 func writeEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 	t.Helper()
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: watchdog})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: waitLimit()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = e.Close() }()
-	if err := e.Update(fn); err != nil {
+	if err := returns(t, "the Update", func() error { return e.Update(fn) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1044,7 +1044,7 @@ func wantNoStrandedPage(t *testing.T, path string) {
 // engineCheck answers what bbolt's consistency check finds in the closed
 // file at path.
 func engineCheck(path string) (found []error, err error) {
-	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
+	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
 	if err != nil {
 		return nil, err
 	}

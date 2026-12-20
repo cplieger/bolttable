@@ -79,7 +79,7 @@ func storeOptions() bolttable.Options { return bolttable.Options{Name: "app"} }
 // t.Context, which a cleanup already sees ended.
 func closeContext(t testing.TB) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit())
 	t.Cleanup(cancel)
 	return ctx
 }

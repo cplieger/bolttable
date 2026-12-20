@@ -691,7 +691,7 @@ func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 	s := mustSchema(t, "app")
 	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,11 +713,11 @@ func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 
 func lockedOptions(t *testing.T, path string) bolttable.Options {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
+	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Release() })
+	t.Cleanup(func() { _ = returns(t, "the Lock's release", l.Release) })
 	o := storeOptions()
 	o.Lock = l
 	return o
@@ -924,7 +924,7 @@ func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Ta
 	t.Helper()
 	s, tb, c := declareEmpties(t)
 	path = filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 	if err != nil {
 		t.Fatal(err)
 	}

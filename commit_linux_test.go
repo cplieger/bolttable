@@ -122,7 +122,7 @@ func commitPastFileSizeLimit(path string) error {
 	if err := db.Update(ctx, grow); err != nil {
 		return fmt.Errorf("the commit once the file may grow = %v, want nil", err)
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
+	closeCtx, cancel := context.WithTimeout(ctx, waitLimit())
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err
@@ -234,14 +234,14 @@ func testLostMapping(t *testing.T) {
 		return errors.New("remap failed")
 	})
 	t.Cleanup(restore)
-	err := db.Update(t.Context(), putRow(users, 1, 1))
+	err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, 1, 1)) })
 	restore()
 	wantUnknown(t, "the commit", err)
 	fe := fenceOf(t, db)
 	if got := seen.all(); len(got) != 1 || got[0].Reserved == nil || got[0].Reserved.Kind != bolttable.ReservedGap {
 		t.Errorf("OnCommit received %+v, want the gap change", got)
 	}
-	verr := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
+	verr := returns(t, "the View", func() error { return db.View(t.Context(), func(*bolttable.ReadTx) error { return nil }) })
 	if got, ok := errors.AsType[*bolttable.WriteFenceError](verr); !ok || got != fe || errors.Is(verr, bolttable.ErrInvalidFile) {
 		t.Errorf("View = %v, want the open's *WriteFenceError and never ErrInvalidFile", verr)
 	}
@@ -249,11 +249,13 @@ func testLostMapping(t *testing.T) {
 		t.Errorf("OutageClass(View) = %v, %v; want unwritable", class, ok)
 	}
 	lost = false
-	cerr := db.Close(closeContext(t))
+	cerr := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) })
 	if got, ok := cerr.(*bolttable.WriteFenceError); !ok || got != fe { //nolint:errorlint // the fence alone is the answer
 		t.Errorf("Close = %v, want the *WriteFenceError alone", cerr)
 	}
-	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	reopened, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	})
 	if err != nil {
 		t.Fatalf("Open after the close = %v, want the lease released", err)
 	}
@@ -540,9 +542,8 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			exitAtLatch(3)(t, x)
 		}},
 		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", hooks: func(t *testing.T, x *exitArm) {
-			// The failed commit's rollback panics and its meta check cannot
-			// read the file: an unknown commit, whose one fence carries the
-			// rollback's panic and logs the commit's own cause as dropped.
+			// A failed commit whose rollback panics and whose meta check
+			// cannot read the file: unknown, its fence the rollback's.
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
 				_ = rollback()
@@ -995,13 +996,15 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 			return nil
 		}))
 		refused := make(chan error, 1)
-		pending := func(when string) {
+		pending := func(when string) (answered bool) {
 			synctest.Wait()
 			select {
 			case err := <-refused:
 				t.Errorf("the arriving writer answered %v %s, want it refused only once the gap's delivery finished", err, when)
 				refused <- err
+				return true
 			default:
+				return false
 			}
 		}
 		t.Cleanup(bolttable.SetBeginHook(func() error {
@@ -1009,14 +1012,18 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 				return nil
 			}
 			go func() { refused <- db.Update(t.Context(), putRow(users, 2, 2)) }()
-			pending("during the meta check")
+			if pending("during the meta check") {
+				// The commit stays known, so the case ends on its
+				// assertions, never on a second fence.
+				return nil
+			}
 			return errors.New("the meta read failed")
 		}))
 		armed.Store(true)
 		updated := make(chan error, 1)
 		go func() { updated <- db.Update(t.Context(), putRow(users, 1, 1)) }()
 		await(t, entered, "the gap's delivery")
-		pending("while the gap's delivery runs")
+		_ = pending("while the gap's delivery runs")
 		release()
 		wantUnknown(t, "the Update", await(t, updated, "the Update"))
 		wantFenced(t, "the arriving writer", await(t, refused, "the arriving writer"))

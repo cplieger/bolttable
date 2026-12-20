@@ -102,7 +102,9 @@ func mustUpgradeFixture(t *testing.T, built bool) *upgradeFixture {
 func upgradeFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, mustUpgradeFixture(t, false).s, storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), path, mustUpgradeFixture(t, false).s, storeOptions(), nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

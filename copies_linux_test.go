@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -43,16 +44,20 @@ func rawPut(t *testing.T, path, key, value string) {
 // value in its users rows.
 func readsKey(t *testing.T, path, key, value string) {
 	t.Helper()
-	db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	db, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+		return bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	})
 	if err != nil {
 		t.Fatalf("OpenReadOnly(%s): %v", path, err)
 	}
-	defer func() { _ = db.Close(closeContext(t)) }()
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {
-			return fmt.Errorf("%s holds %q = %q (%v), want %q", path, key, got, ok, value)
-		}
-		return nil
+	defer func() { _ = returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }) }()
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {
+				return fmt.Errorf("%s holds %q = %q (%v), want %q", path, key, got, ok, value)
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		t.Error(err)
@@ -103,7 +108,7 @@ func names(t *testing.T, dir string) []string {
 
 func takeCopy(t *testing.T, l *bolttable.Lock, generation string) bolttable.Copy {
 	t.Helper()
-	c, err := l.TakeCopy(t.Context(), generation)
+	c, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), generation) })
 	if err != nil {
 		t.Fatalf("TakeCopy: %v", err)
 	}
@@ -1029,12 +1034,9 @@ func TestTakeCopyGeneration(t *testing.T) {
 				restoreRollback := bolttable.SetRollbackPanicFirst()
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 				t.Cleanup(restore)
-				done := make(chan error, 1)
-				go func() {
-					_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
-					done <- err
-				}()
-				err := await(t, done, "TakeCopy's answer after closing a copy engine whose rollback panicked")
+				_, err := returns2(t, "TakeCopy's answer after closing a copy engine whose rollback panicked", func() (bolttable.Copy, error) {
+					return l.TakeCopy(t.Context(), gen)
+				})
 				restore()
 				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
 				var errno error
@@ -1067,21 +1069,29 @@ func TestTakeCopyGeneration(t *testing.T) {
 		}
 		retakeCopy(t, l)
 	})
-	t.Run("a copy whose engine close hook ends the goroutine", func(t *testing.T) {
-		path := newStore(t)
-		l := boundedLock(t, path)
-		restore := sync.OnceFunc(bolttable.SetEngineClose(func(error) error {
-			runtime.Goexit()
-			return nil
-		}))
-		t.Cleanup(restore)
-		exitsUnanswered(t, "TakeCopy", func() { _, _ = l.TakeCopy(t.Context(), gen) })
-		restore()
-		if n := descriptorsUnder(t, workOf(path)); n != 0 {
-			t.Errorf("%d descriptors still open under work/: the hook ran before the engine's close", n)
-		}
-		retakeCopy(t, l)
-	})
+	for _, c := range []struct {
+		name  string
+		close int32 // the engine close, in order, whose hook ends the goroutine
+	}{{"the copy's engine", 1}, {"the source engine", 2}} {
+		t.Run("a close hook of "+c.name+" that ends the goroutine", func(t *testing.T) {
+			path := newStore(t)
+			l := boundedLock(t, path)
+			var closes atomic.Int32
+			restore := sync.OnceFunc(bolttable.SetEngineClose(func(err error) error {
+				if closes.Add(1) == c.close {
+					runtime.Goexit()
+				}
+				return err
+			}))
+			t.Cleanup(restore)
+			exitsUnanswered(t, "TakeCopy", func() { _, _ = l.TakeCopy(t.Context(), gen) })
+			restore()
+			if n := descriptorsOn(t, path) + descriptorsUnder(t, workOf(path)); n != 0 {
+				t.Errorf("%d descriptors still open on the store or under work/: the hook ran before the engine's close", n)
+			}
+			retakeCopy(t, l)
+		})
+	}
 }
 
 // boundedLock takes path's Lock, released when the test ends inside the
@@ -1336,7 +1346,7 @@ func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
 	t.Helper()
 	o := storeOptions()
 	o.Lock = l
-	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, storeSchema(t), o) })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -449,7 +449,7 @@ func startChild(t *testing.T, action, path string) {
 	}
 	// A child that never reports ready is killed at the watchdog, which
 	// ends the read; a ready line read as it fires is not taken.
-	kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
+	kill := time.AfterFunc(waitLimit(), func() { _ = cmd.Process.Kill() })
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	late := !kill.Stop()
 	if late || err != nil || line != "ready\n" {
@@ -459,7 +459,7 @@ func startChild(t *testing.T, action, path string) {
 	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
-		kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
+		kill := time.AfterFunc(waitLimit(), func() { _ = cmd.Process.Kill() })
 		err := cmd.Wait()
 		switch {
 		case !kill.Stop():

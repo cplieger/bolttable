@@ -56,9 +56,11 @@ func stored(t *testing.T, db *bolttable.DB, key string) bool {
 func servedID(t *testing.T, db *bolttable.DB) int {
 	t.Helper()
 	var id int
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		id = bolttable.ReadTxID(r)
-		return nil
+	if err := returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			id = bolttable.ReadTxID(r)
+			return nil
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +694,9 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 // and no call is left in flight.
 func wantWriterFree(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	if err := db.Update(watchContext(t), func(tx *bolttable.Tx) error { return put(tx, "next") }); err != nil {
+	if err := returns(t, "the Update", func() error {
+		return db.Update(watchContext(t), func(tx *bolttable.Tx) error { return put(tx, "next") })
+	}); err != nil {
 		t.Errorf("the next Update = %v, want the writer free", err)
 	}
 	if n := bolttable.CallsInFlight(db); n != 0 {

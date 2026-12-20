@@ -222,7 +222,7 @@ func healthPastFileSizeLimit(path string) error {
 	if !h.Healthy() {
 		return errors.New("the next real commit did not heal the value")
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
+	closeCtx, cancel := context.WithTimeout(ctx, waitLimit())
 	defer cancel()
 	if err := db.Close(closeCtx); err != nil {
 		return err

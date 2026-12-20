@@ -171,8 +171,8 @@ func (db *DB) place(p *physical, library bool) {
 // commit's gap, or else a delivery that only waits for the chain's last;
 // a library commit delivers nothing. Then the fences over the barrier a
 // refused writer waits for: one fence, its cause a rollback incident's
-// before the commit's own. The fence is published before any app code
-// runs: the latch's log line and test hooks come after it.
+// before the commit's own. No app code runs before the fence is
+// published: the latch's log line comes after it.
 func (db *DB) publish(p *physical, library bool) {
 	p.inStep = false
 	delivered := db.writer.tail
@@ -212,10 +212,8 @@ func (db *DB) fence(p *physical, library bool, delivered <-chan struct{}) {
 	}
 }
 
-// settle is the state under the writer of an app transaction that
-// committed or rolled back with no write: the open's last stamp, the
-// retired area's deletion asked for, and the delivery of its runs
-// appended as p.out.
+// settle settles, under the writer, an app transaction that committed or
+// rolled back with no write.
 func (db *DB) settle(p *physical) {
 	if p.stamped {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}

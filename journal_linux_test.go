@@ -73,13 +73,15 @@ func journalBytes(t *testing.T, path string) []string {
 // Update's error.
 func ack(t *testing.T, db *bolttable.DB, entries ...bolttable.JournalEntry) error {
 	t.Helper()
-	return db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		for _, e := range entries {
-			if err := tx.AckClear(e.Namespace, e.Table, e.Generation); err != nil {
-				return err
+	return returns(t, "the Update", func() error {
+		return db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			for _, e := range entries {
+				if err := tx.AckClear(e.Namespace, e.Table, e.Generation); err != nil {
+					return err
+				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 

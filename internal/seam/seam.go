@@ -103,5 +103,6 @@ var Crash func(h any, wait time.Duration) error
 // answers ErrLocked while a DB or Live runs under lock or another open
 // holds the file, a *bolttable.FileError with FileInstall while the
 // path's install mark stands, and for a failed commit of the layout
-// record ErrCommit when nothing of it is visible, else ErrCommitUnknown.
+// record ErrCommit when the file still serves its predecessor, else
+// ErrCommitUnknown.
 var RewriteLayout func(lock any, offset int) error

@@ -34,7 +34,7 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 func commitRange(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], from, through uint64) {
 	t.Helper()
 	for k := from; k <= through; k++ {
-		if err := db.Update(t.Context(), putRow(users, k, int(k))); err != nil {
+		if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, k, int(k))) }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,7 +240,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		var during error
 		restore := sync.OnceFunc(bolttable.SetLatchHook(func(step int) {
 			if step == 3 {
-				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
+				ctx, cancel := context.WithTimeout(t.Context(), waitLimit()/2)
 				defer cancel()
 				_, during = bolttable.WaitLogTrim(ctx, db)
 			}

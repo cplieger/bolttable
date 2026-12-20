@@ -81,7 +81,7 @@ func TestNestedTxRefused(t *testing.T) {
 	t.Run("a context derived from a marked one", func(t *testing.T) {
 		returnsWithin(t, "the nested View", func() {
 			_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), watchdog)
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.Context()), waitLimit())
 				defer cancel()
 				wantReentrant(t, f.db.View(ctx, viewNothing), "View")
 				return nil
@@ -393,7 +393,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 	f := newFixture(t)
 	closeFrom := func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, watchdog)
+		ctx, cancel := context.WithTimeout(ctx, waitLimit())
 		defer cancel()
 		return f.db.Close(ctx)
 	}
@@ -442,7 +442,7 @@ func waitingCallsFromDelivery(t *testing.T) {
 	var db *bolttable.DB
 	var got events
 	closeFrom := func(hook string, ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, watchdog)
+		ctx, cancel := context.WithTimeout(ctx, waitLimit())
 		defer cancel()
 		if err := db.Close(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), "Close") {
 			got.add("Close from %s = %v", hook, err)
@@ -452,14 +452,16 @@ func waitingCallsFromDelivery(t *testing.T) {
 	o.OnCommit = func(ctx context.Context, _ bolttable.Change) { closeFrom("OnCommit", ctx) }
 	db, users := callbackStore(t, o)
 	returnsWithin(t, "Close from a delivery", func() {
-		if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) })); err != nil {
+		if err := returns(t, "the Update", func() error {
+			return db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) }))
+		}); err != nil {
 			t.Error(err)
 		}
 	})
 	if g := got.all(); len(g) != 0 {
 		t.Errorf("%q, want ErrReentrant naming Close", g)
 	}
-	if err := db.View(t.Context(), viewNothing); err != nil {
+	if err := returns(t, "the View", func() error { return db.View(t.Context(), viewNothing) }); err != nil {
 		t.Errorf("View after the refused Closes = %v, want the store still open", err)
 	}
 }
@@ -486,7 +488,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		}
 	}
 	try := func(t *testing.T, marked context.Context) {
-		ctx, cancel := context.WithTimeout(marked, watchdog)
+		ctx, cancel := context.WithTimeout(marked, waitLimit())
 		defer cancel()
 		o := storeOptions()
 		o.LockWait = time.Hour

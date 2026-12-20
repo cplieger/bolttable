@@ -165,12 +165,12 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 		{"Open with a refused option", func() error {
 			o := storeOptions()
 			o.Name = ""
-			db, err := bolttable.Open(t.Context(), path, s, o)
+			db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
 			closeIfOpen(t, db)
 			return err
 		}},
 		{"Create", func() error {
-			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+			db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 			closeIfOpen(t, db)
 			return err
 		}},
@@ -178,15 +178,17 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 			live, err := bolttable.NewLive(t.Context(), path, s, storeOptions())
 			if live != nil {
 				t.Error("NewLive answered a Live")
-				_ = live.Close(closeContext(t))
+				_ = returns(t, "the store's Close", func() error { return live.Close(closeContext(t)) })
 			}
 			return err
 		}},
 		{"OpenReadOnly", func() error {
-			read, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+			read, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+				return bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+			})
 			if read != nil {
 				t.Error("OpenReadOnly answered a ReadDB")
-				_ = read.Close(closeContext(t))
+				_ = returns(t, "the store's Close", func() error { return read.Close(closeContext(t)) })
 			}
 			return err
 		}},

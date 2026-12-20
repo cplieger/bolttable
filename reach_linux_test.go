@@ -568,7 +568,7 @@ func createWithEnsure(t *testing.T, fake *gofilesafe.Reach, mode os.FileMode) (p
 	rec, l := newRecorder()
 	o := storeOptions()
 	o.Logger = l
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, storeSchema(t), o, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}

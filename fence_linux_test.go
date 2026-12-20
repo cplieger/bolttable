@@ -877,7 +877,7 @@ func wantInterrupted(t *testing.T, what string, err, want error) {
 // finish fenced db's writes with labels.
 func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.Tx) error, labels []string) {
 	t.Helper()
-	wantFenced(t, "the next Update", db.Update(t.Context(), write))
+	wantFenced(t, "the next Update", returns(t, "the Update", func() error { return db.Update(t.Context(), write) }))
 	fe := fenceOf(t, db)
 	if !errors.Is(fe.Cause, bolttable.ErrCommit) || errors.Is(fe.Cause, bolttable.ErrCommitUnknown) || !slices.Equal(fe.Labels, labels) {
 		t.Errorf("the fence = Cause %v, Labels %q; want ErrCommit and %q", fe.Cause, fe.Labels, labels)
@@ -888,11 +888,11 @@ func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.
 // and opening path again commits and strands no page.
 func reopenWrites(t *testing.T, db *bolttable.DB, reopen func() *bolttable.DB, write func(*bolttable.Tx) error, path string) {
 	t.Helper()
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
+	if err := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
 		t.Errorf("Close = %v, want the fence alone", err)
 	}
 	again := reopen()
-	if err := again.Update(t.Context(), write); err != nil {
+	if err := returns(t, "the Update", func() error { return again.Update(t.Context(), write) }); err != nil {
 		t.Fatalf("an Update after the reopen = %v", err)
 	}
 	closeDB(t, again)
@@ -1227,7 +1227,7 @@ func commitInterruptedAfterSpill(path string) error {
 	if err := db.Update(ctx, func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("y"), []byte("y")) }); !errors.Is(err, bolttable.ErrWriteFenced) {
 		return fmt.Errorf("the next Update = %v, want ErrWriteFenced", err)
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
+	closeCtx, cancel := context.WithTimeout(ctx, waitLimit())
 	defer cancel()
 	if err := db.Close(closeCtx); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
 		return fmt.Errorf("Close = %v, want the fence alone", err)

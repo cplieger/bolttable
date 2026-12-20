@@ -510,7 +510,9 @@ func childFlocksOnce(t *testing.T, path string) {
 func waitDraining(t *testing.T, h viewer) {
 	t.Helper()
 	ctx := watchContext(t)
-	eventually(t, "the handle closing admission", func() bool { return errors.Is(h.View(ctx, viewNothing), bolttable.ErrClosed) })
+	eventually(t, "the handle closing admission", func() bool {
+		return errors.Is(returns(t, "the View", func() error { return h.View(ctx, viewNothing) }), bolttable.ErrClosed)
+	})
 }
 
 func TestLockReleaseAfterLiveClose(t *testing.T) {
@@ -816,7 +818,7 @@ func liveWriteHealthAcrossReopen(t *testing.T) {
 	}
 	h := l.WriteHealth()
 	failing.Store(true)
-	_ = l.Update(t.Context(), putRow(users, 1, 1))
+	_ = returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 1, 1)) })
 	failing.Store(false)
 	if err := l.Reopen(closeContext(t)); err != nil {
 		t.Fatal(err)
@@ -827,7 +829,7 @@ func liveWriteHealthAcrossReopen(t *testing.T) {
 	if r := h.Record(); !r.Failing || r.Failures != 1 {
 		t.Errorf("after the reopen %+v, want the earlier failure kept", r)
 	}
-	if err := l.Update(t.Context(), putRow(users, 2, 2)); err != nil {
+	if err := returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 2, 2)) }); err != nil {
 		t.Fatal(err)
 	}
 	if r := h.Record(); r.Failing || r.Failures != 1 || r.LastOK.IsZero() {
@@ -896,7 +898,7 @@ func liveErrIsTheOpensFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.armed.Store(true)
-	_ = l.Update(t.Context(), putRow(users, 1, 1))
+	_ = returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 1, 1)) })
 	f.armed.Store(false)
 	db, release, err := l.Pin(t.Context())
 	if err != nil {
@@ -927,7 +929,7 @@ func fencedCloseFailureLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.armed.Store(true)
-	_ = l.Update(t.Context(), putRow(users, 1, 1))
+	_ = returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 1, 1)) })
 	f.armed.Store(false)
 	err := l.Reopen(closeContext(t))
 	if !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
@@ -942,7 +944,7 @@ func fencedCloseFailureLive(t *testing.T) {
 	if err := l.Reopen(closeContext(t)); err != nil {
 		t.Fatalf("the following Reopen = %v", err)
 	}
-	if err := l.Update(t.Context(), putRow(users, 2, 2)); err != nil {
+	if err := returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 2, 2)) }); err != nil {
 		t.Errorf("a write after the reopen = %v, want an unfenced open", err)
 	}
 }

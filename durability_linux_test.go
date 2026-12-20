@@ -135,7 +135,7 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	db := openStore(t, path)
 	for _, k := range keys {
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }); err != nil {
+		if err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }) }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -359,12 +359,14 @@ func readsDeclarations(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		got, err := r.Declarations()
-		if err == nil && !slices.Equal(got, want) {
-			err = fmt.Errorf("Declarations = %v, want %v", got, want)
-		}
-		return err
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			got, err := r.Declarations()
+			if err == nil && !slices.Equal(got, want) {
+				err = fmt.Errorf("Declarations = %v, want %v", got, want)
+			}
+			return err
+		})
 	})
 	if err != nil {
 		t.Error(err)

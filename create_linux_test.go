@@ -76,17 +76,19 @@ func wantBirthRecords(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, storeOptions()) })
 	if err != nil {
 		t.Fatalf("Open of the created store: %v", err)
 	}
 	defer closeDB(t, db)
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		got, err := r.Declarations()
-		if err == nil && !slices.Equal(got, want) {
-			t.Errorf("Declarations = %v, want %v", got, want)
-		}
-		return err
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			got, err := r.Declarations()
+			if err == nil && !slices.Equal(got, want) {
+				t.Errorf("Declarations = %v, want %v", got, want)
+			}
+			return err
+		})
 	})
 	if err != nil {
 		t.Error(err)
@@ -160,7 +162,8 @@ func TestCreateInit(t *testing.T) {
 	})
 	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		restore := bolttable.SetCommitHook(func(func() error) error { return nil })
+		restore := sync.OnceFunc(bolttable.SetCommitHook(func(func() error) error { return nil }))
+		t.Cleanup(restore)
 		db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
 			return bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		})
@@ -202,24 +205,17 @@ func TestCreateInit(t *testing.T) {
 				restoreRollback := bolttable.SetRollbackPanicFirst()
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 				t.Cleanup(restore)
-				type created struct {
-					db  *bolttable.DB
-					err error
-				}
-				done := make(chan created, 1)
-				go func() {
-					db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
-					done <- created{db, err}
-				}()
-				got := await(t, done, "Create's answer after closing an engine whose rollback panicked")
+				db, err := returns2(t, "Create's answer after closing an engine whose rollback panicked", func() (*bolttable.DB, error) {
+					return bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+				})
 				restore()
-				closeIfOpen(t, got.db)
-				wantPanicked(t, "Create", got.err, c.is, c.panics)
+				closeIfOpen(t, db)
+				wantPanicked(t, "Create", err, c.is, c.panics)
 				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
 				}
 				wantNoDataFile(t, path)
-				db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
+				db, err = returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
 				if err != nil {
 					t.Fatalf("the next Create, which needs the lease released: %v", err)
 				}
@@ -348,16 +344,18 @@ func writeInitRow(users *bolttable.Table[uint64, row]) func(*bolttable.Tx) error
 func wantInitRow(t *testing.T, path string) {
 	t.Helper()
 	s, users := storeTables(t)
-	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, storeOptions()) })
 	if err != nil {
 		t.Fatalf("Open of the created store: %v", err)
 	}
 	defer closeDB(t, db)
 	var got row
 	var found bool
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
-		got, found, err = users.Get(r, 1)
-		return err
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
+			got, found, err = users.Get(r, 1)
+			return err
+		})
 	})
 	if err != nil || !found || got.N != 41 {
 		t.Errorf("Get of init's row = %+v, %v, %v, want {N:41}", got, found, err)

@@ -96,7 +96,7 @@ func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) erro
 			t.Error(err)
 		}
 	}()
-	return fn(l)
+	return returns(t, "the call under the Lock", func() error { return fn(l) })
 }
 
 // privateOf answers the private directory of a data path.
@@ -446,7 +446,7 @@ func updateFailing(t *testing.T, path string, cause error) error {
 	createAt(t, path)
 	db := openStore(t, path)
 	t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return cause }))
-	err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
+	err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }) })
 	if !errors.Is(err, bolttable.ErrCommit) {
 		t.Errorf("Update = %v, want ErrCommit", err)
 	}
@@ -458,7 +458,7 @@ func takeCopyOf(t *testing.T, path string) error {
 	t.Helper()
 	createAt(t, path)
 	return underLock(t, path, func(l *bolttable.Lock) error {
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		return err
 	})
 }

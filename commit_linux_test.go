@@ -434,7 +434,7 @@ type exitingError struct {
 	once sync.Once
 }
 
-func (e *exitingError) Error() string { return "the hook's failure" }
+func (*exitingError) Error() string { return "the hook's failure" }
 
 func (e *exitingError) Unwrap() error {
 	e.once.Do(e.x.exit)

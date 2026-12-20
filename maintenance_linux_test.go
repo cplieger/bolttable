@@ -698,6 +698,6 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 		if err := db.Update(ctx, func(tx *bolttable.Tx) error { return users.Put(tx, 2, &row{N: 2}) }); !errors.Is(err, bolttable.ErrWriteFenced) {
 			t.Errorf("an Update after the app's callback answered %v, want the fence at once: the unknown library commit queued no delivery", err)
 		}
-		_ = db.Close(closeContext(t))
+		closeChecked(t, db)
 	})
 }

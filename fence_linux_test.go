@@ -572,7 +572,7 @@ func TestFencedCloseFailure(t *testing.T) {
 			f.armed.Store(fenced)
 			_ = db.Update(t.Context(), putRow(users, 1, 1))
 			f.armed.Store(false)
-			err = db.Close(closeContext(t))
+			err = closeJoined(t, db)
 			if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, closeErr) || errors.Is(err, bolttable.ErrWriteFenced) != fenced {
 				t.Errorf("Close = %v, want ErrCloseFailed over the close fault, and ErrWriteFenced %v", err, fenced)
 			}
@@ -627,13 +627,8 @@ func TestOpenFencedByItsOwnCommit(t *testing.T) {
 	var f metaFault
 	f.armed.Store(true)
 	db, err := bolttable.Open(t.Context(), path, extendedSchema(t), bolttabletest.WithFaults(storeOptions(), f.faults()))
-	if db != nil {
-		_ = db.Close(closeContext(t))
-	}
+	closeIfOpen(t, db)
 	wantUnknown(t, "an open whose commit point is unknown", err)
-	if db != nil {
-		t.Error("the fenced open answered a *DB")
-	}
 	if _, after := f.attempts(); len(after) != 1 || !after[0].Library || after[0].N != 1 {
 		t.Errorf("AfterMeta saw %+v, want the commit point as attempt 1 of a library transaction", after)
 	}
@@ -642,9 +637,7 @@ func TestOpenFencedByItsOwnCommit(t *testing.T) {
 		faults := f.faults()
 		faults.Close = func() error { return closeErr }
 		db, err := bolttable.Open(t.Context(), newStore(t), extendedSchema(t), bolttabletest.WithFaults(storeOptions(), faults))
-		if db != nil {
-			_ = db.Close(closeContext(t))
-		}
+		closeIfOpen(t, db)
 		wantUnknown(t, "the open", err)
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, closeErr) {
 			t.Errorf("the open = %v, want ErrCommitUnknown joined with ErrCloseFailed over the close fault", err)

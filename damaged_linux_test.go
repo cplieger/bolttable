@@ -758,7 +758,7 @@ func TestDeleteUnparsableRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.db = db
-		t.Cleanup(func() { closeDB(t, db) })
+		closeAtEnd(t, db)
 		if _, ok := storedRow(t, db, f.users, u64(1)[:7]); ok {
 			t.Error("the unparsable row is still stored")
 		}

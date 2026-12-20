@@ -58,6 +58,10 @@ var slotWaitHook func(op string)
 // closed, releases the lease.
 var closeLeaseHook func()
 
+// liveOpenHook, nil outside tests, sees each open a Live admits before its
+// maintenance may start.
+var liveOpenHook func(*Live, *DB)
+
 // errNeverOpened is Err's answer on a handle never opened.
 var errNeverOpened = errors.New("bolttable: the handle was never opened")
 
@@ -400,6 +404,9 @@ func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 	l.mu.Lock()
 	l.open, l.admitting, l.err, l.drained = db, true, nil, nil
 	l.mu.Unlock()
+	if liveOpenHook != nil {
+		liveOpenHook(l, db)
+	}
 	db.admitMaintenance()
 	return nil
 }

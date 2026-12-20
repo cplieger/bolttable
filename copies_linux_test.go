@@ -1281,11 +1281,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 		}
 		o := storeOptions()
 		o.Lock = l
-		lv, err := bolttable.NewLive(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, lv)
+		lv := newLive(t, path, storeSchema(t), o)
 		kept := func(t *testing.T) {
 			t.Helper()
 			if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "r" {
@@ -1301,7 +1297,7 @@ func TestAdoptedLockRefusesWorkAndMarkCalls(t *testing.T) {
 			}
 			return nil
 		}))
-		err = lv.Open(t.Context())
+		err := lv.Open(t.Context())
 		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FileInstall || !during {
 			t.Fatalf("Open over a standing mark = %v after the lease step ran %v, want a *FileError with FileInstall after it", err, during)
 		}
@@ -1343,7 +1339,7 @@ func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closeDB(t, db) })
+	closeAtEnd(t, db)
 }
 
 func TestLockCallsLogOnTheLocksLogger(t *testing.T) {

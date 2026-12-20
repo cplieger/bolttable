@@ -178,7 +178,7 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 			live, err := bolttable.NewLive(t.Context(), path, s, storeOptions())
 			if live != nil {
 				t.Error("NewLive answered a Live")
-				_ = live.Close(closeContext(t))
+				closeChecked(t, live)
 			}
 			return err
 		}},

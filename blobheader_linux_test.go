@@ -312,7 +312,8 @@ func TestBlobsSealRefusesValueReaders(t *testing.T) {
 			if err := c.declare(t, owners, blobs); err != nil {
 				t.Fatalf("the declaration itself = %v; the seal refuses it", err)
 			}
-			_, err = bolttable.Create(t.Context(), t.TempDir()+"/x.db", s, storeOptions(), nil)
+			opened, err := bolttable.Create(t.Context(), t.TempDir()+"/x.db", s, storeOptions(), nil)
+			closeIfOpen(t, opened)
 			if !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), c.names) {
 				t.Errorf("Create = %v, want ErrMisuse naming %q", err, c.names)
 			}

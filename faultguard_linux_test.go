@@ -89,7 +89,8 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 	t.Run("the open's library read", func(t *testing.T) {
 		path := newStore(t)
 		restore := faultAt(t, "library read")
-		_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		opened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, opened)
 		faulted(t, err)
 		_, err = bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
 		faulted(t, err)
@@ -99,7 +100,9 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 				panic("an engine panic on a page it cannot use")
 			}
 		}))
-		if _, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions()); !errors.Is(err, bolttable.ErrInvalidFile) {
+		opened, err = bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, opened)
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
 			t.Errorf("an engine panic in the library read = %v, want ErrInvalidFile", err)
 		}
 		bolttable.SetFaultHook(nil)
@@ -108,7 +111,8 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 	t.Run("the birth's records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		faultAt(t, "birth records")
-		_, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		opened, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		closeIfOpen(t, opened)
 		faulted(t, err)
 		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the data file after a faulted birth: %v, want none", err)
@@ -118,7 +122,8 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		path := newStore(t)
 		wide, _, _ := faultSchema(t, true)
 		restore := faultAt(t, "upgrade")
-		_, err := bolttable.Open(t.Context(), path, wide, storeOptions())
+		opened, err := bolttable.Open(t.Context(), path, wide, storeOptions())
+		closeIfOpen(t, opened)
 		faulted(t, err)
 		if !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("a faulted upgrade = %v, want ErrUpgrade over the fault", err)
@@ -297,7 +302,8 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 			memoryFault()
 			return nil
 		})
-		_, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		opened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, opened)
 		faulted(t, err)
 	})
 }
@@ -378,7 +384,7 @@ func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
 	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
 		if err == nil {
-			err = db.Close(closeContext(t))
+			err = closeJoined(t, db)
 		}
 		return err
 	}

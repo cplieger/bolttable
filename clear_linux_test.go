@@ -873,7 +873,8 @@ func TestSealRefusesClearFields(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := bolttable.Open(t.Context(), path, build(t), bolttable.Options{Name: "app"})
+			opened, err := bolttable.Open(t.Context(), path, build(t), bolttable.Options{Name: "app"})
+			closeIfOpen(t, opened)
 			if !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("Open = %v, want ErrMisuse", err)
 			}

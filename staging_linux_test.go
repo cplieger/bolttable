@@ -1371,11 +1371,7 @@ func TestNoAdmissionDuringUpgrade(t *testing.T) {
 		}
 		return nil
 	}})
-	l, err := bolttable.NewLive(t.Context(), path, f.s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, l)
+	l := newLive(t, path, f.s, o)
 	opened := make(chan error, 1)
 	go func() { opened <- l.Open(t.Context()) }()
 	await(t, staging, "the first staging chunk")
@@ -1472,7 +1468,8 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 		stored := liveTree(t, path)
 		var first []string
 		for a := uint64(1); a <= 2; a++ {
-			_, err := bolttable.Open(t.Context(), path, declare(t, failed).s, storeOptions())
+			opened, err := bolttable.Open(t.Context(), path, declare(t, failed).s, storeOptions())
+			closeIfOpen(t, opened)
 			refusal(t, path, err, failed)
 			if errors.Is(err, bolttable.ErrUpgrade) {
 				t.Errorf("refused open %d = %v, want no ErrUpgrade: nothing failed for a storage reason", a, err)
@@ -1539,7 +1536,8 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 		t.Run("an index function answering another open's "+name, func(t *testing.T) {
 			fail := fmt.Errorf("the index function: %w", another[name])
 			path := upgradeFile(t)
-			_, err := bolttable.Open(t.Context(), path, declare(t, fail).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Close: func() error { return errClose }}))
+			opened, err := bolttable.Open(t.Context(), path, declare(t, fail).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Close: func() error { return errClose }}))
+			closeIfOpen(t, opened)
 			refusal(t, path, err, fail)
 			if errors.Is(err, errClose) {
 				t.Errorf("the open = %v, want no close failure: the function's error decides nothing about this open's engine", err)
@@ -1590,7 +1588,8 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 			if c.hook != nil {
 				t.Cleanup(bolttable.SetCommitHook(c.hook(&last, &fired)))
 			}
-			_, err := bolttable.Open(t.Context(), path, declare(t, failed).s, bolttabletest.WithFaults(storeOptions(), f))
+			opened, err := bolttable.Open(t.Context(), path, declare(t, failed).s, bolttabletest.WithFaults(storeOptions(), f))
+			closeIfOpen(t, opened)
 			refusal(t, path, err, failed)
 			if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, c.want) {
 				t.Errorf("the open = %v, want the refusal joined with the retirement's failure under ErrUpgrade (%v)", err, c.want)
@@ -1662,7 +1661,9 @@ func TestStagingChunksByBytes(t *testing.T) {
 		}
 		closeDB(t, db)
 		putRows(t, path, "app", "app.t", manyRows(3))
-		if _, err := bolttable.Open(t.Context(), path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, k+1, bolttabletest.ErrCrash)})); !errors.Is(err, bolttabletest.ErrCrash) {
+		opened, err := bolttable.Open(t.Context(), path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, k+1, bolttabletest.ErrCrash)}))
+		closeIfOpen(t, opened)
+		if !errors.Is(err, bolttabletest.ErrCrash) {
 			t.Fatalf("the open stopped before chunk %d = %v, want ErrCrash", k+1, err)
 		}
 		if got := stagedKeys(t, path); got != k {

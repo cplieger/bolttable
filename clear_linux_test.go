@@ -38,7 +38,9 @@ func tableHalf(g bolttable.Generation) uint64 { return binary.BigEndian.Uint64(g
 func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, all := c.declare(t)
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -69,7 +71,9 @@ func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 // closes the open before it returns.
 func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntry, [16]byte) {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -431,14 +435,16 @@ func wantTableGenerations(t *testing.T, db *bolttable.DB, tables map[string]*bol
 // then runs then, and answers the Update's error.
 func clearIn(t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, row], then func(tx *bolttable.Tx) error) error {
 	t.Helper()
-	return db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		if err := bind(tx, time.Now()); err != nil {
-			return err
-		}
-		if err := tx.Clear(tb); err != nil {
-			return err
-		}
-		return then(tx)
+	return returns(t, "the Update", func() error {
+		return db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := bind(tx, time.Now()); err != nil {
+				return err
+			}
+			if err := tx.Clear(tb); err != nil {
+				return err
+			}
+			return then(tx)
+		})
 	})
 }
 
@@ -707,24 +713,26 @@ func issueIDsTo91(t *testing.T, cl contract) string {
 	path := createContract(t, cl)
 	db, tables := openUnder(t, path, cl)
 	tb := tables["app.t"]
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		for range 3 {
+	if err := returns(t, "the Update", func() error {
+		return db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			for range 3 {
+				id, err := tb.NextID(tx)
+				if err != nil {
+					return err
+				}
+				if err := tb.Put(tx, id, &row{N: int(id)}); err != nil {
+					return err
+				}
+			}
+			if err := tb.Put(tx, 90, &row{N: 90}); err != nil {
+				return err
+			}
 			id, err := tb.NextID(tx)
-			if err != nil {
-				return err
+			if err == nil {
+				_, err = tb.Delete(tx, id)
 			}
-			if err := tb.Put(tx, id, &row{N: int(id)}); err != nil {
-				return err
-			}
-		}
-		if err := tb.Put(tx, 90, &row{N: 90}); err != nil {
 			return err
-		}
-		id, err := tb.NextID(tx)
-		if err == nil {
-			_, err = tb.Delete(tx, id)
-		}
-		return err
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -738,10 +746,12 @@ func wantNextIDAbove91(t *testing.T, path string, build contract) {
 	t.Helper()
 	db, tables := openUnder(t, path, build)
 	var next uint64
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		var err error
-		next, err = tables["app.t"].NextID(tx)
-		return err
+	if err := returns(t, "the Update", func() error {
+		return db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			var err error
+			next, err = tables["app.t"].NextID(tx)
+			return err
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -165,7 +165,7 @@ func (db *DB) latch(cause error, labels []string, delivered <-chan struct{}, dro
 // the incident waits for the step's placement (DB.publish), which first
 // prepares the barrier a refused writer waits for.
 func (db *DB) rollbackPanicked(p *physical, pe *PanicError) {
-	db.ws.abandon(pe)
+	db.ws.abandon()
 	if p.inStep {
 		p.incident = pe
 		return

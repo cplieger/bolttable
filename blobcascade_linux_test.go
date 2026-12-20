@@ -218,7 +218,9 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	if _, err := bolttable.DefineCascadePrefix(items, blobs, "blobs", itemPrefix, itemOwns); err != nil {
 		t.Fatal(err)
 	}
-	db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

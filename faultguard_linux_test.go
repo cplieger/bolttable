@@ -65,7 +65,7 @@ func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *b
 	t.Helper()
 	o := storeOptions()
 	o.Retention = retention
-	db, err := bolttable.Open(t.Context(), path, s, o)
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, o) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +76,11 @@ func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *b
 func userStored(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], k uint64) bool {
 	t.Helper()
 	var found bool
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
-		_, found, err = users.Get(r, k)
-		return err
+	if err := returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
+			_, found, err = users.Get(r, k)
+			return err
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +286,7 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
 					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
 				}
-			case <-time.After(watchdog):
+			case <-time.After(waitLimit()):
 				_ = cmd.Process.Kill()
 				await(t, done, "the killed child's end")
 				t.Fatal("child still ran at the watchdog after the fault")

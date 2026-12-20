@@ -392,9 +392,11 @@ func nestedEmptyCorrupt(t *testing.T, db *bolttable.DB) bolttable.CorruptError {
 
 func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error) {
 	t.Helper()
-	err = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		v, found, err = f.users.Get(r, k)
-		return err
+	err = returns(t, "the View", func() error {
+		return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			v, found, err = f.users.Get(r, k)
+			return err
+		})
 	})
 	return v, found, err
 }
@@ -403,10 +405,12 @@ func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error)
 func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) ([]uint64, error) {
 	t.Helper()
 	var keys []uint64
-	err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		return f.users.Scan(r, rg, func(k uint64, _ *user) (bool, error) {
-			keys = append(keys, k)
-			return true, nil
+	err := returns(t, "the View", func() error {
+		return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			return f.users.Scan(r, rg, func(k uint64, _ *user) (bool, error) {
+				keys = append(keys, k)
+				return true, nil
+			})
 		})
 	})
 	return keys, err
@@ -414,9 +418,11 @@ func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) ([]uint64, error) {
 
 func lookup(t *testing.T, f *fixture, key []byte) (hit bolttable.IndexHit[uint64], found bool, err error) {
 	t.Helper()
-	err = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		hit, found, err = f.byEmail.Lookup(r, key)
-		return err
+	err = returns(t, "the View", func() error {
+		return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			hit, found, err = f.byEmail.Lookup(r, key)
+			return err
+		})
 	})
 	return hit, found, err
 }
@@ -424,10 +430,12 @@ func lookup(t *testing.T, f *fixture, key []byte) (hit bolttable.IndexHit[uint64
 func scanIndex(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], rg bolttable.Range) ([]bolttable.IndexHit[uint64], error) {
 	t.Helper()
 	var hits []bolttable.IndexHit[uint64]
-	err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		return ix.Scan(r, rg, func(h bolttable.IndexHit[uint64]) (bool, error) {
-			hits = append(hits, h)
-			return true, nil
+	err := returns(t, "the View", func() error {
+		return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			return ix.Scan(r, rg, func(h bolttable.IndexHit[uint64]) (bool, error) {
+				hits = append(hits, h)
+				return true, nil
+			})
 		})
 	})
 	return hits, err
@@ -435,18 +443,22 @@ func scanIndex(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], rg b
 
 func indexRow(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], hit bolttable.IndexHit[uint64]) (v user, found bool, err error) {
 	t.Helper()
-	err = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		v, found, err = ix.Row(r, hit)
-		return err
+	err = returns(t, "the View", func() error {
+		return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			v, found, err = ix.Row(r, hit)
+			return err
+		})
 	})
 	return v, found, err
 }
 
 func totalErr(t *testing.T, db *bolttable.DB, c *bolttable.Counter[uint64, user]) (n int64, err error) {
 	t.Helper()
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		n, err = c.Total(r)
-		return err
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			n, err = c.Total(r)
+			return err
+		})
 	})
 	return n, err
 }

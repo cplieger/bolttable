@@ -15,7 +15,7 @@ import (
 func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], n uint64) {
 	t.Helper()
 	for k := uint64(1); k <= n; k++ {
-		if err := db.Update(t.Context(), putRow(users, k, int(k))); err != nil {
+		if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(users, k, int(k))) }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -25,7 +25,7 @@ func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, r
 // the test ends.
 func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, s, storeOptions()) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 // handEdit runs fn in one Update, for edits of the library bucket by hand.
 func handEdit(t *testing.T, db *bolttable.DB, fn func(tx *bolttable.Tx) error) {
 	t.Helper()
-	if err := db.Update(t.Context(), fn); err != nil {
+	if err := returns(t, "the Update", func() error { return db.Update(t.Context(), fn) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -216,7 +216,7 @@ func TestDamagedEntryAnswersFull(t *testing.T) {
 // putW commits row k of app.w in its own Update.
 func putW(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], k uint64) {
 	t.Helper()
-	if err := db.Update(t.Context(), putRow(tables["app.w"], k, int(k))); err != nil {
+	if err := returns(t, "the Update", func() error { return db.Update(t.Context(), putRow(tables["app.w"], k, int(k))) }); err != nil {
 		t.Fatal(err)
 	}
 }

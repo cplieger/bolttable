@@ -159,7 +159,7 @@ func drainNamesMaintenance(t *testing.T) {
 	if err := <-reopened; err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Close(closeContext(t)); err != nil {
+	if err := returns(t, "the store's Close", func() error { return l.Close(closeContext(t)) }); err != nil {
 		t.Errorf("Close after the hook returned = %v", err)
 	}
 }

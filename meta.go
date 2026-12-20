@@ -1,11 +1,13 @@
 package bolttable
 
-// metaBefore places a failed Commit whose ID was attempted, still under
-// the writer: true when a read transaction, through the page cache the
-// engine's writes share with its mapping, serves the predecessor's meta.
-// A read that cannot begin, or panics, is no evidence either way.
-func (h *handle) metaBefore(attempted int) bool {
-	served, ok := h.servedID()
+import "go.etcd.io/bbolt"
+
+// metaBefore places a failed Commit of e whose ID was attempted, still
+// under its writer: true when a read transaction, through the page cache
+// the engine's writes share with its mapping, serves the predecessor's
+// meta. A read that cannot begin, or panics, is no evidence either way.
+func metaBefore(e *bbolt.DB, attempted int) bool {
+	served, ok := servedID(e)
 	return ok && servesPredecessor(served, attempted)
 }
 
@@ -15,10 +17,10 @@ func (h *handle) metaBefore(attempted int) bool {
 // means it is visible, and any other ID cannot be placed.
 func servesPredecessor(served, attempted int) bool { return served == attempted-1 }
 
-func (h *handle) servedID() (int, bool) {
+func servedID(e *bbolt.DB) (int, bool) {
 	id, ok := 0, false
 	if pe := catch(func() {
-		tx, err := h.begin(false)
+		tx, err := beginTx(e, false)
 		if err != nil {
 			return
 		}

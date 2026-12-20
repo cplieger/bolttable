@@ -266,7 +266,9 @@ func storedPair() contract {
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) {
+		return bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +279,9 @@ func createContract(t *testing.T, c contract) string {
 // openContract closes the DB before it returns.
 func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
-	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
+	})
 	if db != nil {
 		closeDB(t, db)
 	}
@@ -661,14 +665,18 @@ func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx
 			inner(t, m)
 		}
 	}
-	db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
+	db, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+		return bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
+	})
 	if err != nil {
 		t.Fatalf("OpenReadOnly over a differing file: %v", err)
 	}
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { fn(r, tables); return nil }); err != nil {
+	if err := returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error { fn(r, tables); return nil })
+	}); err != nil {
 		t.Error(err)
 	}
-	if err := db.Close(closeContext(t)); err != nil {
+	if err := returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }); err != nil {
 		t.Fatal(err)
 	}
 	sameTree(t, dir, before)

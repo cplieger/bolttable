@@ -615,7 +615,9 @@ func withTable[V any](t *testing.T, path string, c contract, id string, fn func(
 	if !ok {
 		t.Fatalf("table %q holds %T", id, tables[id])
 	}
-	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) {
+		return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -626,7 +628,7 @@ func withTable[V any](t *testing.T, path string, c contract, id string, fn func(
 // putIn writes v at k in one Update.
 func putIn[V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, V], k uint64, v *V) {
 	t.Helper()
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tb.Put(tx, k, v) }); err != nil {
+	if err := returns(t, "the Update", func() error { return db.Update(t.Context(), func(tx *bolttable.Tx) error { return tb.Put(tx, k, v) }) }); err != nil {
 		t.Fatalf("Put(%d): %v", k, err)
 	}
 }

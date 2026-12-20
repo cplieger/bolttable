@@ -140,7 +140,7 @@ func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttab
 	t.Helper()
 	s, users := storeTables(t)
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, o, nil)
+	db, err := returns2(t, "Create", func() (*bolttable.DB, error) { return bolttable.Create(t.Context(), path, s, o, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}

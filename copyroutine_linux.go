@@ -166,7 +166,7 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 			releaseEngineFile(f)
 			return
 		}
-		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
+		if cerr := engineCause(engineClose(e)); err == nil && cerr != nil {
 			err = cerr
 		}
 	}()

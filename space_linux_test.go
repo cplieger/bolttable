@@ -102,7 +102,7 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	size := 4 * os.Getpagesize()
 	repaged := path + ".repaged"
 	repage := func() error {
-		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
+		src, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: waitLimit()})
 		if err != nil {
 			return err
 		}
@@ -416,7 +416,9 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	t.Helper()
 	s := mustSchema(t, "app")
 	declareFixture(t, &fixture{}, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
-	rdb, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+	rdb, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+		return bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,9 +429,11 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 // readView runs fn in a View of rdb, failing the test on View's error.
 func readView(t *testing.T, rdb *bolttable.ReadDB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
-	if err := rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
-		fn(r)
-		return nil
+	if err := returns(t, "the View", func() error {
+		return rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
+			fn(r)
+			return nil
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}

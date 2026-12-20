@@ -32,11 +32,12 @@ func SetEngineOpen(f func(path string, mode os.FileMode, o *bbolt.Options) (*bbo
 	return func() { engineOpen = prev }
 }
 
-// SetEngineClose replaces the engine's close; f gets the real close.
-func SetEngineClose(f func(closeEngine func() error) error) (restore func()) {
-	prev := engineClose
-	engineClose = f
-	return func() { engineClose = prev }
+// SetEngineClose makes f answer in place of each engine close, given the
+// real close's answer, until restore.
+func SetEngineClose(f func(err error) error) (restore func()) {
+	prev := engineCloseHook
+	engineCloseHook = f
+	return func() { engineCloseHook = prev }
 }
 
 // SetCloseDescriptor calls f with each descriptor the library closes

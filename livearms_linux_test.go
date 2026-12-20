@@ -92,9 +92,9 @@ func failedLiveCall(t *testing.T, how, call string) error {
 	}
 	var err error
 	if call == "write" {
-		err = l.Update(t.Context(), putRow(users, 1, 1))
+		err = returns(t, "the Update", func() error { return l.Update(t.Context(), putRow(users, 1, 1)) })
 	} else {
-		err = l.View(t.Context(), viewNothing)
+		err = returns(t, "the View", func() error { return l.View(t.Context(), viewNothing) })
 	}
 	if _, ok := errors.AsType[*bolttable.CallbackError](err); ok || strings.Contains(err.Error(), hookSecret) {
 		t.Errorf("%s = %v, want no *CallbackError and no text of the cause", call, err)
@@ -113,7 +113,7 @@ func onOpenDiagnostics(t *testing.T) ([]error, []string) {
 			}
 			return errors.New("row " + storedMarker)
 		})
-		answers = append(answers, l.Open(t.Context()), l.Err(), l.View(t.Context(), viewNothing))
+		answers = append(answers, l.Open(t.Context()), l.Err(), returns(t, "the View", func() error { return l.View(t.Context(), viewNothing) }))
 		_, err := l.Report(t.Context())
 		answers = append(answers, err)
 	}
@@ -184,7 +184,7 @@ func liveWaitingCalls(t *testing.T) {
 	var l *bolttable.Live
 	var got events
 	refuse := func(where string, ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, watchdog)
+		ctx, cancel := context.WithTimeout(ctx, waitLimit())
 		defer cancel()
 		for name, call := range map[string]func(context.Context) error{"Close": l.Close, "Open": l.Open, "Reopen": l.Reopen} {
 			if err := call(ctx); !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), name) {
@@ -204,19 +204,23 @@ func liveWaitingCalls(t *testing.T) {
 		if err := l.Open(t.Context()); err != nil {
 			t.Error(err)
 		}
-		_ = l.Update(t.Context(), func(tx *bolttable.Tx) error {
-			refuse("a write transaction", tx.Context())
-			return users.Put(tx, 1, &row{N: 1})
+		_ = returns(t, "the Update", func() error {
+			return l.Update(t.Context(), func(tx *bolttable.Tx) error {
+				refuse("a write transaction", tx.Context())
+				return users.Put(tx, 1, &row{N: 1})
+			})
 		})
-		_ = l.View(t.Context(), func(r *bolttable.ReadTx) error {
-			refuse("a read transaction", r.Context())
-			return nil
+		_ = returns(t, "the View", func() error {
+			return l.View(t.Context(), func(r *bolttable.ReadTx) error {
+				refuse("a read transaction", r.Context())
+				return nil
+			})
 		})
 	})
 	if g := got.all(); len(g) != 0 {
 		t.Errorf("%q, want ErrReentrant naming each call", g)
 	}
-	if err := l.View(t.Context(), viewNothing); err != nil {
+	if err := returns(t, "the View", func() error { return l.View(t.Context(), viewNothing) }); err != nil {
 		t.Errorf("View after the refused calls = %v, want the handle open", err)
 	}
 }

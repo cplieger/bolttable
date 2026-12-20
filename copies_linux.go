@@ -219,7 +219,7 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 		}()
 		work, _, cerr := copyStore(ctx, e, p.work, "install", lg)
 		closing = true
-		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
+		if xerr := engineCause(engineClose(e)); cerr == nil && xerr != nil {
 			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
 		}
 		if cerr != nil {

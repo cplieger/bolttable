@@ -408,7 +408,7 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	})
 	select {
 	case <-finished:
-	case <-time.After(watchdog):
+	case <-time.After(waitLimit()):
 		close(stop)
 		t.Fatal("the leaked reader never saw ErrTxDone")
 	}

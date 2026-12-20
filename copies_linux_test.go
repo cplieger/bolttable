@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -42,16 +44,20 @@ func rawPut(t *testing.T, path, key, value string) {
 // value in its users rows.
 func readsKey(t *testing.T, path, key, value string) {
 	t.Helper()
-	db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	db, err := returns2(t, "OpenReadOnly", func() (*bolttable.ReadDB, error) {
+		return bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+	})
 	if err != nil {
 		t.Fatalf("OpenReadOnly(%s): %v", path, err)
 	}
-	defer func() { _ = db.Close(closeContext(t)) }()
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {
-			return fmt.Errorf("%s holds %q = %q (%v), want %q", path, key, got, ok, value)
-		}
-		return nil
+	defer func() { _ = returns(t, "the store's Close", func() error { return db.Close(closeContext(t)) }) }()
+	err = returns(t, "the View", func() error {
+		return db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {
+				return fmt.Errorf("%s holds %q = %q (%v), want %q", path, key, got, ok, value)
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		t.Error(err)
@@ -60,11 +66,11 @@ func readsKey(t *testing.T, path, key, value string) {
 
 func holdLock(t *testing.T, path string, logger *slog.Logger) *bolttable.Lock {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, logger)
+	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, logger) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Release() })
+	t.Cleanup(func() { _ = returns(t, "the Lock's release", l.Release) })
 	return l
 }
 
@@ -102,7 +108,7 @@ func names(t *testing.T, dir string) []string {
 
 func takeCopy(t *testing.T, l *bolttable.Lock, generation string) bolttable.Copy {
 	t.Helper()
-	c, err := l.TakeCopy(t.Context(), generation)
+	c, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), generation) })
 	if err != nil {
 		t.Fatalf("TakeCopy: %v", err)
 	}
@@ -845,7 +851,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 				l := holdLock(t, path, nil)
 				plant(t, copiesOf(path), "old-1")
 				before := snapshot(t, copiesOf(path))
-				if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, c.want) {
+				if _, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) }); !errors.Is(err, c.want) {
 					t.Errorf("TakeCopy = %v, want %v", err, c.want)
 				}
 				sameTree(t, copiesOf(path), before)
@@ -862,7 +868,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			"0123456789abcdef0123456789abcdef-settings1", "0123456789abcdef0123456789abcdef-abcdefghi",
 			"0123456789abcdef0123456789abcdef-a/b",
 		} {
-			if _, err := l.TakeCopy(t.Context(), g); !errors.Is(err, bolttable.ErrMisuse) {
+			if _, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), g) }); !errors.Is(err, bolttable.ErrMisuse) {
 				t.Errorf("TakeCopy(%q) = %v, want ErrMisuse", g, err)
 			}
 		}
@@ -875,13 +881,13 @@ func TestTakeCopyGeneration(t *testing.T) {
 		l := holdLock(t, path, nil)
 		o := storeOptions()
 		o.Lock = l
-		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, storeSchema(t), o) })
 		if err != nil {
 			t.Fatal(err)
 		}
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
-		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
+		if _, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) }); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
 			t.Errorf("TakeCopy under an open DB = %v after %d directory opens and %d syncs, want ErrMisuse and none", err, *opens, *syncs)
 		}
 		sameTree(t, filepath.Dir(path), before)
@@ -897,7 +903,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			dirs = append(dirs, dir)
 			return free, nil
 		}))
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		var se *bolttable.SpaceError
 		if !errors.As(err, &se) || !errors.Is(err, bolttable.ErrNoSpace) {
 			t.Fatalf("TakeCopy with 1 byte free = %v, want a *SpaceError", err)
@@ -910,7 +916,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		}
 		need := se.Need
 		free = need - 1
-		if _, err := l.TakeCopy(t.Context(), gen); !errors.As(err, &se) || se.Need != need || se.Free != need-1 {
+		if _, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) }); !errors.As(err, &se) || se.Need != need || se.Free != need-1 {
 			t.Errorf("TakeCopy one byte short = %v, want a *SpaceError with Need %d", err, need)
 		}
 		wantEmptyWork(t, path)
@@ -932,7 +938,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			return 7, nil
 		}))
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.ENOSPC }))
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		var se *bolttable.SpaceError
 		if !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) || se.Free != 7 || se.Op != "install" {
 			t.Errorf("TakeCopy = %v, want a *SpaceError wrapping ENOSPC with Free read again", err)
@@ -964,7 +970,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			_ = f.Close()
 			return nil, syscall.EDQUOT
 		}))
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		var se *bolttable.SpaceError
 		if !errors.As(err, &se) || !errors.Is(err, syscall.EDQUOT) || se.Free != 7 || se.Op != "install" {
 			t.Errorf("TakeCopy = %v, want a *SpaceError wrapping EDQUOT with Free read again", err)
@@ -988,7 +994,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			_ = f.Close()
 			return nil, errors.Join(bolterrors.ErrInvalidMapping, syscall.ENOSPC)
 		}))
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		var se *bolttable.SpaceError
 		if !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrInvalidMapping) {
 			t.Errorf("TakeCopy = %v, want a *SpaceError over ErrInternal and ENOSPC, the engine's sentinel as text", err)
@@ -1001,7 +1007,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		path := newStore(t)
 		l := holdLock(t, path, nil)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.EIO }))
-		_, err := l.TakeCopy(t.Context(), gen)
+		_, err := returns2(t, "TakeCopy", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) })
 		var se *bolttable.SpaceError
 		if !errors.Is(err, syscall.EIO) || errors.As(err, &se) || strings.Contains(fmt.Sprint(err), filepath.Dir(path)) {
 			t.Errorf("TakeCopy = %v, want EIO naming no path, no *SpaceError", err)
@@ -1028,12 +1034,9 @@ func TestTakeCopyGeneration(t *testing.T) {
 				restoreRollback := bolttable.SetRollbackPanicFirst()
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 				t.Cleanup(restore)
-				done := make(chan error, 1)
-				go func() {
-					_, err := l.TakeCopy(t.Context(), gen)
-					done <- err
-				}()
-				err := await(t, done, "TakeCopy's answer after closing a copy engine whose rollback panicked")
+				_, err := returns2(t, "TakeCopy's answer after closing a copy engine whose rollback panicked", func() (bolttable.Copy, error) {
+					return l.TakeCopy(t.Context(), gen)
+				})
 				restore()
 				wantPanicked(t, "TakeCopy", err, c.is, c.panics)
 				var errno error
@@ -1066,20 +1069,41 @@ func TestTakeCopyGeneration(t *testing.T) {
 		}
 		retakeCopy(t, l)
 	})
+	for _, c := range []struct {
+		name  string
+		close int32 // the engine close, in order, whose hook ends the goroutine
+	}{{"the copy's engine", 1}, {"the source engine", 2}} {
+		t.Run("a close hook of "+c.name+" that ends the goroutine", func(t *testing.T) {
+			path := newStore(t)
+			l := boundedLock(t, path)
+			var closes atomic.Int32
+			restore := sync.OnceFunc(bolttable.SetEngineClose(func(err error) error {
+				if closes.Add(1) == c.close {
+					runtime.Goexit()
+				}
+				return err
+			}))
+			t.Cleanup(restore)
+			exitsUnanswered(t, "TakeCopy", func() { _, _ = l.TakeCopy(t.Context(), gen) })
+			restore()
+			if n := descriptorsOn(t, path) + descriptorsUnder(t, workOf(path)); n != 0 {
+				t.Errorf("%d descriptors still open on the store or under work/: the hook ran before the engine's close", n)
+			}
+			retakeCopy(t, l)
+		})
+	}
 }
 
 // boundedLock takes path's Lock, released when the test ends inside the
 // watchdog: a copy stuck in its engine's close keeps the Lock busy.
 func boundedLock(t *testing.T, path string) *bolttable.Lock {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
+	l, err := returns2(t, "TryLockPath", func() (*bolttable.Lock, error) { return bolttable.TryLockPath(path, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		released := make(chan error, 1)
-		go func() { released <- l.Release() }()
-		if err := await(t, released, "the Lock's release"); err != nil {
+		if err := returns(t, "the Lock's release", l.Release); err != nil {
 			t.Error(err)
 		}
 	})
@@ -1091,12 +1115,7 @@ func boundedLock(t *testing.T, path string) *bolttable.Lock {
 // test.
 func retakeCopy(t *testing.T, l *bolttable.Lock) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() {
-		_, err := l.TakeCopy(t.Context(), gen)
-		done <- err
-	}()
-	if err := await(t, done, "the next TakeCopy under the same Lock"); err != nil {
+	if _, err := returns2(t, "the next TakeCopy under the same Lock", func() (bolttable.Copy, error) { return l.TakeCopy(t.Context(), gen) }); err != nil {
 		t.Fatalf("the next TakeCopy: %v", err)
 	}
 }
@@ -1327,7 +1346,7 @@ func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
 	t.Helper()
 	o := storeOptions()
 	o.Lock = l
-	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	db, err := returns2(t, "Open", func() (*bolttable.DB, error) { return bolttable.Open(t.Context(), path, storeSchema(t), o) })
 	if err != nil {
 		t.Fatal(err)
 	}

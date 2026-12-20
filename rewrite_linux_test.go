@@ -482,6 +482,21 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		release(t, lock)
 		wantStored(t, open(t, path), 1)
 	})
+	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
+		path := created(t)
+		lock := held(t, path)
+		err := func() error {
+			defer bolttable.SetCommitHook(func(func() error) error { return nil })()
+			return seam.RewriteLayout(lock, 1)
+		}()
+		if !errors.Is(err, bolttable.ErrCommit) {
+			t.Errorf("RewriteLayout = %v, want ErrCommit: the engine never committed the layout record", err)
+		}
+		release(t, lock)
+		if err := open(t, path); err != nil {
+			t.Errorf("open after the failed rewrite = %v, want nil: the layout record is unchanged", err)
+		}
+	})
 	t.Run("a layout outside a uint32", func(t *testing.T) {
 		path := created(t)
 		if err := rewrite(t, path, -int(bolttable.ServedLayout)-1); !errors.Is(err, bolttable.ErrMisuse) {

@@ -31,11 +31,12 @@ func SetUpgradeCopyHook(f func(name string)) (restore func()) {
 }
 
 // SetCommitPending makes a copy's pending-file commit answer f's error in
-// place of committing, f given the pending file, until restore.
+// place of committing, f given the pending file, until restore; the copy
+// classes that error as it classes the commit's own.
 func SetCommitPending(f func(pending *os.File) error) (restore func()) {
-	prev := commitPending
-	commitPending = func(_ context.Context, pf *filesafe.PendingFile) (bool, error) { return false, f(pf.File) }
-	return func() { commitPending = prev }
+	prev := commitPendingFile
+	commitPendingFile = func(_ context.Context, pf *filesafe.PendingFile) error { return f(pf.File) }
+	return func() { commitPendingFile = prev }
 }
 
 // PathFree is free.

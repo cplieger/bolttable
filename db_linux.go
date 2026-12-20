@@ -352,6 +352,7 @@ func (op *opening) birth(b *birth) (err error) {
 	if err != nil {
 		return engineFault("begin the birth transaction", err)
 	}
+	var st commitState
 	committed := false
 	defer func() {
 		if committed {
@@ -364,7 +365,7 @@ func (op *opening) birth(b *birth) (err error) {
 	if werr := b.write(op.ctx, op.abs, tx); werr != nil {
 		return werr
 	}
-	if _, cerr := commitEngine(tx, func() { committed = true }); cerr != nil {
+	if _, cerr := commitEngine(tx, commitHook, &st, &committed); cerr != nil {
 		return fmt.Errorf("%w: the birth commit: %w", ErrCommit, cerr)
 	}
 	return nil

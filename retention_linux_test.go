@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -412,6 +413,74 @@ func TestLogStartIsStored(t *testing.T) {
 		}
 		wantPage(t, "Since(0) after the reopen", since(t, db, 0, 10), []uint64{1, 2, 3}, false)
 	})
+}
+
+func TestRetentionTrimCommitHookNilWithoutTheEngineFails(t *testing.T) {
+	path, s, users := liveStore(t)
+	db := openRetention(t, path, s, 5)
+	commitRows(t, db, users, 6)
+	closeDB(t, db)
+	restore := bolttable.SetCommitHook(func(func() error) error { return nil })
+	t.Cleanup(restore)
+	db = openRetention(t, path, s, 2)
+	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrWriteFenced) {
+		t.Fatalf("the trim whose commit the engine never made stopped with %v, want ErrCommit, its outcome known", err)
+	}
+	restore()
+	if err := db.Err(); err != nil {
+		t.Errorf("the open's fence after the trim = %v, want none: a known failure fences nothing", err)
+	}
+	wantPage(t, "Since(1) after the failed trim", since(t, db, 1, 10), []uint64{2, 3, 4, 5, 6}, false)
+	closeDB(t, db)
+	db = openRetention(t, path, s, 2)
+	waitTrim(t, db)
+	wantPage(t, "Since(4) after the reopen's trim", since(t, db, 4, 10), []uint64{5, 6}, false)
+	wantFull(t, "Since(3) after the reopen's trim", since(t, db, 3, 10))
+	if err := db.Update(t.Context(), putRow(users, 9, 1)); err != nil {
+		t.Errorf("a later Update = %v, want nil", err)
+	}
+}
+
+// TestRetentionTrimCutAfterAFailedCommitFencesTheOpen ends the trim's
+// goroutine in the meta check after its engine commit failed: the
+// outcome is unknown, so the open is fenced before the writer is
+// released, and the next Update answers the fence at once.
+func TestRetentionTrimCutAfterAFailedCommitFencesTheOpen(t *testing.T) {
+	path, s, users := liveStore(t)
+	db := openRetention(t, path, s, 5)
+	commitRows(t, db, users, 6)
+	closeDB(t, db)
+	var failed, exited atomic.Bool
+	restoreCommit := bolttable.SetCommitHook(func(commit func() error) error {
+		if failed.CompareAndSwap(false, true) {
+			return errors.New("the trim's commit failed")
+		}
+		return commit()
+	})
+	restoreBegin := bolttable.SetBeginHook(func() error {
+		if failed.Load() && exited.CompareAndSwap(false, true) {
+			runtime.Goexit()
+		}
+		return nil
+	})
+	restore := sync.OnceFunc(func() { restoreBegin(); restoreCommit() })
+	t.Cleanup(restore)
+	db = openRetention(t, path, s, 2)
+	before := db.WriteHealth().Record()
+	err := join(t, "the log trim", bolttable.WaitLogTrim, db)
+	restore()
+	if !exited.Load() || err == nil {
+		t.Fatalf("the trim ended with %v (exited %v), want its goroutine ended in the meta check", err, exited.Load())
+	}
+	if r := db.WriteHealth().Record(); !r.Failing || !errors.Is(r.LastErr, bolttable.ErrCommitUnknown) || r.Failures != before.Failures+1 {
+		t.Errorf("the write health = %+v, want one failure recorded, of an unknown commit", r)
+	}
+	next := make(chan error, 1)
+	go func() { next <- db.Update(t.Context(), putRow(users, 9, 1)) }()
+	wantFenced(t, "the next Update", await(t, next, "the next Update"))
+	if f := fenceOf(t, db); !errors.Is(f.Cause, bolttable.ErrCommitUnknown) {
+		t.Errorf("the fence's Cause = %v, want the trim's unknown commit", f.Cause)
+	}
 }
 
 func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {

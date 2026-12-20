@@ -1047,7 +1047,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 				if n := descriptorsUnder(t, workOf(path)); n != 0 {
 					t.Errorf("%d descriptors still open under work/", n)
 				}
-				takeCopy(t, l, gen)
+				retakeCopy(t, l)
 			})
 		}
 	})
@@ -1075,8 +1075,23 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if n := descriptorsUnder(t, workOf(path)); n != 0 {
 			t.Errorf("%d descriptors still open under work/: the copy's engine kept its descriptor", n)
 		}
-		takeCopy(t, l, gen)
+		retakeCopy(t, l)
 	})
+}
+
+// retakeCopy takes a copy under l after a failed or ended one, bounded:
+// a regression that strands the Lock's state blocks this call, not the
+// test.
+func retakeCopy(t *testing.T, l *bolttable.Lock) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.TakeCopy(t.Context(), gen)
+		done <- err
+	}()
+	if err := await(t, done, "the next TakeCopy under the same Lock"); err != nil {
+		t.Fatalf("the next TakeCopy: %v", err)
+	}
 }
 
 // endingContext is a context whose Done closes at end; Err then answers

@@ -69,8 +69,7 @@ func (db *DB) logTrimTx(*maintenance) (t turn) {
 		return turn{err: err}
 	}
 	p.writes = c.keys
-	if err := db.handle.commit(p, true); err != nil {
-		db.latchFailed(p, err)
+	if _, err := db.commit(p, true); err != nil {
 		return turn{err: err}
 	}
 	t = turn{rows: c.keys, done: c.keys < logTrimChunkKeys}

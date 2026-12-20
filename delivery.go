@@ -21,17 +21,18 @@ type delivery struct {
 	prev   <-chan struct{}
 	done   chan struct{}
 	then   func()      // answers the commit's calls, run once the delivery has finished
-	answer error       // the commit's answer to its calls: nil, or an unknown commit's failure
 	goexit *PanicError // the running callback's report when it called runtime.Goexit
 	calls  []callback
 }
 
-// callback is one OnCommit or AfterCommit call of a delivery.
+// callback is one OnCommit or AfterCommit call of a delivery, with its
+// run's label.
 type callback struct {
-	ctx  context.Context //nolint:containedctx // the item's delivery context, held until the callback runs
-	fn   func(context.Context)
-	hook CallbackHook
-	rev  uint64
+	ctx   context.Context //nolint:containedctx // the item's delivery context, held until the callback runs
+	fn    func(context.Context)
+	hook  CallbackHook
+	label string
+	rev   uint64
 }
 
 // waiting is the delivery of a failed call: it appends nothing and waits
@@ -41,24 +42,24 @@ func (w *writer) waiting(db *DB) *delivery { return &delivery{db: db, prev: w.ta
 // appendDelivery appends the delivery of runs, which committed (or rolled
 // back with no write), to the chain: one item per run, in join order, the
 // changes it reserved in revision order and then its AfterCommit
-// functions, which carry the run's last revision. The caller holds the
-// writer.
+// functions, which carry the run's last revision, each under the run's
+// delivery context. The caller holds the writer.
 func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
 	db.writer.tail = d.done
 	for _, t := range runs {
-		ctx := mark(context.WithoutCancel(t.run.caller), marker{open: &db.handle, path: db.path, kind: markDelivery})
+		ctx, label := t.run.delivery, t.run.label
 		var rev uint64
 		for _, c := range t.run.changes {
 			rev = c.Rev
 			if db.hooks.onCommit != nil {
 				ch := *c
 				ch.Epoch = db.epoch
-				d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, rev: rev, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, ch) }})
+				d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, label: label, rev: rev, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, ch) }})
 			}
 		}
 		for _, fn := range t.run.after {
-			d.calls = append(d.calls, callback{ctx: ctx, hook: HookAfterCommit, rev: rev, fn: fn})
+			d.calls = append(d.calls, callback{ctx: ctx, hook: HookAfterCommit, label: label, rev: rev, fn: fn})
 		}
 	}
 	return d
@@ -99,7 +100,7 @@ func (d *delivery) run() {
 		d.calls = nil
 	}
 	if len(d.calls) > 0 {
-		h := d.db.hold(HolderDelivery, labelOf(d.calls[0].ctx))
+		h := d.db.hold(HolderDelivery, d.calls[0].label)
 		defer d.db.leave(h)
 	}
 	d.runFrom(0, nil)
@@ -118,7 +119,7 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 		var next *callbackReport
 		if !reporting {
 			c := d.calls[resume-1]
-			next = &callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Rev: c.rev, Label: labelOf(c.ctx), Panic: d.goexit}}
+			next = &callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Rev: c.rev, Label: c.label, Panic: d.goexit}}
 		}
 		d.detach(func() { d.runFrom(resume, next) })
 	}()
@@ -132,7 +133,7 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 		c := d.calls[i]
 		if pe := d.invoke(c); pe != nil {
 			reporting = true
-			d.db.report(&callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Rev: c.rev, Label: labelOf(c.ctx), Panic: pe}})
+			d.db.report(&callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Rev: c.rev, Label: c.label, Panic: pe}})
 			reporting = false
 		}
 	}

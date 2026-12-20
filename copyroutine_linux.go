@@ -24,11 +24,10 @@ const copyCommitBytes = 16 << 20
 // copy's engine, from 1; an error it answers replaces the commit.
 var copyCommitHook func(n int) error
 
-// commitPending commits a copy's pending file, ended reporting that its
-// failure is ctx's end; a test replaces it.
-var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) (ended bool, err error) {
-	_, err = pf.Commit(ctx)
-	return endedBy(ctx, err), err
+// commitPendingFile commits a copy's pending file; a test replaces it.
+var commitPendingFile = func(ctx context.Context, pf *filesafe.PendingFile) error {
+	_, err := pf.Commit(ctx)
+	return err
 }
 
 // errCopyEnded stops a copy's walk whose context is done.
@@ -91,9 +90,8 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 	case err != nil:
 		return "", false, failed("write", err)
 	}
-	var cerr error
-	if ended, cerr = commitPending(ctx, pf); cerr != nil {
-		if ended {
+	if cerr := commitPendingFile(ctx, pf); cerr != nil {
+		if endedBy(ctx, cerr) {
 			return "", true, ctx.Err()
 		}
 		return "", false, failed("commit", free(cerr))
@@ -324,25 +322,29 @@ func (w *copyWriter) at(path [][]byte) *bbolt.Bucket {
 	return b
 }
 
-// commit commits the open transaction, if any; a failed commit leaves it
-// for rollback.
+// commit commits the open transaction, if any, with copyCommitHook as the
+// commit's hook; a failed commit the engine did not make leaves the
+// transaction for rollback.
 func (w *copyWriter) commit() error {
 	if w.tx == nil {
 		return nil
 	}
 	w.commits++
-	if _, err := guardCommit(func() error {
+	n := w.commits
+	var st commitState
+	ended := false
+	_, err := commitEngine(w.tx, func(commit func() error) error {
 		if copyCommitHook != nil {
-			if err := copyCommitHook(w.commits); err != nil {
+			if err := copyCommitHook(n); err != nil {
 				return err
 			}
 		}
-		return w.tx.Commit()
-	}); err != nil {
-		return err
+		return commit()
+	}, &st, &ended)
+	if ended || err == nil {
+		w.tx, w.pending = nil, 0
 	}
-	w.tx, w.pending = nil, 0
-	return nil
+	return err
 }
 
 // rollback rolls the open transaction back, if any, answering a panic in

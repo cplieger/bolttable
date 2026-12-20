@@ -126,45 +126,14 @@ func (ws *writeState) attempt(runs []*Tx, library bool) seam.Commit {
 func runLabels(runs []*Tx) []string {
 	labels := make([]string, 0, len(runs))
 	for _, t := range runs {
-		labels = append(labels, labelOf(t.run.caller))
+		labels = append(labels, t.run.label)
 	}
 	return labels
 }
 
-// latchHook, nil outside tests, is called after latch steps 2 (the gap
-// delivery appended) and 3 (the fence published).
+// latchHook, nil outside tests, is called after latch steps 2 (an
+// unknown commit's gap delivery appended) and 3 (the fence published).
 var latchHook func(step int)
-
-// latchUnknown is the fence latch of an unknown commit of p's runs, under
-// the writer: the gap delivery appended as p.out, then the latch over its
-// completion channel, deferred so a hook between them that ends the
-// goroutine still leaves the open fenced.
-func (db *DB) latchUnknown(p *physical, cause error) {
-	p.out = db.appendGap(p.runs)
-	p.out.answer = cause
-	defer db.latch(cause, "commit_unknown", runLabels(p.runs), p.out.done)
-	if latchHook != nil {
-		latchHook(2)
-	}
-}
-
-// latchFailed fences the open after p's commit failed with err, under the
-// writer: an unknown commit of runs over its gap delivery (p.out); an
-// unknown library commit, which has no revision to report, and a commit
-// the engine did not finish, over the delivery tail. bbolt's public
-// Rollback keeps the pages an unfinished commit took out of its in-memory
-// freelist (bbolt v1.5.1 tx.go, nonPhysicalRollback), which a later
-// commit would store. Any other failure fences nothing.
-func (db *DB) latchFailed(p *physical, err error) {
-	switch {
-	case p.unknown && len(p.runs) > 0:
-		db.latchUnknown(p, err)
-	case p.unknown:
-		db.latch(err, "commit_unknown", nil, db.writer.tail)
-	case p.interrupted:
-		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)
-	}
-}
 
 // latch publishes the open's fence under the writer, with delivered the
 // channel a refused writer waits for, and makes the forming group due.
@@ -195,11 +164,17 @@ func (db *DB) latch(cause error, code string, labels []string, delivered <-chan 
 	}
 }
 
-// rollbackPanicked abandons the engine and fences the open after an
-// engine rollback panicked or ended its goroutine, under the writer: the
-// engine's state is unknown.
-func (db *DB) rollbackPanicked(pe *PanicError) {
+// rollbackPanicked abandons the engine after p's rollback panicked or
+// ended its goroutine, under the writer, and fences the open, since the
+// engine's state is unknown: at once outside the commit step; inside it
+// the incident waits for the step's placement (DB.publish), which first
+// prepares the barrier a refused writer waits for.
+func (db *DB) rollbackPanicked(p *physical, pe *PanicError) {
 	db.ws.abandon(pe)
+	if p.inStep {
+		p.incident = pe
+		return
+	}
 	db.latch(pe, "rollback_panic", nil, db.writer.tail)
 }
 

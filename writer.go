@@ -96,10 +96,11 @@ func (w *writer) release() { <-w.lock }
 
 // update runs fn in one write transaction in the caller's goroutine: an
 // Update, or a Batch member's solo run, whose Tx context carries the
-// batch flag. On every path, a panic or Goexit in fn, in the rollback or
-// in the commit step included, its deferred clean-ups (DB.cleanUp) join a
-// rollback's panic into the answer, release the writer, then run the
-// commit step's delivery the call has not run.
+// batch flag. Its clean-ups are deferred, so a panic or Goexit in fn, in a
+// rollback or in the commit step runs them in this order: the transaction
+// rolled back and a rollback's panic joined into the answer, the writer
+// released, then the delivery the commit step prepared and the call did
+// not take run on a library goroutine.
 func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err error) {
 	err = db.writer.acquire(ctx)
 	if err != nil {
@@ -107,9 +108,8 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	}
 	var p *physical
 	defer func() {
-		if p != nil && p.out != nil && !p.ran {
-			p.ran = true
-			p.out.detach(p.out.run)
+		if d := p.handOff(); d != nil {
+			d.detach(d.run)
 		}
 	}()
 	held := true
@@ -120,7 +120,7 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	}()
 	defer func() {
 		if p != nil {
-			db.cleanUp(p)
+			p.rollback()
 			err = p.answer(err)
 		}
 	}()
@@ -147,8 +147,7 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	d, err := db.commit(p)
-	p.ran = true
+	d, err := db.commit(p, false)
 	held = false
 	db.writer.release()
 	d.run()
@@ -194,11 +193,14 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 	return nil
 }
 
-// newRun is a run's Tx over p for the call whose context is ctx.
+// newRun is a run's Tx over p for the call whose context is ctx. The
+// run's delivery context and label are read from ctx here, before fn
+// runs, so the commit step and the delivery never call into ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
 	t.read.epoch, t.read.fp = db.epoch, db.fp
-	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
+	t.run.delivery = mark(context.WithoutCancel(ctx), marker{open: &db.handle, path: db.path, kind: markDelivery})
+	t.run.label, t.run.removals = labelOf(ctx), db.hooks.before != nil
 	t.read.damage = db.damage
 	t.read.data = db.data
 	return t

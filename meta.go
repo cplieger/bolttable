@@ -1,36 +1,21 @@
 package bolttable
 
-// commitOutcome is the meta check's answer for a failed Commit.
-type commitOutcome int
-
-const (
-	commitUnknown commitOutcome = iota
-	commitKnown
-)
-
-// metaCheck places a failed Commit whose attempted ID was attempted,
-// still under the writer: a read transaction serves the meta the file
-// now holds, through the page cache the engine's writes share with its
-// mapping. A read that cannot begin, or panics, is no evidence either way.
-func (h *handle) metaCheck(attempted int) commitOutcome {
+// metaBefore places a failed Commit whose attempted ID was attempted,
+// still under the writer: true when a read transaction serves the
+// predecessor's meta, so the failure came before the meta write and
+// nothing of the transaction is visible. The read goes through the page
+// cache the engine's writes share with its mapping; one that cannot begin,
+// or panics, is no evidence either way.
+func (h *handle) metaBefore(attempted int) bool {
 	served, ok := h.servedID()
-	if !ok {
-		return commitUnknown
-	}
-	return classifyMeta(served, attempted)
+	return ok && servesPredecessor(served, attempted)
 }
 
-// classifyMeta compares the ID the engine serves after a failed Commit
-// with the predecessor's, attempted-1 under the one writer, by equality
-// only: the predecessor's places the failure before the meta write, so
-// nothing of the transaction is visible; the attempted ID means the meta
-// reached the file, and any other ID cannot be placed.
-func classifyMeta(served, attempted int) commitOutcome {
-	if served == attempted-1 {
-		return commitKnown
-	}
-	return commitUnknown
-}
+// servesPredecessor compares the ID the engine serves after a failed
+// Commit with the predecessor's, attempted-1 under the one writer, by
+// equality only: the attempted ID means the meta reached the file, and any
+// other ID cannot be placed.
+func servesPredecessor(served, attempted int) bool { return served == attempted-1 }
 
 func (h *handle) servedID() (int, bool) {
 	id, ok := 0, false

@@ -188,24 +188,25 @@ func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 // ended its goroutine abandoned, and requires the answer that says the
 // engine's close was skipped: the open's fence joined with that one
 // ErrCloseFailed. The Close is awaited, so one that waits on the engine's
-// writer lock ends the binary rather than hanging it.
+// writer lock ends the binary rather than hanging it; closeChecked then
+// joins the workers, its second Close answering nil.
 func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	t.Helper()
-	fence := db.Err()
+	fence, fenced := db.Err().(*bolttable.WriteFenceError)
 	closed := make(chan error, 1)
-	go func() { closed <- closeJoined(t, db) }()
+	go func() { closed <- db.Close(closeContext(t)) }()
 	err := await(t, closed, "the abandoned store's Close")
+	closeChecked(t, db)
 	parts, joined := err.(interface{ Unwrap() []error })
-	if !joined || fence == nil || len(parts.Unwrap()) != 2 || parts.Unwrap()[0] != fence || errors.Unwrap(parts.Unwrap()[1]) != bolttable.ErrCloseFailed {
+	if !fenced || !joined || len(parts.Unwrap()) != 2 || parts.Unwrap()[0] != error(fence) || errors.Unwrap(parts.Unwrap()[1]) != bolttable.ErrCloseFailed {
 		t.Errorf("Close = %v, want the open's fence joined with the skipped engine close alone", err)
 	}
 }
 
-// closeFenced closes c, whose open's fence is the non-nil fence, and
-// requires the answer be that fence alone.
 func closeFenced(t testing.TB, c interface{ Close(context.Context) error }, fence error) {
 	t.Helper()
-	if err := closeJoined(t, c); fence == nil || err != fence {
+	err := closeJoined(t, c)
+	if _, fenced := fence.(*bolttable.WriteFenceError); !fenced || err != fence || errors.Is(err, bolttable.ErrCloseFailed) {
 		t.Errorf("Close = %v, want the open's fence %v alone", err, fence)
 	}
 }

@@ -1223,7 +1223,7 @@ func commitInterruptedAfterSpill(path string) error {
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
-	if err := db.Close(closeCtx); err != error(fe) {
+	if err := db.Close(closeCtx); err != error(fe) || errors.Is(err, bolttable.ErrCloseFailed) {
 		return fmt.Errorf("Close = %v, want the fence alone", err)
 	}
 	holdUntilStdinCloses()

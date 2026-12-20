@@ -174,9 +174,8 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) erro
 }
 
 // closeChecked is closeJoined failing the test on any close error but a
-// fenced store's own answer, its bare *WriteFenceError, which the test that
-// fenced the store judges. A fence joined with another error fails here: a
-// test that expects one judges closeJoined's answer itself.
+// fenced store's bare *WriteFenceError, which only repeats the write
+// failure that fenced it. A fence joined with another error fails here.
 func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
 	err := closeJoined(t, c)
@@ -187,11 +186,27 @@ func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 
 // closeAbandoned closes db, whose engine a rollback that panicked or
 // ended its goroutine abandoned, and requires the answer that says the
-// engine's close was skipped: the fence joined with ErrCloseFailed.
+// engine's close was skipped: the open's fence joined with that one
+// ErrCloseFailed. The Close is awaited, so one that waits on the engine's
+// writer lock ends the binary rather than hanging it.
 func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	t.Helper()
-	if err := closeJoined(t, db); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	fence := db.Err()
+	closed := make(chan error, 1)
+	go func() { closed <- closeJoined(t, db) }()
+	err := await(t, closed, "the abandoned store's Close")
+	parts, joined := err.(interface{ Unwrap() []error })
+	if !joined || fence == nil || len(parts.Unwrap()) != 2 || parts.Unwrap()[0] != fence || errors.Unwrap(parts.Unwrap()[1]) != bolttable.ErrCloseFailed {
+		t.Errorf("Close = %v, want the open's fence joined with the skipped engine close alone", err)
+	}
+}
+
+// closeFenced closes c, whose open's fence is the non-nil fence, and
+// requires the answer be that fence alone.
+func closeFenced(t testing.TB, c interface{ Close(context.Context) error }, fence error) {
+	t.Helper()
+	if err := closeJoined(t, c); fence == nil || err != fence {
+		t.Errorf("Close = %v, want the open's fence %v alone", err, fence)
 	}
 }
 

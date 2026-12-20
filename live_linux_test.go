@@ -875,9 +875,7 @@ func TestWriteHealthAfterFence(t *testing.T) {
 		f.armed.Store(true)
 		_ = l.Update(t.Context(), putRow(users, 1, 1))
 		f.armed.Store(false)
-		if err := l.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) {
-			t.Errorf("Close of the fenced open = %v, want its fence", err)
-		}
+		closeFenced(t, l, l.Err())
 		if r := l.WriteHealth().Record(); r.Fenced || !r.Failing {
 			t.Errorf("after Close %+v, want Fenced false with no open and Failing kept", r)
 		}

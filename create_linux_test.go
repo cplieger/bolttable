@@ -220,11 +220,16 @@ func TestCreateInit(t *testing.T) {
 		restoreRollback := bolttable.SetRollbackGoexitFirst()
 		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 		t.Cleanup(restore)
+		var returned *bolttable.DB
 		exitsUnanswered(t, "Create", func() {
 			db, _ := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-			closeIfOpen(t, db)
+			if db != nil {
+				closeAtEnd(t, db)
+			}
+			returned = db
 		})
 		restore()
+		closeIfOpen(t, returned)
 		if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 			t.Errorf("the engine's descriptor after the ended Create: Stat = %v, want it closed", err)
 		}

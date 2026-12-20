@@ -910,6 +910,6 @@ func TestBatchRunnerExitAnswersItsMembers(t *testing.T) {
 		if r, n := rollbacks.Load(), notices.Load(); r != 1 || n != 1 {
 			t.Errorf("%d rollbacks and %d fence notices, want one of each", r, n)
 		}
-		wantAbandonedClose(t, f.db)
+		closeAbandoned(t, f.db)
 	})
 }

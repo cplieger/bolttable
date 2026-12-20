@@ -454,15 +454,13 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 		interrupted
 	)
 	for _, c := range []struct {
-		name    string
-		outcome int
-		exits   int32  // the exit calls the arm makes; 0 for one
-		line    string // the log line that ends the goroutine
-		dropped string // the one fence.cause_dropped code the arm logs; empty for none checked
-		faults  func(x *exitArm) bolttabletest.Faults
-		hooks   func(t *testing.T, x *exitArm)
-		// abandons: a rollback that panicked or ended its goroutine
-		// abandoned the engine, so the Close reports its close skipped.
+		name     string
+		outcome  int
+		exits    int32  // the exit calls the arm makes; 0 for one
+		line     string // the log line that ends the goroutine
+		dropped  string // the one fence.cause_dropped code the arm logs; empty for none checked
+		faults   func(x *exitArm) bolttabletest.Faults
+		hooks    func(t *testing.T, x *exitArm)
 		abandons bool
 	}{
 		{name: "the drift.flagged line", line: "bolttable.drift.flagged"},

@@ -390,7 +390,7 @@ func TestEnginePanicHoldsNoPath(t *testing.T) {
 		arm      func() (restore func())
 		name     string
 		write    bool
-		abandons bool // the panicking rollback abandoned the engine
+		abandons bool
 	}{
 		{func() func() { return bolttable.SetCommitHook(func(func() error) error { panic(planted) }) }, "the engine commit", true, false},
 		{func() func() { return bolttable.SetRollbackPanicWith(planted) }, "the engine rollback", false, true},
@@ -439,11 +439,11 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fe.Cause)
 	}
 	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
-	cerr := make(chan error, 1)
-	go func() { cerr <- db.Close(closeContext(t)) }()
-	err = await(t, cerr, "Close after a rollback panic")
-	if !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+	var engineClosed atomic.Bool
+	t.Cleanup(bolttable.SetEngineClose(func(err error) error { engineClosed.Store(true); return err }))
+	closeAbandoned(t, db)
+	if engineClosed.Load() {
+		t.Error("the engine's close ran after its rollback panicked, want it skipped")
 	}
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	if err != nil {
@@ -885,9 +885,7 @@ func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.
 // and opening path again commits and strands no page.
 func reopenWrites(t *testing.T, db *bolttable.DB, reopen func() *bolttable.DB, write func(*bolttable.Tx) error, path string) {
 	t.Helper()
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence alone", err)
-	}
+	closeFenced(t, db, db.Err())
 	again := reopen()
 	if err := again.Update(t.Context(), write); err != nil {
 		t.Fatalf("an Update after the reopen = %v", err)
@@ -1049,9 +1047,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	if len(got) != 1 || got[0].Reserved != nil {
 		t.Fatalf("OnCommit received %+v, want the earlier commit's change alone and no gap", got)
 	}
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence alone", err)
-	}
+	closeFenced(t, db, db.Err())
 	var after changes
 	o.OnCommit = after.onCommit
 	s, users := storeTables(t)
@@ -1227,7 +1223,7 @@ func commitInterruptedAfterSpill(path string) error {
 	}
 	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
 	defer cancel()
-	if err := db.Close(closeCtx); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
+	if err := db.Close(closeCtx); err != error(fe) {
 		return fmt.Errorf("Close = %v, want the fence alone", err)
 	}
 	holdUntilStdinCloses()

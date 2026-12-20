@@ -112,7 +112,6 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 	return db
 }
 
-// closeDB is closeJoined failing the test on any close error.
 func closeDB(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if err := closeJoined(t, db); err != nil {
@@ -266,19 +265,25 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 	} {
 		for _, call := range []struct {
 			name string
-			open func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error)
+			open func(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) error
 		}{
-			{"Open", bolttable.Open},
-			{"Create", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
-				return bolttable.Create(ctx, path, s, o, nil)
+			{"Open", func(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) error {
+				db, err := bolttable.Open(t.Context(), path, s, o)
+				closeIfOpen(t, db)
+				return err
 			}},
-			{"NewLive", func(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, error) {
-				l, err := bolttable.NewLive(ctx, path, s, o)
+			{"Create", func(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) error {
+				db, err := bolttable.Create(t.Context(), path, s, o, nil)
+				closeIfOpen(t, db)
+				return err
+			}},
+			{"NewLive", func(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) error {
+				l, err := bolttable.NewLive(t.Context(), path, s, o)
 				if l != nil {
+					t.Error("NewLive answered a Live")
 					closeChecked(t, l)
-					return nil, errors.New("NewLive answered a Live")
 				}
-				return nil, err
+				return err
 			}},
 		} {
 			t.Run(c.name+" "+call.name, func(t *testing.T) {
@@ -286,8 +291,7 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 				o := storeOptions()
 				c.edit(&o)
 				s := storeSchema(t)
-				db, err := call.open(t.Context(), filepath.Join(dir, "x.db"), s, o)
-				closeIfOpen(t, db)
+				err := call.open(t, filepath.Join(dir, "x.db"), s, o)
 				wantMisuse(t, call.name, err, "Options."+c.field)
 				if errors.Is(err, bolttable.ErrFileRefused) {
 					t.Errorf("%v also matches ErrFileRefused", err)
@@ -1109,11 +1113,16 @@ func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	t.Cleanup(restore)
 	o := storeOptions()
 	o.Lock = lock
+	var returned *bolttable.DB
 	exitsUnanswered(t, "Open", func() {
 		db, _ := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		closeIfOpen(t, db)
+		if db != nil {
+			closeAtEnd(t, db)
+		}
+		returned = db
 	})
 	restore()
+	closeIfOpen(t, returned)
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release after the ended Open = %v, want nil: the open still holds the Lock", err)
 	}

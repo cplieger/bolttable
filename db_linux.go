@@ -97,9 +97,8 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	return op.newDB(as, epoch), nil
 }
 
-// newDB is the DB of the open op completed, serving as. A plain open
-// admits it here, so its retired deletion and log trim start; a Live's
-// start at the Live's admission.
+// newDB is the DB of the open op completed, serving as, its retired
+// deletion and log trim pending until the open admits calls.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
@@ -122,15 +121,9 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
 	db.damage = &logDamage{logger: op.logger}
-	db.retired.left, db.logTrim.left = op.retired, op.logTrim
-	db.resume = func() {
-		db.resumeRetired()
-		db.resumeLogTrim()
-	}
-	if as.live == nil {
-		db.admitRetired()
-		db.admitLogTrim()
-	}
+	db.retired = maintenance{work: &retiredWork, pending: op.retired}
+	db.logTrim = maintenance{work: &logTrimWork, pending: op.logTrim}
+	db.resume = db.resumeMaintenance
 	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.pgSize}
 	return db
 }
@@ -408,34 +401,35 @@ func (op *opening) planningRead() error {
 	op.plan = p
 	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
 	h.ws, h.file = op.ws, op.ef
-	if err := op.upgrade(&h, p, earlier); err != nil {
-		if errors.Is(err, ErrCommitUnknown) && !op.ws.abandoned.Load() {
+	u := &upgrading{h: &h}
+	if err := op.upgrade(u, p, earlier); err != nil {
+		if u.unknown && !op.ws.abandoned.Load() {
 			// unwind would drop the close's error.
 			if cerr := h.closeEngine(); cerr != nil {
 				err = errors.Join(err, cerr)
 			}
 			op.engine = nil
 		}
-		return upgradeFailed(err)
+		return err
 	}
 	return op.readBack(p)
 }
 
 // upgrade runs the upgrade's steps after the plan: an earlier attempt
-// retired, staging, the copy and the commit point. A failure after
-// staging wrote attempt retires this attempt at once, unless the failure
-// is a crash's or a commit's whose outcome is unknown, which leave it for
-// the next open.
-func (op *opening) upgrade(h *handle, p *plan, earlier bool) error {
+// retired, staging, the copy and the commit point, each failure classed
+// by its own outcome. A failure after staging wrote attempt
+// retires this attempt at once, unless u halted, which leaves it for the
+// next open.
+func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 	if earlier {
-		if err := retireAttempt(h); err != nil {
+		if err := u.retire(); err != nil {
 			return err
 		}
 	}
-	err := op.apply(h, p)
-	if _, stop := errors.AsType[halted](err); err != nil && !stop && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
-		if rerr := retireAttempt(h); rerr != nil {
-			err = errors.Join(err, upgradeFailed(rerr))
+	err := op.apply(u, p)
+	if err != nil && !u.halt && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
+		if rerr := u.retire(); rerr != nil {
+			err = errors.Join(err, rerr)
 		}
 	}
 	return err
@@ -443,21 +437,24 @@ func (op *opening) upgrade(h *handle, p *plan, earlier bool) error {
 
 // apply stages p's structures, takes the copy a clear needs and runs the
 // commit point.
-func (op *opening) apply(h *handle, p *plan) error {
-	if err := p.stage(op.ctx, h); err != nil {
+func (op *opening) apply(u *upgrading, p *plan) error {
+	if err := p.stage(op.ctx, u); err != nil {
 		return err
 	}
 	if len(p.cleared) > 0 {
-		if err := op.ws.upgradeFault(seam.StepCopy, 0); err != nil {
-			return err
+		if err := u.fault(seam.StepCopy, 0); err != nil {
+			return opFailed.answer(err, nil)
 		}
-		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
-		if err != nil {
-			return err
+		c, ended, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
+		switch {
+		case ended:
+			return opCancelled.answer(err, nil)
+		case err != nil:
+			return opFailed.answer(err, nil)
 		}
 		op.copy = c
 	}
-	return commitPoint(op.ctx, h, p)
+	return commitPoint(op.ctx, u, p)
 }
 
 func (op *opening) readBack(p *plan) error {
@@ -476,17 +473,6 @@ func (op *opening) readBack(p *plan) error {
 	}
 	logPending(op.logger, pending)
 	return nil
-}
-
-// upgradeFailed is err, a failure of the open's upgrade steps, joined
-// under ErrUpgrade; a context error stays the caller's own, and a
-// declaration's refusal, a *ContractError, stays as it is, with a failed
-// retirement after it joined under ErrUpgrade.
-func upgradeFailed(err error) error {
-	if _, refused := errors.AsType[*ContractError](err); refused || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", ErrUpgrade, err)
 }
 
 // readLibrary runs read in one read transaction of e. read calls no app

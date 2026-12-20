@@ -34,28 +34,13 @@ func SetLogTrimTxHook(f func(id int, from, through uint64)) (restore func()) {
 	return func() { logTrimTxHook = prev }
 }
 
-// SetLogTrimStopHook makes f see the error an open's trim is about to
-// stop with, before it records the stop, until restore.
+// SetLogTrimStopHook makes f see why an open's trim's worker is about to
+// leave, before it decides, until restore.
 func SetLogTrimStopHook(f func(err error)) (restore func()) {
 	logTrimStopHook = f
 	return func() { logTrimStopHook = nil }
 }
 
-// WaitLogTrim waits for db's open's trim to stop, answering why it
-// stopped: nil when it finished or never started.
-func WaitLogTrim(ctx context.Context, db *DB) error {
-	db.logTrim.mu.Lock()
-	done := db.logTrim.done
-	db.logTrim.mu.Unlock()
-	if done == nil {
-		return nil
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	db.logTrim.mu.Lock()
-	defer db.logTrim.mu.Unlock()
-	return db.logTrim.err
-}
+// WaitLogTrim waits within ctx for the latest worker of db's open's trim
+// to leave, answering why: nil when nothing was left or none started.
+func WaitLogTrim(ctx context.Context, db *DB) error { return waitMaintenance(ctx, db, &db.logTrim) }

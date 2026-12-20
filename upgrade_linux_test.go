@@ -622,7 +622,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			if !parked("select", "bolttable/v2.(*DB).retiredPause(", "bolttable/v2.(*DB).deleteRetired(") {
+			if !parked("select", "bolttable/v2.(*DB).pauseUntil(", "bolttable/v2.(*DB).maintain(") {
 				t.Fatal("the failing deletion is not in its retry pause")
 			}
 			start := time.Now()
@@ -927,4 +927,123 @@ func TestUpgradeReport(t *testing.T) {
 	if next := clearWith(t, path, revised(cl, "app.t", "b"), "c", 0); next.Attempt != 2 {
 		t.Errorf("the next clear's Attempt = %d, want 2", next.Attempt)
 	}
+}
+
+func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	// Two 600 KiB rows pass the 1 MiB bound together, and the 1.5 MiB row
+	// is past it alone: each is deleted in a transaction of its own, and
+	// the emptied buckets, charged to the bound, in one more.
+	big, larger := string(make([]byte, 600<<10)), string(make([]byte, 3<<19))
+	putRows(t, path, "app", "app.t", map[uint64]string{1: big, 2: big, 3: larger})
+	rec := &retiredTxs{}
+	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if keys := rec.seen(); !slices.Equal(keys, []int{1, 1, 1, 0}) {
+		t.Errorf("the deletion's transactions deleted %v keys, want [1 1 1 0]: no transaction passes 1 MiB but by its first entry, a bucket's removal included", keys)
+	}
+}
+
+func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
+	cl := clearable()
+	full := errors.New("no space left on device")
+	for _, c := range []struct {
+		name     string
+		failures int32
+		drain    bool // a Close whose drain fails during the first retry pause
+		want     error
+	}{
+		{name: "three failures in a row, then a commit", failures: 3},
+		{name: "a fourth failure in a row", failures: 4, want: full},
+		{name: "a fourth failure across a failed drain", failures: 4, drain: true, want: full},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := createContract(t, cl)
+			putRows(t, path, "app", "app.t", manyRows(10))
+			var txs atomic.Int32
+			var mu sync.Mutex
+			var at []time.Time
+			o := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error {
+				mu.Lock()
+				at = append(at, time.Now())
+				mu.Unlock()
+				if txs.Add(1) <= c.failures {
+					return full
+				}
+				return nil
+			})
+			synctest.Test(t, func(t *testing.T) {
+				db, err := openWith(t, path, revised(cl, "app.t", "b"), o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.drain {
+					failDrain(t, db)
+				}
+				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, c.want) {
+					t.Errorf("the deletion stopped with %v, want %v: a failed transaction is retried three times", err, c.want)
+				}
+				if err := db.Close(closeContext(t)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if n := txs.Load(); n != 4 {
+				t.Errorf("the deletion ran %d transactions, want 4: the first and three retries", n)
+			}
+			for i := 1; i < len(at); i++ {
+				if gap := at[i].Sub(at[i-1]); gap != time.Second {
+					t.Errorf("transaction %d began %v after the one before, want the one-second retry pause", i+1, gap)
+				}
+			}
+			if left, _ := retiredKeys(t, path); (left == 0) != (c.want == nil) {
+				t.Errorf("%d retired keys left, want them gone only when a retry committed", left)
+			}
+		})
+	}
+}
+
+// failDrain runs a Close of db whose drain fails, inside the caller's
+// synctest bubble, and answers the holders its *DrainError named: a View
+// holds the handle while Close begins, the deletion parked in its retry
+// pause sees the drain and leaves, then Close's context ends and the View
+// leaves, so the handle serves again.
+func failDrain(t *testing.T, db *bolttable.DB) []bolttable.Holder {
+	t.Helper()
+	synctest.Wait()
+	inView, leave := make(chan struct{}), make(chan struct{})
+	viewDone := make(chan error, 1)
+	go func() {
+		viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
+			close(inView)
+			<-leave
+			return nil
+		})
+	}()
+	release := sync.OnceFunc(func() { close(leave) })
+	defer release()
+	<-inView
+	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(ctx) }()
+	synctest.Wait()
+	cancel()
+	err := <-closed
+	de, ok := errors.AsType[*bolttable.DrainError](err)
+	if !ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Close with a View in flight = %v, want its drain failed by its cancelled context", err)
+	}
+	release()
+	if err := <-viewDone; err != nil {
+		t.Fatal(err)
+	}
+	return de.Holders
 }

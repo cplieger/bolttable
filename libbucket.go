@@ -167,22 +167,45 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	return manifests, nil
 }
 
-// recordsWell reports whether lib's fixed-width records have their widths
-// (the fingerprint key, the generation, and the attempts record where it
-// stands) and the upgrade's records their shapes: attempt, where it
-// stands, a record naming the last attempt issued, and staging a bucket
-// only beside it.
+// recordsWell reports whether lib's records have their kinds and widths
+// (the fingerprint key, the generation, and the attempts record, non-zero,
+// where it stands) and the upgrade's records their shapes: attempt, where
+// it stands, a record naming the last attempt issued, staging a bucket only
+// beside it, and retired as retiredWell checks it.
 func recordsWell(lib *bbolt.Bucket) bool {
 	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
 	switch {
-	case len(lib.Get(fpKeyName)) != len(fingerprintKey{}), len(lib.Get(generationKeyName)) != 8, a != nil && len(a) != 8:
+	case len(lib.Get(fpKeyName)) != len(fingerprintKey{}), len(lib.Get(generationKeyName)) != 8:
 		return false
-	case lib.Bucket(attemptKeyName) != nil, lib.Get(stagingBucket) != nil:
+	case lib.Bucket(attemptsKeyName) != nil, lib.Bucket(attemptKeyName) != nil, lib.Get(stagingBucket) != nil, lib.Get(retiredBucket) != nil:
 		return false
-	case r == nil:
-		return lib.Bucket(stagingBucket) == nil
+	case a != nil && (len(a) != 8 || binary.BigEndian.Uint64(a) == 0):
+		return false
+	case r != nil && (a == nil || !bytes.Equal(r, a)):
+		return false
+	case r == nil && lib.Bucket(stagingBucket) != nil:
+		return false
 	}
-	return a != nil && bytes.Equal(r, a) && binary.BigEndian.Uint64(a) != 0
+	return retiredWell(lib.Bucket(retiredBucket), a, r)
+}
+
+// retiredWell reports whether each entry of retired, where it stands, is a
+// bucket named by an attempt number from 1 to last, the attempts record,
+// other than active, the attempt record.
+func retiredWell(retired *bbolt.Bucket, last, active []byte) bool {
+	if retired == nil {
+		return true
+	}
+	c := retired.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		if retired.Bucket(k) == nil || len(k) != 8 || last == nil || bytes.Equal(k, active) {
+			return false
+		}
+		if n := binary.BigEndian.Uint64(k); n == 0 || n > binary.BigEndian.Uint64(last) {
+			return false
+		}
+	}
+	return true
 }
 
 // crossCheck requires ns, the namespace bucket of m, to hold a bucket for

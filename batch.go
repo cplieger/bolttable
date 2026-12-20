@@ -168,11 +168,11 @@ type runner struct {
 func (db *DB) run(g *group, c *holder) {
 	r := &runner{db: db}
 	ended := false
+	defer db.leave(c)
 	defer func() {
 		if !ended && !r.delivering {
 			r.goexit(recoveredPanic(Goexit{}))
 		}
-		db.leave(c)
 	}()
 	pe := catch(func() { r.start(g) })
 	ended = true
@@ -358,25 +358,29 @@ func (r *runner) sendSolo() {
 // panic joins pe and answers the others as rolledBack's do.
 func (r *runner) goexit(pe *PanicError) {
 	var rolled *PanicError
+	// Deferred, so the members are answered even when the rollback itself
+	// ends the goroutine.
+	defer func() {
+		r.release()
+		for _, m := range r.pending {
+			switch {
+			case m == r.current && rolled != nil:
+				m.answer(errors.Join(pe, rolled))
+			case m == r.current:
+				m.answer(pe)
+			case rolled != nil:
+				m.answer(rolledAnswer(m, rolled))
+			default:
+				r.solo = append(r.solo, m)
+			}
+		}
+		r.pending = nil
+		r.sendSolo()
+	}()
 	if r.phys != nil {
 		r.phys.rollback()
 		rolled = r.phys.rolled
 	}
-	r.release()
-	for _, m := range r.pending {
-		switch {
-		case m == r.current && rolled != nil:
-			m.answer(errors.Join(pe, rolled))
-		case m == r.current:
-			m.answer(pe)
-		case rolled != nil:
-			m.answer(rolledAnswer(m, rolled))
-		default:
-			r.solo = append(r.solo, m)
-		}
-	}
-	r.pending = nil
-	r.sendSolo()
 }
 
 // runMember runs m's fn in its own Tx over the group's transaction and

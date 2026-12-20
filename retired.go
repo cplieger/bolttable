@@ -1,13 +1,9 @@
 package bolttable
 
 import (
-	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
-	"strconv"
-	"sync"
 	"time"
 
 	"github.com/cplieger/bolttable/v2/internal/seam"
@@ -119,16 +115,17 @@ func (p *plan) recreateCleared(tx *bbolt.Tx, seqs map[string]uint64) error {
 	return nil
 }
 
-// The retired area's deletion's bounds: each transaction deletes at
-// most retiredChunkKeys keys or retiredChunkBytes bytes, because it runs
-// beside the app's calls and a writer queued behind it waits at most one
-// transaction; a failed transaction is retried after retiredRetryWait,
-// and the retiredFailures-th failure in a row stops the deletion until
-// the next open.
+// The retired area's deletion's bounds: each transaction removes at most
+// retiredChunkKeys entries (keys and emptied buckets) or retiredChunkBytes
+// bytes of them, a single larger entry alone, because it runs beside the
+// app's calls and a writer queued behind it waits at most one
+// transaction; a failed transaction is retried after retiredRetryWait up
+// to retiredRetries times in a row, and the failure after them ends the
+// deletion until the next open.
 const (
 	retiredChunkKeys  = 1000
 	retiredChunkBytes = 1 << 20
-	retiredFailures   = 3
+	retiredRetries    = 3
 	retiredRetryWait  = time.Second
 )
 
@@ -136,217 +133,63 @@ const (
 // deletion deleted, after it released the writer.
 var retiredTxHook func(keys int)
 
-// retiredStopHook, set only by tests, sees the error the deletion's
-// goroutine is about to stop with, before it records the stop.
+// retiredStopHook, set only by tests, sees why the deletion's worker is
+// about to leave, before it decides under the handle's lock.
 var retiredStopHook func(err error)
 
-// retiredRun is an open's retired area's deletion: at most one goroutine,
-// which a start while it runs makes walk retired/ again before it
-// finishes.
-type retiredRun struct {
-	done    chan struct{} // closed when the last goroutine started stopped; nil when none started
-	err     error         // why it stopped: nil when it finished
-	mu      sync.Mutex
-	chunks  int  // the transactions the open's deletion began, which the test fault counts
-	left    bool // retired/ held something when the open admitted
-	running bool
-	again   bool
-	closing bool // it stopped because the handle was draining or closed
-}
-
-// admitRetired starts the deletion at the open's admission when retired/
-// held something.
-func (db *DB) admitRetired() {
-	if db.retired.left {
-		db.startRetired()
-	}
-}
-
-// startRetired starts the deletion, or makes the running one walk
-// retired/ again.
-func (db *DB) startRetired() {
-	r := &db.retired
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running {
-		r.again = true
-		return
-	}
-	r.running, r.again, r.err, r.closing = true, false, nil, false
-	r.done = make(chan struct{})
-	go db.deleteRetired(db.hold(HolderMaintenance, "retired area's deletion"), r.done)
-}
-
-// resumeRetired restarts a deletion a drain stopped, once that drain
-// failed and the handle serves again. A goroutine still running may have
-// seen the drain already, so it is told to check again before it stops.
-func (db *DB) resumeRetired() {
-	r := &db.retired
-	r.mu.Lock()
-	r.again = r.again || r.running
-	resume := !r.running && r.closing
-	r.mu.Unlock()
-	if resume {
-		db.startRetired()
-	}
-}
-
-// deleteRetired is the deletion's goroutine, holding h until it stops.
-func (db *DB) deleteRetired(h *holder, done chan struct{}) {
-	r := &db.retired
-	var deleted, failures int
-	for {
-		err := db.maintenanceStop()
-		if err == nil {
-			var keys int
-			var finished bool
-			keys, finished, err = db.retiredChunk()
-			deleted += keys
-			var again bool
-			if again, err = db.retiredAfter(err, finished, &failures); again {
-				continue
-			}
-		}
-		if retiredStopHook != nil {
-			retiredStopHook(err)
-		}
-		_, closing := errors.AsType[*ClosedError](err)
-		r.mu.Lock()
-		if r.again && (err == nil || closing) {
-			r.again = false
-			r.mu.Unlock()
-			continue
-		}
-		r.running, r.err, r.closing = false, err, closing
-		r.mu.Unlock()
-		if err == nil {
-			eventRetiredDeleted.log(db.writer.logger, strconv.Itoa(deleted))
-		}
-		db.leave(h)
-		close(done)
-		return
-	}
-}
-
-// retiredAfter decides after one transaction of the deletion: true to run
-// the next, after a retry's pause when it failed, else the error it stops
-// with, the transaction's own, nil when retired/ is gone. A drain that
-// stops a failed deletion joins its *ClosedError, which resumeRetired
-// needs to restart it.
-func (db *DB) retiredAfter(err error, finished bool, failures *int) (bool, error) {
-	switch stop := db.maintenanceStop(); {
-	case err == nil && !finished:
-		*failures = 0
-		return true, nil
-	case err == nil:
-		return false, nil
-	case errors.Is(err, seam.ErrCrash):
-		return false, err
-	case stop != nil:
-		if _, drain := errors.AsType[*ClosedError](stop); drain && !errors.Is(err, ErrClosed) {
-			return false, errors.Join(err, stop)
-		}
-		return false, err
-	case *failures+1 < retiredFailures:
-		*failures++
-		eventRetiredRetried.log(db.writer.logger, errorType(err))
-		if db.retiredPause() {
-			return true, nil
-		}
-		return false, closedError(db.name)
-	default:
-		eventRetiredStopped.log(db.writer.logger, errorType(err))
-		return false, err
-	}
-}
-
-// retiredPause waits retiredRetryWait before a retry, answering false
-// when a drain begins first, so a Close never waits out the pause.
-func (db *DB) retiredPause() bool {
-	db.mu.Lock()
-	stop := db.stop
-	db.mu.Unlock()
-	t := time.NewTimer(retiredRetryWait)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-stop:
-		return false
-	}
-}
-
-// maintenanceStop answers why a maintenance goroutine (the retired
-// area's deletion, the change log's trim) must stop before its next
-// transaction: the handle draining or closed, or the open's fence.
-func (db *DB) maintenanceStop() error {
-	db.mu.Lock()
-	closing := db.draining || db.closed
-	db.mu.Unlock()
-	if closing {
-		return closedError(db.name)
-	}
-	if f := db.fenced(); f != nil {
-		return f.err
-	}
-	return nil
-}
-
-// retiredChunk runs one transaction of the deletion under the writer,
-// answering the keys it deleted and whether retired/ is gone.
-func (db *DB) retiredChunk() (keys int, finished bool, err error) {
-	_ = db.writer.acquire(context.Background())
-	var d *delivery
-	func() {
-		defer db.writer.release()
-		d, keys, finished, err = db.retiredTx()
-	}()
-	if d != nil {
-		d.run()
-	}
-	if retiredTxHook != nil {
-		retiredTxHook(keys)
-	}
-	return keys, finished, err
-}
+// retiredWork is the retired area's deletion.
+var retiredWork = maintenanceWork{tx: (*DB).retiredTx, stopHook: &retiredStopHook, label: "retired area's deletion", retries: retiredRetries, logs: true}
 
 // retiredTx is one library write transaction of the deletion, which finds
-// its keys inside itself, never from an earlier read. A failed commit
-// goes to latchFailed, whose delivery it answers for the caller to run
-// once it releases the writer; the error joins a rollback's panic.
-func (db *DB) retiredTx() (d *delivery, keys int, finished bool, err error) {
-	if serr := db.maintenanceStop(); serr != nil {
-		return nil, 0, false, serr
-	}
+// its keys inside itself, never from an earlier read. A simulated crash at
+// its test fault ends the deletion.
+func (db *DB) retiredTx(m *maintenance) (t turn) {
 	p, err := db.beginWrite()
 	if err != nil {
-		return nil, 0, false, err
+		return turn{err: err}
 	}
 	defer func() {
 		p.rollback()
-		err = p.answer(err)
+		t.err = p.answer(t.err)
 	}()
 	c := &retiredChunk{}
-	if ferr := guardFault("retired area", func() (rerr error) { finished, rerr = c.retire(p.tx.Bucket(libraryBucket)); return rerr }); ferr != nil {
-		return nil, c.keys, false, ferr
+	var finished bool
+	err = guardFault("retired area", func() (rerr error) { finished, rerr = c.retire(p.tx.Bucket(libraryBucket)); return rerr })
+	t.rows = c.keys
+	if retiredTxHook != nil {
+		t.seen = func() { retiredTxHook(c.keys) }
 	}
-	p.writes = c.writes
-	db.retired.chunks++
-	if err := db.ws.upgradeFault(seam.StepRetiredChunk, db.retired.chunks); err != nil {
-		return nil, 0, false, err
+	if err != nil {
+		t.err = err
+		return t
+	}
+	p.writes = c.entries
+	m.chunks++
+	if err := db.ws.upgradeFault(seam.StepRetiredChunk, m.chunks); err != nil {
+		t.err, t.final = err, err == seam.ErrCrash
+		return t
 	}
 	if err := db.handle.commit(p, true); err != nil {
-		return db.latchFailed(p, err), c.keys, false, err
+		db.latchFailed(p, err)
+		t.err = err
+		return t
 	}
-	return nil, c.keys, finished, nil
+	t.done = finished
+	return t
 }
 
-// retiredChunk counts one transaction's deletions against its bounds.
-type retiredChunk struct{ keys, bytes, writes int }
+// retiredChunk counts one transaction's removals against its bounds:
+// entries and their bytes, every key and emptied bucket among them; keys,
+// the data keys among them.
+type retiredChunk struct{ entries, bytes, keys int }
 
-func (c *retiredChunk) full() bool {
-	return c.keys >= retiredChunkKeys || c.bytes >= retiredChunkBytes
+// fits reports whether the transaction can remove one more entry of n
+// bytes within its bounds; its first entry always fits.
+func (c *retiredChunk) fits(n int) bool {
+	return c.entries == 0 || c.entries < retiredChunkKeys && c.bytes+n <= retiredChunkBytes
 }
+
+func (c *retiredChunk) took(n int) { c.entries, c.bytes = c.entries+1, c.bytes+n }
 
 // retire deletes retired/ under lib as far as the chunk's bounds allow,
 // answering whether it is gone.
@@ -358,10 +201,13 @@ func (c *retiredChunk) retire(lib *bbolt.Bucket) (bool, error) {
 	if gone, err := c.empty(r); err != nil || !gone {
 		return false, err
 	}
+	if !c.fits(len(retiredBucket)) {
+		return false, nil
+	}
 	if err := lib.DeleteBucket(retiredBucket); err != nil {
 		return false, engineFault("delete the retired area", err)
 	}
-	c.writes++
+	c.took(len(retiredBucket))
 	return true, nil
 }
 
@@ -375,22 +221,23 @@ func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 	for k, v := cur.First(); k != nil; k, v = cur.First() {
 		if child := b.Bucket(k); child != nil {
 			gone, err := c.empty(child)
-			if err != nil || !gone {
+			if err != nil || !gone || !c.fits(len(k)) {
 				return false, err
 			}
 			if err := b.DeleteBucket(k); err != nil {
 				return false, engineFault("delete a retired bucket", err)
 			}
-			c.writes++
+			c.took(len(k))
 			continue
 		}
-		if c.full() {
+		if !c.fits(len(k) + len(v)) {
 			return false, nil
 		}
 		if err := cur.Delete(); err != nil {
 			return false, engineFault("delete a retired key", err)
 		}
-		c.keys, c.bytes, c.writes = c.keys+1, c.bytes+len(k)+len(v), c.writes+1
+		c.took(len(k) + len(v))
+		c.keys++
 	}
 	return true, nil
 }

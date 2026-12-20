@@ -31,7 +31,20 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 			return nil
 		}
 	}
-	one, two := "\x00\x00\x00\x00\x00\x00\x00\x01", "\x00\x00\x00\x00\x00\x00\x00\x02"
+	retired := func(name string, record bool) func(tx *bbolt.Tx) error {
+		return func(tx *bbolt.Tx) error {
+			r, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("retired"))
+			if err != nil {
+				return err
+			}
+			if record {
+				return r.Put([]byte(name), []byte("x"))
+			}
+			_, err = r.CreateBucket([]byte(name))
+			return err
+		}
+	}
+	zero, one, two := "\x00\x00\x00\x00\x00\x00\x00\x00", "\x00\x00\x00\x00\x00\x00\x00\x01", "\x00\x00\x00\x00\x00\x00\x00\x02"
 	for _, c := range []struct {
 		name  string
 		plant func(tx *bbolt.Tx) error
@@ -44,8 +57,17 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 		{"attempt a bucket", bucket("attempt")},
 		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x"))},
 		{"attempt not the last issued", all(put("attempts", two), put("attempt", one), bucket("staging"))},
-		{"attempt with none issued", all(put("attempt", "\x00\x00\x00\x00\x00\x00\x00\x00"), bucket("staging"))},
-		{"attempt zero, as the last issued", all(put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00"), put("attempt", "\x00\x00\x00\x00\x00\x00\x00\x00"), bucket("staging"))},
+		{"attempt with none issued", all(put("attempt", zero), bucket("staging"))},
+		{"attempt zero, as the last issued", all(put("attempts", zero), put("attempt", zero), bucket("staging"))},
+		{"attempts a bucket", bucket("attempts")},
+		{"attempts zero", put("attempts", zero)},
+		{"retired a record", all(put("attempts", one), put("retired", "x"))},
+		{"retired holding a record", all(put("attempts", one), retired(one, true))},
+		{"retired with none issued", retired(one, false)},
+		{"retired above the last issued", all(put("attempts", one), retired(two, false))},
+		{"retired at zero", all(put("attempts", one), retired(zero, false))},
+		{"retired by a short name", all(put("attempts", one), retired("\x01", false))},
+		{"retired at the attempt in progress", all(put("attempts", one), put("attempt", one), bucket("staging"), retired(one, false))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, storedPair())
@@ -65,4 +87,13 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an interrupted attempt beside an earlier one's retired buckets", func(t *testing.T) {
+		path := createContract(t, storedPair())
+		writeEngine(t, path, all(put("attempts", two), put("attempt", two), bucket("staging"), retired(one, false)))
+		db, err := bolttable.Open(t.Context(), path, storedPair().schema(t), storeOptions())
+		if err != nil {
+			t.Fatalf("Open = %v, want the records a crash after an earlier clear leaves accepted", err)
+		}
+		closeDB(t, db)
+	})
 }

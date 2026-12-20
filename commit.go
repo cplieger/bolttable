@@ -27,8 +27,10 @@ type physical struct {
 	keep     uint64 // the handle's, which logChange and logMark trim by
 	ended    bool
 	// interrupted: a fault or a panic ended the engine's Commit, which the
-	// meta check read as not committed.
+	// meta check read as not committed; unknown: the Commit's outcome is
+	// unknown, so it may be on disk.
 	interrupted bool
+	unknown     bool
 	cleared     bool // a run's Tx.Clear moved buckets into the retired area
 	stamped     bool
 	headRead    bool
@@ -48,9 +50,10 @@ var (
 // lock a panicked rollback still holds.
 var errAbandoned = errors.New("the engine's rollback panicked")
 
-// beginWrite begins an engine write transaction; the caller holds the
-// writer.
-func (h *handle) beginWrite() (*physical, error) {
+// beginWrite begins an engine write transaction whose rollback panic goes
+// to panicked; the caller holds the writer. A test's ID observer that ends
+// the goroutine rolls it back.
+func (h *handle) beginWrite(panicked func(*PanicError)) (*physical, error) {
 	if h.ws.abandoned.Load() {
 		return nil, h.beginFailure("begin a write transaction", errAbandoned)
 	}
@@ -58,10 +61,18 @@ func (h *handle) beginWrite() (*physical, error) {
 	if err != nil {
 		return nil, h.beginFailure("begin a write transaction", err)
 	}
+	p := &physical{tx: tx, keep: h.keep, panicked: panicked}
 	if txIDHook != nil {
+		observed := false
+		defer func() {
+			if !observed {
+				p.rollback()
+			}
+		}()
 		txIDHook(tx.ID())
+		observed = true
 	}
-	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
+	return p, nil
 }
 
 // abandon marks h's engine abandoned after its rollback panicked: the
@@ -71,11 +82,11 @@ func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
 // beginWrite begins a write transaction of the DB's writer, which the
 // caller holds, over the open's last stamp.
 func (db *DB) beginWrite() (*physical, error) {
-	p, err := db.handle.beginWrite()
+	p, err := db.handle.beginWrite(db.rollbackPanicked)
 	if err != nil {
 		return nil, err
 	}
-	p.last, p.panicked = &db.writer.last, db.rollbackPanicked
+	p.last = &db.writer.last
 	return p, nil
 }
 
@@ -105,19 +116,29 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
 	}
 	if p.cleared {
-		db.startRetired()
+		db.startMaintenance(&db.retired)
 	}
 	return db.appendDelivery(p.runs), nil
 }
 
 // rollback rolls the engine transaction back once; a panic in the
-// engine's rollback goes to p.panicked and stays in p.rolled.
+// engine's rollback goes to p.panicked and stays in p.rolled. A rollback
+// that ends the goroutine goes to p.panicked too, since it may leave the
+// engine's writer lock held.
 func (p *physical) rollback() {
 	if p.ended {
 		return
 	}
 	p.ended = true
-	if pe := rollbackEngine(p.tx); pe != nil {
+	returned := false
+	defer func() {
+		if !returned {
+			p.panicked(recoveredPanic(Goexit{}))
+		}
+	}()
+	pe := rollbackEngine(p.tx)
+	returned = true
+	if pe != nil {
 		p.rolled = pe
 		p.panicked(pe)
 	}
@@ -160,12 +181,12 @@ func enginePanic(pe *PanicError) *PanicError {
 var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a test fault)", ErrCommitUnknown)
 
 // commit is the commit step for p, whose runs all succeeded, under the
-// writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown, each
-// recorded in the open's write health with the attempt the faults see. A
-// transaction with no engine write rolls back, records nothing and
+// writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown recorded
+// in the write health. A transaction with no engine write rolls back and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
-// pages even when nothing changed (tx.go, commitFreelist); a panic in that
-// rollback answers ErrCommit, beside which the caller joins the panic.
+// pages even when nothing changed (tx.go, commitFreelist); a panic in
+// that rollback answers ErrCommit, beside which the caller joins the
+// panic.
 func (h *handle) commit(p *physical, library bool) error {
 	if p.writes == 0 {
 		p.rollback()
@@ -189,6 +210,7 @@ func (h *handle) commit(p *physical, library bool) error {
 			return nil
 		}
 		err = errAfterMetaFault
+		p.unknown = true
 	} else {
 		p.rollback()
 		if h.metaCheck(attempted) == commitKnown {
@@ -196,6 +218,7 @@ func (h *handle) commit(p *physical, library bool) error {
 			p.interrupted = recovered
 		} else {
 			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
+			p.unknown = true
 		}
 	}
 	ws.health.failed(err)

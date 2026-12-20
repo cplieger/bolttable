@@ -24,45 +24,43 @@ const copyCommitBytes = 16 << 20
 // copy's engine, from 1; an error it answers replaces the commit.
 var copyCommitHook func(n int) error
 
-// commitPending commits a copy's pending file; a test replaces it.
-var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
-	_, err := pf.Commit(ctx)
-	return err
+// commitPending commits a copy's pending file, ended reporting that its
+// failure is ctx's end; a test replaces it.
+var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) (ended bool, err error) {
+	_, err = pf.Commit(ctx)
+	return err != nil && endedBy(ctx, err), err
 }
 
-// errCopyEnded stops a copy's walk whose context is done; writeCopy
-// answers the context's error in its place.
+// errCopyEnded stops a copy's walk whose context is done.
 var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
 // The library bucket's keys of an upgrade or a clear in progress, which
 // no copy holds.
 var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 
-// copyStore is the copy routine over src, a
-// read-only open: it checks work's free space for the copy, walks one
-// read of src into a pending file in work through an engine of its own,
-// ends the read once the walk has written its last key, and commits the
-// file to a fresh work/<kind>-<n> name, which it answers. op
-// names the operation in a *SpaceError. Every failure discards the
-// pending file.
-func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string, lg *slog.Logger) (string, error) {
+// copyStore copies src, a read-only open, into a fresh work/copy-<n>,
+// which it answers, once work's free space is checked; op names the
+// operation in a *SpaceError. Every failure discards the pending file.
+// ended reports that ctx ended at one of the copy's checks, err then
+// ctx's error.
+func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *slog.Logger) (name string, ended bool, err error) {
 	read, err := beginEngine(src, false)
 	if err != nil {
-		return "", engineFault("begin the copy's read", err)
+		return "", false, engineFault("begin the copy's read", err)
 	}
 	defer func() { _ = read.Rollback() }()
 	need, err := guardRead(func() (int64, error) { return copyEstimate(src, read), nil })
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	avail, err := freeSpace(work.Name())
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if avail < need {
-		return "", &SpaceError{Op: op, Need: need, Free: avail}
+		return "", false, &SpaceError{Op: op, Need: need, Free: avail}
 	}
-	name := freshWorkName(kind)
+	name = freshWorkName("copy")
 	// The pending file's create, the engine's writes and the commit's
 	// syncs can each meet a full filesystem. err is projected already.
 	failed := func(step string, err error) error {
@@ -80,18 +78,33 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string
 	}
 	pf, err := filesafe.NewPendingFileInRoot(ctx, work.Root, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
 	if err != nil {
-		return "", failed("create", free(err))
+		if endedBy(ctx, err) {
+			return "", true, ctx.Err()
+		}
+		return "", false, failed("create", free(err))
 	}
 	defer func() { _ = pf.Cleanup() }()
-	err = writeCopy(ctx, read, pf.File, lg)
+	ended, err = writeCopy(ctx, read, pf.File, lg)
 	_ = read.Rollback()
-	if err != nil {
-		return "", failed("write", err)
+	switch {
+	case ended:
+		return "", true, err
+	case err != nil:
+		return "", false, failed("write", err)
 	}
-	if err := commitPending(ctx, pf); err != nil {
-		return "", failed("commit", free(err))
+	var cerr error
+	if ended, cerr = commitPending(ctx, pf); cerr != nil {
+		if ended {
+			return "", true, ctx.Err()
+		}
+		return "", false, failed("commit", free(cerr))
 	}
-	return name, nil
+	return name, false, nil
+}
+
+// endedBy reports whether err is the error of ctx, which has ended.
+func endedBy(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
 // copyEstimate is the copy's need: read's in-use pages, less those of
@@ -113,23 +126,21 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	return max(pages, 0)*ps + int64(src.AllocSize)
 }
 
-// writeCopy writes every bucket, key, value and bucket sequence read
-// reaches into dst in key order, leaving out the left-out keys, through an
-// engine of its own on a close-on-exec duplicate of dst's descriptor,
-// closed on every way out while dst stays open for its publication.
-// Each engine and system call's error is projected where it is made, and
-// the library's own refusals pass whole; an open or write that answers
-// ENOSPC or EDQUOT is a *SpaceError for the caller to complete, beside the
-// engine rollback's panic if there was one.
-func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
+// writeCopy writes what read reaches, in key order and without the
+// left-out keys, into dst through an engine of its own on a close-on-exec
+// duplicate of dst's descriptor, so dst stays open for its publication.
+// Its errors are projected, an ENOSPC or EDQUOT a *SpaceError for the
+// caller to complete, joined with the engine rollback's panic if any;
+// ended reports that the walk's check found ctx ended.
+func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (ended bool, err error) {
 	fd, err := unix.FcntlInt(dst.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		return free(err)
+		return false, free(err)
 	}
 	f := os.NewFile(uintptr(fd), dst.Name())
 	e, err := startEngine(f, false, lg)
 	if err != nil {
-		return spaceError(err)
+		return false, spaceError(err)
 	}
 	w := &copyWriter{done: ctx.Done(), dst: e}
 	defer func() {
@@ -146,12 +157,12 @@ func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logge
 	}()
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
 	if errors.Is(err, errCopyEnded) {
-		err = cmp.Or(ctx.Err(), err)
+		return true, cmp.Or(ctx.Err(), err)
 	}
 	if err == nil {
 		err = w.commit()
 	}
-	return spaceError(err)
+	return false, spaceError(err)
 }
 
 // spaceError answers err, a projected error, as a *SpaceError when it
@@ -259,6 +270,8 @@ func (w *copyWriter) room(n int) error {
 		}
 	}
 	if w.tx == nil {
+		// The walk's one cancellation check: no engine transaction is open
+		// here, so writeCopy can answer ctx's error alone.
 		select {
 		case <-w.done:
 			return errCopyEnded

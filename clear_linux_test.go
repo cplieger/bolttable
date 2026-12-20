@@ -930,10 +930,8 @@ func TestConstraintAddedToClearableTable(t *testing.T) {
 	})
 }
 
-// pendingIndex opens read-only a file whose build adds by_m to app.u and a
-// cascade from app.t through it, a stray bucket standing at by_m's name
-// when stray is set: reads of app.u are served, and reads through by_m and
-// the cascade's walk answer what pending accepts.
+// pendingIndex's stray bucket at by_m's name holds a valid entry, which the
+// read gate must still refuse while by_m is pending.
 func pendingIndex(t *testing.T, stray bool, pending func(t *testing.T, err error, what string)) {
 	t.Helper()
 	base := storedPair()

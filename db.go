@@ -29,7 +29,17 @@ func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o, nil, openAs{})
+	return admitted(openStore(ctx, path, s, &o, nil, openAs{}))
+}
+
+// admitted is a plain open's answer: its maintenance admitted once the
+// open succeeded, every fallible step behind it.
+func admitted(db *DB, err error) (*DB, error) {
+	if err != nil {
+		return nil, err
+	}
+	db.admitMaintenance()
+	return db, nil
 }
 
 // OpenReadOnly opens path for reading without a lease, under the data
@@ -81,8 +91,8 @@ type DB struct {
 type dbOpen struct {
 	hooks   hooks
 	lock    *Lock
-	retired retiredRun
-	logTrim logTrimRun
+	retired maintenance
+	logTrim maintenance
 	upgrade UpgradeReport
 	reach   []PathReach // what the open's reach checks answered
 	writer  writer
@@ -114,14 +124,14 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn, nil)
 }
 
-// Close stops admission, waits for the calls, pins and callbacks in
-// flight within ctx, which must carry a deadline (else ErrMisuse), closes
-// the file and releases the lease Open took; ctx ending first answers a
-// *DrainError and the handle keeps serving. A second Close returns nil. A
-// failed engine close wraps ErrCloseFailed; a fenced open answers its
-// *WriteFenceError, joined with that error. A ctx of this open's
-// transaction or callback answers ErrReentrant; a Live's open, pinned or a
-// hook's, ErrMisuse.
+// Close stops admission, waits within ctx, which must carry a deadline
+// (else ErrMisuse), for the calls, pins, callbacks and library
+// transactions in flight, closes the file and releases the lease Open
+// took; ctx ending first answers a *DrainError and the handle keeps
+// serving. A second Close returns nil. A failed engine close wraps
+// ErrCloseFailed; a fenced open answers its *WriteFenceError, joined with
+// that error. A ctx of this open's transaction or callback answers
+// ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
 func (db *DB) Close(ctx context.Context) error {
 	if db.live != nil {
 		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)
@@ -210,6 +220,11 @@ func (h *handle) admit(ctx context.Context, kind HolderKind, pin *pinState) (*ho
 func (h *handle) hold(kind HolderKind, label string) *holder {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.holdLocked(kind, label)
+}
+
+// holdLocked is hold with h.mu held.
+func (h *handle) holdLocked(kind HolderKind, label string) *holder {
 	c := &holder{kind: kind, label: label, started: time.Now()}
 	h.holders[c] = struct{}{}
 	return c
@@ -217,14 +232,20 @@ func (h *handle) hold(kind HolderKind, label string) *holder {
 
 func (h *handle) leave(c *holder) {
 	h.mu.Lock()
+	h.leaveLocked(c)
+	h.mu.Unlock()
+	if c.pin != nil {
+		c.pin.exit()
+	}
+}
+
+// leaveLocked removes c from h's holders with h.mu held, leaving its pin
+// to the caller.
+func (h *handle) leaveLocked(c *holder) {
 	delete(h.holders, c)
 	if len(h.holders) == 0 && h.idle != nil {
 		close(h.idle)
 		h.idle = nil
-	}
-	h.mu.Unlock()
-	if c.pin != nil {
-		c.pin.exit()
 	}
 }
 

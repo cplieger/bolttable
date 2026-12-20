@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -907,23 +909,110 @@ func TestTableGenerationAnswers(t *testing.T) {
 
 // TestTxClearAgainBeforeTheRetiredAreaGoes clears a table twice while the
 // first clear's retired bucket still stands: each clear takes its own
-// attempt number, so the second never meets the first's bucket.
+// attempt number, so the second never meets the first's bucket, and a
+// deletion that stopped for good, crashed or out of retries, stays
+// stopped until the next open.
 func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fault error
+		txs   int32
+	}{{"after a crash", bolttabletest.ErrCrash, 1}, {"after its retries", errors.New("no space left on device"), 4}} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, pages := faultSchema(t, false)
+			path := newStore(t)
+			var deletions atomic.Int32
+			o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
+				if step.Kind == bolttabletest.StepRetiredChunk {
+					deletions.Add(1)
+					return c.fault
+				}
+				return nil
+			}})
+			o.Logger = slog.New(slog.DiscardHandler)
+			synctest.Test(t, func(t *testing.T) {
+				db, err := bolttable.Open(t.Context(), path, s, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeAtEnd(t, db)
+				for i := range 2 {
+					if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: i}) }); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+						if err := bind(tx, time.Now()); err != nil {
+							return err
+						}
+						if err := tx.Clear(pages); err != nil {
+							return err
+						}
+						return ackAll(tx)
+					}); err != nil {
+						t.Fatalf("clear %d with the first clear's retired bucket standing: %v", i+1, err)
+					}
+					if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, c.fault) {
+						t.Fatalf("the deletion after clear %d stopped with %v, want %v, which keeps the retired area", i+1, err, c.fault)
+					}
+				}
+				if err := db.Close(closeContext(t)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if n := deletions.Load(); n != c.txs {
+				t.Errorf("the deletion began %d transactions over two clears, want %d: a later clear does not restart a deletion that stopped for good", n, c.txs)
+			}
+			readEngine(t, path, func(tx *bbolt.Tx) error {
+				lib := tx.Bucket(bolttable.LibraryBucket)
+				if a := lib.Get([]byte("attempts")); binary.BigEndian.Uint64(a) != 2 {
+					t.Errorf("the attempts record = %x, want 2: one attempt per clear", a)
+				}
+				for _, a := range []uint64{1, 2} {
+					if lib.Bucket([]byte("retired")).Bucket(binary.BigEndian.AppendUint64(nil, a)) == nil {
+						t.Errorf("the retired area holds no bucket for attempt %d", a)
+					}
+				}
+				return nil
+			})
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
+			if err := join(t, "the reopen's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+				t.Fatal(err)
+			}
+			closeDB(t, db)
+			if n, b := retiredKeys(t, path); n != 0 || b {
+				t.Errorf("after the reopen's deletion: %d retired keys, buckets %v, want none: both clears' buckets go", n, b)
+			}
+		})
+	}
+}
+
+// TestTxClearDuringTheDeletionsLastWalk commits a clear as the running
+// deletion is about to stop: the deletion walks retired/ again, so the
+// clear's bucket goes in the same run.
+func TestTxClearDuringTheDeletionsLastWalk(t *testing.T) {
 	s, _, pages := faultSchema(t, false)
 	path := newStore(t)
-	o := bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
-		if step.Kind == bolttabletest.StepRetiredChunk {
-			return bolttabletest.ErrCrash
+	stopping, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	var once sync.Once
+	t.Cleanup(bolttable.SetRetiredStopHook(func(err error) {
+		if err == nil {
+			once.Do(func() { close(stopping); <-proceed })
 		}
-		return nil
-	}})
-	db, err := bolttable.Open(t.Context(), path, s, o)
+	}))
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeAtEnd(t, db)
-	for i := range 2 {
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: i}) }); err != nil {
+	clearTable := func(n int) {
+		t.Helper()
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -935,23 +1024,125 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 			}
 			return ackAll(tx)
 		}); err != nil {
-			t.Fatalf("clear %d with the first clear's retired bucket standing: %v", i+1, err)
-		}
-		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
-			t.Fatalf("the deletion after clear %d stopped with %v, want the crash that keeps the retired area", i+1, err)
+			t.Fatalf("clear %d: %v", n, err)
 		}
 	}
+	clearTable(1)
+	await(t, stopping, "the first deletion's stop")
+	clearTable(2)
+	release()
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
 	closeDB(t, db)
-	readEngine(t, path, func(tx *bbolt.Tx) error {
-		lib := tx.Bucket(bolttable.LibraryBucket)
-		if a := lib.Get([]byte("attempts")); binary.BigEndian.Uint64(a) != 2 {
-			t.Errorf("the attempts record = %x, want 2: one attempt per clear", a)
+	if n, b := retiredKeys(t, path); n != 0 || b {
+		t.Errorf("after the deletion: %d retired keys, buckets %v, want none: the clear during its last walk made it walk again", n, b)
+	}
+}
+
+func TestTxClearBeforeTheDeletionRecordsItsLastWalk(t *testing.T) {
+	s, _, pages := faultSchema(t, false)
+	path := newStore(t)
+	walked, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	var once sync.Once
+	// The hook runs once the deletion's transaction released the writer,
+	// before the worker records what it left.
+	t.Cleanup(bolttable.SetRetiredTxHook(func(int) { once.Do(func() { close(walked); <-proceed }) }))
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAtEnd(t, db)
+	// Bounded, so a hook that ran under the writer fails the test.
+	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
+	defer cancel()
+	clearTable := func(n int) {
+		t.Helper()
+		if err := db.Update(ctx, func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
+			t.Fatal(err)
 		}
-		for _, a := range []uint64{1, 2} {
-			if lib.Bucket([]byte("retired")).Bucket(binary.BigEndian.AppendUint64(nil, a)) == nil {
-				t.Errorf("the retired area holds no bucket for attempt %d", a)
+		if err := db.Update(ctx, func(tx *bolttable.Tx) error {
+			if err := bind(tx, time.Now()); err != nil {
+				return err
+			}
+			if err := tx.Clear(pages); err != nil {
+				return err
+			}
+			return ackAll(tx)
+		}); err != nil {
+			t.Fatalf("clear %d: %v", n, err)
+		}
+	}
+	clearTable(1)
+	await(t, walked, "the first deletion's last walk")
+	clearTable(2)
+	release()
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if n, b := retiredKeys(t, path); n != 0 || b {
+		t.Errorf("after the deletion: %d retired keys, buckets %v, want none: a clear committed before the worker recorded its last walk made it walk again", n, b)
+	}
+}
+
+func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
+	s, _, pages := faultSchema(t, false)
+	path := newStore(t)
+	var txs atomic.Int32
+	t.Cleanup(bolttable.SetRetiredTxHook(func(int) { txs.Add(1) }))
+	synctest.Test(t, func(t *testing.T) {
+		// The handler's channels are the bubble's, so a Handle waiting on
+		// release is durably blocked.
+		h := &blockingLog{recorder: &recorder{}, name: "bolttable.retired.deleted", entered: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(h.release) })
+		defer release()
+		o := storeOptions()
+		o.Logger = slog.New(h)
+		db, err := bolttable.Open(t.Context(), path, s, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeAtEnd(t, db)
+		clearTable := func(n int) {
+			t.Helper()
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+				if err := bind(tx, time.Now()); err != nil {
+					return err
+				}
+				if err := tx.Clear(pages); err != nil {
+					return err
+				}
+				return ackAll(tx)
+			}); err != nil {
+				t.Fatalf("clear %d: %v", n, err)
 			}
 		}
-		return nil
+		clearTable(1)
+		await(t, h.entered, "the first deletion's last line")
+		clearTable(2)
+		synctest.Wait()
+		if n := txs.Load(); n != 1 {
+			t.Errorf("the deletion ran %d transactions while its last line was held, want 1: one worker at a time, the slot kept through that line", n)
+		}
+		release()
+		synctest.Wait()
+		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
 	})
+	if n, b := retiredKeys(t, path); n != 0 || b {
+		t.Errorf("after the deletion: %d retired keys, buckets %v, want none: the clear during the last line starts a worker once that line ends", n, b)
+	}
+	if n := txs.Load(); n != 2 {
+		t.Errorf("the deletion ran %d transactions, want 2: one per clear", n)
+	}
 }

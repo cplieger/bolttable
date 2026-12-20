@@ -868,13 +868,14 @@ func unionRecords(a, b [][]byte) [][]byte {
 var commitPointStatsHook func(bbolt.TxStats)
 
 // commitPoint applies p in one library write transaction, which ctx stops
-// before its commit; a plan that changes nothing writes nothing.
-func commitPoint(ctx context.Context, h *handle, p *plan) error {
+// before its commit; a plan that changes nothing writes nothing, and ctx
+// ended by then still stops the open before its admission.
+func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 	if p.empty() {
-		return nil
+		return ctx.Err()
 	}
 	var committed *physical
-	err := libraryTx(ctx, h, seam.StepCommit, 0, func(ph *physical) error {
+	err := u.tx(ctx, seam.StepCommit, 0, func(ph *physical) error {
 		committed = ph
 		ph.writes++
 		return p.write(ph)

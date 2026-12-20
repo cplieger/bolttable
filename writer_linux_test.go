@@ -807,3 +807,104 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteHookGoexitLeavesNoEngineWriterHeld(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func() (restore func())
+		want []error // what Close answers once the goroutine is gone
+	}{
+		{
+			name: "the transaction ID observer",
+			set: func() func() {
+				var once sync.Once
+				return bolttable.SetTxIDRecorder(func(int) { once.Do(runtime.Goexit) })
+			},
+		},
+		{
+			name: "the engine rollback",
+			set:  bolttable.SetRollbackGoexitFirst,
+			want: []error{bolttable.ErrWriteFenced, bolttable.ErrCloseFailed},
+		},
+		{
+			name: "the observer, then the rollback of its transaction",
+			set: func() func() {
+				var once sync.Once
+				observer := bolttable.SetTxIDRecorder(func(int) { once.Do(runtime.Goexit) })
+				rollback := bolttable.SetRollbackGoexitFirst()
+				return func() { rollback(); observer() }
+			},
+			want: []error{bolttable.ErrWriteFenced, bolttable.ErrCloseFailed},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			restore := sync.OnceFunc(c.set())
+			t.Cleanup(restore)
+			exited := make(chan struct{})
+			go func() {
+				defer close(exited)
+				_ = f.db.Update(t.Context(), func(*bolttable.Tx) error { return errMemberFails })
+			}()
+			await(t, exited, "the Update's goroutine")
+			restore()
+			closed := make(chan error, 1)
+			go func() { closed <- f.db.Close(closeContext(t)) }()
+			err := await(t, closed, "Close: it waits forever on the engine writer lock the goroutine left")
+			if len(c.want) == 0 && err != nil {
+				t.Errorf("Close = %v, want nil: the observer's exit rolled its transaction back", err)
+			}
+			for _, w := range c.want {
+				if !errors.Is(err, w) {
+					t.Errorf("Close = %v, want %v: the rollback's exit abandons the engine and fences the open", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestWriteGoexitWhoseRollbackExitsReleasesTheWriter(t *testing.T) {
+	t.Run("an Update with a writer queued behind it", func(t *testing.T) {
+		f := newFixture(t)
+		restore := sync.OnceFunc(bolttable.SetRollbackGoexitFirst())
+		t.Cleanup(restore)
+		entered, proceed := make(chan struct{}), make(chan struct{})
+		go func() {
+			_ = f.db.Update(t.Context(), func(*bolttable.Tx) error {
+				close(entered)
+				<-proceed
+				runtime.Goexit()
+				return nil
+			})
+		}()
+		await(t, entered, "the exiting Update's fn")
+		queued := make(chan error, 1)
+		go func() {
+			queued <- f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+		}()
+		blockedIn(t, "select", "bolttable/v2.(*writer).acquire(", "bolttable/v2.(*DB).update(")
+		close(proceed)
+		wantFenced(t, "the queued Update", await(t, queued, "the queued Update: the exiting rollback kept the writer"))
+		restore()
+		if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+			t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
+		}
+	})
+	t.Run("a Batch member", func(t *testing.T) {
+		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+		f := newFixture(t)
+		restore := sync.OnceFunc(bolttable.SetRollbackGoexitFirst())
+		t.Cleanup(restore)
+		got := joinInOrder(t, f.db, nil,
+			func(*bolttable.Tx) error { runtime.Goexit(); return nil },
+			func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
+		if pe, ok := errors.AsType[*bolttable.PanicError](await(t, got[0], "the exiting member: the runner's exit left it unanswered")); !ok || pe.Value != (bolttable.Goexit{}) {
+			t.Errorf("the exiting member answered %v, want a *PanicError with the Goexit value", pe)
+		}
+		wantFenced(t, "the member left", await(t, got[1], "the member left"))
+		restore()
+		if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
+			t.Errorf("Close = %v, want the fence joined with ErrCloseFailed: the runner left its holder", err)
+		}
+	})
+}

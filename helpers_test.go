@@ -21,12 +21,11 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog bounds the waits made through the helpers below, whose
-// failure names what never came; it is never a verdict. No call or wait
-// needs a bound of its own: the binary's -timeout ends a hang anywhere and
-// names the running test with every goroutine's stack. A bounded wait that
-// gives up on a worker or child that may still run ends the binary
-// (abortStray) before anything restores what that worker touches.
+// watchdog bounds the waits made through the helpers below; it is never a
+// verdict. One that reaches it ends the binary by name (abortStray), since
+// what it waited for may still run and no cleanup may restore what that
+// touches. No call or wait needs a bound of its own: the binary's -timeout
+// ends a hang anywhere and names the running test with every stack.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -44,7 +43,7 @@ func await[T any](t testing.TB, ch <-chan T, what string) T {
 	t.Helper()
 	v, ok := receive(ch)
 	if !ok {
-		t.Fatalf("%s never came", what)
+		abortStray(t, what+" never came")
 	}
 	return v
 }
@@ -72,7 +71,7 @@ func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(watchdog); !cond(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s never held", what)
+			abortStray(t, what+" never held")
 		}
 	}
 }
@@ -83,15 +82,15 @@ func watchContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// join answers what wait answers for db's worker, failing the test when
-// the watchdog ended the wait, since that worker may still run.
+// join answers what wait answers for db's worker, which must leave within
+// the watchdog.
 func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (bool, error), db *bolttable.DB) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	defer cancel()
 	joined, err := wait(ctx, db)
 	if !joined {
-		t.Fatalf("%s never ended: %v", what, err)
+		abortStray(t, fmt.Sprintf("%s never ended: %v", what, err))
 	}
 	return err
 }

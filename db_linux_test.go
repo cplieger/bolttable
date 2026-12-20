@@ -114,7 +114,11 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 
 func closeDB(t *testing.T, db *bolttable.DB) {
 	t.Helper()
-	if err := db.Close(closeContext(t)); err != nil {
+	err := db.Close(closeContext(t))
+	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
+		abortStray(t, "a worker outlived the store's Close: "+err.Error())
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }

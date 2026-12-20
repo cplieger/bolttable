@@ -169,8 +169,8 @@ func (db *DB) place(p *physical, library bool) {
 // publish acts on p's result. An app commit's delivery is prepared as
 // p.out: its runs' callbacks for a commit with no failure, an unknown
 // commit's gap, or else a delivery that only waits for the chain's last;
-// a library commit delivers nothing. Then the fences over the barrier a
-// refused writer waits for.
+// a library commit delivers nothing. Then it publishes any fence over the
+// barrier a refused writer waits for.
 func (db *DB) publish(p *physical, library bool) {
 	p.inStep = false
 	delivered := db.writer.tail

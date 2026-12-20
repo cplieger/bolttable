@@ -44,13 +44,7 @@ func holdCommit(t *testing.T, f *fixture) (release func()) {
 	go func() {
 		committed <- f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "held"}) })
 	}()
-	if _, ok := receive(held); !ok {
-		unhold()
-		if _, ok := receive(committed); !ok {
-			abortStray(t, "the held write never reached its commit hook nor returned")
-		}
-		t.Fatal("the held write's engine commit never came")
-	}
+	await(t, held, "the held write's engine commit")
 	restore()
 	return func() {
 		unhold()

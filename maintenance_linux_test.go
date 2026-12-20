@@ -342,20 +342,42 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		line     string // the log line that exits; empty for the transaction's fault
+		meta     bool   // Faults.AfterMeta of its commit exits instead
 		failures int
 	}{
 		{name: "in its transaction"},
+		{name: "in Faults.AfterMeta of its commit", meta: true},
 		{name: "in a retry's log line", line: "bolttable.retired.retried", failures: 1},
 		{name: "in its last log line", line: "bolttable.retired.deleted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path, build := clearedStore(t, 10)
 			f := &failingFirst{n: c.failures}
+			var committing atomic.Bool
 			fault := f.fault
-			if c.line == "" {
+			switch {
+			case c.meta:
+				fault = func() error { committing.Store(true); return f.fault() }
+			case c.line == "":
 				fault = func() error { f.fault(); runtime.Goexit(); return nil }
 			}
 			o := retiredFault(bolttable.Options{Logger: slog.New(&goexitLog{recorder: &recorder{}, name: c.line})}, fault)
+			if c.meta {
+				o = bolttabletest.WithFaults(o, bolttabletest.Faults{
+					Upgrade: func(st bolttabletest.UpgradeStep) error {
+						if st.Kind == bolttabletest.StepRetiredChunk {
+							return fault()
+						}
+						return nil
+					},
+					AfterMeta: func(cm bolttabletest.Commit) bool {
+						if cm.Library && committing.CompareAndSwap(true, false) {
+							runtime.Goexit()
+						}
+						return false
+					},
+				})
+			}
 			synctest.Test(t, func(t *testing.T) {
 				db, err := openWith(t, path, build, o)
 				if err != nil {
@@ -375,6 +397,9 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 				}
 				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrMaintenanceExit) {
 					t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
+				}
+				if r := db.WriteHealth().Record(); c.meta && (r.LastOK.IsZero() || r.Failing) {
+					t.Errorf("the write health after the exited AfterMeta = %+v, want its commit recorded as succeeded", r)
 				}
 			})
 			if n := len(f.began()); n != 1 {

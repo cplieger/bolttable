@@ -80,15 +80,16 @@ func (w *writer) acquire(ctx context.Context) error {
 	}
 }
 
-// acquireUntil waits for the writer until stop closes, answering whether
-// it took it.
-func (w *writer) acquireUntil(stop <-chan struct{}) bool {
+// acquireUntil waits for the writer until stop or fenced closes,
+// answering whether it took it.
+func (w *writer) acquireUntil(stop, fenced <-chan struct{}) bool {
 	select {
 	case w.lock <- struct{}{}:
 		return true
 	case <-stop:
-		return false
+	case <-fenced:
 	}
+	return false
 }
 
 func (w *writer) release() { <-w.lock }

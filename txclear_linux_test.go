@@ -935,6 +935,7 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				closeAtEnd(t, db)
 				for i := range 2 {
 					if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: i}) }); err != nil {
 						t.Fatal(err)
@@ -973,6 +974,18 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 				}
 				return nil
 			})
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
+			if err := join(t, "the reopen's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+				t.Fatal(err)
+			}
+			closeDB(t, db)
+			if n, b := retiredKeys(t, path); n != 0 || b {
+				t.Errorf("after the reopen's deletion: %d retired keys, buckets %v, want none: both clears' buckets go", n, b)
+			}
 		})
 	}
 }
@@ -1024,5 +1037,50 @@ func TestTxClearDuringTheDeletionsLastWalk(t *testing.T) {
 	closeDB(t, db)
 	if n, b := retiredKeys(t, path); n != 0 || b {
 		t.Errorf("after the deletion: %d retired keys, buckets %v, want none: the clear during its last walk made it walk again", n, b)
+	}
+}
+
+func TestTxClearBeforeTheDeletionRecordsItsLastWalk(t *testing.T) {
+	s, _, pages := faultSchema(t, false)
+	path := newStore(t)
+	walked, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	var once sync.Once
+	// The hook runs once the deletion's transaction released the writer,
+	// before the worker records what it left.
+	t.Cleanup(bolttable.SetRetiredTxHook(func(int) { once.Do(func() { close(walked); <-proceed }) }))
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAtEnd(t, db)
+	clearTable := func(n int) {
+		t.Helper()
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := bind(tx, time.Now()); err != nil {
+				return err
+			}
+			if err := tx.Clear(pages); err != nil {
+				return err
+			}
+			return ackAll(tx)
+		}); err != nil {
+			t.Fatalf("clear %d: %v", n, err)
+		}
+	}
+	clearTable(1)
+	await(t, walked, "the first deletion's last walk")
+	clearTable(2)
+	release()
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if n, b := retiredKeys(t, path); n != 0 || b {
+		t.Errorf("after the deletion: %d retired keys, buckets %v, want none: a clear committed before the worker recorded its last walk made it walk again", n, b)
 	}
 }

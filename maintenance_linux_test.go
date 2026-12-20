@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -74,6 +75,8 @@ func TestRetiredDeletionKeepsItsRetryAcrossADrain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		synctest.Wait()
+		time.Sleep(retryPart)
 		if held := failDrain(t, db); len(held) != 1 || held[0].Kind != bolttable.HolderView {
 			t.Errorf("the failed drain named %v, want the View alone: the deletion left at the drain", held)
 		}
@@ -85,7 +88,72 @@ func TestRetiredDeletionKeepsItsRetryAcrossADrain(t *testing.T) {
 		}
 	})
 	if at := f.began(); len(at) != 2 || at[1].Sub(at[0]) != time.Second {
-		t.Errorf("the deletion's transactions began at %v, want two, the retry one second after the failure: a drain's stop and resume keep the pause", at)
+		t.Errorf("the deletion's transactions began at %v, want two, the retry one second after the failure: a drain %v into the pause keeps its end", at, retryPart)
+	}
+}
+
+// retryPart is how far into the deletion's one-second retry pause a test
+// begins its drain.
+const retryPart = 400 * time.Millisecond
+
+func TestRetiredDeletionStopsWhenADrainMeetsItsFourthFailure(t *testing.T) {
+	path, build := clearedStore(t, 10)
+	rec, logger := newRecorder()
+	var txs atomic.Int32
+	synctest.Test(t, func(t *testing.T) {
+		// The fault's channels are the bubble's, so the parked transaction
+		// is durably blocked.
+		parked, fail := make(chan struct{}), make(chan struct{})
+		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
+			if txs.Add(1) == 4 {
+				close(parked)
+				<-fail
+			}
+			return errFull
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		await(t, parked, "the fourth transaction")
+		inView, leave := make(chan struct{}), make(chan struct{})
+		viewDone := make(chan error, 1)
+		go func() {
+			viewDone <- db.View(t.Context(), func(*bolttable.ReadTx) error {
+				close(inView)
+				<-leave
+				return nil
+			})
+		}()
+		release := sync.OnceFunc(func() { close(leave) })
+		defer release()
+		await(t, inView, "the View")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		closed := make(chan error, 1)
+		go func() { closed <- db.Close(ctx) }()
+		synctest.Wait()
+		close(fail)
+		synctest.Wait()
+		cancel()
+		if de, ok := errors.AsType[*bolttable.DrainError](await(t, closed, "Close")); !ok || len(de.Holders) != 1 || de.Holders[0].Kind != bolttable.HolderView {
+			t.Errorf("the failed drain answered %v, want the View alone: the fourth failure ended the deletion", de)
+		}
+		release()
+		if err := await(t, viewDone, "the View"); err != nil {
+			t.Fatal(err)
+		}
+		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, errFull) {
+			t.Errorf("the deletion answered %v, want its fourth failure", err)
+		}
+		if err := db.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := messages(rec); got["bolttable.retired.retried"] != 3 || got["bolttable.retired.stopped"] != 1 || got["bolttable.retired.deleted"] != 0 {
+		t.Errorf("the deletion logged %v, want three retried, one stopped and no deleted", got)
+	}
+	if n := txs.Load(); n != 4 {
+		t.Errorf("the deletion began %d transactions, want four: the resume after the failed drain starts no fifth", n)
 	}
 }
 
@@ -178,33 +246,45 @@ func (b *blockingLog) Handle(ctx context.Context, r slog.Record) error {
 	return b.recorder.Handle(ctx, r)
 }
 
-func TestRetiredDeletionLogsAfterItLeaves(t *testing.T) {
-	path, build := clearedStore(t, 10)
-	synctest.Test(t, func(t *testing.T) {
-		// The handler's channels are the bubble's, so a Handle waiting on
-		// release is durably blocked.
-		h := &blockingLog{recorder: &recorder{}, name: "bolttable.retired.deleted", entered: make(chan struct{}), release: make(chan struct{})}
-		db, err := openWith(t, path, build, bolttable.Options{Logger: slog.New(h)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		await(t, h.entered, "the deletion's last line")
-		closed := make(chan error, 1)
-		go func() { closed <- db.Close(closeContext(t)) }()
-		synctest.Wait()
-		select {
-		case err := <-closed:
-			if err != nil {
-				t.Errorf("Close while the deletion's last line is held = %v", err)
-			}
-		default:
-			t.Error("Close waited on a deletion that had finished: its last line is logged after it left")
-		}
-		close(h.release)
-		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
-			t.Fatal(err)
-		}
-	})
+func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
+	for _, c := range []struct {
+		name, line string
+		failures   int
+		want       error // the deletion's answer once the line is released
+	}{
+		{name: "its last line", line: "bolttable.retired.deleted"},
+		{name: "a retry's line", line: "bolttable.retired.retried", failures: 1, want: bolttable.ErrClosed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, build := clearedStore(t, 10)
+			f := &failingFirst{n: c.failures}
+			synctest.Test(t, func(t *testing.T) {
+				// The handler's channels are the bubble's, so a Handle waiting
+				// on release is durably blocked.
+				h := &blockingLog{recorder: &recorder{}, name: c.line, entered: make(chan struct{}), release: make(chan struct{})}
+				db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: slog.New(h)}, f.fault))
+				if err != nil {
+					t.Fatal(err)
+				}
+				await(t, h.entered, c.line)
+				closed := make(chan error, 1)
+				go func() { closed <- db.Close(closeContext(t)) }()
+				synctest.Wait()
+				select {
+				case err := <-closed:
+					if err != nil {
+						t.Errorf("Close while the deletion's %s line is held = %v", c.line, err)
+					}
+				default:
+					t.Errorf("Close waited on the deletion's %s line: a drain waits only for its transactions", c.line)
+				}
+				close(h.release)
+				if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, c.want) {
+					t.Errorf("the deletion answered %v once its line was released, want %v", err, c.want)
+				}
+			})
+		})
+	}
 }
 
 func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
@@ -230,6 +310,37 @@ func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 			t.Errorf("the deletion whose goroutine exited answered %v, want ErrMaintenanceExit", err)
 		}
 	})
+}
+
+func TestRetiredDeletionLogsACompletionADrainOverlaps(t *testing.T) {
+	path, build := clearedStore(t, 10)
+	rec, logger := newRecorder()
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan *bolttable.DB)
+		closed := make(chan error, 1)
+		var once sync.Once
+		t.Cleanup(bolttable.SetRetiredTxHook(func(int) {
+			once.Do(func() {
+				db := <-ready
+				go func() { closed <- db.Close(closeContext(t)) }()
+				synctest.Wait()
+			})
+		}))
+		db, err := openWith(t, path, build, bolttable.Options{Logger: logger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready <- db
+		if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+			t.Errorf("the deletion whose last transaction a Close overlapped answered %v, want it finished", err)
+		}
+		if err := await(t, closed, "Close"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := messages(rec)["bolttable.retired.deleted"]; got != 1 {
+		t.Errorf("the deletion logged bolttable.retired.deleted %d times, want once: a drain after its last commit leaves it finished", got)
+	}
 }
 
 func TestOnOpenClearWaitsForAdmission(t *testing.T) {
@@ -282,54 +393,123 @@ func TestOnOpenClearWaitsForAdmission(t *testing.T) {
 }
 
 func TestRetiredDeletionBoundsBucketRemovals(t *testing.T) {
-	cl := clearable()
-	path := createContract(t, cl)
-	writeEngine(t, path, func(tx *bbolt.Tx) error {
-		lib := tx.Bucket(bolttable.LibraryBucket)
-		if err := lib.Put([]byte("attempts"), binary.BigEndian.AppendUint64(nil, 1)); err != nil {
-			return err
+	// retired/1/ holds 2,500 empty buckets: with retired/1/ and retired/
+	// themselves, 2,502 removals, at most 1,000 per transaction.
+	for _, c := range []struct {
+		crash int // the transaction a simulated crash stops before its commit; 0 for none
+		left  int // the empty buckets left under retired/1/ once the deletion stopped
+	}{{crash: 2, left: 1500}, {crash: 3, left: 500}, {}} {
+		name := fmt.Sprintf("a crash at transaction %d", c.crash)
+		if c.crash == 0 {
+			name = "no crash"
 		}
-		r, err := lib.CreateBucket([]byte("retired"))
-		if err != nil {
-			return err
-		}
-		one, err := r.CreateBucket(binary.BigEndian.AppendUint64(nil, 1))
-		if err != nil {
-			return err
-		}
-		for i := range 2500 {
-			if _, err := one.CreateBucket(binary.BigEndian.AppendUint64(nil, uint64(i))); err != nil {
-				return err
+		t.Run(name, func(t *testing.T) {
+			cl := clearable()
+			path := createContract(t, cl)
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				lib := tx.Bucket(bolttable.LibraryBucket)
+				if err := lib.Put([]byte("attempts"), binary.BigEndian.AppendUint64(nil, 1)); err != nil {
+					return err
+				}
+				r, err := lib.CreateBucket([]byte("retired"))
+				if err != nil {
+					return err
+				}
+				one, err := r.CreateBucket(binary.BigEndian.AppendUint64(nil, 1))
+				if err != nil {
+					return err
+				}
+				for i := range 2500 {
+					if _, err := one.CreateBucket(binary.BigEndian.AppendUint64(nil, uint64(i))); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			rec := &retiredTxs{}
+			t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
+			db, err := openWith(t, path, cl, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
+				if st.Kind == bolttabletest.StepRetiredChunk && st.N == c.crash {
+					return bolttabletest.ErrCrash
+				}
+				return nil
+			}}))
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		return nil
+			want := error(nil)
+			if c.crash != 0 {
+				want = bolttabletest.ErrCrash
+			}
+			if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, want) {
+				t.Fatalf("the deletion answered %v, want %v", err, want)
+			}
+			closeDB(t, db)
+			if c.crash != 0 {
+				if left := retiredChildren(t, path); left != c.left {
+					t.Errorf("%d empty buckets left under retired/1/ after %d committed transactions, want %d: each removal is charged to the 1,000-entry bound", left, c.crash-1, c.left)
+				}
+				return
+			}
+			if txs := rec.seen(); len(txs) != 3 {
+				t.Errorf("the deletion removed 2,502 empty buckets in %d transactions, want 3", len(txs))
+			}
+			if n, b := retiredKeys(t, path); n != 0 || b {
+				t.Errorf("after the deletion: %d retired keys, buckets %v, want none", n, b)
+			}
+		})
+	}
+}
+
+// retiredChildren counts the buckets under retired/1/ of the closed store.
+func retiredChildren(t *testing.T, path string) (n int) {
+	t.Helper()
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		one := tx.Bucket(bolttable.LibraryBucket).Bucket([]byte("retired")).Bucket(binary.BigEndian.AppendUint64(nil, 1))
+		return one.ForEach(func(_, v []byte) error {
+			if v == nil {
+				n++
+			}
+			return nil
+		})
 	})
-	rec := &retiredTxs{}
-	t.Cleanup(bolttable.SetRetiredTxHook(rec.record))
-	db, err := openWith(t, path, cl, bolttable.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
-	if txs := rec.seen(); len(txs) != 3 {
-		t.Errorf("the deletion removed 2,502 empty buckets in %d transactions, want 3: each removal is charged to the 1,000-entry bound", len(txs))
-	}
-	if n, b := retiredKeys(t, path); n != 0 || b {
-		t.Errorf("after the deletion: %d retired keys, buckets %v, want none", n, b)
-	}
+	return n
 }
 
 func TestRetiredDeletionCountsCommittedRows(t *testing.T) {
 	path, build := clearedStore(t, 10)
+	// A first open clears the table and its deletion crashes before its
+	// commit, so the closed store holds every retired key.
+	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
+		if st.Kind == bolttabletest.StepRetiredChunk {
+			return bolttabletest.ErrCrash
+		}
+		return nil
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
+		t.Fatalf("the first open's deletion answered %v, want its crash", err)
+	}
+	closeDB(t, db)
+	want, _ := retiredKeys(t, path)
+	// The reopen's first deletion transaction fails in the engine's commit,
+	// before its meta write, so its keys never left the store.
+	var armed atomic.Bool
+	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
+		if armed.CompareAndSwap(true, false) {
+			return errFull
+		}
+		return commit()
+	}))
 	rec, logger := newRecorder()
-	f := &failingFirst{n: 1}
-	txs := &retiredTxs{}
-	t.Cleanup(bolttable.SetRetiredTxHook(txs.record))
 	synctest.Test(t, func(t *testing.T) {
-		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, f.fault))
+		var once sync.Once
+		db, err := openWith(t, path, build, retiredFault(bolttable.Options{Logger: logger}, func() error {
+			once.Do(func() { armed.Store(true) })
+			return nil
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,9 +523,8 @@ func TestRetiredDeletionCountsCommittedRows(t *testing.T) {
 			rows = append(rows, attrs(r)["rows"].String())
 		}
 	}
-	keys := txs.seen()
-	if len(keys) != 2 || keys[0] != keys[1] || !slices.Equal(rows, []string{strconv.Itoa(keys[1])}) {
-		t.Errorf("the deletion's transactions deleted %v keys and it logged rows %v, want two equal transactions and the second's count alone: the failed one rolled back", keys, rows)
+	if got := messages(rec)["bolttable.retired.retried"]; want == 0 || got != 1 || !slices.Equal(rows, []string{strconv.Itoa(want)}) {
+		t.Errorf("the deletion of %d retired keys logged %d retries and rows %v, want one retry and %d: the failed commit's keys count once, when they commit", want, got, rows, want)
 	}
 }
 
@@ -404,6 +583,11 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 		}
 		if waiting {
 			await(t, ended, "the deletion")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if err := db.Update(ctx, func(tx *bolttable.Tx) error { return users.Put(tx, 2, &row{N: 2}) }); !errors.Is(err, bolttable.ErrWriteFenced) {
+			t.Errorf("an Update after the app's callback answered %v, want the fence at once: the unknown library commit queued no delivery", err)
 		}
 		_ = db.Close(closeContext(t))
 	})

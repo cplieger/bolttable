@@ -51,7 +51,7 @@ var (
 var errAbandoned = errors.New("the engine's rollback panicked")
 
 // beginWrite begins an engine write transaction; the caller holds the
-// writer.
+// writer. A test's ID observer that ends the goroutine rolls it back.
 func (h *handle) beginWrite() (*physical, error) {
 	if h.ws.abandoned.Load() {
 		return nil, h.beginFailure("begin a write transaction", errAbandoned)
@@ -60,10 +60,18 @@ func (h *handle) beginWrite() (*physical, error) {
 	if err != nil {
 		return nil, h.beginFailure("begin a write transaction", err)
 	}
+	p := &physical{tx: tx, keep: h.keep, panicked: h.abandon}
 	if txIDHook != nil {
+		observed := false
+		defer func() {
+			if !observed {
+				p.rollback()
+			}
+		}()
 		txIDHook(tx.ID())
+		observed = true
 	}
-	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
+	return p, nil
 }
 
 // abandon marks h's engine abandoned after its rollback panicked: the
@@ -113,16 +121,25 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 }
 
 // rollback rolls the engine transaction back once; a panic in the
-// engine's rollback goes to p.panicked and stays in p.rolled.
+// engine's rollback goes to p.panicked and stays in p.rolled. A rollback
+// that ends the goroutine goes to p.panicked too, since it may leave the
+// engine's writer lock held.
 func (p *physical) rollback() {
 	if p.ended {
 		return
 	}
 	p.ended = true
+	returned := false
+	defer func() {
+		if !returned {
+			p.panicked(recoveredPanic(Goexit{}))
+		}
+	}()
 	if pe := rollbackEngine(p.tx); pe != nil {
 		p.rolled = pe
 		p.panicked(pe)
 	}
+	returned = true
 }
 
 // answer is err, the answer of the call that owns p, joined with the

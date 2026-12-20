@@ -124,14 +124,14 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn, nil)
 }
 
-// Close stops admission, waits for the calls, pins and callbacks in
-// flight within ctx, which must carry a deadline (else ErrMisuse), closes
-// the file and releases the lease Open took; ctx ending first answers a
-// *DrainError and the handle keeps serving. A second Close returns nil. A
-// failed engine close wraps ErrCloseFailed; a fenced open answers its
-// *WriteFenceError, joined with that error. A ctx of this open's
-// transaction or callback answers ErrReentrant; a Live's open, pinned or a
-// hook's, ErrMisuse.
+// Close stops admission, waits within ctx, which must carry a deadline
+// (else ErrMisuse), for the calls, pins, callbacks and library
+// transactions in flight, closes the file and releases the lease Open
+// took; ctx ending first answers a *DrainError and the handle keeps
+// serving. A second Close returns nil. A failed engine close wraps
+// ErrCloseFailed; a fenced open answers its *WriteFenceError, joined with
+// that error. A ctx of this open's transaction or callback answers
+// ErrReentrant; a Live's open, pinned or a hook's, ErrMisuse.
 func (db *DB) Close(ctx context.Context) error {
 	if db.live != nil {
 		return fmt.Errorf("%w: Close of a DB a Live owns", ErrMisuse)

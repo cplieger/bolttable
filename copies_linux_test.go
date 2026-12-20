@@ -1079,14 +1079,18 @@ func TestTakeCopyEndsWithItsContext(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		panics bool
-	}{{"an Err that answers context.Canceled", false}, {"an Err that panics", true}} {
+		rows   uint64 // of 1 MiB each: 20 take the copy past one commit, so its walk begins a second transaction; 1 ends it in its pending file's commit
+	}{
+		{"an Err that answers context.Canceled, in the walk", false, 20},
+		{"an Err that panics, in the walk", true, 20},
+		{"an Err that answers context.Canceled, in the pending file's commit", false, 1},
+		{"an Err that panics, in the pending file's commit", true, 1},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := newStore(t)
-			// Over one commit of the copy, so its walk begins a second
-			// transaction after the first commit.
 			writeEngine(t, path, func(tx *bbolt.Tx) error {
 				v := make([]byte, 1<<20)
-				for k := range uint64(20) {
+				for k := range c.rows {
 					if err := usersRows(tx).Put(rowKey(k), v); err != nil {
 						return err
 					}

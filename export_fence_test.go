@@ -1,5 +1,7 @@
 package bolttable
 
+import "runtime"
+
 // SetLatchHook calls f at each step of the fence latch, after the step:
 // 2 once the gap delivery is appended, 3 once the fence is published.
 func SetLatchHook(f func(step int)) (restore func()) {
@@ -36,5 +38,14 @@ func SetRollbackPanic() (restore func()) {
 		_ = rollback()
 		panic("engine rollback")
 	}
+	return func() { rollbackHook = prev }
+}
+
+// SetRollbackGoexitFirst makes every engine rollback of a write
+// transaction end its goroutine through runtime.Goexit before it runs,
+// leaving the engine's writer lock held, until restore is called.
+func SetRollbackGoexitFirst() (restore func()) {
+	prev := rollbackHook
+	rollbackHook = func(func() error) error { runtime.Goexit(); return nil }
 	return func() { rollbackHook = prev }
 }

@@ -217,7 +217,7 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 				_ = e.Close()
 			}
 		}()
-		work, _, cerr := copyStore(ctx, e, p.work, "copy", "install", lg)
+		work, _, cerr := copyStore(ctx, e, p.work, "install", lg)
 		closing = true
 		if xerr := engineCause(engineClose(e.Close)); cerr == nil && xerr != nil {
 			cerr = fmt.Errorf("%w: %w", ErrCloseFailed, xerr)
@@ -261,7 +261,7 @@ var upgradeCopyHook func(name string)
 // keep. It answers the published copy's path, and ended as copyStore
 // does.
 func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (path string, ended bool, err error) {
-	work, ended, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
+	work, ended, err := copyStore(ctx, e, p.work, "upgrade", lg)
 	if err != nil {
 		return "", ended, err
 	}

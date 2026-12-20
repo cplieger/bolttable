@@ -37,8 +37,10 @@ type Faults struct {
 	// AfterMeta is asked once per physical commit that succeeded, library
 	// transactions included. true makes it answer as if its sync failed
 	// after the meta write: the commit is on disk, every call of it
-	// answers an error wrapping ErrCommitUnknown, its revisions are
-	// delivered as one gap change, and the open is fenced.
+	// answers an error wrapping ErrCommitUnknown, and the open is fenced.
+	// The app revisions it reserved are delivered as one gap change; a
+	// library transaction, which reserves none, fences over the changes
+	// already queued for delivery.
 	AfterMeta func(c Commit) bool
 
 	// BeforeMeta observes each physical commit attempt, library

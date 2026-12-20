@@ -807,3 +807,48 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteHookGoexitLeavesNoEngineWriterHeld(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func() (restore func())
+		want []error // what Close answers once the goroutine is gone
+	}{
+		{
+			name: "the transaction ID observer",
+			set: func() func() {
+				var once sync.Once
+				return bolttable.SetTxIDRecorder(func(int) { once.Do(runtime.Goexit) })
+			},
+		},
+		{
+			name: "the engine rollback",
+			set:  bolttable.SetRollbackGoexitFirst,
+			want: []error{bolttable.ErrWriteFenced, bolttable.ErrCloseFailed},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			restore := sync.OnceFunc(c.set())
+			t.Cleanup(restore)
+			exited := make(chan struct{})
+			go func() {
+				defer close(exited)
+				_ = f.db.Update(t.Context(), func(*bolttable.Tx) error { return errMemberFails })
+			}()
+			await(t, exited, "the Update's goroutine")
+			restore()
+			closed := make(chan error, 1)
+			go func() { closed <- f.db.Close(closeContext(t)) }()
+			err := await(t, closed, "Close: it waits forever on the engine writer lock the goroutine left")
+			if len(c.want) == 0 && err != nil {
+				t.Errorf("Close = %v, want nil: the observer's exit rolled its transaction back", err)
+			}
+			for _, w := range c.want {
+				if !errors.Is(err, w) {
+					t.Errorf("Close = %v, want %v: the rollback's exit abandons the engine and fences the open", err, w)
+				}
+			}
+		})
+	}
+}

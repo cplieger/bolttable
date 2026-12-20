@@ -1027,6 +1027,8 @@ func failDrain(t *testing.T, db *bolttable.DB) []bolttable.Holder {
 			return nil
 		})
 	}()
+	release := sync.OnceFunc(func() { close(leave) })
+	defer release()
 	<-inView
 	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 	defer cancel()
@@ -1039,7 +1041,7 @@ func failDrain(t *testing.T, db *bolttable.DB) []bolttable.Holder {
 	if !ok || !errors.Is(err, context.Canceled) {
 		t.Fatalf("the Close with a View in flight = %v, want its drain failed by its cancelled context", err)
 	}
-	close(leave)
+	release()
 	if err := <-viewDone; err != nil {
 		t.Fatal(err)
 	}

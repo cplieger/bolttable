@@ -235,14 +235,28 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		closeAtEnd(t, db)
 		tr.waitFirst(t)
 
+		// The trim leaves while the fencing commit still holds the writer.
+		var during error
+		restore := sync.OnceFunc(bolttable.SetLatchHook(func(step int) {
+			if step == 3 {
+				ctx, cancel := context.WithTimeout(t.Context(), watchdog/2)
+				defer cancel()
+				during = bolttable.WaitLogTrim(ctx, db)
+			}
+		}))
+		defer restore()
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()
 			blockedIn(t, "select", "bolttable/v2.(*writer).acquireUntil(", "bolttable/v2.(*DB).maintain(")
 			unknown.Store(true)
 			return putRow(users, 2, 2)(tx)
 		})
+		restore()
 		wantUnknown(t, "the app commit", err)
 		fe := fenceOf(t, db)
+		if got, ok := errors.AsType[*bolttable.WriteFenceError](during); !ok || got != fe {
+			t.Errorf("while the fencing commit held the writer the open's trim answered %v, want it stopped by the open's fence", during)
+		}
 		if got, ok := errors.AsType[*bolttable.WriteFenceError](join(t, "the log trim", bolttable.WaitLogTrim, db)); !ok || got != fe {
 			t.Errorf("the open's trim stopped with %v, want the open's fence", got)
 		}

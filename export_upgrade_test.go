@@ -62,6 +62,11 @@ func waitMaintenance(ctx context.Context, db *DB, m *maintenance) (joined bool, 
 	case <-run.done:
 		return true, run.err
 	case <-ctx.Done():
+	}
+	select {
+	case <-run.done:
+		return true, run.err
+	default:
 		return false, ctx.Err()
 	}
 }

@@ -286,7 +286,9 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 				}
 			case <-time.After(watchdog):
 				_ = cmd.Process.Kill()
-				await(t, done, "the killed child's end")
+				if _, ok := receive(done); !ok {
+					abortStray(t, "the faulting child outlived its kill")
+				}
 				t.Fatal("child still ran at the watchdog after the fault")
 			}
 		})

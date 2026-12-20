@@ -170,8 +170,7 @@ func (db *DB) place(p *physical, library bool) {
 // p.out: its runs' callbacks for a commit with no failure, an unknown
 // commit's gap, or else a delivery that only waits for the chain's last;
 // a library commit delivers nothing. Then the fences over the barrier a
-// refused writer waits for: one fence, its cause a rollback incident's
-// before the commit's own.
+// refused writer waits for.
 func (db *DB) publish(p *physical, library bool) {
 	p.inStep = false
 	delivered := db.writer.tail

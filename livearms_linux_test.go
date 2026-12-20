@@ -147,7 +147,13 @@ func liveEntryPoints(t *testing.T, cases []entryPointCase) {
 	t.Cleanup(unholdOnce)
 	committed := make(chan error, 1)
 	go func() { committed <- l.Update(t.Context(), putRow(users, 1, 1)) }()
-	await(t, held, "the held write's engine commit")
+	if _, ok := receive(held); !ok {
+		unholdOnce()
+		if _, ok := receive(committed); !ok {
+			abortStray(t, "the held write never reached its commit hook nor returned")
+		}
+		t.Fatal("the held write's engine commit never came")
+	}
 	restore()
 	forwarders := []entryPointCase{
 		{name: "View", call: func(ctx context.Context, _ *bolttable.DB) error { return l.View(ctx, viewNothing) }},

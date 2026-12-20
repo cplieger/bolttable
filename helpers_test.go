@@ -21,11 +21,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog bounds every wait on another goroutine, a poll, a process or
-// a library wait, made through the helpers below, so the failure names
-// what never came; it is never a verdict. A synchronous call is made
-// directly, cleanups included: the binary's -timeout ends a hang inside
-// one and names the running test with every goroutine's stack.
+// watchdog bounds the waits made through the helpers below, whose
+// failure names what never came; it is never a verdict. No call or wait
+// needs a bound of its own: the binary's -timeout ends a hang anywhere and
+// names the running test with every goroutine's stack. A bounded wait that
+// gives up on a worker or child that may still run ends the binary
+// (abortStray) before anything restores what that worker touches.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -125,7 +126,7 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 	defer cancel()
 	err := c.Close(ctx)
 	if _, outlived := errors.AsType[*bolttable.DrainError](err); outlived {
-		workerOutlived(t, "a worker outlived the store's Close")
+		abortStray(t, "a worker outlived the store's Close")
 	}
 	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
 		t.Errorf("the store's Close: %v", err)
@@ -139,18 +140,18 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) {
 		"the change log's trim":       bolttable.WaitLogTrim,
 	} {
 		if joined, err := wait(ctx, db); !joined {
-			workerOutlived(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
+			abortStray(t, fmt.Sprintf("%s outlived the store's Close: %v", what, err))
 		}
 	}
 }
 
-// workerOutlived fails the test, then ends the binary: a worker that
-// outlived its store's Close may still call a hook the test restores
-// next. The panic reports the test and its output first.
-func workerOutlived(t testing.TB, why string) {
+// abortStray reports why under the test's name and ends the binary at
+// once: a panic would still run the cleanups that restore what a stray
+// worker or child may touch.
+func abortStray(t testing.TB, why string) {
 	t.Helper()
-	t.Error(why)
-	panic(t.Name() + ": " + why)
+	fmt.Printf("--- FAIL: %s (stray)\n    %s\n", t.Name(), why)
+	os.Exit(1)
 }
 
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
@@ -353,7 +354,7 @@ func startChild(t *testing.T, action, path string) {
 		if werr, ok := receive(exited); ok { // stderr is complete only once Wait returned
 			t.Fatalf("child %s answered %q, then %v: %s", action, line, werr, stderr.String())
 		}
-		t.Fatalf("child %s answered %q and outlived its kill", action, line)
+		abortStray(t, fmt.Sprintf("child %s answered %q and outlived its kill", action, line))
 	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
@@ -363,7 +364,7 @@ func startChild(t *testing.T, action, path string) {
 			_ = cmd.Process.Kill()
 			t.Errorf("child %s still ran at the watchdog after its stdin closed", action)
 			if _, ok := receive(exited); !ok {
-				t.Errorf("child %s outlived its kill", action)
+				abortStray(t, "child "+action+" outlived its kill")
 			}
 		case werr != nil:
 			t.Errorf("child %s: %v: %s", action, werr, stderr.String())

@@ -32,8 +32,8 @@ func SetEngineOpen(f func(path string, mode os.FileMode, o *bbolt.Options) (*bbo
 	return func() { engineOpen = prev }
 }
 
-// SetEngineClose makes f answer in place of each engine close, given the
-// real close's answer, until restore.
+// SetEngineClose makes f answer in place of each close made through
+// engineClose, given the real close's answer, until restore.
 func SetEngineClose(f func(err error) error) (restore func()) {
 	prev := engineCloseHook
 	engineCloseHook = f

@@ -164,6 +164,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		err = seam.RewriteLayout(lock, 1)
 		if rerr := lock.Release(); !errors.Is(rerr, bolttable.ErrMisuse) {
 			t.Errorf("Release beside the open DB after the refused rewrite = %v, want ErrMisuse", rerr)

@@ -112,7 +112,7 @@ func openStore(t *testing.T, path string) *bolttable.DB {
 	return db
 }
 
-// closeDB is closeJoined for a test that goes on after the close.
+// closeDB is closeJoined failing the test on any close error.
 func closeDB(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if err := closeJoined(t, db); err != nil {
@@ -340,6 +340,7 @@ func TestOptionsAreCopiedOnAccept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	o.Name = "changed"
 	closeDB(t, db)
 	err = db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
@@ -467,6 +468,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			closeAtEnd(t, db)
 			return db, func() { closeDB(t, db) }
 		}},
 		{"Open", false, func(t *testing.T, path string) (*bolttable.DB, func()) {
@@ -739,21 +741,22 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		}
 	})
 	for _, c := range []struct {
-		open     func(path string, s *bolttable.Schema, l *bolttable.Lock)
+		open     func(t *testing.T, path string, s *bolttable.Schema, l *bolttable.Lock)
 		name     string
 		readOnly bool // the engine open that ends its goroutine
 		lock     bool
 	}{
-		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
-			_, _ = bolttable.Open(context.Background(), path, s, storeOptions())
+		{func(t *testing.T, path string, s *bolttable.Schema, _ *bolttable.Lock) {
+			db, _ := bolttable.Open(context.Background(), path, s, storeOptions())
+			closeIfOpen(t, db)
 		}, "Open", false, false},
-		{func(path string, s *bolttable.Schema, _ *bolttable.Lock) {
+		{func(_ *testing.T, path string, s *bolttable.Schema, _ *bolttable.Lock) {
 			_, _ = bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
 		}, "OpenReadOnly", true, false},
-		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+		{func(_ *testing.T, _ string, _ *bolttable.Schema, l *bolttable.Lock) {
 			_, _ = l.TakeCopy(context.Background(), gen)
 		}, "TakeCopy's read of the live file", true, true},
-		{func(_ string, _ *bolttable.Schema, l *bolttable.Lock) {
+		{func(_ *testing.T, _ string, _ *bolttable.Schema, l *bolttable.Lock) {
 			_, _ = l.TakeCopy(context.Background(), gen)
 		}, "TakeCopy's write of the copy", false, true},
 	} {
@@ -776,7 +779,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				c.open(path, s, l)
+				c.open(t, path, s, l)
 			}()
 			<-ended
 			if ours != 1 {
@@ -915,6 +918,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a writable Open under the Lock beside the reader: %v", err)
 		}
+		closeAtEnd(t, db)
 		err = db.View(t.Context(), func(tx *bolttable.ReadTx) error {
 			if v, ok := bolttable.TxGet(tx, []byte("new")); !ok || string(v) != "staged" {
 				return errors.New("the writable open does not read the installed file")
@@ -1105,7 +1109,10 @@ func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	t.Cleanup(restore)
 	o := storeOptions()
 	o.Lock = lock
-	exitsUnanswered(t, "Open", func() { _, _ = bolttable.Open(t.Context(), path, storeSchema(t), o) })
+	exitsUnanswered(t, "Open", func() {
+		db, _ := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		closeIfOpen(t, db)
+	})
 	restore()
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release after the ended Open = %v, want nil: the open still holds the Lock", err)

@@ -474,6 +474,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		if got := report(t, db); len(got) != 0 {
 			got[0].Grant = "changed by the caller"
 		}
@@ -499,6 +500,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		got := report(t, db)
 		closeDB(t, db)
 		if !slices.Contains(got, bolttable.PathReach{PathKind: "data", Grant: "unproven"}) {
@@ -541,6 +543,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		got := report(t, db)
 		closeDB(t, db)
 		if want := wantReach(t, path); !slices.Equal(got, want) || !slices.ContainsFunc(got, func(r bolttable.PathReach) bool { return r.PathKind == "lock" }) {
@@ -573,6 +576,7 @@ func createWithEnsure(t *testing.T, fake *gofilesafe.Reach, mode os.FileMode) (p
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	listed = slices.DeleteFunc(report(t, db), func(r bolttable.PathReach) bool { return r.PathKind != "directory" })
 	closeDB(t, db)
 	return private, reachLines(t, rec, filepath.Dir(path))["private_dir"], listed
@@ -624,6 +628,7 @@ func TestAReachProbeThatFailsReadsUnproven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	got := report(t, db)
 	closeDB(t, db)
 	lines := reachLines(t, rec, filepath.Dir(path))

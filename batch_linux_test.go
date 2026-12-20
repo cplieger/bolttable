@@ -644,9 +644,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 			t.Errorf("the members ran %d times, want 1: no rerun and no solo run", n)
 		}
 		wantFenced(t, "the next Update", f.db.Update(t.Context(), func(tx *bolttable.Tx) error { return f.users.Insert(tx, 9, &user{Name: "y"}) }))
-		if err := f.db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-			t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
-		}
+		closeAbandoned(t, f.db)
 		restore()
 	})
 	t.Run("a member refused by an earlier member's staged write", func(t *testing.T) {
@@ -664,6 +662,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 			t.Fatalf("the second Insert = %v, want ErrExists", refused)
 		}
 		wantRolledBack(t, "the refused member", err)
+		closeAbandoned(t, f.db)
 		restore()
 	})
 	t.Run("a poisoned member whose context ended", func(t *testing.T) {
@@ -687,6 +686,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 			t.Errorf("the poisoned member = %v, want ctx.Err() joined with the rollback's *PanicError, not its fault %v or its refusal", err, fault)
 		}
 		wantRolledBack(t, "the member left", await(t, got[1], "the member left"))
+		closeAbandoned(t, f.db)
 		restore()
 	})
 	t.Run("a member whose fn panicked", func(t *testing.T) {
@@ -700,6 +700,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		if runs != 1 {
 			t.Errorf("the member ran %d times, want no solo run", runs)
 		}
+		closeAbandoned(t, db)
 		restore()
 	})
 	t.Run("a member whose fn panicked after its context ended", func(t *testing.T) {
@@ -713,6 +714,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrCommit) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
 			t.Errorf("the member = %v, want ctx.Err() joined with the rollback's *PanicError alone", err)
 		}
+		closeAbandoned(t, db)
 		restore()
 	})
 	t.Run("a member that called Goexit and its siblings", func(t *testing.T) {
@@ -734,6 +736,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		if n := runs.Load(); n != 2 {
 			t.Errorf("the members ran %d times, want 2: no rerun and no solo run", n)
 		}
+		closeAbandoned(t, db)
 		restore()
 	})
 	t.Run("a stamp write that failed", func(t *testing.T) {
@@ -748,6 +751,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 				t.Errorf("member %d = %v, want the stamp's ErrReadFault joined once with the rollback's *PanicError", i, err)
 			}
 		}
+		closeAbandoned(t, db)
 		restore()
 	})
 	t.Run("a commit the engine may have finished", func(t *testing.T) {
@@ -774,6 +778,7 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 				t.Errorf("member %d's panics = %v, want the engine's and the rollback's once each", i, vs)
 			}
 		}
+		closeAbandoned(t, db)
 		restore()
 	})
 }

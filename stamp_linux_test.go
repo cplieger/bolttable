@@ -497,6 +497,7 @@ func stampStore(t *testing.T, b []byte, logger *slog.Logger) (*fixture, *bolttab
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	putRecord(t, db, b)
 	o := storeOptions()
 	o.Logger = logger

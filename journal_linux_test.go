@@ -37,6 +37,7 @@ func init() {
 		if err != nil {
 			return err
 		}
+		closeAtEnd(t, db)
 		entries := pendingOf(t, db)
 		closeDB(t, db)
 		return fmt.Errorf("entries %+v, stored %q", entries, journalBytes(t, path))

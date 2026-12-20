@@ -196,6 +196,7 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				closeAtEnd(t, db)
 				time.Sleep(2*time.Second + time.Second/2)
 				synctest.Wait()
 				inUpdate, leave := make(chan struct{}), make(chan struct{})
@@ -662,6 +663,7 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		synctest.Wait()
 		unknown.Store(true)
 		updated := make(chan error, 1)

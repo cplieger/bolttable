@@ -151,6 +151,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		if err := l.Release(); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Release while a DB runs under the Lock = %v, want ErrMisuse", err)
 		}
@@ -438,6 +439,7 @@ func TestPathRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		t.Chdir(elsewhere)
 		closeDB(t, db)
 		if _, err := os.Lstat(filepath.Join(here, "rel.db")); err != nil {

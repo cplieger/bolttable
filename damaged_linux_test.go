@@ -695,6 +695,7 @@ func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	f.db = db
 	seedUsers(t, f)
 	if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -757,8 +758,8 @@ func TestDeleteUnparsableRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.db = db
 		closeAtEnd(t, db)
+		f.db = db
 		if _, ok := storedRow(t, db, f.users, u64(1)[:7]); ok {
 			t.Error("the unparsable row is still stored")
 		}
@@ -869,6 +870,7 @@ func TestDeleteUnparsableRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("a Lock that backs an open = %v, want ErrLocked", err)
 		}

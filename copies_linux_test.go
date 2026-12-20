@@ -605,6 +605,7 @@ func TestLockInstall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		stageAt(t, staged, "new")
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
@@ -881,6 +882,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
 		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {

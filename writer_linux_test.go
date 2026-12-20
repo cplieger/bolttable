@@ -668,10 +668,11 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, _ = bolttable.Create(context.Background(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error {
+			db, _ := bolttable.Create(context.Background(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error {
 				runtime.Goexit()
 				return nil
 			})
+			closeIfOpen(t, db)
 		}()
 		await(t, done, "the leaving goroutine's end")
 		wantNoDataFile(t, path)
@@ -807,6 +808,7 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 				t.Errorf("Update = %v, want %v joined once with the rollback's *PanicError", err, c.want)
 			}
 			wantFenced(t, "the next Update", db.Update(t.Context(), putX))
+			closeAbandoned(t, db)
 		})
 	}
 }

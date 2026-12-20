@@ -67,7 +67,11 @@ func (b ownerBuild) schema(t *testing.T) (*bolttable.Schema, *bolttable.Table[[]
 func (b ownerBuild) open(t *testing.T, path string) (*bolttable.DB, error) {
 	t.Helper()
 	s, _ := b.schema(t)
-	return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
+	if db != nil {
+		closeAtEnd(t, db)
+	}
+	return db, err
 }
 
 func (b ownerBuild) opens(t *testing.T, path string) {
@@ -149,6 +153,7 @@ func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	if err := update(t, db, func(tx *bolttable.Tx) error {
 		return blobs.Put(tx, blobKey(1, "a"), &bolttable.Blob{Base: blobBase, Data: []byte("kept")})
 	}); err != nil {

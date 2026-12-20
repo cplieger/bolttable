@@ -530,6 +530,7 @@ var pathFreeFailures = []failure{
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
 		}))
@@ -545,6 +546,7 @@ var pathFreeFailures = []failure{
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		t.Cleanup(bolttable.SetEngineClose(func(error) error {
 			return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})
 		}))

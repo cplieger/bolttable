@@ -494,6 +494,7 @@ var storedNameArms = []storedBytesCase{
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		var g bolttable.Generation
 		epoch := db.Epoch()
 		copy(g[:], epoch[:])

@@ -28,7 +28,7 @@ type physical struct {
 	stamp    int64
 	writes   int
 	keep     uint64 // the handle's, which logChange and logMark trim by
-	ended    bool   // the engine transaction is over: rolled back, or committed by the engine
+	ended    bool   // no rollback follows: the transaction was rolled back, or the engine committed it
 	inStep   bool   // a DB's commit step runs, until its placement
 	cleared  bool   // a run's Tx.Clear moved buckets into the retired area
 	stamped  bool
@@ -60,6 +60,14 @@ type commitResult struct {
 
 // fences reports whether r fences the open.
 func (r commitResult) fences() bool { return r.state == commitInterrupted || r.state == commitUnknown }
+
+// code is the log code of r's fence.
+func (r commitResult) code() string {
+	if r.state == commitInterrupted {
+		return "commit_interrupted"
+	}
+	return "commit_unknown"
+}
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
 // write transaction a writer begins, commitHook runs every engine Commit
@@ -183,20 +191,23 @@ func (db *DB) publish(p *physical, library bool) {
 	}
 }
 
-// fence publishes p's fences over delivered.
+// fence publishes p's one fence over delivered, its cause a rollback
+// incident's, which drops an interrupted or unknown commit's own, else
+// that commit's.
 func (db *DB) fence(p *physical, library bool, delivered <-chan struct{}) {
-	var labels []string
-	if !library {
-		labels = runLabels(p.runs)
-	}
-	if p.incident != nil {
-		db.latch(p.incident, "rollback_panic", nil, delivered)
-	}
-	switch p.res.state {
-	case commitInterrupted:
-		db.latch(p.res.err, "commit_interrupted", labels, delivered)
-	case commitUnknown:
-		db.latch(p.res.err, "commit_unknown", labels, delivered)
+	switch own := p.res.fences(); {
+	case p.incident != nil:
+		dropped := ""
+		if own {
+			dropped = p.res.code()
+		}
+		db.latch(p.incident, "rollback_panic", nil, delivered, dropped)
+	case own:
+		var labels []string
+		if !library {
+			labels = runLabels(p.runs)
+		}
+		db.latch(p.res.err, p.res.code(), labels, delivered, "")
 	}
 }
 
@@ -225,12 +236,8 @@ func (p *physical) handOff() *delivery {
 	return d
 }
 
-// errCommitCut answers the calls of a commit whose attempt ended its
-// goroutine before the outcome was placed.
 var errCommitCut = fmt.Errorf("%w: the commit step ended before its outcome was known", ErrCommitUnknown)
 
-// errNoWriteRollback answers the calls of a transaction with no write
-// whose rollback panicked or ended its goroutine.
 var errNoWriteRollback = fmt.Errorf("%w: the rollback of a transaction with no write panicked or ended its goroutine", ErrCommit)
 
 // rollback rolls the engine transaction back once; a panic in the
@@ -260,10 +267,10 @@ func (p *physical) answer(err error) error {
 	return err
 }
 
-// rollbackEngine calls the engine's Rollback through rollbackHook when a
-// test set one, and itself when that hook returned without calling it, so
-// a returning hook never leaves the engine's writer lock held; it answers
-// a panic inside it. Either a panic or a Goexit there may leave the lock
+// rollbackEngine calls the engine's Rollback once, through rollbackHook
+// when a test set one and itself when that hook returned without it, so a
+// returning hook never leaves the engine's writer lock held; it answers a
+// panic inside it. Either a panic or a Goexit there may leave the lock
 // held, so it first goes to abandon, exited telling the two apart: a
 // Goexit's report before the goroutine unwinds past this call, so every
 // owner's clean-up sees the engine abandoned.
@@ -276,16 +283,17 @@ func rollbackEngine(tx *bbolt.Tx, abandon func(pe *PanicError, exited bool)) *Pa
 	}()
 	pe := enginePanic(catch(func() {
 		ran := false
+		var rerr error
 		rollback := func() error {
-			ran = true
-			return tx.Rollback()
+			if !ran {
+				ran, rerr = true, tx.Rollback()
+			}
+			return rerr
 		}
 		if rollbackHook != nil {
 			_ = rollbackHook(rollback)
 		}
-		if !ran {
-			_ = rollback()
-		}
+		_ = rollback()
 	}))
 	returned = true
 	if pe != nil {
@@ -384,15 +392,13 @@ func (p *physical) flag(table, code string) {
 	}
 }
 
-// commitEngine commits tx through hook, nil for none, keeping *st current
-// so an exit anywhere leaves it readable: in flight from the call,
-// commitEngineOK once the engine's own Commit returns nil (*ended set
-// then), in flight again once a failure returns or escapes, before the
-// failure is read, since reading an error or a panic value runs its
-// methods. A hook's nil when the engine did not commit is
-// errHookNoCommit. recovered reports a fault or a panic in the call: a
-// memory fault reading a page answers ErrReadFault, any other panic its
-// *PanicError, and a returned error its engineCause.
+// commitEngine commits tx through hook, nil for none. *st is in flight
+// until the engine's own Commit returns nil, then commitEngineOK, and in
+// flight again as soon as a failure returns or escapes, before the
+// failure's value is read, so an exit anywhere leaves it placed. A memory
+// fault answers ErrReadFault, any other panic its *PanicError, an error
+// its engineCause, and a hook's nil with no engine commit
+// errHookNoCommit.
 func commitEngine(tx *bbolt.Tx, hook func(func() error) error, st *commitState, ended *bool) (recovered bool, cause error) {
 	*st = commitInFlight
 	commit := func() error {

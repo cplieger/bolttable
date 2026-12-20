@@ -646,7 +646,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 					}
 				}
 				if n, want := x.fired.Load()+log.exits.Load(), max(c.exits, 1); n != want {
-					t.Fatalf("the exit points ended %d goroutines, want %d", n, want)
+					t.Fatalf("the exit points made %d exit calls, want %d", n, want)
 				}
 				for k := 1; k <= members; k++ {
 					if n := runs[k].Load(); n != 1 {
@@ -911,16 +911,19 @@ func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 
 // TestRollbackIncidentFenceWaitsForTheGap fails an app commit's engine
 // Commit, panics its rollback and fails the meta check's read, so the
-// commit is unknown: a writer that arrives while the meta check runs is
-// refused only once the commit's gap was delivered, and the fence's cause
-// is the rollback's panic, the first incident.
+// commit is unknown. A writer that arrives during the meta check is not
+// refused then, nor while the gap's delivery runs, only once it finished,
+// and the fence's cause is the rollback's panic, the first incident.
 func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var gap atomic.Bool
+		entered, leave := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(leave) })
+		defer release()
 		o := storeOptions()
 		o.OnCommit = func(_ context.Context, c bolttable.Change) {
 			if c.Reserved != nil && c.Reserved.Kind == bolttable.ReservedGap {
-				gap.Store(true)
+				close(entered)
+				<-leave
 			}
 		}
 		db, users := callbackStore(t, o)
@@ -939,36 +942,32 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 			}
 			return nil
 		}))
-		type answer struct {
-			err      error
-			afterGap bool
+		refused := make(chan error, 1)
+		pending := func(when string) {
+			synctest.Wait()
+			select {
+			case err := <-refused:
+				t.Errorf("the arriving writer answered %v %s, want it refused only once the gap's delivery finished", err, when)
+				refused <- err
+			default:
+			}
 		}
-		refused := make(chan answer, 1)
-		early := false
 		t.Cleanup(bolttable.SetBeginHook(func() error {
 			if !failing.Load() || !probed.CompareAndSwap(false, true) {
 				return nil
 			}
-			go func() {
-				err := db.Update(t.Context(), putRow(users, 2, 2))
-				refused <- answer{err, gap.Load()}
-			}()
-			synctest.Wait()
-			select {
-			case a := <-refused:
-				early = true
-				refused <- a
-			default:
-			}
+			go func() { refused <- db.Update(t.Context(), putRow(users, 2, 2)) }()
+			pending("during the meta check")
 			return errors.New("the meta read failed")
 		}))
 		armed.Store(true)
-		wantUnknown(t, "the Update", db.Update(t.Context(), putRow(users, 1, 1)))
-		a := await(t, refused, "the writer that arrived during the meta check")
-		wantFenced(t, "that writer", a.err)
-		if early || !a.afterGap {
-			t.Errorf("that writer answered during the meta check %v, after the gap %v: want it refused only once the gap was delivered", early, a.afterGap)
-		}
+		updated := make(chan error, 1)
+		go func() { updated <- db.Update(t.Context(), putRow(users, 1, 1)) }()
+		await(t, entered, "the gap's delivery")
+		pending("while the gap's delivery runs")
+		release()
+		wantUnknown(t, "the Update", await(t, updated, "the Update"))
+		wantFenced(t, "the arriving writer", await(t, refused, "the arriving writer"))
 		if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 			t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 		}
@@ -1024,7 +1023,11 @@ func TestCommitExitAfterAStampedClearSettles(t *testing.T) {
 	if !cleared.Equal(now) {
 		t.Fatalf("the stamp record after the exited clear = %v, want %v", cleared, now)
 	}
-	if err := db.Update(t.Context(), stamped(func(tx *bolttable.Tx) error { return tables["app.k1"].Put(tx, 3, &row{N: 3}) })); err != nil {
+	next := make(chan error, 1)
+	go func() {
+		next <- db.Update(t.Context(), stamped(func(tx *bolttable.Tx) error { return tables["app.k1"].Put(tx, 3, &row{N: 3}) }))
+	}()
+	if err := await(t, next, "the next Update: the exited commit's delivery never ran"); err != nil {
 		t.Fatal(err)
 	}
 	if next := head(); !next.After(cleared) {

@@ -1,20 +1,19 @@
 package bolttable
 
-// metaBefore places a failed Commit whose attempted ID was attempted,
-// still under the writer: true when a read transaction serves the
-// predecessor's meta, so the failure came before the meta write and
-// nothing of the transaction is visible. The read goes through the page
-// cache the engine's writes share with its mapping; one that cannot begin,
-// or panics, is no evidence either way.
+// metaBefore places a failed Commit whose ID was attempted, still under
+// the writer: true when a read transaction, through the page cache the
+// engine's writes share with its mapping, serves the predecessor's meta.
+// A read that cannot begin, or panics, is no evidence either way.
 func (h *handle) metaBefore(attempted int) bool {
 	served, ok := h.servedID()
 	return ok && servesPredecessor(served, attempted)
 }
 
-// servesPredecessor compares the ID the engine serves after a failed
-// Commit with the predecessor's, attempted-1 under the one writer, by
-// equality only: the attempted ID means the meta reached the file, and any
-// other ID cannot be placed.
+// servesPredecessor reports whether served, the ID the engine serves
+// after a failed Commit, is the predecessor's (attempted-1 under the one
+// writer): the failure then came before the meta write, so nothing of the
+// transaction is visible. The attempted ID means the meta reached the
+// file, and any other cannot be placed.
 func servesPredecessor(served, attempted int) bool { return served == attempted-1 }
 
 func (h *handle) servedID() (int, bool) {

@@ -138,9 +138,11 @@ var latchHook func(step int)
 // latch publishes the open's fence under the writer, with delivered the
 // channel a refused writer waits for, and makes the forming group due.
 // The first cause wins; a later one is logged and dropped, and the fence
-// then waits for its delivery too. The log line and the test hook come
-// last, so one that ends the goroutine leaves the latch done.
-func (db *DB) latch(cause error, code string, labels []string, delivered <-chan struct{}) {
+// then waits for its delivery too; dropped, when set, is the code of a
+// cause the caller dropped for this one, logged the same way. The log
+// lines and the test hook come last, so one that ends the goroutine
+// leaves the latch done.
+func (db *DB) latch(cause error, code string, labels []string, delivered <-chan struct{}, dropped string) {
 	f := &fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: delivered}
 	old := db.ws.fence.Load()
 	if old != nil {
@@ -159,6 +161,9 @@ func (db *DB) latch(cause error, code string, labels []string, delivered <-chan 
 	if old != nil {
 		eventFenceCauseDropped.log(db.writer.logger, code)
 	}
+	if dropped != "" {
+		eventFenceCauseDropped.log(db.writer.logger, dropped)
+	}
 	if latchHook != nil {
 		latchHook(3)
 	}
@@ -175,7 +180,7 @@ func (db *DB) rollbackPanicked(p *physical, pe *PanicError) {
 		p.incident = pe
 		return
 	}
-	db.latch(pe, "rollback_panic", nil, db.writer.tail)
+	db.latch(pe, "rollback_panic", nil, db.writer.tail, "")
 }
 
 // closeAnswer is a closing open's answer once its engine is closed: the

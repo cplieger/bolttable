@@ -129,8 +129,10 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 }
 
 // unwind closes what a failed open holds, in reverse order: the engine,
-// which closes the descriptor it took, or the descriptor; the lease.
+// which closes the descriptor it took, or the descriptor; then the lease,
+// deferred so an exit in the engine's close still gives it back.
 func (op *opening) unwind() {
+	defer op.releaseLease()
 	switch {
 	case op.engine != nil && op.ws.abandoned.Load():
 		releaseEngineFile(op.ef)
@@ -139,6 +141,12 @@ func (op *opening) unwind() {
 	case op.file != nil:
 		closeDescriptor(op.file)
 	}
+}
+
+// releaseLease gives back the lease of a failed open: an adopted Lock is
+// the caller's again, one the open took is released, and a Live keeps its
+// own.
+func (op *opening) releaseLease() {
 	if op.lock == nil || op.live != nil {
 		return
 	}

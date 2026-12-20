@@ -323,8 +323,9 @@ func (w *copyWriter) at(path [][]byte) *bbolt.Bucket {
 }
 
 // commit commits the open transaction, if any, with copyCommitHook as the
-// commit's hook; a failed commit the engine did not make leaves the
-// transaction for rollback.
+// commit's hook. A transaction the engine committed is no longer w's, on
+// every way out, so the copy's clean-up never rolls it back; a failed one
+// the engine did not commit stays for that rollback.
 func (w *copyWriter) commit() error {
 	if w.tx == nil {
 		return nil
@@ -333,6 +334,11 @@ func (w *copyWriter) commit() error {
 	n := w.commits
 	var st commitState
 	ended := false
+	defer func() {
+		if ended {
+			w.tx, w.pending = nil, 0
+		}
+	}()
 	_, err := commitEngine(w.tx, func(commit func() error) error {
 		if copyCommitHook != nil {
 			if err := copyCommitHook(n); err != nil {
@@ -341,9 +347,6 @@ func (w *copyWriter) commit() error {
 		}
 		return commit()
 	}, &st, &ended)
-	if ended || err == nil {
-		w.tx, w.pending = nil, 0
-	}
 	return err
 }
 

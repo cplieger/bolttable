@@ -399,6 +399,8 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		leaked.Store(r)
 		if _, started = receive(first); !started {
+			close(stop)
+			await(t, finished, "the leaked reader's end")
 			return
 		}
 		for k := range uint64(200) {
@@ -406,8 +408,6 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 		}
 	})
 	if !started {
-		close(stop)
-		await(t, finished, "the leaked reader's end")
 		t.Fatal("the leaked reader's first results never came")
 	}
 	if _, ended := receive(finished); !ended {

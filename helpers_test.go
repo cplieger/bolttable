@@ -22,12 +22,13 @@ import (
 )
 
 // watchdog is how long a test waits on work it started before it calls
-// that work stuck (on the fake clock inside a synctest bubble). Past it, a
-// wait that cannot end the work ends the binary by name (abortStray), since
-// the work may still touch what the cleanups restore; one that can (a
-// receive answering ok=false) ends the work and waits for that before it
-// fails. A context or flock timeout drawn from it bounds the parts of a
-// call that observe it. A wait with no bound of its own falls to -timeout.
+// that work stuck (fake time in a synctest bubble). Past it, a wait that
+// cannot end the work ends the binary by name (abortStray), since the work
+// may still touch what the cleanups restore; one that can (a receive
+// answering ok=false) ends the work and waits for it before it fails. A
+// context or flock timeout drawn from it bounds the steps that observe it.
+// Any other wait of a test falls to -timeout; a child action's, to its
+// parent's deadline.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -155,7 +156,7 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) erro
 // joinClosed joins the maintenance workers of every writable open c
 // served, which a Close does not wait for once their transactions ended.
 // A refused Close (ErrMisuse, no ErrCloseFailed) joins nothing: the store
-// still serves.
+// may still serve.
 func joinClosed(t testing.TB, ctx context.Context, c interface{ Close(context.Context) error }, err error) error {
 	t.Helper()
 	closed := errors.Is(err, bolttable.ErrCloseFailed)
@@ -190,7 +191,7 @@ func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 
 // closeAbandoned requires the close of a store whose engine a rollback
 // abandoned to skip the engine's close. The Close is awaited, since an
-// engine close there can wait on the writer lock the rollback left held.
+// engine close there waits on the writer lock if the rollback left it held.
 func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	t.Helper()
 	fence, fenced := db.Err().(*bolttable.WriteFenceError)
@@ -206,6 +207,10 @@ func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	}
 	if _, err := db.DiskFree(); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("DiskFree after the Close = %v, want ErrClosed", err)
+	}
+	go func() { closed <- db.Close(ctx) }()
+	if err := await(t, closed, "the abandoned store's second Close"); err != nil {
+		t.Errorf("a second Close = %v, want nil: the first did not close", err)
 	}
 }
 

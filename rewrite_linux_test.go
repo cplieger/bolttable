@@ -42,23 +42,14 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		t.Helper()
 		path := tenantStore(t)
 		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		return path
 	}
 	created := func(t *testing.T) string { t.Helper(); return createdWith(t, storeSchema(t)) }
 	open := func(t *testing.T, path string) error {
 		t.Helper()
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		if db != nil {
-			closeDB(t, db)
-			if err != nil {
-				t.Errorf("Open answered a store and %v", err)
-			}
-		}
-		return err
+		return closeAnswer(t, db, err)
 	}
 	wantStored := func(t *testing.T, err error, offset int) {
 		t.Helper()
@@ -164,10 +155,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		o := storeOptions()
 		o.Lock = lock
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		err = seam.RewriteLayout(lock, 1)
 		if rerr := lock.Release(); !errors.Is(rerr, bolttable.ErrMisuse) {
 			t.Errorf("Release beside the open DB after the refused rewrite = %v, want ErrMisuse", rerr)
@@ -201,9 +189,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	t.Run("a store open read-only, the meta write failing", func(t *testing.T) {
 		path := created(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		wantStore(t, db, err)
 		reader := descriptorsOn(t, path)
 		writes := 0
 		err = func() error {
@@ -271,10 +257,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		}
 		path := filepath.Join(parent, "app.db")
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		lock := holdLockChecked(t, path)
 		moved := filepath.Join(dir, "b")
 		if err := os.Rename(parent, moved); err != nil {
@@ -284,10 +267,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 		other, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, other)
+		closeDB(t, wantStore(t, other, err))
 		// Only the store put at the path has a mark, so a lookup by name
 		// would refuse the rewrite.
 		if err := underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("other")) }); err != nil {
@@ -426,10 +406,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 		// projection that cut the name out of the text would break them.
 		path := filepath.Join(filepath.Dir(tenantStore(t)), "e")
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		lock := holdLockChecked(t, path)
 		closes := 0
 		err = func() error {

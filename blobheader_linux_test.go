@@ -155,10 +155,7 @@ func TestGetBlobHeaderReadsNoPayload(t *testing.T) {
 		read := &blobFixture{}
 		declareBlobs(t, read, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}), 64<<20)
 		rdb, err := bolttable.OpenReadOnly(t.Context(), f.path, s, bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, rdb)
+		closeAtEnd(t, wantStore(t, rdb, err))
 		if err := rdb.View(t.Context(), func(r *bolttable.ReadTx) error {
 			got, found, err := bolttable.GetBlobHeader(read.blobs, r, k)
 			if err != nil || !found || got != want {

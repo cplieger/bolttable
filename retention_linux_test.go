@@ -22,10 +22,7 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 	o := storeOptions()
 	o.Retention = retention
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db
 }
 
@@ -249,10 +246,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 				return true
 			},
 		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		tr.waitFirst(t)
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()

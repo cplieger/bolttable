@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -417,10 +416,7 @@ func TestMaxValueCountsTheHeader(t *testing.T) {
 		s := mustSchema(t, "app")
 		declareBlobs(t, lower, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}), 1000)
 		db, err := bolttable.Open(t.Context(), f.path, s, storeOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		lower.db = db
 		got, found, err := lower.get(t, k)
 		if err != nil || !found {
@@ -472,19 +468,23 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, release := make(chan struct{}), make(chan struct{})
-	var wg sync.WaitGroup
-	var heldGot bolttable.Blob
-	var heldErr error
-	wg.Go(func() {
-		heldErr = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	type read struct {
+		got bolttable.Blob
+		err error
+	}
+	viewed := make(chan read, 1)
+	go func() {
+		var got bolttable.Blob
+		err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 			close(held)
 			<-release
 			var err error
-			heldGot, _, err = f.blobs.Get(r, k)
+			got, _, err = f.blobs.Get(r, k)
 			return err
 		})
-	})
-	<-held
+		viewed <- read{got, err}
+	}()
+	await(t, held, "the View's start")
 	written := make(chan error, 1)
 	go func() {
 		written <- f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -496,17 +496,17 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 	if !answered {
 		err = await(t, written, "the overwrite after the View's release")
 	}
-	wg.Wait()
+	v := await(t, viewed, "the held View's end")
 	if !answered {
 		t.Error("the overwrite waited on the held View")
 	}
 	if err != nil {
 		t.Errorf("the overwrite = %v", err)
 	}
-	if heldErr != nil {
-		t.Fatal(heldErr)
+	if v.err != nil {
+		t.Fatal(v.err)
 	}
-	wantBlob(t, "the held View", heldGot, blobBase, old)
+	wantBlob(t, "the held View", v.got, blobBase, old)
 	got, _, err := f.get(t, k)
 	if err != nil {
 		t.Fatal(err)

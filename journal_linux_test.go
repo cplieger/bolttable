@@ -34,10 +34,7 @@ func init() {
 		path := createContract(t, valued(cl, jsonValue[labelsRow]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"labels":{"` + marker + `":1},"` + marker + `":"` + marker + `"}`})
 		db, err := bolttable.Open(t.Context(), path, valued(cl, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Logger: logger})
-		if err != nil {
-			return err
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		entries := pendingOf(t, db)
 		closeDB(t, db)
 		return fmt.Errorf("entries %+v, stored %q", entries, journalBytes(t, path))
@@ -376,10 +373,7 @@ func TestPendingLogNamesOnlyDeclared(t *testing.T) {
 	putJournalEntry(t, path, "app.other", "app.t", string(bolttable.ClearCodec))
 	rec, logger := newRecorder()
 	db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Logger: logger})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	var got [][2]string
 	for _, r := range rec.all() {
 		if r.Message == "bolttable.reset.pending" {

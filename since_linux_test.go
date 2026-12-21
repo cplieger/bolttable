@@ -26,10 +26,7 @@ func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, r
 func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db
 }
 
@@ -322,9 +319,7 @@ func TestEpochPerOpen(t *testing.T) {
 	second := db.Epoch()
 	closeDB(t, db)
 	ro, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wantStore(t, ro, err)
 	third := ro.Epoch()
 	if err := ro.Close(closeContext(t)); err != nil {
 		t.Fatal(err)

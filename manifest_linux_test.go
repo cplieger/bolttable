@@ -32,10 +32,7 @@ func init() {
 	declarationsAgreeArms = append(declarationsAgreeArms, func(t *testing.T, s *bolttable.Schema, want []bolttable.DeclarationDigest) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeDB(t, db)
+		defer closeDB(t, wantStore(t, db, err))
 		err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
 			got, err := r.Declarations()
 			if err == nil && !slices.Equal(got, want) {
@@ -57,9 +54,7 @@ func readOnlyRefused(t *testing.T, b []byte, check string) {
 	done := make(chan error, 1)
 	go func() {
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if db != nil {
-			_ = db.Close(closeContext(t))
-		}
+		closeIfOpen(t, db)
 		done <- err
 	}()
 	refusedNaming(t, await(t, done, "OpenReadOnly's answer"), check)
@@ -150,10 +145,7 @@ func TestManifestRecordsEveryIdentity(t *testing.T) {
 	s := storeSchema(t)
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	readEngine(t, path, func(tx *bbolt.Tx) error {
 		lib := tx.Bucket(bolttable.LibraryBucket)
 		for _, c := range []struct {
@@ -264,9 +256,7 @@ func TestV1FileIsFormat(t *testing.T) {
 		before := snapshot(t, dir)
 		closeDB(t, openStore(t, path))
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		wantStore(t, r, err)
 		if err := r.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -285,10 +275,7 @@ func TestUnknownNamespaceKept(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, old, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	before := namespaceBytes(t, path, "old")
 	db = openStore(t, path)
 	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {

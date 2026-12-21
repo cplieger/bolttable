@@ -20,9 +20,7 @@ func init() {
 		o := storeOptions()
 		o.LockWait = time.Hour
 		l, err := bolttable.NewLive(ctx, path, readSchema(t), o)
-		if l != nil {
-			closeChecked(t, l)
-		}
+		closeIfOpen(t, l)
 		if !errors.Is(err, bolttable.ErrLocked) || !strings.Contains(err.Error(), "once") {
 			t.Errorf("NewLive of %s = %v, want ErrLocked naming the single try", path, err)
 		}

@@ -66,10 +66,7 @@ func createWith(t *testing.T, o bolttable.Options, define func(ns *bolttable.Nam
 	define(mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, o, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db, path
 }
 

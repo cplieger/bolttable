@@ -692,10 +692,7 @@ func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	f.db = db
 	seedUsers(t, f)
 	if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -755,10 +752,7 @@ func TestDeleteUnparsableRows(t *testing.T) {
 			t.Fatalf("DeleteUnparsableRows = %d, %v, want 1, nil", n, err)
 		}
 		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		f.db = db
 		if _, ok := storedRow(t, db, f.users, u64(1)[:7]); ok {
 			t.Error("the unparsable row is still stored")
@@ -867,10 +861,7 @@ func TestDeleteUnparsableRows(t *testing.T) {
 			t.Errorf("an undeclared table = %v, want ErrMisuse that does not echo the name", err)
 		}
 		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("a Lock that backs an open = %v, want ErrLocked", err)
 		}
@@ -927,10 +918,7 @@ func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Ta
 	s, tb, c := declareEmpties(t)
 	path = filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db, path, tb, c
 }
 

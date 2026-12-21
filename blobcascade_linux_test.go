@@ -88,10 +88,7 @@ func (b ownerBuild) create(t *testing.T) string {
 	s, _ := b.schema(t)
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, bolttable.Options{Name: "app"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	return path
 }
 
@@ -150,10 +147,7 @@ func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 	b := ownerBuild{child: true, blobs: true, revision: "a"}
 	s, blobs := b.schema(t)
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	if err := update(t, db, func(tx *bolttable.Tx) error {
 		return blobs.Put(tx, blobKey(1, "a"), &bolttable.Blob{Base: blobBase, Data: []byte("kept")})
 	}); err != nil {
@@ -226,10 +220,7 @@ func testBlobRescanKeepsReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	paths := []string{"docs/a.txt", "docs/b.txt", "docs/c.txt"}
 	scanItems := func(order []string) error {
 		return update(t, db, func(tx *bolttable.Tx) error {

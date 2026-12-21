@@ -125,10 +125,7 @@ func TestOpenTimeMarksAreNotDelivered(t *testing.T) {
 	var seen changes
 	s, all := revised(revised(clearable(), "app.t", "b"), "app.u", "b").declare(t)
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", OnCommit: seen.onCommit})
-	if err != nil {
-		t.Fatalf("the clearing open: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	head, lastMark, _ := logState(t, db)
 	if head != head0+1 || lastMark != head {
 		t.Fatalf("the clearing open left head (%d, %d), want its mark at %d", head, lastMark, head0+1)
@@ -231,10 +228,7 @@ func TestUnknownClearIsAGap(t *testing.T) {
 		_, s, image, head0, epoch, got := unknownClear(t)
 		wantGap(t, got, head0, epoch)
 		db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
-		if err != nil {
-			t.Fatalf("Open of the image before the commit: %v", err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		view(t, db, func(r *bolttable.ReadTx) {
 			if rev, err := r.Rev(); err != nil || rev != head0 {
 				t.Errorf("the image's head = %d, %v; want %d", rev, err, head0)

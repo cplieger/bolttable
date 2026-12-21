@@ -45,9 +45,7 @@ func rawPut(t *testing.T, path, key, value string) {
 func readsKey(t *testing.T, path, key, value string) {
 	t.Helper()
 	db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatalf("OpenReadOnly(%s): %v", path, err)
-	}
+	wantStore(t, db, err)
 	defer func() { _ = db.Close(closeContext(t)) }()
 	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {
@@ -602,10 +600,7 @@ func TestLockInstall(t *testing.T) {
 		o := storeOptions()
 		o.Lock = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		stageAt(t, staged, "new")
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
@@ -737,10 +732,8 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 	fileErr(t, err, bolttable.FileInstall, filepath.Join(".x.db.bolttable", "install.mark"))
 	sameTree(t, workOf(path), before)
 	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	if err != nil {
+	if err := closeAnswer(t, r, err); err != nil {
 		t.Errorf("OpenReadOnly beside the mark: %v", err)
-	} else {
-		_ = r.Close(closeContext(t))
 	}
 
 	syncs.at = func(d string) {
@@ -762,10 +755,7 @@ func TestInstallMarkRefusesOpens(t *testing.T) {
 		t.Errorf("ClearInstall with no mark = %v, want nil", err)
 	}
 	db, err = bolttable.Open(t.Context(), path, storeSchema(t), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	wantEmptyWork(t, path)
 
 	t.Run("a record over 4 KiB", func(t *testing.T) {
@@ -879,10 +869,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 		o := storeOptions()
 		o.Lock = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		before := snapshot(t, filepath.Dir(path))
 		opens, syncs := countTouches(t)
 		if _, err := l.TakeCopy(t.Context(), gen); !errors.Is(err, bolttable.ErrMisuse) || *opens != 0 || *syncs != 0 {
@@ -1338,10 +1325,7 @@ func holdWithDB(t *testing.T, path string, l *bolttable.Lock) {
 	o := storeOptions()
 	o.Lock = l
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 }
 
 func TestLockCallsLogOnTheLocksLogger(t *testing.T) {

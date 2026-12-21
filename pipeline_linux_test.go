@@ -1195,10 +1195,7 @@ func fingerprintWriteArm(t *testing.T) {
 	reopened := &fixture{path: a.path}
 	declareFixture(t, reopened, ns)
 	db, err := bolttable.Open(t.Context(), a.path, s, storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	reopened.db = db
 	if got := corruptKey(reopened); got != fa {
 		t.Errorf("one key in one file gives %q after a reopen, %q before", got, fa)

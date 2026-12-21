@@ -197,9 +197,7 @@ func TestTableIDStoredTwiceIsCorrupt(t *testing.T) {
 			path := storedNamesFile(t, c, [2]string{tc.from, tc.to})
 			refusedUnchanged(t, path, c, func(t *testing.T, err error) { wantCorruptAt(t, err, tc.at, "[*]") })
 			r, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-			if r != nil {
-				_ = r.Close(closeContext(t))
-			}
+			closeIfOpen(t, r)
 			wantCorruptAt(t, err, tc.at, "[*]")
 		})
 	}
@@ -258,9 +256,7 @@ func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	wantManifestOf(t, path, grown, "app", map[string]uint64{"app.v": 2})
 	kept("commit point")
 	db, err := bolttable.OpenReadOnly(t.Context(), path, grown.schema(t), bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatalf("OpenReadOnly = %v", err)
-	}
+	wantStore(t, db, err)
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}

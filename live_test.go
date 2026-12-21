@@ -15,10 +15,7 @@ func init() {
 	eventRows["bolttable.pin.leaked"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"label", "age"}}
 	entryPoints = append(entryPoints, entryPoint{"NewLive", func(t *testing.T, path string) error {
 		l, err := bolttable.NewLive(t.Context(), path, storeSchema(t), storeOptions())
-		if l != nil {
-			t.Error("the call answered a Live")
-			closeChecked(t, l)
-		}
+		closeIfOpen(t, l)
 		return err
 	}})
 	drain := &bolttable.DrainError{

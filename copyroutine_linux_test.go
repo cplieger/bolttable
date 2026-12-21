@@ -356,10 +356,7 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 	}{
 		{"Create", func(t *testing.T) string { return filepath.Join(t.TempDir(), "x.db") }, func(t *testing.T, path string) []string {
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeDB(t, db)
+			closeDB(t, wantStore(t, db, err))
 			return []string{path}
 		}},
 		{"Open", newStore, func(t *testing.T, path string) []string {
@@ -368,9 +365,7 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 		}},
 		{"OpenReadOnly", newStore, func(t *testing.T, path string) []string {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			wantStore(t, db, err)
 			if err := db.Close(closeContext(t)); err != nil {
 				t.Fatal(err)
 			}

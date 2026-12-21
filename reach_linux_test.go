@@ -125,18 +125,14 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-			if db != nil {
-				closeDB(t, db)
-			}
+			err = closeAnswer(t, db, err)
 			return want{"data": reachOf(path)}, err
 		}},
 		{"the data file at OpenReadOnly", func(t *testing.T, l *slog.Logger) (want, error) {
 			path := newStore(t)
 			chmodPath(t, path, 0o640)
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{Logger: l})
-			if err == nil {
-				err = db.Close(closeContext(t))
-			}
+			err = closeAnswer(t, db, err)
 			return want{"data": reachOf(path)}, err
 		}},
 		{"the live file a copy reads", func(t *testing.T, l *slog.Logger) (want, error) {
@@ -165,9 +161,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
-			if db != nil {
-				closeDB(t, db)
-			}
+			err = closeAnswer(t, db, err)
 			return want{"data": reachOf(path)}, err
 		}},
 		{"a new data file whose chmod the filesystem refused", func(t *testing.T, l *slog.Logger) (want, error) {
@@ -175,9 +169,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
-			if db != nil {
-				closeDB(t, db)
-			}
+			err = closeAnswer(t, db, err)
 			return want{"data": unproven}, err
 		}},
 		{"a new install mark whose mode the filesystem did not store", func(t *testing.T, l *slog.Logger) (want, error) {
@@ -288,9 +280,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o, nil)
-			if db != nil {
-				closeDB(t, db)
-			}
+			err = closeAnswer(t, db, err)
 			if m := mode(t, target); m != os.ModeDir|0o770 {
 				t.Errorf("mode %v, want the found 0770 kept", m)
 			}
@@ -315,9 +305,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
-		if db != nil {
-			closeDB(t, db)
-		}
+		err = closeAnswer(t, db, err)
 		return want{"work": unproven}, err
 	}})
 	for _, c := range cases {
@@ -471,10 +459,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		if got := report(t, db); len(got) != 0 {
 			got[0].Grant = "changed by the caller"
 		}
@@ -497,10 +482,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 	t.Run("a new data file whose chmod the filesystem refused", func(t *testing.T) {
 		t.Cleanup(bolttable.SetEnforceMode(chmodRefused))
 		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		got := report(t, db)
 		closeDB(t, db)
 		if !slices.Contains(got, bolttable.PathReach{PathKind: "data", Grant: "unproven"}) {
@@ -540,10 +522,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 		o := storeOptions()
 		o.Lock = holdLock(t, path, nil)
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		got := report(t, db)
 		closeDB(t, db)
 		if want := wantReach(t, path); !slices.Equal(got, want) || !slices.ContainsFunc(got, func(r bolttable.PathReach) bool { return r.PathKind == "lock" }) {
@@ -573,10 +552,7 @@ func createWithEnsure(t *testing.T, fake *gofilesafe.Reach, mode os.FileMode) (p
 	o := storeOptions()
 	o.Logger = l
 	db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	listed = slices.DeleteFunc(report(t, db), func(r bolttable.PathReach) bool { return r.PathKind != "directory" })
 	closeDB(t, db)
 	return private, reachLines(t, rec, filepath.Dir(path))["private_dir"], listed
@@ -625,10 +601,7 @@ func TestAReachProbeThatFailsReadsUnproven(t *testing.T) {
 	o := storeOptions()
 	o.Logger = l
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	got := report(t, db)
 	closeDB(t, db)
 	lines := reachLines(t, rec, filepath.Dir(path))

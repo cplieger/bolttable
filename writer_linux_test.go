@@ -666,25 +666,19 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 	t.Run("Create's init", func(t *testing.T) {
 		path := t.TempDir() + "/x.db"
 		s := storeSchema(t)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
+		exitsUnanswered(t, "Create", func() {
 			db, _ := bolttable.Create(context.Background(), path, s, storeOptions(), func(*bolttable.Tx) error {
 				runtime.Goexit()
 				return nil
 			})
 			closeIfOpen(t, db)
-		}()
-		await(t, done, "the leaving goroutine's end")
+		})
 		wantNoDataFile(t, path)
 		if w := workEntries(t, path); len(w) != 0 {
 			t.Errorf("work/ holds %v, want nothing", w)
 		}
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("a Create after the one whose init called Goexit: %v", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	})
 }
 

@@ -254,10 +254,7 @@ func testLostMapping(t *testing.T) {
 		t.Errorf("Close = %v, want the *WriteFenceError alone", cerr)
 	}
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("Open after the close = %v, want the lease released", err)
-	}
-	closeDB(t, reopened)
+	closeDB(t, wantStore(t, reopened, err))
 }
 
 func TestEnginePanicInCommitIsClassified(t *testing.T) {

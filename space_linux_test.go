@@ -132,19 +132,14 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	}
 	t.Run("a writable open", func(t *testing.T) {
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeDB(t, db)
+		defer closeDB(t, wantStore(t, db, err))
 		if got := pageSize(t, db); got != size {
 			t.Errorf("PageSize = %d, want the file's %d", got, size)
 		}
 	})
 	t.Run("a read-only open", func(t *testing.T) {
 		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		wantStore(t, ro, err)
 		defer func() {
 			if err := ro.Close(closeContext(t)); err != nil {
 				t.Error(err)
@@ -414,10 +409,7 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	s := mustSchema(t, "app")
 	declareFixture(t, &fixture{}, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	rdb, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, rdb)
+	closeAtEnd(t, wantStore(t, rdb, err))
 	return rdb
 }
 

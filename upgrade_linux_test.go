@@ -283,10 +283,7 @@ func TestUpgradeCopyUnderDeadline(t *testing.T) {
 	path := createContract(t, cl)
 	putRows(t, path, "app", "app.t", manyRows(50_000))
 	db, err := bolttable.Open(watchContext(t), path, revised(cl, "app.t", "b").schema(t), bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatalf("the clear over 50,000 rows under a deadline: %v", err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	if db.UpgradeReport().Copy == "" {
 		t.Error("the open published no copy")
 	}
@@ -493,10 +490,7 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		}
 		return nil
 	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	users := all["app.t"].(*bolttable.Table[uint64, row])
 	await(t, holding, "the deletion's second transaction")
 	var during int64

@@ -27,10 +27,7 @@ func undeclaredSealedArm(t *testing.T) {
 	putRows(t, path, "app", "app.w", map[uint64]string{1: `{"n":1}`})
 	build := contract{namespaces: stored.namespaces, tables: []ctable{stored.tables[0], stored.tables[3]}}
 	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	r, err := db.Report(t.Context())
 	if err != nil || r.UndeclaredSealed != 2 {
 		t.Errorf("Report = %+v, %v; want UndeclaredSealed 2", r, err)

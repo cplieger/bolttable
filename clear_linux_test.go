@@ -39,10 +39,7 @@ func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string
 	t.Helper()
 	s, all := c.declare(t)
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	rows := map[string]*bolttable.Table[uint64, row]{}
 	for id, tb := range all {
 		if rt, ok := tb.(*bolttable.Table[uint64, row]); ok {
@@ -70,10 +67,7 @@ func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntry, [16]byte) {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
 		t.Fatalf("the retired area's deletion: %v", err)
 	}

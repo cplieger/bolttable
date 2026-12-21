@@ -193,10 +193,7 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 			users := all["app.t"].(*bolttable.Table[uint64, row])
 			synctest.Test(t, func(t *testing.T) {
 				db, err := bolttable.Open(t.Context(), path, s, retiredFault(bolttable.Options{Name: "app", Logger: logger}, f.fault))
-				if err != nil {
-					t.Fatal(err)
-				}
-				closeAtEnd(t, db)
+				closeAtEnd(t, wantStore(t, db, err))
 				time.Sleep(2*time.Second + time.Second/2)
 				synctest.Wait()
 				inUpdate, leave := make(chan struct{}), make(chan struct{})
@@ -660,10 +657,7 @@ func TestRetiredUnknownCommitWaitsBehindNoCallback(t *testing.T) {
 			AfterMeta: func(c bolttabletest.Commit) bool { return c.Library && unknown.Load() },
 		})
 		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		synctest.Wait()
 		unknown.Store(true)
 		updated := make(chan error, 1)

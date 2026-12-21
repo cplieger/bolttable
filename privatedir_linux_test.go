@@ -385,18 +385,13 @@ func waitForDeadHolder(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	deadline := time.Now().Add(watchdog)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			return
+	eventually(t, "the killed child's engine lock going", func() bool {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the killed child's engine lock is still held at the watchdog: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return true
+	})
 }
 
 // staged writes a work/ file of kind holding b and answers its name.

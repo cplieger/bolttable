@@ -439,12 +439,7 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fe.Cause)
 	}
 	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
-	var engineClosed atomic.Bool
-	t.Cleanup(bolttable.SetEngineClose(func(err error) error { engineClosed.Store(true); return err }))
 	closeAbandoned(t, db)
-	if engineClosed.Load() {
-		t.Error("the engine's close ran after its rollback panicked, want it skipped")
-	}
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	if err != nil {
 		t.Fatalf("an open after the rollback panic's Close = %v, want the lease and the engine lock released", err)

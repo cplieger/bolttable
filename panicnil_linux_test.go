@@ -102,8 +102,9 @@ func TestOnOpenHookPanickingNilClosesHandle(t *testing.T) {
 	path, s, _ := liveStore(t)
 	l := newLive(t, path, s, storeOptions())
 	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error { panic(nil) })
-	t.Cleanup(bolttable.SetEngineClose(func(error) error { return syscall.EIO }))
+	restore := bolttable.SetEngineClose(func(error) error { return syscall.EIO })
 	err := l.Open(t.Context())
+	restore()
 	ce, ok := errors.AsType[*bolttable.CallbackError](err)
 	if !ok || ce.Kind != bolttable.CallbackOpen {
 		t.Fatalf("Open = %v, want a *CallbackError of kind open", err)

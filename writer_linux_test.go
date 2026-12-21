@@ -665,10 +665,11 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 	})
 	t.Run("Create's init", func(t *testing.T) {
 		path := t.TempDir() + "/x.db"
+		s := storeSchema(t)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			db, _ := bolttable.Create(context.Background(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error {
+			db, _ := bolttable.Create(context.Background(), path, s, storeOptions(), func(*bolttable.Tx) error {
 				runtime.Goexit()
 				return nil
 			})

@@ -1516,13 +1516,12 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	t.Run("the refusal's rollback panics", func(t *testing.T) {
 		path := upgradeFile(t)
 		stored := liveTree(t, path)
+		schema := declare(t, failed).s
 		restore := bolttable.SetRollbackPanic()
 		t.Cleanup(restore)
-		db, err := bolttable.Open(t.Context(), path, declare(t, failed).s, storeOptions())
+		db, err := bolttable.Open(t.Context(), path, schema, storeOptions())
+		closeIfOpen(t, db)
 		restore()
-		if db != nil {
-			closeAtEnd(t, db)
-		}
 		refusal(t, path, err, failed)
 		if _, panicked := errors.AsType[*bolttable.PanicError](err); !panicked || !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("the open = %v, want the refusal joined with the rollback's panic under ErrUpgrade", err)

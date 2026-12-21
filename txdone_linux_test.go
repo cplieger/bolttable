@@ -401,10 +401,9 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 			mustPut(t, f, 1000+k, user{Name: string(make([]byte, 4096))})
 		}
 	})
-	select {
-	case <-finished:
-	case <-time.After(watchdog):
+	if _, ended := receive(finished); !ended {
 		close(stop)
+		await(t, finished, "the leaked reader's end")
 		t.Fatal("the leaked reader never saw ErrTxDone")
 	}
 	if other != nil {

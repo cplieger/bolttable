@@ -155,8 +155,8 @@ func TestCreateInit(t *testing.T) {
 		restore := sync.OnceFunc(bolttable.SetCommitHook(func(func() error) error { return nil }))
 		t.Cleanup(restore)
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		restore()
 		closeIfOpen(t, db)
+		restore()
 		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 			t.Errorf("Create = %v, want ErrCommit: the engine never committed the birth", err)
 		}
@@ -192,8 +192,8 @@ func TestCreateInit(t *testing.T) {
 				restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 				t.Cleanup(restore)
 				db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-				restore()
 				closeIfOpen(t, db)
+				restore()
 				wantPanicked(t, "Create", err, c.is, c.panics)
 				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
@@ -228,8 +228,8 @@ func TestCreateInit(t *testing.T) {
 			}
 			returned = db
 		})
-		restore()
 		closeIfOpen(t, returned)
+		restore()
 		if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 			t.Errorf("the engine's descriptor after the ended Create: Stat = %v, want it closed", err)
 		}

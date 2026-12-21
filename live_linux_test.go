@@ -427,19 +427,18 @@ func TestLiveOpenNeverCreates(t *testing.T) {
 
 func TestStateChecksUnderSlot(t *testing.T) {
 	t.Run("a Reopen queued behind Close", func(t *testing.T) {
+		queued := make(chan struct{})
+		t.Cleanup(bolttable.SetSlotWaitHook(func(op string) {
+			if op == "reopen" {
+				close(queued)
+			}
+		}))
 		l, _ := openLive(t, storeOptions())
 		pinned, release, err := l.Pin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = pinned
-		queued := make(chan struct{})
-		restore := bolttable.SetSlotWaitHook(func(op string) {
-			if op == "reopen" {
-				close(queued)
-			}
-		})
-		defer restore()
 		closed := make(chan error, 1)
 		go func() { closed <- l.Close(closeContext(t)) }()
 		waitDraining(t, l)
@@ -455,16 +454,8 @@ func TestStateChecksUnderSlot(t *testing.T) {
 		}
 	})
 	t.Run("two concurrent Opens", func(t *testing.T) {
-		path, s, _ := liveStore(t)
-		l := newLive(t, path, s, storeOptions())
-		inHook, proceed := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error {
-			once.Do(func() { close(inHook); <-proceed })
-			return nil
-		})
-		queued := make(chan struct{})
-		restore := bolttable.SetSlotWaitHook(func(op string) {
+		inHook, proceed, queued := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		t.Cleanup(bolttable.SetSlotWaitHook(func(op string) {
 			if op == "open" {
 				select {
 				case <-inHook:
@@ -472,8 +463,14 @@ func TestStateChecksUnderSlot(t *testing.T) {
 				default:
 				}
 			}
+		}))
+		path, s, _ := liveStore(t)
+		l := newLive(t, path, s, storeOptions())
+		var once sync.Once
+		mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error {
+			once.Do(func() { close(inHook); <-proceed })
+			return nil
 		})
-		defer restore()
 		first := make(chan error, 1)
 		go func() { first <- l.Open(t.Context()) }()
 		<-inHook
@@ -710,8 +707,10 @@ func TestAdmissionStates(t *testing.T) {
 			}
 			return during, before
 		}
-		t.Cleanup(bolttable.SetCloseLeaseHook(func() { during = l.Err() }))
-		if err := closeJoined(t, l); err != before {
+		restore := bolttable.SetCloseLeaseHook(func() { during = l.Err() })
+		err := closeJoined(t, l)
+		restore()
+		if err != before {
 			t.Errorf("Close = %v, want %v: nil, or the open's fence alone", err, before)
 		}
 		return during, before

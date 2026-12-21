@@ -708,7 +708,6 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		db := openStore(t, path)
 		var cause error = syscall.EIO
 		restore := bolttable.SetEngineClose(func(error) error { return cause })
-		t.Cleanup(restore)
 		err := db.Close(closeContext(t))
 		restore()
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, cause) {
@@ -1113,9 +1112,10 @@ func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	t.Cleanup(restore)
 	o := storeOptions()
 	o.Lock = lock
+	s := storeSchema(t)
 	var returned *bolttable.DB
 	exitsUnanswered(t, "Open", func() {
-		db, _ := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		db, _ := bolttable.Open(t.Context(), path, s, o)
 		if db != nil {
 			closeAtEnd(t, db)
 		}

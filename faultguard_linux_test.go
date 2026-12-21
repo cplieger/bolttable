@@ -282,17 +282,16 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				_, after, named := strings.Cut(stderr.String(), faultInjected)
-				addr, _, _ := strings.Cut(after, "\n")
-				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
-					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
-				}
-			case <-time.After(watchdog):
+			err, ended := receive(done)
+			if !ended {
 				_ = cmd.Process.Kill()
 				await(t, done, "the killed faulting child's end")
 				t.Fatal("child still ran at the watchdog after the fault")
+			}
+			_, after, named := strings.Cut(stderr.String(), faultInjected)
+			addr, _, _ := strings.Cut(after, "\n")
+			if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
+				t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
 			}
 		})
 	}

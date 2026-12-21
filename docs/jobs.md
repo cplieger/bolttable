@@ -117,11 +117,11 @@ API: the kinds are go/jobs', which has no tag yet. They do their work through bo
 [bt-OnOpen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.OnOpen
 [bt-Report]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Report
 [bt-Reopen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Reopen
-[std]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md
-[std-secrets]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#exports-backup-and-restore
-[std-keys]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#api-keys-and-scopes
-[std-logging]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#logging-and-what-errors-carry
+[std]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md
+[std-secrets]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#exports-backup-and-restore
+[std-keys]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#api-keys-and-scopes
+[std-logging]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#logging-and-what-errors-carry
 [rfc2119]: https://www.rfc-editor.org/rfc/rfc2119
 [rfc9110-202]: https://www.rfc-editor.org/rfc/rfc9110#section-15.3.3
 [outbox]: https://microservices.io/patterns/data/transactional-outbox.html

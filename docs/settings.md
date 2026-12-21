@@ -173,18 +173,18 @@ API: none in the current release.
 - [ ] Product settings only is a settings import into a fresh installation with a newly enrolled owner, under the session setup signed that owner in with: no accounts data and no export setting, every secret unset, every person-only switch that starts work off. The screen shows what each choice brings back, the docs name the local-only records it loses, and an app whose settings need their accounts or credentials offers a full restore alone.
 - [ ] The settings read, save, probe and rotation are checked against rules 4.3, 4.6, 7.1 to 7.6, 10.1, 10.2 and 11.10.
 
-[std]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md
-[std-who]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#who-may-do-what
-[std-secrets]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#exports-backup-and-restore
-[std-browser]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#the-browser
-[std-outages]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#outages-and-store-failure
+[std]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md
+[std-who]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#who-may-do-what
+[std-secrets]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#exports-backup-and-restore
+[std-browser]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#the-browser
+[std-outages]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#outages-and-store-failure
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
 [bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
-[std-logging]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#logging-and-what-errors-carry
-[access-storage]: https://github.com/cplieger/access/blob/97e13bd6/docs/storage.md
-[access-applog]: https://github.com/cplieger/access/blob/97e13bd6/docs/security-log.md#app-entries
+[std-logging]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#logging-and-what-errors-carry
+[access-storage]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/storage.md
+[access-applog]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/security-log.md#app-entries
 [hw-Endpoint]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Endpoint
 [hw-Call]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Call
 [hw-OpenToken]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#OpenToken

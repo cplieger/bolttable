@@ -34,7 +34,8 @@ type storedTable struct {
 
 // plan is what the comparison leaves the open's upgrade: each declared
 // namespace's manifest when it differs from the stored one, the tables and
-// namespaces to create at generation, and the structures to stage.
+// namespaces to create at generation, the structures to stage and the
+// stored structures to drop.
 type plan struct {
 	// at is the At of the commit point's clears; zero when it cleared
 	// nothing.
@@ -43,8 +44,9 @@ type plan struct {
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
-	staged        []*stagedTable // the stored tables whose structures staging builds, in schema order
-	damaged       []DamagedRows  // the rows the decode pass or staging skipped, by table
+	staged        []*stagedTable     // the stored tables whose structures staging builds or sums
+	dropped       []droppedStructure // the stored structures the commit point drops
+	damaged       []DamagedRows      // the rows the decode pass or staging skipped, by table
 	cleared       []clearedTable
 	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
@@ -54,7 +56,7 @@ type plan struct {
 
 // empty reports whether the commit point has nothing to write.
 func (p *plan) empty() bool {
-	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0 && len(p.staged) == 0
+	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0 && len(p.staged) == 0 && len(p.dropped) == 0
 }
 
 // marks reports whether the commit point logs the one reserved mark: it
@@ -74,7 +76,9 @@ type comparison struct {
 	diffs   map[[2]string]*difference // by namespace and table ID
 	removed map[string]bool           // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
-	builds  []*indexDef // the indexes staging builds over a kept table's rows
+	builds  []*indexDef   // the non-unique indexes staging builds over a kept table's rows
+	counts  []*counterDef // the counters staging sums over a kept table's rows
+	dropped []droppedStructure
 	damaged []DamagedRows
 
 	candidates map[string]*clearCandidate // by table ID
@@ -181,14 +185,15 @@ func (c *comparison) storedAt(d *tableDef) (storedTable, bool) {
 }
 
 // readGate is a read-only open's admission of each read, decided by its
-// comparison: the tables it refuses or reads as absent, and the indexes a
-// writable open of this build would build first.
+// comparison: the tables it refuses or reads as absent, and the indexes
+// and counters a writable open of this build would build first.
 type readGate struct {
 	s        *Schema
 	ce       *ContractError
 	blocked  map[string][]blockedStep
 	cleared  map[string]bool
 	building map[*indexDef]bool
+	counting map[*counterDef]bool
 	created  []*tableDef
 }
 
@@ -198,7 +203,7 @@ func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) 
 	if err != nil {
 		return nil, err
 	}
-	g := &readGate{s: s, ce: c.contractError(), blocked: map[string][]blockedStep{}, cleared: map[string]bool{}, created: created, building: map[*indexDef]bool{}}
+	g := &readGate{s: s, ce: c.contractError(), blocked: map[string][]blockedStep{}, cleared: map[string]bool{}, created: created, building: map[*indexDef]bool{}, counting: map[*counterDef]bool{}}
 	for i := range c.blocked {
 		g.blocked[c.blocked[i].table] = append(g.blocked[c.blocked[i].table], c.blocked[i])
 	}
@@ -207,6 +212,9 @@ func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) 
 	}
 	for _, ix := range c.builds {
 		g.building[ix] = true
+	}
+	for _, ct := range c.counts {
+		g.counting[ct] = true
 	}
 	return g, nil
 }
@@ -233,10 +241,21 @@ func (g *readGate) table(d *tableDef) (absent bool, err error) {
 }
 
 // index answers ErrUpgradePending for a read through ix when the file
-// holds none of its entries until a writable open of this build builds it.
+// holds none of its entries, or another revision's, until a writable open
+// of this build builds it.
 func (g *readGate) index(ix *indexDef) error {
 	if g.building[ix] {
 		return fmt.Errorf("%w: index %q of table %q: the file holds none of its entries until a writable open of this build builds it", ErrUpgradePending, ix.name, ix.table.id)
+	}
+	return nil
+}
+
+// counter answers ErrUpgradePending for a read of c's total when the file
+// holds none, or another revision's, until a writable open of this build
+// sums it.
+func (g *readGate) counter(c *counterDef) error {
+	if g.counting[c] {
+		return fmt.Errorf("%w: counter %q of table %q: the file holds no total of this revision until a writable open of this build sums it", ErrUpgradePending, c.name, c.table.id)
 	}
 	return nil
 }
@@ -293,9 +312,10 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 }
 
 // structures compares d's indexes and counters with the stored ones. A
-// non-unique index added under a bucket name no stored index holds is
-// staged; any other non-unique index or counter that differs needs the
-// rebuild, and a unique index is a constraint.
+// non-unique index or a counter that differs is built or rebuilt by
+// staging; a stored one the build no longer declares, and a unique index
+// its tombstone removes, is dropped at the commit point; any other unique
+// index that differs is a constraint.
 func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
 	for _, id := range st.entry.derived {
@@ -306,25 +326,35 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	}
 }
 
+// storedStructure takes a stored structure of d that differs from the
+// build: a unique index no tombstone removes is a constraint, and any
+// other is dropped unless the build declares a structure at its storage,
+// which the declared side replaces or refuses.
 func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedID) {
 	switch {
 	case slices.Contains(built, id):
-	case id.kind != 'u':
-		c.block(d, stepRebuild, new(d.derivedPiece(id)))
-	case removes(d, RemoveIndex, id.name, id.revision):
-		c.block(d, stepRemoval, new(d.derivedPiece(id)))
-	default:
+	case id.kind == 'u' && !removes(d, RemoveIndex, id.name, id.revision):
 		c.constraint(d, FindingConstraint, d.derivedPiece(id))
+	case !d.storesAt(id):
+		c.dropped = append(c.dropped, droppedStructure{d: d, id: id})
 	}
+}
+
+// storesAt matches by storage: both index kinds share the bucket i:<name>.
+func (d *tableDef) storesAt(id derivedID) bool {
+	if id.kind == 'c' {
+		return slices.ContainsFunc(d.counters, func(ct *counterDef) bool { return ct.name == id.name })
+	}
+	return slices.ContainsFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })
 }
 
 func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID) {
 	switch {
-	case id.kind == 'i' && !st.indexNamed(id.name):
+	case slices.Contains(st.entry.derived, id) && id.kind != 'u':
+	case id.kind == 'i':
 		c.builds = append(c.builds, d.indexes[slices.IndexFunc(d.indexes, func(ix *indexDef) bool { return ix.name == id.name })])
-	case id.kind != 'u' && !slices.Contains(st.entry.derived, id):
-		c.block(d, stepRebuild, new(d.derivedPiece(id)))
-	case id.kind != 'u':
+	case id.kind == 'c':
+		c.counts = append(c.counts, d.counters[slices.IndexFunc(d.counters, func(ct *counterDef) bool { return ct.name == id.name })])
 	case holds(st.entry.reservations, removalRecord(RemoveIndex, id.name, id.revision)):
 		c.constraint(d, FindingReserved, d.derivedPiece(id))
 	case slices.Contains(st.entry.derived, id):
@@ -333,12 +363,6 @@ func (c *comparison) declaredStructure(d *tableDef, st storedTable, id derivedID
 	default:
 		c.block(d, stepUniqueBuild, new(d.derivedPiece(id)))
 	}
-}
-
-// indexNamed reports whether st records an index of either kind named
-// name, whose bucket is i:<name>.
-func (st storedTable) indexNamed(name string) bool {
-	return slices.ContainsFunc(st.entry.derived, func(id derivedID) bool { return id.kind != 'c' && id.name == name })
 }
 
 func (c *comparison) cascades() {
@@ -718,7 +742,7 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 	if err := c.sourcesMissing(); err != nil {
 		return nil, err
 	}
-	p := &plan{manifests: map[string][]byte{}, created: created, staged: stagedTables(c.builds), damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
+	p := &plan{manifests: map[string][]byte{}, created: created, staged: stagedTables(c.builds, c.counts), dropped: c.dropped, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))
@@ -758,9 +782,9 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 // sourcesMissing answers the *CorruptError CorruptMissing of the first
 // table staging would read whose rows bucket is missing.
 func (c *comparison) sourcesMissing() error {
-	for _, ix := range c.builds {
-		if tableBucket(c.tx, ix.table).Bucket(rowsBucket) == nil {
-			return &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, What: CorruptMissing}
+	for _, t := range stagedTables(c.builds, c.counts) {
+		if tableBucket(c.tx, t.d).Bucket(rowsBucket) == nil {
+			return &CorruptError{Namespace: t.d.ns.name, Table: t.d.name, What: CorruptMissing}
 		}
 	}
 	return nil
@@ -886,14 +910,18 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 	return err
 }
 
-// write is the commit point's transaction: moves out and in first, before
-// any write into a moved bucket, then creations, records and the clean-up,
-// every move under the one attempt staging or the first clear took.
+// write is the commit point's transaction. Its moves come first: bbolt
+// v1.5.1's MoveBucket (bucket.go) can drop the writes this transaction made
+// earlier to the moved bucket or its descendants
+// (TestMoveBucketDropsEarlierWrites).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
+		return err
+	}
+	if err := p.moveDropped(tx); err != nil {
 		return err
 	}
 	if err := p.moveStaged(tx); err != nil {
@@ -910,6 +938,9 @@ func (p *plan) write(ph *physical) error {
 		}
 	}
 	if err := p.recreateCleared(tx, seqs); err != nil {
+		return err
+	}
+	if err := p.writeCounters(ph); err != nil {
 		return err
 	}
 	if err := p.writeContract(lib); err != nil {

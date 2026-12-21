@@ -86,10 +86,10 @@ type tableRecord struct {
 func (d *tableDef) derived() []derivedID {
 	out := make([]derivedID, 0, len(d.indexes)+len(d.counters))
 	for _, ix := range d.indexes {
-		out = append(out, derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision})
+		out = append(out, ix.id())
 	}
 	for _, c := range d.counters {
-		out = append(out, derivedID{kind: 'c', name: c.name, revision: c.revision})
+		out = append(out, c.id())
 	}
 	slices.SortFunc(out, compareDerived)
 	return out

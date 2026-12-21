@@ -91,8 +91,20 @@ func TestClassificationTable(t *testing.T) {
 			declareIndex(t, tables["app.t"], "by_n", revision, true)
 		}
 	}
-	nonUnique := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-		declareIndex(t, tables["app.t"], "by_m", "i1", false)
+	nonUniqueAt := func(revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareIndex(t, tables["app.t"], "by_m", revision, false)
+		}
+	}
+	nonUnique := nonUniqueAt("i1")
+	uniqueByM := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareIndex(t, tables["app.t"], "by_m", "u1", true)
+	}
+	reservedByM := finding(bolttable.FindingReserved, "unique index by_m (reserved under revision u1)")
+	counted := func(revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			declareCounter(t, tables["app.t"], "rows", revision)
+		}
 	}
 	owns := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
@@ -195,7 +207,8 @@ func TestClassificationTable(t *testing.T) {
 			},
 			{
 				name: "a unique index removed by its tombstone", stored: c.declaring(unique("u1")), build: removing(c, bolttable.RemoveIndex, "by_n", "u1"), rows: n1,
-				forward: blocked("the constraint removal", "app.t", "unique index by_n (revision u1)"), reverse: opensUnchanged,
+				forward: opens(nil),
+				reverse: pick(refusesWith(diff("app", "app.t", reservedUnique)), clearsOne("app.t", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a cascade removed by its tombstone", stored: c.declaring(owns), build: removing(c, bolttable.RemoveCascade, "owns", "c1"), rows: n1,
@@ -219,12 +232,35 @@ func TestClassificationTable(t *testing.T) {
 			},
 			{
 				name: "a non-unique index added", stored: c, build: c.declaring(nonUnique), rows: n1,
-				forward: opens(nil), reverse: blocked("the rebuild", "app.t", "index [*] (revision [*])"),
+				forward: opens(nil), reverse: opens(nil),
+			},
+			{
+				name: "a non-unique index under a new revision", stored: c.declaring(nonUnique), build: c.declaring(nonUniqueAt("i2")), rows: n1,
+				forward: opens(nil), reverse: opens(nil),
+			},
+			{
+				name: "a non-unique index made unique under its name", stored: c.declaring(nonUnique), build: c.declaring(uniqueByM), rows: n1,
+				forward: pick(blocked("the unique-index build", "app.t", "unique index by_m (revision u1)"), clearsOne("app.t", bolttable.ClearConstraint)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearConstraint)),
+			},
+			{
+				name: "a unique index made non-unique under its name by its tombstone", stored: c.declaring(uniqueByM),
+				build: removing(c.declaring(nonUnique), bolttable.RemoveIndex, "by_m", "u1"), rows: n1,
+				forward: opens(nil),
+				reverse: pick(refusesWith(diff("app", "app.t", reservedByM)), clearsOne("app.t", bolttable.ClearConstraint)),
+			},
+			{
+				name: "a counter added", stored: c, build: c.declaring(counted("c1")), rows: n1,
+				forward: opens(nil), reverse: opens(nil),
+			},
+			{
+				name: "a counter under a new revision", stored: c.declaring(counted("c1")), build: c.declaring(counted("c2")), rows: n1,
+				forward: opens(nil), reverse: opens(nil),
 			},
 			{
 				name: "a reserved unique index declared again", stored: removing(c, bolttable.RemoveIndex, "by_n", "u1"), build: c.declaring(unique("u1")),
 				forward: pick(refusesWith(diff("app", "app.t", reservedUnique)), clearsOne("app.t", bolttable.ClearConstraint)),
-				reverse: pick(opensUnchanged, blocked("the constraint removal", "app.t", "unique index by_n (revision u1)")),
+				reverse: pick(opensUnchanged, opens(map[string]uint64{"app.t": 2})),
 			},
 			{
 				name:   "a reserved member declared again",
@@ -309,8 +345,9 @@ func TestClassificationOfTheFile(t *testing.T) {
 }
 
 // TestBlockedRefusalNamesTheLinkedVersion opens a file whose plan needs a
-// step this tag lacks under each build-info answer: the refusal names the
-// bolttable version the build links, or this build when that is unknown.
+// step this tag lacks, a unique index built over stored rows, under each
+// build-info answer: the refusal names the bolttable version the build
+// links, or this build when that is unknown.
 func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
 	const module = "github.com/cplieger/bolttable/v2"
 	app := debug.Module{Path: "example.com/app", Version: "(devel)"}
@@ -337,10 +374,10 @@ func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
 			t.Cleanup(bolttable.SetBuildInfo(c.info, c.ok))
 			base := storedPair()
 			path := createContract(t, base)
-			counted := base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-				declareCounter(t, tables["app.t"], "rows", "c1")
+			unique := base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				declareIndex(t, tables["app.t"], "by_n", "u1", true)
 			})
-			refusedUnchanged(t, path, counted, func(t *testing.T, err error) {
+			refusedUnchanged(t, path, unique, func(t *testing.T, err error) {
 				t.Helper()
 				if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), c.want) {
 					t.Errorf("err = %v, want ErrUpgradeBlocked naming %q", err, c.want)

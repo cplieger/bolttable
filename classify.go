@@ -39,13 +39,9 @@ func linkedVersionOf() string {
 	return "bolttable " + m.Version
 }
 
-// The steps the dev tag lacks, each named by the action the
-// classification resolved.
-const (
-	stepRebuild     = "the rebuild"
-	stepUniqueBuild = "the unique-index build"
-	stepRemoval     = "the constraint removal"
-)
+// stepUniqueBuild is the step the dev tag lacks: a unique index built
+// over stored rows.
+const stepUniqueBuild = "the unique-index build"
 
 // blockedStep is a step a declared table's plan needs that this tag
 // lacks, with the structure that needs it.

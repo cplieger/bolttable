@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1707,4 +1708,529 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 			t.Errorf("the cleared app.t holds %d keys, want none", n)
 		}
 	})
+}
+
+// rebuildSide declares app.t's non-unique index by_m and counter rows on
+// a contract, keeping their handles for the test's reads.
+type rebuildSide struct {
+	ix    *bolttable.Index[uint64, row]
+	count *bolttable.Counter[uint64, row]
+}
+
+// declaring answers c with by_m under ixRev, a row's entry its N times
+// mul, and rows under countRev, a row's weight its N times mul, on app.t;
+// an empty revision declares neither of its kind. weight, when set,
+// replaces the counter's function.
+func (s *rebuildSide) declaring(c contract, ixRev, countRev string, mul int, weight func(uint64, *row) (int64, error)) contract {
+	if weight == nil {
+		weight = func(_ uint64, v *row) (int64, error) { return int64(v.N * mul), nil }
+	}
+	return c.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		var err error
+		if ixRev != "" {
+			entries := func(_ uint64, v *row) ([]bolttable.Entry, error) {
+				return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N * mul))}}, nil
+			}
+			if s.ix, err = bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: ixRev}, entries); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if countRev != "" {
+			if s.count, err = bolttable.DefineCounter(tables["app.t"], "rows", bolttable.CounterOptions{Revision: countRev}, weight); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// openKeepingRetired opens path under c with the retired area's deletion
+// stopped at its first transaction, runs fn in a View, and closes the DB,
+// so the closed file holds the commit point's retired area as it left it.
+func openKeepingRetired(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx)) {
+	t.Helper()
+	db, err := openWith(t, path, c, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: at(bolttabletest.StepRetiredChunk, 1, bolttabletest.ErrCrash)}))
+	db = wantStore(t, db, err)
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttabletest.ErrCrash) {
+		t.Fatalf("the stopped deletion answered %v, want ErrCrash", err)
+	}
+	view(t, db, fn)
+	closeDB(t, db)
+}
+
+// tableBuckets lists the buckets of table id in namespace app, and the
+// keys of its counters bucket c, in the closed store.
+func tableBuckets(t *testing.T, path, id string) (buckets, counters []string) {
+	t.Helper()
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		tb := tx.Bucket([]byte("app")).Bucket([]byte(id))
+		if err := tb.ForEach(func(k, v []byte) error {
+			if v == nil {
+				buckets = append(buckets, string(k))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if cb := tb.Bucket([]byte("c")); cb != nil {
+			return cb.ForEach(func(k, _ []byte) error {
+				counters = append(counters, string(k))
+				return nil
+			})
+		}
+		return nil
+	})
+	return buckets, counters
+}
+
+// retiredUnder lists the bucket names and keys under
+// retired/<attempt>/app/<id>/<name> in the closed store, nil when absent.
+func retiredUnder(t *testing.T, path string, attempt uint64, id, name string) []string {
+	t.Helper()
+	var keys []string
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bolttable.LibraryBucket).Bucket([]byte("retired"))
+		for _, n := range [][]byte{binary.BigEndian.AppendUint64(nil, attempt), []byte("app"), []byte(id), []byte(name)} {
+			if b == nil {
+				return nil
+			}
+			b = b.Bucket(n)
+		}
+		if b == nil {
+			return nil
+		}
+		keys = []string{}
+		return b.ForEach(func(k, _ []byte) error {
+			keys = append(keys, string(k))
+			return nil
+		})
+	})
+	return keys
+}
+
+func indexKeys(t *testing.T, r *bolttable.ReadTx, ix *bolttable.Index[uint64, row]) []string {
+	t.Helper()
+	var keys []string
+	if err := ix.Scan(r, bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
+		keys = append(keys, string(h.IndexKey))
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Index.Scan: %v", err)
+	}
+	return keys
+}
+
+// TestRebuildReplacesStoredStructures: an index and a counter declared
+// under new revisions are rebuilt from every chunk's rows; the stored
+// index bucket retires under the attempt and the stored total and drift
+// flag are replaced. A failed chunk before leaves nothing a later open
+// counts.
+func TestRebuildReplacesStoredStructures(t *testing.T) {
+	var stored, built rebuildSide
+	path := createContract(t, stored.declaring(storedPair(), "i1", "c1", 1, nil))
+	putRows(t, path, "app", "app.t", manyRows(stagedRows))
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		tb := tx.Bucket([]byte("app")).Bucket([]byte("app.t"))
+		if err := tb.Bucket([]byte("i:by_m")).Put([]byte("stale"), nil); err != nil {
+			return err
+		}
+		return tb.Bucket([]byte("c")).Put([]byte("c:rows"), nil)
+	})
+	build := built.declaring(storedPair(), "i2", "c2", 2, nil)
+	before := liveTree(t, path)
+	db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, errStepFault)}))
+	closeIfOpen(t, db)
+	if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, errStepFault) {
+		t.Fatalf("the open with a failing second chunk = %v, want ErrUpgrade wrapping the chunk's failure", err)
+	}
+	sameLive(t, path, "after the failed second chunk", before)
+	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+		t.Errorf("the failed open left %v, want its attempt retired", left)
+	}
+	if got := retiredStaged(t, path); !maps.Equal(got, map[uint64]int{1: 10_000}) {
+		t.Errorf("the retired staging holds %v entries by attempt, want the first chunk's 10,000 under attempt 1", got)
+	}
+	openKeepingRetired(t, path, build, func(r *bolttable.ReadTx) {
+		if total, err := built.count.Total(r); err != nil || total != 2*stagedRows*(stagedRows+1)/2 {
+			t.Errorf("Total = %d, %v, want %d: every chunk's rows summed", total, err, 2*stagedRows*(stagedRows+1)/2)
+		}
+		keys := indexKeys(t, r, built.ix)
+		if len(keys) != stagedRows || slices.Contains(keys, "stale") || slices.Contains(keys, "3") || !slices.Contains(keys, "4") {
+			t.Errorf("the rebuilt index holds %d keys (stale %v, 3 %v, 4 %v), want one per row under the new revision's function",
+				len(keys), slices.Contains(keys, "stale"), slices.Contains(keys, "3"), slices.Contains(keys, "4"))
+		}
+	})
+	if _, counters := tableBuckets(t, path, "app.t"); !slices.Equal(counters, []string{"rows"}) {
+		t.Errorf("app.t's counters bucket holds %v, want the total alone, its drift flag cleared", counters)
+	}
+	if got := retiredUnder(t, path, 2, "app.t", "i:by_m"); !slices.Equal(got, []string{"stale"}) {
+		t.Errorf("retired/2/app/app.t/i:by_m holds %v, want the stored bucket moved out under the second open's attempt", got)
+	}
+	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+		t.Errorf("the open left %v, want neither", left)
+	}
+}
+
+// TestDroppedStructuresLeaveTheFile: a non-unique index and a counter
+// the build no longer declares and a unique index its tombstone removes
+// leave the live table under one attempt the commit point takes; a kept
+// counter keeps its records, and a table left with no counter loses its
+// counters bucket.
+func TestDroppedStructuresLeaveTheFile(t *testing.T) {
+	removal := []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
+	for _, c := range []struct {
+		name     string
+		keep     bool
+		buckets  []string
+		counters []string
+	}{
+		{name: "the table's last counter", buckets: []string{"r"}},
+		{name: "one of two counters", keep: true, buckets: []string{"c", "r"}, counters: []string{"c:kept", "kept"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stored rebuildSide
+			kept := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				if c.keep {
+					declareCounter(t, tables["app.t"], "kept", "k1")
+				}
+			}
+			withUnique := stored.declaring(storedPair(), "i1", "c1", 1, nil)
+			inner := withUnique.structures
+			withUnique.structures = func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				inner(t, tables)
+				declareIndex(t, tables["app.t"], "by_n", "u1", true)
+				kept(t, tables)
+			}
+			path := createContract(t, withUnique)
+			putRows(t, path, "app", "app.t", manyRows(3))
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				tb := tx.Bucket([]byte("app")).Bucket([]byte("app.t"))
+				for _, b := range []string{"i:by_m", "i:by_n"} {
+					if err := tb.Bucket([]byte(b)).Put([]byte("kept"), nil); err != nil {
+						return err
+					}
+				}
+				if err := tb.Bucket([]byte("c")).Put([]byte("c:rows"), nil); err != nil {
+					return err
+				}
+				if c.keep {
+					if err := tb.Bucket([]byte("c")).Put([]byte("kept"), binary.BigEndian.AppendUint64(nil, 7)); err != nil {
+						return err
+					}
+					return tb.Bucket([]byte("c")).Put([]byte("c:kept"), nil)
+				}
+				return nil
+			})
+			build := storedPair().with("app.t", func(d *ctable) { d.removals = removal }).declaring(kept)
+			openKeepingRetired(t, path, build, func(*bolttable.ReadTx) {})
+			wantManifestOf(t, path, build, "app", nil)
+			if buckets, counters := tableBuckets(t, path, "app.t"); !slices.Equal(buckets, c.buckets) || !slices.Equal(counters, c.counters) {
+				t.Errorf("app.t holds buckets %v and counter keys %v, want %v and %v", buckets, counters, c.buckets, c.counters)
+			}
+			for _, name := range []string{"i:by_m", "i:by_n"} {
+				if got := retiredUnder(t, path, 1, "app.t", name); !slices.Equal(got, []string{"kept"}) {
+					t.Errorf("retired/1/app/app.t/%s holds %v, want the dropped bucket under the commit point's attempt", name, got)
+				}
+			}
+			if c.keep {
+				readEngine(t, path, func(tx *bbolt.Tx) error {
+					if v := tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("c")).Get([]byte("kept")); !bytes.Equal(v, binary.BigEndian.AppendUint64(nil, 7)) {
+						t.Errorf("the kept counter's total = %x, want 7 as stored", v)
+					}
+					return nil
+				})
+			}
+			db, err := openWith(t, path, build, bolttable.Options{})
+			db = wantStore(t, db, err)
+			if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+				t.Fatal(err)
+			}
+			closeDB(t, db)
+			if n, b := retiredKeys(t, path); n != 0 || b {
+				t.Errorf("after the next open's deletion: %d retired keys, buckets %v, want none", n, b)
+			}
+		})
+	}
+}
+
+// TestUniqueIndexReplacedUnderItsName: a non-unique index declared under
+// the name of a unique index its tombstone removes is built from the rows
+// and published at the shared bucket, the unique entries retired.
+func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
+	var ix *bolttable.Index[uint64, row]
+	path := createContract(t, storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareIndex(t, tables["app.t"], "by_m", "u1", true)
+	}))
+	putRows(t, path, "app", "app.t", manyRows(3))
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("i:by_m")).Put([]byte("old"), rowKey(1))
+	})
+	build := storedPair().with("app.t", func(d *ctable) {
+		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_m", Revision: "u1"}}
+	}).declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		var err error
+		if ix, err = bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i1"}, func(_ uint64, v *row) ([]bolttable.Entry, error) {
+			return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N % 2)), Value: []byte("p" + strconv.Itoa(v.N))}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	openKeepingRetired(t, path, build, func(r *bolttable.ReadTx) {
+		var hits []string
+		if err := ix.Scan(r, bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
+			hits = append(hits, fmt.Sprintf("%s/%d/%s", h.IndexKey, h.RowKey, h.Proj))
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"0/2/p2", "1/1/p1", "1/3/p3"}; !slices.Equal(hits, want) {
+			t.Errorf("the replacement holds %v, want %v: one non-unique entry per row with its projection", hits, want)
+		}
+	})
+	if got := retiredUnder(t, path, 1, "app.t", "i:by_m"); !slices.Equal(got, []string{"old"}) {
+		t.Errorf("retired/1/app/app.t/i:by_m holds %v, want the unique index's entries", got)
+	}
+}
+
+// TestDropTakesAnAttemptOnlyToMove: a drop that moves no bucket, a
+// counter's or one of an index whose bucket the file lacks, issues no
+// attempt number.
+func TestDropTakesAnAttemptOnlyToMove(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		ixRev, ctRev string
+		deleteBucket bool
+	}{
+		{name: "a counter", ctRev: "c1"},
+		{name: "an index whose bucket the file lacks", ixRev: "i1", deleteBucket: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stored rebuildSide
+			path := createContract(t, stored.declaring(storedPair(), c.ixRev, c.ctRev, 1, nil))
+			if c.deleteBucket {
+				writeEngine(t, path, func(tx *bbolt.Tx) error {
+					return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("i:by_m"))
+				})
+			}
+			opensUnder(t, path, storedPair())
+			wantManifestOf(t, path, storedPair(), "app", nil)
+			if left := libraryKeys(t, path, "attempts", "retired"); left["attempts"] || left["retired"] {
+				t.Errorf("the drop left %v, want no attempt issued and nothing retired", left)
+			}
+		})
+	}
+}
+
+// TestCounterOnlyAttemptKilledReopens: an upgrade that sums only a
+// counter stages no bucket, so an injected stop (ErrCrash) after its first
+// chunk leaves attempt alone, the next open's retirement deletes it before
+// its own first chunk, and a later open finishes the upgrade; an index-only upgrade's
+// commit point leaves no staging bucket.
+func TestCounterOnlyAttemptKilledReopens(t *testing.T) {
+	t.Run("a counter", func(t *testing.T) {
+		var side rebuildSide
+		path := createContract(t, storedPair())
+		putRows(t, path, "app", "app.t", manyRows(stagedRows))
+		build := side.declaring(storedPair(), "", "c1", 1, nil)
+		db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)}))
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttabletest.ErrCrash) {
+			t.Fatalf("the stopped open answered %v, want ErrCrash", err)
+		}
+		if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || left["staging"] {
+			t.Fatalf("the stopped open left %v, want attempt and no staging bucket", left)
+		}
+		db, err = openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 1, bolttabletest.ErrCrash)}))
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttabletest.ErrCrash) {
+			t.Fatalf("the reopen stopped at its first chunk answered %v, want ErrCrash", err)
+		}
+		if left := libraryKeys(t, path, "attempt"); left["attempt"] {
+			t.Fatal("the reopen stopped before its first chunk committed left attempt: its retirement did not delete the stopped open's")
+		}
+		db, err = openWith(t, path, build, bolttable.Options{})
+		db = wantStore(t, db, err)
+		view(t, db, func(r *bolttable.ReadTx) {
+			if total, err := side.count.Total(r); err != nil || total != stagedRows*(stagedRows+1)/2 {
+				t.Errorf("Total after the reopen = %d, %v, want %d", total, err, stagedRows*(stagedRows+1)/2)
+			}
+		})
+		closeDB(t, db)
+		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+			t.Errorf("the reopen left %v, want neither", left)
+		}
+	})
+	t.Run("an index", func(t *testing.T) {
+		var side rebuildSide
+		path := createContract(t, storedPair())
+		putRows(t, path, "app", "app.t", manyRows(stagedRows))
+		opensUnder(t, path, side.declaring(storedPair(), "i1", "", 1, nil))
+		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+			t.Errorf("the index-only open left %v, want neither", left)
+		}
+	})
+}
+
+// TestStagingRefusesAFailingCounter: a counter's weight that fails on a
+// row, and a total that leaves int64, each refuse the open with a
+// *ContractError naming the counter, its Unwrap the *CallbackError, the
+// live tables as stored and the attempt retired.
+func TestStagingRefusesAFailingCounter(t *testing.T) {
+	errWeight := errors.New("weight failed")
+	for _, c := range []struct {
+		name    string
+		weight  func(uint64, *row) (int64, error)
+		wantErr error
+		keyed   bool
+	}{
+		{name: "a weight that fails on one row", keyed: true, wantErr: errWeight, weight: func(k uint64, _ *row) (int64, error) {
+			if k == 12_345 {
+				return 0, errWeight
+			}
+			return 1, nil
+		}},
+		{name: "a total that leaves int64", wantErr: bolttable.ErrCounterRange, weight: func(uint64, *row) (int64, error) { return math.MaxInt64, nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var side rebuildSide
+			path := createContract(t, storedPair())
+			putRows(t, path, "app", "app.t", manyRows(stagedRows))
+			stored := liveTree(t, path)
+			db, err := openWith(t, path, side.declaring(storedPair(), "", "c1", 1, c.weight), bolttable.Options{})
+			closeIfOpen(t, db)
+			ce, ok := errors.AsType[*bolttable.ContractError](err)
+			cbe, isCallback := errors.AsType[*bolttable.CallbackError](err)
+			switch {
+			case !ok || len(ce.Differences) != 1 || ce.Differences[0].Table != "app.t" || len(ce.Differences[0].Findings) != 1:
+				t.Fatalf("the open = %v, want a *ContractError with one finding on app.t", err)
+			case ce.Differences[0].Findings[0].Reason != bolttable.FindingCallback || !strings.Contains(ce.Differences[0].Findings[0].Declaration, "counter rows"):
+				t.Errorf("the finding = %+v, want a callback finding naming counter rows", ce.Differences[0].Findings[0])
+			case !isCallback || cbe.Kind != bolttable.CallbackCounter || !errors.Is(cbe.Err, c.wantErr) || (cbe.Key != "") != c.keyed:
+				t.Errorf("the refusal's *CallbackError = %+v, want a counter's wrapping %v, a row key %v", cbe, c.wantErr, c.keyed)
+			case c.keyed && (cbe.Key != fileFingerprint(t, path, rowKey(12_345)) || !slices.Equal(ce.Differences[0].Findings[0].Keys, []string{cbe.Key})):
+				t.Errorf("the refusal names row %q and the finding %v, want row 12,345's %q in both", cbe.Key, ce.Differences[0].Findings[0].Keys, fileFingerprint(t, path, rowKey(12_345)))
+			case !c.keyed && len(ce.Differences[0].Findings[0].Keys) != 0:
+				t.Errorf("the finding's keys = %v, want none for a total", ce.Differences[0].Findings[0].Keys)
+			}
+			sameLive(t, path, "after the refused open", stored)
+			if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+				t.Errorf("the refused open left %v, want its attempt retired", left)
+			}
+		})
+	}
+}
+
+// TestClearedTableTakesNoStructureWork: on a table the open clears, the
+// clear's empty buckets replace every structure, so no declared function
+// runs over its rows, and its stored structures retire inside its whole
+// table bucket.
+func TestClearedTableTakesNoStructureWork(t *testing.T) {
+	never := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		if _, err := bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i2"}, func(uint64, *row) ([]bolttable.Entry, error) {
+			t.Error("the cleared table's index function ran")
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bolttable.DefineCounter(tables["app.t"], "rows", bolttable.CounterOptions{Revision: "c2"}, func(uint64, *row) (int64, error) {
+			t.Error("the cleared table's counter function ran")
+			return 0, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		declared bool
+		buckets  []string
+	}{
+		{name: "an index and a counter under new revisions", declared: true, buckets: []string{"c", "i:by_m", "r"}},
+		{name: "an index and a counter no longer declared", buckets: []string{"r"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stored rebuildSide
+			path := createContract(t, stored.declaring(clearable(), "i1", "c1", 1, nil))
+			putRows(t, path, "app", "app.t", manyRows(3))
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("i:by_m")).Put([]byte("old"), nil)
+			})
+			build := revised(clearable(), "app.t", "b")
+			if c.declared {
+				build = build.declaring(never)
+			}
+			openKeepingRetired(t, path, build, func(*bolttable.ReadTx) {})
+			buckets, counters := tableBuckets(t, path, "app.t")
+			if !slices.Equal(buckets, c.buckets) || tableKeys(t, path, "app", "app.t") != len(counters) {
+				t.Errorf("the cleared table holds buckets %v and %d keys, want %v and its zero totals alone", buckets, tableKeys(t, path, "app", "app.t"), c.buckets)
+			}
+			if c.declared {
+				readEngine(t, path, func(tx *bbolt.Tx) error {
+					if v := tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("c")).Get([]byte("rows")); !bytes.Equal(v, make([]byte, 8)) {
+						t.Errorf("the cleared table's total = %x, want zero", v)
+					}
+					return nil
+				})
+			}
+			if got := retiredUnder(t, path, 1, "app.t", "i:by_m"); !slices.Equal(got, []string{"old"}) {
+				t.Errorf("retired/1/app/app.t/i:by_m holds %v, want the stored index inside the retired table bucket", got)
+			}
+		})
+	}
+}
+
+// TestStagingCountsEachRowOnce: row 1's entry fills a chunk alone, and
+// row 3's would carry row 2's chunk past 8 MiB, so row 3 is read there,
+// deferred and counted once, in the chunk that stages it.
+func TestStagingCountsEachRowOnce(t *testing.T) {
+	path := createContract(t, storedPair())
+	putRows(t, path, "app", "app.t", manyRows(3))
+	var count *bolttable.Counter[uint64, row]
+	big, larger := bytes.Repeat([]byte{'p'}, 5<<20), bytes.Repeat([]byte{'p'}, 9<<20)
+	build := storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		if _, err := bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i1"}, func(k uint64, v *row) ([]bolttable.Entry, error) {
+			if k == 1 {
+				return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N)), Value: larger}}, nil
+			}
+			return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N)), Value: big}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if count, err = bolttable.DefineCounter(tables["app.t"], "rows", bolttable.CounterOptions{Revision: "c1"}, func(_ uint64, v *row) (int64, error) { return int64(v.N), nil }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	db, err := openWith(t, path, build, bolttable.Options{})
+	db = wantStore(t, db, err)
+	view(t, db, func(r *bolttable.ReadTx) {
+		if total, err := count.Total(r); err != nil || total != 6 {
+			t.Errorf("Total = %d, %v, want 6: row 3, deferred past a chunk by bytes, counts once", total, err)
+		}
+	})
+	closeDB(t, db)
+}
+
+// TestCounterSumLeavesInt64BetweenChunks: the total is range-checked once,
+// after the last chunk, so a sum that leaves int64 in one chunk and comes
+// back in a later one publishes.
+func TestCounterSumLeavesInt64BetweenChunks(t *testing.T) {
+	var side rebuildSide
+	path := createContract(t, storedPair())
+	putRows(t, path, "app", "app.t", manyRows(stagedRows))
+	weight := func(k uint64, _ *row) (int64, error) {
+		switch k {
+		case 1, 2:
+			return math.MaxInt64, nil
+		case 20_001, 20_002:
+			return -math.MaxInt64, nil
+		}
+		return 0, nil
+	}
+	db, err := openWith(t, path, side.declaring(storedPair(), "", "c1", 1, weight), bolttable.Options{})
+	db = wantStore(t, db, err)
+	view(t, db, func(r *bolttable.ReadTx) {
+		if total, err := side.count.Total(r); err != nil || total != 0 {
+			t.Errorf("Total = %d, %v, want 0", total, err)
+		}
+	})
+	closeDB(t, db)
 }

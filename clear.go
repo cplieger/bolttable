@@ -236,8 +236,8 @@ func (c *comparison) refuseClosure(members []string, blocks []finding) {
 // member that is no candidate caused by the first candidate, in ID order,
 // whose closure holds it, and drops what the
 // clear resolves on them: a sealed finding, a step the tag lacks, a
-// structure to stage and the decode pass's damaged rows, since their rows
-// go.
+// structure to stage or drop and the decode pass's damaged rows, since the
+// whole table bucket goes.
 func (c *comparison) clearClosure(members []string) {
 	cause := c.causes(slices.DeleteFunc(slices.Sorted(slices.Values(members)), func(id string) bool { return c.candidates[id] == nil }))
 	for _, id := range members {
@@ -260,6 +260,8 @@ func (c *comparison) clearClosure(members []string) {
 		}
 		c.blocked = slices.DeleteFunc(c.blocked, func(b blockedStep) bool { return b.table == id })
 		c.builds = slices.DeleteFunc(c.builds, func(ix *indexDef) bool { return ix.table.id == id })
+		c.counts = slices.DeleteFunc(c.counts, func(ct *counterDef) bool { return ct.table.id == id })
+		c.dropped = slices.DeleteFunc(c.dropped, func(ds droppedStructure) bool { return ds.d.id == id })
 		c.damaged = slices.DeleteFunc(c.damaged, func(dr DamagedRows) bool { return dr.Table == id })
 	}
 }

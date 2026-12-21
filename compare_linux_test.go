@@ -584,21 +584,13 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 		})
 	})
 	t.Run("a table whose step the tag lacks", func(t *testing.T) {
-		var count *bolttable.Counter[uint64, row]
-		counted := func(revision string) contract {
-			return storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-				count = declareCounter(t, tables["app.t"], "n", revision)
-			})
-		}
-		path := createContract(t, counted("1"))
+		path := createContract(t, storedPair())
 		putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-		readOnly(t, path, counted("2"), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+		readOnly(t, path, storedPair().declaring(uniqueByN("u1")), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
 			_, _, err := tables["app.t"].Get(r, 1)
-			wantBlocked("the rebuild", "app.t")(t, err)
+			wantBlocked("the unique-index build", "app.t")(t, err)
 			_, err = tables["app.t"].Sequence(r)
-			wantBlocked("the rebuild", "app.t")(t, err)
-			_, err = count.Total(r)
-			wantBlocked("the rebuild", "app.t")(t, err)
+			wantBlocked("the unique-index build", "app.t")(t, err)
 			if _, found, err := tables["app.u"].Get(r, 1); err != nil || found {
 				t.Errorf("Get of the matching table = %v, %v, want (false, nil)", found, err)
 			}
@@ -960,38 +952,20 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 			declareIndex(t, tables["app.t"], name, revision, unique)
 		}
 	}
-	counter := func(revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-			declareCounter(t, tables["app.t"], "rows", revision)
-		}
-	}
 	cascade := func(parent, child, revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 			declareCascade(t, tables[parent], tables[child], "owns", revision)
 		}
 	}
-	tombstone := base.with("app.t", func(d *ctable) {
-		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
-	})
 	for _, c := range []struct {
 		name, step, table, declaration string
 		stored, build                  contract
 	}{
-		{"an index under a new revision", "the rebuild", "", "index by_n (revision i2)", base.declaring(index("by_n", "i1", false)), base.declaring(index("by_n", "i2", false))},
-		{"an index no longer declared", "the rebuild", "", "index [*] (revision [*])", base.declaring(index("by_n", "i1", false)), base},
-		{"a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(counter("c1"))},
-		{"an index added beside a counter added", "the rebuild", "", "counter rows (revision c1)", base, base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-			index("by_n", "i1", false)(t, tables)
-			counter("c1")(t, tables)
-		})},
-		{"a counter under a new revision", "the rebuild", "", "counter rows (revision c2)", base.declaring(counter("c1")), base.declaring(counter("c2"))},
-		{"a counter no longer declared", "the rebuild", "", "counter [*] (revision [*])", base.declaring(counter("c1")), base},
 		{"a unique index added", "the unique-index build", "", "unique index by_n (revision u1)", base, base.declaring(index("by_n", "u1", true))},
-		{"a unique index removed by its tombstone", "the constraint removal", "", "unique index by_n (revision u1)", base.declaring(index("by_n", "u1", true)), tombstone},
-		{
-			"a unique index removed by its tombstone on a table clearable on both sides", "the constraint removal", "", "unique index by_n (revision u1)",
-			base.kind("app", true).declaring(index("by_n", "u1", true)), tombstone.kind("app", true),
-		},
+		{"a unique index added beside a counter added", "the unique-index build", "", "unique index by_n (revision u1)", base, base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			index("by_n", "u1", true)(t, tables)
+			declareCounter(t, tables["app.t"], "rows", "c1")
+		})},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, c.stored)

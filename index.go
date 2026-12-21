@@ -83,6 +83,11 @@ func (ix *indexDef) kind() byte {
 	return 'i'
 }
 
+// id is the index's identity in its table's manifest entry.
+func (ix *indexDef) id() derivedID {
+	return derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision}
+}
+
 // DefineIndex declares an index whose entries are computed from each row.
 // entries may return no entry (the row is not indexed) or several. name
 // follows the ID character rules and is unique among t's indexes. It

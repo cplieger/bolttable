@@ -67,9 +67,9 @@ func TestRollbackSequences(t *testing.T) {
 				build: base.with("app.t", func(d *ctable) {
 					d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
 				}),
-				outcome: blocked("the constraint removal", "app.t", "unique index by_n (revision u1)"),
+				outcome: opens(nil),
 			},
-			{build: unique, outcome: opensUnchanged},
+			{build: unique, outcome: refusesWith(diff("app", "app.t", finding(bolttable.FindingReserved, "unique index by_n (reserved under revision u1)")))},
 		}},
 		{"a dropped member comes back", [3]rollbackOpen{
 			{build: holding, rows: held},
@@ -87,8 +87,8 @@ func TestRollbackSequences(t *testing.T) {
 		}},
 		{"a structure declared at another revision", [3]rollbackOpen{
 			{build: byM("i1"), rows: n1},
-			{build: byM("i2"), outcome: blocked("the rebuild", "app.t", "index by_m (revision i2)")},
-			{build: byM("i1"), outcome: opensUnchanged},
+			{build: byM("i2"), outcome: opens(nil)},
+			{build: byM("i1"), outcome: opens(nil)},
 		}},
 		{"a rollback turns Silent on", [3]rollbackOpen{
 			{build: base, rows: n1},

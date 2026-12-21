@@ -16,6 +16,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 	"github.com/cplieger/bolttable/v2/ordkey"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -452,6 +453,35 @@ func TestCascadeDamageFoundBeforeAnyWrite(t *testing.T) {
 			t.Errorf("the refused delete wrote buckets %q", *writes)
 		}
 	})
+}
+
+// TestCascadeDeleteNeedsEveryChildBucket: a delete's walk refuses before
+// any write when the child lacks a bucket it records that the walk itself
+// does not read, since the delete writes it.
+func TestCascadeDeleteNeedsEveryChildBucket(t *testing.T) {
+	c := storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
+		declareIndex(t, tables["app.u"], "by_m", "i1", false)
+	})
+	path := createContract(t, c)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("app")).Bucket([]byte("app.u")).DeleteBucket([]byte("i:by_m"))
+	})
+	db, tables := openUnder(t, path, c)
+	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+		_, err := tables["app.t"].Delete(tx, 1)
+		for _, id := range []string{"app.t", "app.u"} {
+			if _, found, gerr := tables[id].Get(tx.Read(), 1); gerr != nil || !found {
+				t.Errorf("%s's row right after the refused delete: found %v, %v, want it unwritten", id, found, gerr)
+			}
+		}
+		return err
+	})
+	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptMissing || ce.Table != "app.u" || ce.Index != "by_m" {
+		t.Errorf("the delete = %v, want a CorruptMissing naming app.u's by_m", err)
+	}
 }
 
 func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {

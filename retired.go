@@ -54,6 +54,21 @@ func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bu
 	return b, nil
 }
 
+// retiredAt is retiredParent under p's attempt: the first bucket a
+// commit point or a Tx.Clear moves into the retired area takes the next
+// attempt number when staging took none, so every move of the transaction
+// shares one attempt and a transaction that moves nothing takes none.
+func (p *plan) retiredAt(lib *bbolt.Bucket, path ...string) (*bbolt.Bucket, error) {
+	if p.attempt == 0 {
+		a, err := nextAttempt(lib)
+		if err != nil {
+			return nil, err
+		}
+		p.attempt = a
+	}
+	return retiredParent(lib, p.attempt, path...)
+}
+
 // moveBucket moves from's child bucket name, whole, under to. bbolt drops
 // every write this transaction made inside the moved bucket before the
 // move (TestMoveBucketDropsEarlierWrites), so a caller writes into it
@@ -66,21 +81,13 @@ func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 }
 
 // moveCleared moves each cleared table's whole bucket into
-// retired/<attempt>/<namespace ID>/ under its table ID, taking the attempt
-// number when staging took none, and answers each moved rows bucket's
-// sequence by table ID.
+// retired/<attempt>/<namespace ID>/ under its table ID, and answers each
+// moved rows bucket's sequence by table ID.
 func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
 	}
 	lib := tx.Bucket(libraryBucket)
-	if p.attempt == 0 {
-		a, err := nextAttempt(lib)
-		if err != nil {
-			return nil, err
-		}
-		p.attempt = a
-	}
 	seqs := make(map[string]uint64, len(p.cleared))
 	for _, ct := range p.cleared {
 		nsb := tx.Bucket([]byte(ct.d.ns.id))
@@ -88,7 +95,7 @@ func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 		if rb := nsb.Bucket(id).Bucket(rowsBucket); rb != nil {
 			seqs[ct.d.id] = rb.Sequence()
 		}
-		to, err := retiredParent(lib, p.attempt, ct.d.ns.id)
+		to, err := p.retiredAt(lib, ct.d.ns.id)
 		if err != nil {
 			return nil, err
 		}

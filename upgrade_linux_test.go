@@ -2,9 +2,11 @@ package bolttable_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -422,25 +424,99 @@ func TestMoveBucketDropsEarlierWrites(t *testing.T) {
 		})
 		opensUnder(t, path, build)
 	})
+	t.Run("the commit point's writes survive the clear, replacement and drop it moves under one attempt", func(t *testing.T) {
+		var stored, built rebuildSide
+		withX := stored.declaring(clearable(), "i1", "c1", 1, nil)
+		inner := withX.structures
+		withX.structures = func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+			inner(t, tables)
+			declareIndex(t, tables["app.t"], "by_x", "x1", false)
+		}
+		path := createContract(t, withX)
+		putRows(t, path, "app", "app.t", manyRows(3))
+		putRows(t, path, "app", "app.u", manyRows(2))
+		writeEngine(t, path, func(tx *bbolt.Tx) error {
+			tb := tx.Bucket([]byte("app")).Bucket([]byte("app.t"))
+			if err := tb.Bucket([]byte("i:by_m")).Put([]byte("old"), nil); err != nil {
+				return err
+			}
+			return tb.Bucket([]byte("i:by_x")).Put([]byte("x"), nil)
+		})
+		openKeepingRetired(t, path, built.declaring(revised(clearable(), "app.u", "b"), "i2", "c2", 2, nil), func(r *bolttable.ReadTx) {
+			if keys := indexKeys(t, r, built.ix); !slices.Equal(keys, []string{"2", "4", "6"}) {
+				t.Errorf("the replaced index holds %v, want [2 4 6]", keys)
+			}
+			if total, err := built.count.Total(r); err != nil || total != 12 {
+				t.Errorf("Total = %d, %v, want 12", total, err)
+			}
+		})
+		if got := retiredAttempts(t, path); !maps.EqualFunc(got, map[uint64][]string{1: {"app"}}, slices.Equal) {
+			t.Errorf("the retired area holds %v, want every move under attempt 1", got)
+		}
+		for _, c := range []struct{ id, bucket, key string }{{"app.t", "i:by_m", "old"}, {"app.t", "i:by_x", "x"}, {"app.u", "r", string(binary.BigEndian.AppendUint64(nil, 1))}} {
+			if got := retiredUnder(t, path, 1, c.id, c.bucket); !slices.Contains(got, c.key) {
+				t.Errorf("retired/1/app/%s/%s holds %q, want %q", c.id, c.bucket, got, c.key)
+			}
+		}
+		readEngine(t, path, func(tx *bbolt.Tx) error {
+			v := tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("c")).Get([]byte("rows"))
+			if len(v) != 8 || binary.BigEndian.Uint64(v) != 12 {
+				t.Errorf("the stored total = %x, want 12", v)
+			}
+			return nil
+		})
+	})
 }
 
 func TestCommitPointScalesWithBuckets(t *testing.T) {
-	pages := func(rows int) int {
-		cl := clearable()
-		path := createContract(t, cl)
-		putRows(t, path, "app", "app.t", manyRows(rows))
-		var stats []bbolt.TxStats
-		restore := bolttable.SetCommitPointStatsHook(func(s bbolt.TxStats) { stats = append(stats, s) })
-		defer restore()
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"))
-		if len(stats) != 1 {
-			t.Fatalf("%d commit points recorded, want 1", len(stats))
-		}
-		return int(stats[0].GetWrite())
-	}
-	small, large := pages(2_000), pages(200_000)
-	if large > small+8 {
-		t.Errorf("the commit point clearing 200,000 rows wrote %d pages, clearing 2,000 wrote %d: want a bound independent of the row count", large, small)
+	var stored, built rebuildSide
+	for _, c := range []struct {
+		name          string
+		stored, build contract
+		upgrade       outcome
+		populated     bool // the stored index holds one entry per row, which the commit point retires
+	}{
+		{name: "clearing", stored: clearable(), build: revised(clearable(), "app.t", "b"), upgrade: clearsOne("app.t", bolttable.ClearCodec)},
+		{
+			name: "replacing a populated index and a counter", stored: stored.declaring(storedPair(), "i1", "c1", 1, nil),
+			build: built.declaring(storedPair(), "i2", "c2", 2, nil), populated: true,
+			upgrade: func(t *testing.T, path string, c contract) {
+				openKeepingRetired(t, path, c, func(*bolttable.ReadTx) {})
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pages := func(rows int) int {
+				path := createContract(t, c.stored)
+				putRows(t, path, "app", "app.t", manyRows(rows))
+				if c.populated {
+					writeEngine(t, path, func(tx *bbolt.Tx) error {
+						ix := tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("i:by_m"))
+						for k := range rows {
+							if err := ix.Put(binary.BigEndian.AppendUint64(nil, uint64(k)), nil); err != nil {
+								return err
+							}
+						}
+						return nil
+					})
+				}
+				var stats []bbolt.TxStats
+				restore := bolttable.SetCommitPointStatsHook(func(s bbolt.TxStats) { stats = append(stats, s) })
+				defer restore()
+				c.upgrade(t, path, c.build)
+				if len(stats) != 1 {
+					t.Fatalf("%d commit points recorded, want 1", len(stats))
+				}
+				if got := len(retiredUnder(t, path, 1, "app.t", "i:by_m")); c.populated && got != rows {
+					t.Errorf("the retired index holds %d entries, want the stored %d", got, rows)
+				}
+				return int(stats[0].GetWrite())
+			}
+			small, large := pages(2_000), pages(200_000)
+			if large > small+8 {
+				t.Errorf("the commit point %s over 200,000 rows made %d write operations, over 2,000 made %d: want a bound independent of the row count", c.name, large, small)
+			}
+		})
 	}
 }
 

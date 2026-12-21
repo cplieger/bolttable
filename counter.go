@@ -117,6 +117,9 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 		return 0, fmt.Errorf("%w: Total of a counter of another schema (%s)", ErrMisuse, c.name())
 	}
 	absent, err := r.admitRead(d.table, "Total")
+	if err == nil && !absent && r.gate != nil {
+		err = r.gate.counter(d)
+	}
 	if err != nil || absent {
 		return 0, err
 	}
@@ -143,9 +146,15 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 }
 
 // flagKey is the counter's drift flag in its table's counters bucket,
-// empty-valued and present only while set. A counter name holds no ':',
-// so it never equals a total's key.
-func (c *counterDef) flagKey() []byte { return []byte("c:" + c.name) }
+// empty-valued and present only while set.
+func (c *counterDef) flagKey() []byte { return counterFlagKey(c.name) }
+
+// counterFlagKey is the drift flag of the counter named name. A counter
+// name holds no ':', so it never equals a total's key.
+func counterFlagKey(name string) []byte { return []byte("c:" + name) }
+
+// id is the counter's identity in its table's manifest entry.
+func (c *counterDef) id() derivedID { return derivedID{kind: 'c', name: c.name, revision: c.revision} }
 
 // flagged reports whether c's drift flag is set in its counters bucket cb.
 func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
@@ -258,6 +267,15 @@ func (a *wide) check(x, y, result uint64) {
 	if (x^y)>>63 == 0 && (x^result)>>63 == 1 {
 		a.overflow = true
 	}
+}
+
+// addWide adds b's sum to a's, exactly.
+func (a *wide) addWide(b wide) {
+	lo, carry := bits.Add64(a.lo, b.lo, 0)
+	hi, _ := bits.Add64(a.hi, b.hi, carry)
+	a.check(a.hi, b.hi, hi)
+	a.hi, a.lo = hi, lo
+	a.overflow = a.overflow || b.overflow
 }
 
 func (a *wide) zero() bool { return a.hi == 0 && a.lo == 0 && !a.overflow }

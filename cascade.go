@@ -207,6 +207,31 @@ func reaches(from, to *tableDef) bool {
 	return false
 }
 
+// requireWalked answers a *CorruptError CorruptMissing for a bucket cs's
+// walk reads that the child's table bucket tb lacks, tb included. It
+// checks no other bucket: a read-only open's walk reads none, and a
+// child's other structure may be one a writable open builds first.
+func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
+	d := cs.child
+	switch {
+	case tb == nil || tb.Bucket(rowsBucket) == nil:
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	case cs.via != nil && tb.Bucket(cs.via.bucket) == nil:
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: CorruptMissing}
+	}
+	return nil
+}
+
+// deleteChildren is children for a delete of the parent. It first
+// requires every bucket the child records, since deleting a child it finds
+// can write buckets the walk does not read.
+func (cs *cascadeDef) deleteChildren(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
+	if err := cs.child.requireBuckets(tableBucket(tx, cs.child)); err != nil {
+		return nil, err
+	}
+	return cs.children(tx, fp, parent, pk, seen)
+}
+
 // childHit is one child row a cascade's walk reaches: its encoded key and
 // stored bytes, copied, with its canonical key and a fresh decode.
 type childHit struct {
@@ -225,7 +250,7 @@ type childHit struct {
 func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	tb := tableBucket(tx, d)
-	if err := d.requireBuckets(tb); err != nil {
+	if err := cs.requireWalked(tb); err != nil {
 		return nil, err
 	}
 	p, err := cs.prefixOf(pk, func() string { return fp(parent) })

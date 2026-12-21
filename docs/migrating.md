@@ -4,10 +4,9 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## bolthealth no longer declares `export_folder_exposed`
 
-`bolthealth.CodeExportFolderExposed` is gone, and `Codes()` no longer lists `export_folder_exposed`, so an app's condition family no longer seeds its series. An export folder's own access is not judged. What is reported is the reach of each export the app keeps: an export wider than 0600, or one whose reach cannot be shown, is the shared `data_reach_wide` condition with the id `exports:data`, while any kept export reads that way. [Facts for conditions](app-store.md#facts-for-conditions) and [Export](app-store.md#export) say what the export reports.
+`bolthealth` removes `CodeExportFolderExposed` and its `export_folder_exposed` entry from `Codes()`, so an app's condition family no longer seeds that code's series. Under the [Export](app-store.md#export) guide, a kept export's reach is the shared `data_reach_wide` condition with the id `exports:data`, and the export folder's own access is never judged.
 
-1. Remove `bolthealth.CodeExportFolderExposed` and `export_folder_exposed` from your conditions code, status words, alert rules, dashboards and tests.
-2. Raise `data_reach_wide` with the id `exports:data` from the export's reach once your export reports it, and give that id words that name the export-folder setting and say what an export holds.
+1. If your app references the constant or the code, remove those references from its conditions code, status words, alert rules, dashboards and tests.
 
 ## A refused declaration poisons its schema
 

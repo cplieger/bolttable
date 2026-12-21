@@ -150,7 +150,7 @@ func TestConditionCodes(t *testing.T) {
 			}, "The newest scheduled export failed or could not run, or the newest published export is over 48 hours old."},
 			{health.LevelWarning, false, "", []fact{
 				{"class", text, false, []string{"export_dir_missing", "export_dir_unmarked"}, "Why the folder cannot be used."},
-			}, "The configured export folder is missing, or its marker does not match this installation."},
+			}, "The configured export folder is missing, or its marker is missing, unreadable or names another destination than the one the folder setting recorded."},
 			{health.LevelProblem, true, "store", []fact{
 				{"class", text, true, bolttable.Class("").Values(), "The outage class of the open's or the fault's error."},
 			}, "A store file did not open, a fault closed it, or a fault fenced its writes, so the app cannot serve its data."},

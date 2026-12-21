@@ -144,7 +144,7 @@
           "meaning": "Why the folder cannot be used."
         }
       ],
-      "meaning": "The configured export folder is missing, or its marker does not match this installation."
+      "meaning": "The configured export folder is missing, or its marker is missing, unreadable or names another destination than the one the folder setting recorded."
     },
     {
       "name": "store_unavailable",

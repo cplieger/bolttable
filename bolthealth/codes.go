@@ -112,7 +112,7 @@ func Codes() health.Codes {
 			Facts: []health.FactSpec{
 				{Name: class, Kind: text, Values: []string{"export_dir_missing", "export_dir_unmarked"}, Meaning: "Why the folder cannot be used."},
 			},
-			Meaning: "The configured export folder is missing, or its marker does not match this installation.",
+			Meaning: "The configured export folder is missing, or its marker is missing, unreadable or names another destination than the one the folder setting recorded.",
 		},
 		{
 			Name: string(CodeStoreUnavailable), Subject: "store", Level: health.LevelProblem, Urgent: true,

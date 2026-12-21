@@ -80,15 +80,14 @@ func closeContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// store is what an open answers beside its error, exactly one of the two.
 type store interface {
 	comparable
 	Close(ctx context.Context) error
 }
 
-// wantStore takes an open's answer where the test needs the store: it fails
-// the test at once on an error or on neither, closing a store answered
-// beside an error first.
+// wantStore takes an open's answer where the test needs the store. A store
+// answered beside an error is closed here: the caller's closer is never
+// reached.
 func wantStore[S store](t testing.TB, s S, err error) S {
 	t.Helper()
 	var none S
@@ -106,8 +105,7 @@ func wantStore[S store](t testing.TB, s S, err error) S {
 	return s
 }
 
-// closeIfOpen takes an open's store where the test needs a refusal: it
-// fails the test when there is one, and closes it.
+// closeIfOpen takes an open's store where the test needs a refusal.
 func closeIfOpen[S store](t testing.TB, s S) {
 	t.Helper()
 	var none S
@@ -119,9 +117,8 @@ func closeIfOpen[S store](t testing.TB, s S) {
 	}
 }
 
-// closeAnswer takes an open's answer for a caller that judges the error
-// itself: it closes any store and answers the error joined with the
-// close's, and fails the test on a store beside an error or on neither.
+// closeAnswer takes an open's answer where the caller judges the error,
+// joined with the close's.
 func closeAnswer[S store](t testing.TB, s S, err error) error {
 	t.Helper()
 	var none S

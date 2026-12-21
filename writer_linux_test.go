@@ -666,13 +666,18 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 	t.Run("Create's init", func(t *testing.T) {
 		path := t.TempDir() + "/x.db"
 		s := storeSchema(t)
+		var entered atomic.Bool
 		exitsUnanswered(t, "Create", func() {
-			db, _ := bolttable.Create(context.Background(), path, s, storeOptions(), func(*bolttable.Tx) error {
+			db, _ := bolttable.Create(t.Context(), path, s, storeOptions(), func(*bolttable.Tx) error {
+				entered.Store(true)
 				runtime.Goexit()
 				return nil
 			})
 			closeIfOpen(t, db)
 		})
+		if !entered.Load() {
+			t.Error("Create's goroutine ended before its init ran")
+		}
 		wantNoDataFile(t, path)
 		if w := workEntries(t, path); len(w) != 0 {
 			t.Errorf("work/ holds %v, want nothing", w)

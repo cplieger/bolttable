@@ -185,7 +185,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 	t.Run("a read-only open holds only the engine lock", func(t *testing.T) {
 		path := newStore(t)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		defer func() { _ = r.Close(closeContext(t)) }()
 		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
@@ -466,7 +466,7 @@ func TestStoreInsidePrivateDirRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := bolttable.OpenReadOnly(t.Context(), filepath.Join(private, "copies", "old-2"), storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		if err := r.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}

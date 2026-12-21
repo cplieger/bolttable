@@ -139,7 +139,7 @@ func TestSpacePageSizeIsTheFiles(t *testing.T) {
 	})
 	t.Run("a read-only open", func(t *testing.T) {
 		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, ro, err)
+		closeAtEnd(t, wantStore(t, ro, err))
 		defer func() {
 			if err := ro.Close(closeContext(t)); err != nil {
 				t.Error(err)

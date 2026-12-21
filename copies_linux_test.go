@@ -45,7 +45,7 @@ func rawPut(t *testing.T, path, key, value string) {
 func readsKey(t *testing.T, path, key, value string) {
 	t.Helper()
 	db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	wantStore(t, db, err)
+	closeAtEnd(t, wantStore(t, db, err))
 	defer func() { _ = db.Close(closeContext(t)) }()
 	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		if got, ok := bolttable.TxGet(r, []byte(key)); !ok || string(got) != value {

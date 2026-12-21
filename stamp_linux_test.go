@@ -593,7 +593,7 @@ func TestDamagedStampRecordReplaced(t *testing.T) {
 	before := snapshot(t, filepath.Dir(g.path))
 	roRec, roLogger := newRecorder()
 	ro, err := bolttable.OpenReadOnly(t.Context(), g.path, readSchema(t), bolttable.ReadOptions{Logger: roLogger})
-	wantStore(t, ro, err)
+	closeAtEnd(t, wantStore(t, ro, err))
 	for range 2 {
 		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
 			_, _, err := r.StampHead()

@@ -242,7 +242,9 @@ func at(kind bolttabletest.UpgradeStepKind, n int, f error) func(bolttabletest.U
 // stored.
 func crashedAttempt(t *testing.T, path string) {
 	t.Helper()
-	if _, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)}); !errors.Is(err, bolttabletest.ErrCrash) {
+	db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	closeIfOpen(t, db)
+	if !errors.Is(err, bolttabletest.ErrCrash) {
 		t.Fatalf("the crashed open answered %v, want ErrCrash", err)
 	}
 	if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
@@ -1155,7 +1157,9 @@ func TestStagingNeverWritesLiveBuckets(t *testing.T) {
 		if k == chunks {
 			next = at(bolttabletest.StepCopy, 0, bolttabletest.ErrCrash)
 		}
-		if _, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: next}); !errors.Is(err, bolttabletest.ErrCrash) {
+		db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: next})
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttabletest.ErrCrash) {
 			t.Fatalf("the open stopped after chunk %d answered %v, want ErrCrash", k, err)
 		}
 		sameLive(t, path, fmt.Sprintf("after chunk %d", k), stored)
@@ -1506,7 +1510,9 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	errClose := errors.New("the close failed")
 	another := map[string]error{"unknown commit": fmt.Errorf("another store: %w", bolttable.ErrCommitUnknown)}
 	crashed := upgradeFile(t)
-	_, another["crash"] = openBuilt(t, crashed, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	crashedDB, crashErr := openBuilt(t, crashed, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	closeIfOpen(t, crashedDB)
+	another["crash"] = crashErr
 	if !errors.Is(another["crash"], bolttabletest.ErrCrash) {
 		t.Fatalf("the other open answered %v, want ErrCrash", another["crash"])
 	}
@@ -1667,7 +1673,9 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("r"))
 	})
 	stored := liveTree(t, path)
-	if _, err := openBuilt(t, path, bolttabletest.Faults{}); !isCorrupt(err, bolttable.CorruptMissing) {
+	db, err := openBuilt(t, path, bolttabletest.Faults{})
+	closeIfOpen(t, db)
+	if !isCorrupt(err, bolttable.CorruptMissing) {
 		t.Errorf("the open = %v, want a *CorruptError CorruptMissing", err)
 	}
 	sameLive(t, path, "after the refused open", stored)

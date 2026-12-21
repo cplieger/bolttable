@@ -775,7 +775,7 @@ func TestDBReportNamesItsOpen(t *testing.T) {
 	var epochs [][16]byte
 	for range 2 {
 		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, ro, err)
+		closeAtEnd(t, wantStore(t, ro, err))
 		epochs = append(epochs, ro.Epoch())
 		if err := ro.Close(closeContext(t)); err != nil {
 			t.Fatal(err)

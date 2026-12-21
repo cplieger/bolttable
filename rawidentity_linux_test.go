@@ -256,7 +256,7 @@ func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	wantManifestOf(t, path, grown, "app", map[string]uint64{"app.v": 2})
 	kept("commit point")
 	db, err := bolttable.OpenReadOnly(t.Context(), path, grown.schema(t), bolttable.ReadOptions{})
-	wantStore(t, db, err)
+	closeAtEnd(t, wantStore(t, db, err))
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}

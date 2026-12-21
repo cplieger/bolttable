@@ -653,7 +653,7 @@ func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx
 		}
 	}
 	db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-	wantStore(t, db, err)
+	closeAtEnd(t, wantStore(t, db, err))
 	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { fn(r, tables); return nil }); err != nil {
 		t.Error(err)
 	}
@@ -918,7 +918,7 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", sc.scope) })
 			refusedUnchanged(t, path, c, wantContract(sc.want...))
 			db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-			wantStore(t, db, err)
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := db.Close(closeContext(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -1396,7 +1396,7 @@ func init() {
 		putStoredRow(t, path, "app", "app.t", `{"n":1,"`+marker+`":"`+marker+`"}`)
 		build := base.with("app.t", func(d *ctable) { d.rev = "b" })
 		db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Logger: logger})
-		err = closeAnswer(t, db, err)
+		closeIfOpen(t, db)
 		if _, ok := errors.AsType[*bolttable.ContractError](err); !ok {
 			t.Errorf("err = %v, want a *ContractError", err)
 		}

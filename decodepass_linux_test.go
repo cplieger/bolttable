@@ -632,7 +632,7 @@ func init() {
 		path := createContract(t, valued(base, jsonValue[labelsRow]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"labels":{"` + marker + `":1},"` + marker + `":"` + marker + `"}`})
 		db, err := bolttable.Open(t.Context(), path, valued(base, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Logger: logger})
-		err = closeAnswer(t, db, err)
+		closeIfOpen(t, db)
 		if _, ok := errors.AsType[*bolttable.ContractError](err); !ok {
 			t.Errorf("err = %v, want a *ContractError", err)
 		}

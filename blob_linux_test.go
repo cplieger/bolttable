@@ -467,16 +467,17 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 	if err := update(t, f.db, func(tx *bolttable.Tx) error { _, err := f.blobs.Delete(tx, filler); return err }); err != nil {
 		t.Fatal(err)
 	}
-	held, release := make(chan struct{}), make(chan struct{})
+	held, release := make(chan bool), make(chan struct{})
 	type read struct {
 		got bolttable.Blob
 		err error
 	}
 	viewed := make(chan read, 1)
 	go func() {
+		defer close(held)
 		var got bolttable.Blob
 		err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			close(held)
+			held <- true
 			<-release
 			var err error
 			got, _, err = f.blobs.Get(r, k)
@@ -484,7 +485,9 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 		})
 		viewed <- read{got, err}
 	}()
-	await(t, held, "the View's start")
+	if !await(t, held, "the View's callback") {
+		t.Fatalf("View = %v before its callback ran", await(t, viewed, "the View's answer").err)
+	}
 	written := make(chan error, 1)
 	go func() {
 		written <- f.db.Update(t.Context(), func(tx *bolttable.Tx) error {

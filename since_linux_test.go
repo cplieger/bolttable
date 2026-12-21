@@ -319,7 +319,7 @@ func TestEpochPerOpen(t *testing.T) {
 	second := db.Epoch()
 	closeDB(t, db)
 	ro, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-	wantStore(t, ro, err)
+	closeAtEnd(t, wantStore(t, ro, err))
 	third := ro.Epoch()
 	if err := ro.Close(closeContext(t)); err != nil {
 		t.Fatal(err)

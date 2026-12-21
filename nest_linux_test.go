@@ -123,7 +123,7 @@ func TestNestedTxRefused(t *testing.T) {
 	path := f.path
 	closeDB(t, f.db)
 	ro, err := bolttable.OpenReadOnly(t.Context(), path, readSchema(t), bolttable.ReadOptions{})
-	wantStore(t, ro, err)
+	closeAtEnd(t, wantStore(t, ro, err))
 	defer func() { _ = ro.Close(closeContext(t)) }()
 	if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
 		wantReentrant(t, ro.View(r.Context(), viewNothing), "View")
@@ -199,7 +199,7 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 		live, other := newFixture(t), newFixture(t)
 		closeDB(t, other.db)
 		ro, err := bolttable.OpenReadOnly(t.Context(), other.path, readSchema(t), bolttable.ReadOptions{})
-		wantStore(t, ro, err)
+		closeAtEnd(t, wantStore(t, ro, err))
 		defer func() { _ = ro.Close(closeContext(t)) }()
 		before := servedID(t, live.db)
 		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {

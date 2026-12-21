@@ -100,9 +100,7 @@ func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
 	db, err := b.open(t, path)
-	if db != nil {
-		closeDB(t, db)
-	}
+	closeIfOpen(t, db)
 	ce, ok := errors.AsType[*bolttable.ContractError](err)
 	if !ok {
 		t.Fatalf("Open = %v, want a *ContractError", err)

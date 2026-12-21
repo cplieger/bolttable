@@ -256,7 +256,7 @@ func TestV1FileIsFormat(t *testing.T) {
 		before := snapshot(t, dir)
 		closeDB(t, openStore(t, path))
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		if err := r.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}

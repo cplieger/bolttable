@@ -189,7 +189,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	t.Run("a store open read-only, the meta write failing", func(t *testing.T) {
 		path := created(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, db, err)
+		closeAtEnd(t, wantStore(t, db, err))
 		reader := descriptorsOn(t, path)
 		writes := 0
 		err = func() error {

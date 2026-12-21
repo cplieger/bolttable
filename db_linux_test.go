@@ -460,7 +460,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 		}},
 		{"OpenReadOnly", true, func(t *testing.T, path string) (*bolttable.DB, func()) {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-			wantStore(t, db, err)
+			closeAtEnd(t, wantStore(t, db, err))
 			return nil, func() {
 				if err := db.Close(closeContext(t)); err != nil {
 					t.Error(err)
@@ -537,7 +537,7 @@ func TestNoSyncSwitchTurnsEngineSyncsOff(t *testing.T) {
 	t.Cleanup(func() { nosync.Set(false) })
 	closeDB(t, openStore(t, path))
 	ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	wantStore(t, ro, err)
+	closeAtEnd(t, wantStore(t, ro, err))
 	if err := ro.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -800,7 +800,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		before := snapshot(t, dir)
 		s := storeSchema(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-		wantStore(t, db, err)
+		closeAtEnd(t, wantStore(t, db, err))
 		want, err := s.Declarations()
 		if err != nil {
 			t.Fatal(err)
@@ -846,7 +846,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 	t.Run("a writable open beside a reader", func(t *testing.T) {
 		path := newStore(t)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		defer func() { _ = r.Close(closeContext(t)) }()
 		o := storeOptions()
 		o.LockWait = time.Hour
@@ -861,7 +861,7 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		path := newStore(t)
 		rawPut(t, path, "old", "live")
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		defer func() { _ = r.Close(closeContext(t)) }()
 		l := holdLock(t, path, nil)
 		if err := l.Install(filepath.Base(stageStore(t, l, "new"))); err != nil {

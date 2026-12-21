@@ -118,7 +118,7 @@ func TestDurableMetaStep(t *testing.T) {
 		m := recordMetaStep(t, nil, nil)
 		path := newStore(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, db, err)
+		closeAtEnd(t, wantStore(t, db, err))
 		if err := db.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func TestTornMetaFallsBack(t *testing.T) {
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, -1)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		wantStore(t, r, err)
+		closeAtEnd(t, wantStore(t, r, err))
 		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error { return earlierCommit(tx) })
 		if err != nil {
 			t.Errorf("OpenReadOnly: %v", err)

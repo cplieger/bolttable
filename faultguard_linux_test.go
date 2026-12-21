@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -329,8 +330,12 @@ func pageZeroUnreadableChild(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{}); err != nil {
-		return err
+	ro, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+	if ro == nil {
+		return cmp.Or(err, errors.New("OpenReadOnly answered neither a store nor an error"))
+	}
+	if err != nil {
+		return fmt.Errorf("OpenReadOnly answered a store and %w", err)
 	}
 	if !protected {
 		return errors.New("the open served without its library step: page zero was never made unreadable")

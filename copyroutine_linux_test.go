@@ -365,7 +365,7 @@ func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 		}},
 		{"OpenReadOnly", newStore, func(t *testing.T, path string) []string {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-			wantStore(t, db, err)
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := db.Close(closeContext(t)); err != nil {
 				t.Fatal(err)
 			}

@@ -235,7 +235,8 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 			}
 		})
 		t.Cleanup(restore)
-		_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+		closeIfOpen(t, db)
 		restore()
 		var fe *bolttable.FileError
 		if !errors.As(err, &fe) || !errors.Is(err, fs.ErrExist) {
@@ -260,7 +261,8 @@ func TestPreflightRefuses(t *testing.T) {
 	before := rowsBytes(t, path, "app", "app.t")
 	restore := bolttable.SetFreeSpace(func(string) (int64, error) { return 1, nil })
 	t.Cleanup(restore)
-	_, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	closeIfOpen(t, db)
 	restore()
 	var se *bolttable.SpaceError
 	if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrNoSpace) || !errors.As(err, &se) {

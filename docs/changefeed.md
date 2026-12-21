@@ -50,7 +50,7 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 **A row kind's changes, removed keys included, MUST go whole to every principal of each view that holds the kind, and a fact about one recipient MUST NOT ride in a frame or an answer that others share.** A commit that deletes a row or moves it to another recipient leaves no row from which to look up the old audience after the commit, so the feed never looks one up. A kind whose rows differ per person is therefore a feed kind only in an app with one person, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says.
 
-API: `ReadTx.Since` answers the changes after a revision in pages read in one transaction, and `Full` when the log cannot answer, and `Options.Retention` sets how many of the newest revisions the log keeps. The change feed package that wires a catch-up for an app is planned.
+API: `ReadTx.Since` reads one page of the changes after a revision, and pages read in one transaction agree; it answers `Full` for a range the log cannot cover and an error when the log cannot be read. `Options.Retention` sets how many of the newest revisions the log keeps. The change feed package that wires a catch-up for an app is planned.
 
 ## Publishing after commit
 
@@ -98,7 +98,7 @@ API: none in the current release. The planned change feed package will publish a
 
 ## When a stream ends
 
-[Security standard rule 2.10][std-sessions] governs when a stream ends, when the app rechecks its principal, and that a poll or a stream is no activity. **The app's guard MUST run on every path that writes to a stream: delivery, replay, `listening`, resync, commands and keepalives.** It makes rule 2.10's recheck, and it checks each event it sends against what the principal may read now, as [The catch-up and the full answer](#the-catch-up-and-the-full-answer) asks of every caller. A key that still verifies may have lost access to a kind while its frame waits in the queue. A change of the readable view ends the stream, which discards the old queue, as [The source and its epoch](#the-source-and-its-epoch) says. The app's tests exercise the real guard with a credential narrowed while it stays valid and a frame queued, and again across a replay.
+[Security standard rule 2.10][std-sessions] governs activity, the principal's recheck and the stream's end. **The app's guard MUST run on every path that writes to a stream: delivery, replay, `listening`, resync, commands and keepalives.** It makes rule 2.10's recheck, and it checks each event it sends against what the principal may read now, as [The catch-up and the full answer](#the-catch-up-and-the-full-answer) asks of every caller. A key that still verifies may have lost access to a kind while its frame waits in the queue. A change of the readable view ends the stream, which discards the old queue, as [The source and its epoch](#the-source-and-its-epoch) says. The app's tests exercise the real guard with a credential narrowed while it stays valid and a frame queued, and again across a replay.
 
 API: at the pinned release, go/sse's hub writes a queued frame and replays without checking the principal again, and it runs [`WithOnConnect`][sse-WithOnConnect] after the replay. The per-event check is the app guard's until go/sse makes it.
 

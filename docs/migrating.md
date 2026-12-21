@@ -2,6 +2,13 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## bolthealth no longer declares `export_folder_exposed`
+
+`bolthealth.CodeExportFolderExposed` is gone, and `Codes()` no longer lists `export_folder_exposed`, so an app's condition family no longer seeds its series. An export folder's own access is not judged. What is reported is the reach of each export the app keeps: an export wider than 0600, or one whose reach cannot be shown, is the shared `data_reach_wide` condition with the id `exports:data`, while any kept export reads that way. [Facts for conditions](app-store.md#facts-for-conditions) and [Export](app-store.md#export) say what the export reports.
+
+1. Remove `bolthealth.CodeExportFolderExposed` and `export_folder_exposed` from your conditions code, status words, alert rules, dashboards and tests.
+2. Raise `data_reach_wide` with the id `exports:data` from the export's reach once your export reports it, and give that id words that name the export-folder setting and say what an export holds.
+
 ## A refused declaration poisons its schema
 
 A `*Schema` keeps the first declaration it refuses before it is sealed: every later declaration on it and `Seal` answer that declaration's error, which wraps `ErrMisuse`, and the schema takes no more declarations. So an open of a schema with a refused declaration now answers that declaration's `ErrMisuse`.

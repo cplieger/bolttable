@@ -44,10 +44,6 @@ const (
 	// missing, or its marker is missing, unreadable or holds another
 	// identifier; CheckExportDir) and Status.Folder is nil.
 	CodeExportFolderUnavailable ConditionCode = "export_folder_unavailable"
-	// CodeExportFolderExposed is raised while Status.Folder.Warnings is not
-	// empty, the custody warning (FolderReport), one instance per warning it
-	// names.
-	CodeExportFolderExposed ConditionCode = "export_folder_exposed"
 	// CodeStoreUnavailable is one instance per store, raised while its open
 	// or start has failed or its PartStatus.Serving is false (a fault closed
 	// it or fenced its writes), and cleared once it serves; a store that
@@ -117,13 +113,6 @@ func Codes() health.Codes {
 				{Name: class, Kind: text, Values: []string{"export_dir_missing", "export_dir_unmarked"}, Meaning: "Why the folder cannot be used."},
 			},
 			Meaning: "The configured export folder is missing, or its marker does not match this installation.",
-		},
-		{
-			Name: string(CodeExportFolderExposed), Subject: "check", Level: health.LevelWarning,
-			Facts: []health.FactSpec{
-				{Name: "mode", Kind: text, Optional: true, Meaning: "The permission bits in octal."},
-			},
-			Meaning: "An export in the export folder may be readable beyond the app's own user.",
 		},
 		{
 			Name: string(CodeStoreUnavailable), Subject: "store", Level: health.LevelProblem, Urgent: true,

@@ -44,11 +44,11 @@ API: [`NamespaceOptions`][NamespaceOptions] `Clearable` declares a namespace cle
 
 A writable open clears a clearable table whose format changed. It first takes a copy of the file into `copies/` (`Options.Reset`), and each clear leaves a reset-journal entry that the app reads with `ReadTx.PendingResets` and acknowledges with `Tx.AckClear`. [`TableOptions`][TableOptions] `ClearGroup` names tables that always clear together, and sealing the schema refuses a cascade from a clearable namespace's table into a durable one's.
 
-A declaration that the stored contract cannot take, on a table that the open does not clear, fails the open before anything is written, with a [`*ContractError`][ContractError] that names each finding. Dropping a stored unique index from a table that the open keeps takes a `Removal` of kind `RemoveIndex` with the index's stored name and revision.
+A declaration that the stored contract cannot take, on a table that the open does not clear, fails the open with a [`*ContractError`][ContractError] that names the table and each finding, and leaves the live tables and the stored contract as they were. Dropping a stored unique index from a table that the open keeps takes a `Removal` of kind `RemoveIndex` with the index's stored name and revision.
 
 A unique index added to a stored table that the open does not clear is an upgrade step this development tag lacks, even on an empty table. Such an open fails, with [`ErrUpgradeBlocked`][errors] when nothing else refuses it.
 
-Before it admits a call, a writable open builds each non-unique index and sums each counter that the build adds or declares under a new revision. This covers each stored table that the build still declares and that the open does not clear. The open reads the table's rows in transactions of at most 10,000 rows or 8 MiB of staged entries each, and a larger row takes a transaction of its own.
+Before it admits a call, a writable open builds each non-unique index and sums each counter that the build adds or declares under a new revision. This covers each stored table that the build still declares and that the open does not clear. It works in transactions of at most 10,000 rows or 8 MiB of index entries each, and a row whose entries alone pass 8 MiB has them written in a transaction of their own.
 
 One commit publishes the indexes and totals. The same commit drops the non-unique indexes and counters that the build no longer declares on those tables, and their unique indexes that a `Removal` removes. A table that the open clears gets empty indexes and zero totals instead.
 

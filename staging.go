@@ -165,18 +165,25 @@ func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, e
 		if err := entries.write(staged); err != nil {
 			return res, err
 		}
-		for i, w := range weights {
-			res.sums[i].add(w)
-		}
-		if !ok {
-			res.damaged++
-			res.keys = appendKey(res.keys, fp.of(key))
-		}
-		rows, size, res.last = rows+1, size+n, key
+		res.take(key, weights, ok, fp)
+		rows, size = rows+1, size+n
 		ph.writes += len(entries)
 	}
 	res.done = k == nil
 	return res, nil
+}
+
+// take records a row the chunk staged: its weights, its damage when it
+// gave no entries for that, and the chunk's last key.
+func (res *chunkResult) take(key []byte, weights []int64, ok bool, fp fingerprintKey) {
+	for i, w := range weights {
+		res.sums[i].add(w)
+	}
+	if !ok {
+		res.damaged++
+		res.keys = appendKey(res.keys, fp.of(key))
+	}
+	res.last = key
 }
 
 // beginAttempt takes the next attempt number in lib and writes attempt,
@@ -263,42 +270,47 @@ func (es stagedEntries) write(staged []*bbolt.Bucket) error {
 // none, for a row whose key does not parse or whose value does not
 // decode, or a nested bucket at the key. A declared function's failure, or
 // an entry the store cannot hold, refuses the open.
-func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEntries, []int64, bool, error) {
+func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stagedEntries, weights []int64, ok bool, err error) {
 	d := t.d
 	if value == nil {
 		return nil, nil, false, nil
 	}
-	ck, err := d.parse(bytes.Clone(key))
-	if err != nil {
+	ck, perr := d.parse(bytes.Clone(key))
+	if perr != nil {
 		return nil, nil, false, nil
 	}
-	cv, err := d.readDerived(bytes.Clone(d.headerPrefix(value)), true)
-	if err != nil {
+	cv, derr := d.readDerived(bytes.Clone(d.headerPrefix(value)), true)
+	if derr != nil {
 		return nil, nil, false, nil
 	}
-	var out stagedEntries
 	for i, ix := range t.indexes {
-		entries, err := ix.entriesOf(ck, cv, key, fp)
-		if err != nil {
-			cbe, ok := err.(*CallbackError) //nolint:errorlint // entriesOf answers its own *CallbackError, or an entry's refusal
-			if !ok {
-				cbe = &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
-			}
-			return nil, nil, false, d.stagingRefusal(ix.id(), cbe)
+		entries, eerr := ix.entriesOf(ck, cv, key, fp)
+		if eerr != nil {
+			return nil, nil, false, d.stagingRefusal(ix.id(), callbackOf(eerr, CallbackIndex, ix.qualified(), fp()))
 		}
 		for _, e := range entries {
 			out = append(out, stagedEntry{key: ix.storedKey(e.Key, key), value: ix.storedValue(e.Value, key), i: i})
 		}
 	}
-	weights := make([]int64, len(t.counters))
+	weights = make([]int64, len(t.counters))
 	for i, ct := range t.counters {
-		w, err := ct.weightOf(ck, cv, fp)
-		if err != nil {
-			return nil, nil, false, d.stagingRefusal(ct.id(), err.(*CallbackError)) //nolint:errorlint,forcetypeassert // weightOf answers only its own *CallbackError
+		w, werr := ct.weightOf(ck, cv, fp)
+		if werr != nil {
+			return nil, nil, false, d.stagingRefusal(ct.id(), callbackOf(werr, CallbackCounter, ct.qualified(), fp()))
 		}
 		weights[i] = w
 	}
 	return out, weights, true, nil
+}
+
+// callbackOf is err as the *CallbackError a declared function's run
+// answers, or err in one of kind for the structure named name at the row
+// key: an entry the store cannot hold.
+func callbackOf(err error, kind CallbackKind, name, key string) *CallbackError {
+	if cbe, ok := err.(*CallbackError); ok { //nolint:errorlint // a function's run answers its own *CallbackError, never one wrapped
+		return cbe
+	}
+	return &CallbackError{Kind: kind, Name: name, Key: key, Err: err}
 }
 
 // stagingRefusal is the open's refusal of d's structure id whose function
@@ -504,44 +516,58 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 
 // writeCounters writes each summed counter's total and deletes its drift
 // flag, and deletes each dropped counter's total and drift flag, then the
-// counters bucket of a table that declares no counter, so the table holds
-// what Create gives its declaration.
+// counters bucket of a table that declares no counter, as Create makes
+// none for it.
 func (p *plan) writeCounters(ph *physical) error {
 	for _, t := range p.staged {
-		if len(t.counters) == 0 {
-			continue
-		}
-		cb, err := tableBucket(ph.tx, t.d).CreateBucketIfNotExists(countersBucket)
-		if err != nil {
-			return engineFault("create a counters bucket", err)
-		}
-		for i, ct := range t.counters {
-			total, _ := t.sums[i].total(0)
-			if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
-				return engineFault("write a counter total", err)
-			}
-			if err := cb.Delete(ct.flagKey()); err != nil {
-				return engineFault("delete a drift flag", err)
-			}
-			ph.writes += 2
+		if err := t.writeSums(ph); err != nil {
+			return err
 		}
 	}
 	for _, ds := range p.dropped {
-		tb := tableBucket(ph.tx, ds.d)
-		cb := tb.Bucket(countersBucket)
-		if ds.id.kind != 'c' || cb == nil {
-			continue
+		if err := ds.dropCounter(ph); err != nil {
+			return err
 		}
-		for _, k := range [][]byte{[]byte(ds.id.name), counterFlagKey(ds.id.name)} {
-			if err := cb.Delete(k); err != nil {
-				return engineFault("delete a counter record", err)
-			}
+	}
+	return nil
+}
+
+func (t *stagedTable) writeSums(ph *physical) error {
+	if len(t.counters) == 0 {
+		return nil
+	}
+	cb, err := tableBucket(ph.tx, t.d).CreateBucketIfNotExists(countersBucket)
+	if err != nil {
+		return engineFault("create a counters bucket", err)
+	}
+	for i, ct := range t.counters {
+		total, _ := t.sums[i].total(0)
+		if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+			return engineFault("write a counter total", err)
+		}
+		if err := cb.Delete(ct.flagKey()); err != nil {
+			return engineFault("delete a drift flag", err)
 		}
 		ph.writes += 2
-		if len(ds.d.counters) == 0 && tb.Bucket(countersBucket) != nil {
-			if err := tb.DeleteBucket(countersBucket); err != nil {
-				return engineFault("delete a counters bucket", err)
-			}
+	}
+	return nil
+}
+
+func (ds droppedStructure) dropCounter(ph *physical) error {
+	tb := tableBucket(ph.tx, ds.d)
+	cb := tb.Bucket(countersBucket)
+	if ds.id.kind != 'c' || cb == nil {
+		return nil
+	}
+	for _, k := range [][]byte{[]byte(ds.id.name), counterFlagKey(ds.id.name)} {
+		if err := cb.Delete(k); err != nil {
+			return engineFault("delete a counter record", err)
+		}
+	}
+	ph.writes += 2
+	if len(ds.d.counters) == 0 {
+		if err := tb.DeleteBucket(countersBucket); err != nil {
+			return engineFault("delete a counters bucket", err)
 		}
 	}
 	return nil

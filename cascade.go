@@ -222,6 +222,16 @@ func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
 	return nil
 }
 
+// deleteChildren is children for a delete of the parent, which writes the
+// child's every structure: it first requires every bucket the child
+// records.
+func (cs *cascadeDef) deleteChildren(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
+	if err := cs.child.requireBuckets(tableBucket(tx, cs.child)); err != nil {
+		return nil, err
+	}
+	return cs.children(tx, fp, parent, pk, seen)
+}
+
 // childHit is one child row a cascade's walk reaches: its encoded key and
 // stored bytes, copied, with its canonical key and a fresh decode.
 type childHit struct {

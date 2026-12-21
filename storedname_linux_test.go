@@ -389,6 +389,10 @@ var storedNameArms = []storedBytesCase{
 		if err != nil {
 			t.Errorf("Open = %v, want the stored structures dropped", err)
 		}
+		wantManifestOf(t, path, storedPair(), "app", nil)
+		if buckets, counters := tableBuckets(t, path, "app.t"); !slices.Equal(buckets, []string{"r"}) || counters != nil {
+			t.Errorf("app.t holds buckets %v and counter keys %v after the drop, want its rows bucket alone", buckets, counters)
+		}
 		return both
 	}},
 	{"a stored unique index the build does not declare", func(t *testing.T, m string, logger *slog.Logger) error {

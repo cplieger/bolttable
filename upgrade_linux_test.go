@@ -424,7 +424,7 @@ func TestMoveBucketDropsEarlierWrites(t *testing.T) {
 		})
 		opensUnder(t, path, build)
 	})
-	t.Run("one commit point clears, replaces and drops under one attempt", func(t *testing.T) {
+	t.Run("the commit point's writes survive the clear, replacement and drop it moves under one attempt", func(t *testing.T) {
 		var stored, built rebuildSide
 		withX := stored.declaring(clearable(), "i1", "c1", 1, nil)
 		inner := withX.structures

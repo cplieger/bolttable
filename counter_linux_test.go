@@ -472,18 +472,16 @@ func TestCascadeDeleteNeedsEveryChildBucket(t *testing.T) {
 	db, tables := openUnder(t, path, c)
 	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		_, err := tables["app.t"].Delete(tx, 1)
+		for _, id := range []string{"app.t", "app.u"} {
+			if _, found, gerr := tables[id].Get(tx.Read(), 1); gerr != nil || !found {
+				t.Errorf("%s's row right after the refused delete: found %v, %v, want it unwritten", id, found, gerr)
+			}
+		}
 		return err
 	})
 	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptMissing || ce.Table != "app.u" || ce.Index != "by_m" {
 		t.Errorf("the delete = %v, want a CorruptMissing naming app.u's by_m", err)
 	}
-	view(t, db, func(r *bolttable.ReadTx) {
-		for _, id := range []string{"app.t", "app.u"} {
-			if _, found, err := tables[id].Get(r, 1); err != nil || !found {
-				t.Errorf("%s's row after the refused delete: found %v, %v, want it kept", id, found, err)
-			}
-		}
-	})
 }
 
 func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {

@@ -12,15 +12,15 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **Every logged kind MUST have an API read that returns its rows with the position taken before the read, and the read's position and rows MUST come from one read transaction.** An unlogged kind's read carries no position ([State the process holds](#state-the-process-holds)). The client's coverage rule depends on a position that is never above what the read shows, as the [feed page][feed-listen] explains. One transaction gives a revision and rows that agree.
 
-**Each kind SHOULD be the unit one view re-reads,** a set of tables a screen shows together, and a kind MUST map to the tables whose writes announce it by their prefixes. A kind finer than a view sends reads no screen asked for, and a kind coarser than one re-reads rows the commit never touched.
+**Each kind SHOULD be the unit one view re-reads,** a set of tables a screen shows together, and a kind MUST map to the tables whose writes announce it by their prefixes and to the marks it claims. A kind finer than a view sends reads no screen asked for, and a kind coarser than one re-reads rows the commit never touched.
 
 **A table whose writes no view shows, such as the app's own bookkeeping, SHOULD be silent,** so its writes reserve no revision and wake no client.
 
-**Each table that is not silent MUST be claimed by exactly one logged kind, and each view MUST declare every kind it depends on.** A write to a table no kind claims reserves a revision that no view re-reads, and a view that leaves out a kind it reads stays stale when only that kind moves.
+**Each table that is not silent MUST be claimed by exactly one logged kind, and each view MUST declare every kind it depends on.** A table whose rows not every reader of a logged kind may see is silent, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says, so its writes reserve no shared revision. A write to a table no kind claims reserves a revision that no view re-reads, and a view that leaves out a kind it reads stays stale when only that kind moves.
 
-**Every subject a commit records MUST name a row** of a table the API reads, either by writing that table or by touching the row's subject. **A durable write that changes what a view shows without naming one row, such as a change to an unread count, MUST record a mark that one logged kind claims.** An unlogged source is only for state the process holds ([State the process holds](#state-the-process-holds)) and for addressed wakes ([Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes)). **A repair or any break in the log's continuity that spans a whole source MUST invalidate every kind of that source,** so a catch-up that crosses it answers `full`.
+**Every subject a commit records MUST name a row** of a table the API reads, either by writing that table or by touching the row's subject. **A durable write that changes what a shared view shows without naming one row, such as a change to a total every reader sees, MUST record a mark that one logged kind claims.** A change to one person's data, such as that person's unread count, records no mark and goes by an addressed wake. An unlogged source is only for state the process holds ([State the process holds](#state-the-process-holds)) and for addressed wakes ([Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes)). **A repair or any break in the log's continuity that spans a whole source MUST invalidate every kind of that source,** so a catch-up that crosses it answers `full`.
 
-API: a write to a table that is not silent, [`Tx.Touch`][bt-Touch] with a row's [`Table.Subject`][bt-TableSubject], and [`Tx.Mark`][bt-Mark] each record one [`Change`][bt-Change] per transaction, and a mark reserves a revision even when the transaction wrote nothing. [`TableOptions.Silent`][bt-TableOptions] keeps a table's writes off the log, and [`Schema.Tables`][bt-Tables] lists each table's prefix and whether it is silent. `ReadTx.Rev` reads the head revision. go/sse's [feedwire][feedwire] encodes the frames and the header.
+API: a write to a table that is not silent, [`Tx.Touch`][bt-Touch] with the [`Table.Subject`][bt-TableSubject] of a row in a table that is not silent, and [`Tx.Mark`][bt-Mark] each record one [`Change`][bt-Change] per transaction, and a mark reserves a revision even when the transaction wrote nothing. A transaction that begins with `Tx.Clear` logs the clear as a reserved change of its own, followed by the transaction's change when it has one. [`TableOptions.Silent`][bt-TableOptions] keeps a table's writes off the log, and [`Schema.Tables`][bt-Tables] lists each table's prefix and whether it is silent. `ReadTx.Rev` reads the head revision. go/sse's [feedwire][feedwire] encodes the frames and the header.
 
 ## The source and its epoch
 
@@ -32,7 +32,7 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 ## The catch-up and the full answer
 
-**An app MAY offer no catch-up.** Every kind is then a signal: on a reconnect, the client lists no logged source and re-reads each view whose position is below its kind's floor in `listening`, as the [feed page][feed-apply] says for a source with no log. A Kubernetes watch started with no resource version works the same way: its "Get State and Start at Most Recent" semantic begins with a synthetic `ADDED` event for every object and then sends the changes after it ([Kubernetes][k8s]). An app whose views are cheap to read again saves the catch-up row and its log scan. The rules below bind an app that offers one. An unlogged source never has a catch-up: its kinds are re-read in full on every connect, as [State the process holds](#state-the-process-holds) says.
+**An app MAY offer no catch-up.** Every kind is then a signal: on a reconnect, the client lists no logged source and re-reads each view of a logged kind whose position is below that kind's floor in `listening`, as the [feed page][feed-apply] says for a source with no log. Unlogged kinds and personal views have no floor and are re-read on every connect ([State the process holds](#state-the-process-holds), [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes)). A Kubernetes watch started with no resource version works the same way: its "Get State and Start at Most Recent" semantic begins with a synthetic `ADDED` event for every object and then sends the changes after it ([Kubernetes][k8s]). An app whose views are cheap to read again saves the catch-up row and its log scan. The rules below bind an app that offers one. An unlogged source never has a catch-up: its kinds are re-read in full on every connect, as [State the process holds](#state-the-process-holds) says.
 
 **A reconnecting client's catch-up MUST be answered from the change log after the revision it names, and MUST answer `full` when the log cannot answer.** The log cannot answer when the client's epoch is not the source's, when a change after its revision was trimmed, or when its revision is above the head. The client then re-reads each kind it holds. [Kubernetes][k8s] uses the same shape: a watch resumes from the client's last resource version, and when that history is gone the server answers 410 Gone and the client starts again from a fresh list. Answering `full` is always safe, and a partial answer from a gap is never.
 
@@ -46,7 +46,7 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 **A full read answered in pages MUST carry the revision of the read that produced its first page, and the client MUST set its position only after it applied the last page.** Later pages may show newer rows, and a later frame then delivers again what moved meanwhile, so the client converges.
 
-**A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares, and a catch-up and the stream MUST send each caller, a session as well as a key, only the events of a kind that read admits for the caller's current principal, checked per event.** [Security standard rule 3.11][std-keys] states this for a key and governs an app that relays access's `accounts` events on the feed; this guide asks it of every caller.
+**A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares, and a catch-up and the stream MUST send each caller, a session as well as a key, only the events of a kind that read admits for the caller's current principal, checked per event.** [Security standard rule 3.11][std-keys] governs a key's stream and an app that relays access's `accounts` events on the feed; this guide asks the same per-event check of every caller, a session included.
 
 **A row kind's changes, removed keys included, MUST go whole to every principal of each view that holds the kind, and a fact about one recipient MUST NOT ride in a frame or an answer that others share.** A commit that deletes a row or moves it to another recipient leaves no row from which to look up the old audience after the commit, so the feed never looks one up. A kind whose rows differ per person is therefore a feed kind only in an app with one person, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says.
 
@@ -54,9 +54,9 @@ API: `ReadTx.Since` reads one page of the changes after a revision, and pages re
 
 ## Publishing after commit
 
-**A frame MUST be published only after its commit, in commit order, and the commit hook MUST hand it to the hub without waiting on any client.** A frame for a rolled-back transaction would send views to re-read a change that never happened, and the [transactional outbox][outbox] states the same: if the transaction rolls back, nothing is sent. A feed frame needs no outbox row: a client the hub drops for a full buffer reconnects, and its catch-up from the committed log recovers the frame, or, in an app with no catch-up, its reconnect re-reads every view below its kind's floor.
+**A frame MUST be published only after its commit, in commit order, and the commit hook MUST hand it to the hub without waiting on any client.** A frame for a rolled-back transaction would send views to re-read a change that never happened, and the [transactional outbox][outbox] states the same: if the transaction rolls back, nothing is sent. A feed frame needs no outbox row: a client the hub drops for a full buffer reconnects, and its catch-up from the committed log recovers the frame, or, in an app with no catch-up, its reconnect re-reads every logged view below its kind's floor. [State the process holds](#state-the-process-holds) and [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) say how unlogged and personal views are re-read on every reconnect.
 
-API: [`Options.OnCommit`][bt-Options] receives each committed change in revision order and must not block. go/sse's [`Hub.Publish`][sse-Publish] fans a frame out without blocking and drops a client whose buffer is full. A [`Change`][bt-Change] with `Reserved` set names no subject. A `ReservedGap` covers revisions whose `OnCommit` never ran after an unknown commit, which is a break in the log's continuity that invalidates every kind of the source.
+API: [`Options.OnCommit`][bt-Options] receives each committed change in revision order, `Create`'s initialization excepted, and must not block. go/sse's [`Hub.Publish`][sse-Publish] fans a frame out without blocking and drops a client whose buffer is full. A [`Change`][bt-Change] with `Reserved` set names no subject. A `ReservedGap` covers revisions whose `OnCommit` never ran after an unknown commit, which is a break in the log's continuity that invalidates every kind of the source.
 
 **The app's tests MUST publish the largest frame it can build through a hub configured as the app's, before it serves.** `Hub.Publish` refuses an event whose name is invalid, whose data is not UTF-8 or whose encoded frame is above its size limit, and a refused frame reaches no connection. The kinds are the app's own fixed names, so a refusal is a build fault a test catches. **If encoding or publishing still fails after a commit, the app MUST log the fault and end the affected streams,** so each reconnects with a fresh authorized seed rather than waiting for a later frame of the same kind that may never come.
 
@@ -70,7 +70,7 @@ API: [`Options.OnCommit`][bt-Options] receives each committed change in revision
 
 **An app SHOULD have one unlogged source for the state its process holds, bumped once per pass with the parts that changed.** One source keeps one full read per reconnect for all of the process's own state, and a bump per pass bounds the frames a busy loop sends.
 
-**State the process can answer again MUST NOT be written to the store only to give it a revision.** The [store guide](app-store.md#what-to-store) says what the store holds, polled upstream state in a clearable namespace included, and a write per pass would grow the file and the log to save one read per reconnect.
+The [store guide](app-store.md#what-to-store) says where state the process can answer again lives and what the store holds, polled upstream state in a clearable namespace included. A write per pass would grow the file and the log to save one read per reconnect.
 
 **The app's client code MUST list, in one place, each kind of its unlogged source and the views that reload on it.** A reviewer then sees which screens re-read in full on every reconnect. The client re-reads such a kind once per coalescing window, as the [feed page][feed-apply] says.
 
@@ -92,7 +92,7 @@ API: none in the current release. go/sse's pinned wire has no `listening` member
 
 API: go/sse's [`WithTopic`][sse-WithTopic] and [`WithScope`][sse-WithScope] set the connection's scope on the server, [`Topics`][sse-Topics] with no topic is the scope of a connection entitled only to broadcasts, and [`Event`][sse-Event]'s `Topic` addresses a published frame. [`WithRequestScope`][sse-WithRequestScope] takes the scope from the client's header, and its [`Hub.ScopeHandler`][sse-ScopeHandler] judges only who owns the connection, never the topics asked for, so a per-recipient wake MUST NOT be scoped through either.
 
-**A kind whose rows differ per person within one access shape MUST be a feed kind only in an app with one person. In an app with several people, a change to one person's data MUST be announced by an addressed wake on that person's topic. The wake MUST carry no position or floor and MUST move no counter, head or mark that another connection reads. The reader re-reads its personal view on the wake and on every reconnect.** A frame names no rows, but a revision, floor or position another connection reads would still tell that reader when someone else's data changed. The app's tests check that a write only B can see changes nothing A observes.
+**A kind whose rows differ per person within one access shape MUST be a feed kind only in an app with one person. In an app with several people, a change to one person's data MUST be announced by an addressed wake on that person's topic. The wake MUST carry no position or floor and MUST move no counter, head or mark that another connection reads, so the tables that hold such data MUST be silent and their writes record no mark. Each wake goes to the people who could see the row before or after the change, computed as the rule above says. The guard of [When a stream ends](#when-a-stream-ends) checks each wake at delivery. On a wake and on every reconnect, the reader re-reads its personal view through the API, which checks access on each read.** A frame names no rows, but a revision, floor or position another connection reads would still tell that reader when someone else's data changed. The app's tests check that a write only B can see changes nothing A observes.
 
 API: none in the current release. The planned change feed package will publish a wake after commit and hold an in-process waiter until a wake, its timeout or shutdown. go/sse from `sse/v3` `v3.0.0-dev.6` gives each grant its own audience, with its own epoch, offsets and replay: a connection served with [`Hub.Serve(w, r, grant)`][sse3-Serve] and a grant from [`sse.Topics(...)`][sse3-Topics] derived on the server, so a wake published on A's topic moves only the audiences whose grant holds that topic.
 
@@ -120,15 +120,15 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 [std]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md
 [std-sessions]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#sessions-and-cookies
 [std-keys]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#api-keys-and-scopes
-[bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Change
-[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
-[bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Epoch
-[bt-Mark]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.Mark
-[bt-Options]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Options
-[bt-TableOptions]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#TableOptions
-[bt-TableSubject]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Table.Subject
-[bt-Touch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.Touch
-[bt-Tables]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Schema.Tables
+[bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Change
+[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#DB.Epoch
+[bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Live.Epoch
+[bt-Mark]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Tx.Mark
+[bt-Options]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Options
+[bt-TableOptions]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#TableOptions
+[bt-TableSubject]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Table.Subject
+[bt-Touch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Tx.Touch
+[bt-Tables]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Schema.Tables
 [sse-Event]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Event
 [sse-Publish]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.Publish
 [sse-ScopeHandler]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28#Hub.ScopeHandler

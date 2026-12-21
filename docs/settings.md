@@ -16,7 +16,7 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **A list the person edits MAY give each object entry its own secret, sealed under a purpose keyed by the entry's `id`, never its position in the list.** A position changes when an entry is removed or moved, and the seal binds the value to the path it was written at ([security standard rule 7.4][std-secrets]). A list of scalars holds no secret. Per-entry state the app writes is a product row keyed by the same `id`.
 
-**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be a person action: an owner within a recent full sign-in (rule 4.2), with a key's save that changes it refused `person_required` as [security standard rule 4.3][std-who] says of person-only rows.** The mark belongs to the field, so it holds for every entry of a list under it, and a save that changes no person-only path needs no person. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. access's TOTP-only step-up still counts as a full sign-in to access's recent-sign-in check, a gap rule 4.2 names as access's own.
+**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be a person action: an owner within a recent full sign-in (rule 4.2), with a key's save that changes it refused `person_required` as [security standard rule 4.3][std-who] says of person-only rows.** The mark belongs to the field, so it holds for every entry of a list under it, and a save that changes no person-only path needs no person. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. The save checks the full sign-in with access's `RequireRecentFullAuth`, since a code alone renews a recent sign-in and is never a full sign-in (rule 4.2).
 
 API: none in the current release. The sealing primitives are go's [`sealed.Purpose`][sealed-Purpose] and [`Sealer.SealAtRest`][sealed-SealAtRest].
 
@@ -96,7 +96,7 @@ API: [`sealed.Purpose`][sealed-Purpose], [`Sealer.SealAtRest`][sealed-SealAtRest
 
 How an export carries these secrets and a restore seals them again under the live key file is the store guide's [Export](app-store.md#export) and [The restore hook](app-store.md#the-restore-hook). The document's codec addresses each secret by its entry `id` and field path, as its seal purpose does.
 
-**In an app whose owner rotates the key file, the settings store MUST take part in the offline key rotation of [security standard rule 7.5][std-secrets].** During the rotation, it leaves values sealed under the current key alone, seals each value the old key opens again under its existing purpose, and reports each path it could not open and each write that failed. A failed or incomplete pass never reports the rotation complete, and a retry resumes the remaining work. The old key retires only when every holder reports success and every retirement condition of rule 7.5 holds. API: go's [`KeyFile.Rotate`][sealed-Rotate] and [`KeyFile.Retire`][sealed-Retire] are the rotation primitives, and `Retire`'s doc says to call it once every stored value under that key is sealed again. [`Sealer.OpenAtRest`][sealed-OpenAtRest] answers `current` false for a value the previous key sealed, which marks the value to seal again. The hook through which the store re-seals, and its report of unreadable paths, are not yet in the current release.
+**In an app whose owner rotates the key file, the settings store MUST take part in the offline key rotation of [security standard rule 7.5][std-secrets].** During the rotation, it leaves values sealed under the current key alone, seals each value the old key opens again under its existing purpose, and reports each path it could not open and each write that failed. A failed or incomplete pass never reports the rotation complete, and an interrupted rotation starts again from the checked copy taken before it, as rule 7.5 says. The old key retires only when every holder reports success and every retirement condition of rule 7.5 holds. API: go's [`KeyFile.Rotate`][sealed-Rotate] and [`KeyFile.Retire`][sealed-Retire] are the rotation primitives, and `Retire`'s doc says to call it once every stored value under that key is sealed again. [`Sealer.OpenAtRest`][sealed-OpenAtRest] answers `current` false for a value the previous key sealed, which marks the value to seal again. The hook through which the store re-seals, and its report of unreadable paths, are not yet in the current release.
 
 ## When a credential is refused
 
@@ -173,18 +173,18 @@ API: none in the current release.
 - [ ] Product settings only is a settings import into a fresh installation with a newly enrolled owner, under the session setup signed that owner in with: no accounts data and no export setting, every secret unset, every person-only switch that starts work off. The screen shows what each choice brings back, the docs name the local-only records it loses, and an app whose settings need their accounts or credentials offers a full restore alone.
 - [ ] The settings read, save, probe and rotation are checked against rules 4.3, 4.6, 7.1 to 7.6, 10.1, 10.2 and 11.10.
 
-[std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
-[std-who]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#who-may-do-what
-[std-secrets]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore
-[std-browser]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#the-browser
-[std-outages]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#outages-and-store-failure
+[std]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md
+[std-who]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#who-may-do-what
+[std-secrets]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#exports-backup-and-restore
+[std-browser]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#the-browser
+[std-outages]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#outages-and-store-failure
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
 [bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
-[std-logging]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#logging-and-what-errors-carry
-[access-storage]: https://github.com/cplieger/access/blob/446302f/docs/storage.md
-[access-applog]: https://github.com/cplieger/access/blob/446302f/docs/security-log.md#app-entries
+[std-logging]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#logging-and-what-errors-carry
+[access-storage]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/storage.md
+[access-applog]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/security-log.md#app-entries
 [hw-Endpoint]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Endpoint
 [hw-Call]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Call
 [hw-OpenToken]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#OpenToken

@@ -46,7 +46,7 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 **A full read answered in pages MUST carry the revision of the read that produced its first page, and the client MUST set its position only after it applied the last page.** Later pages may show newer rows, and a later frame then delivers again what moved meanwhile, so the client converges.
 
-**What a catch-up and the stream may send to each caller is [security standard rule 3.11][std-keys], applied per kind.** A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares.
+**What a catch-up and the stream may send to each caller is [security standard rule 3.11][std-keys], applied per kind.** A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares. An app that relays access's `accounts` events on the feed admits each one with access's `Service.AdmitsSecurityLog` at delivery, replay and resync, as rule 3.11 says.
 
 **A row kind's changes, removed keys included, MUST go whole to every principal of each view that holds the kind, and a fact about one recipient MUST NOT ride in a frame or an answer that others share.** A commit that deletes a row or moves it to another recipient leaves no row from which to look up the old audience after the commit, so the feed never looks one up. A kind whose rows differ per person is therefore a feed kind only in an app with one person, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says.
 
@@ -124,9 +124,9 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 [feed-apply]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#how-the-client-applies-frames
 [feed-paths]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#every-path-to-a-seed-and-a-stream-position
 [feedwire]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28/feedwire
-[std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
-[std-sessions]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#sessions-and-cookies
-[std-keys]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#api-keys-and-scopes
+[std]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md
+[std-sessions]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#sessions-and-cookies
+[std-keys]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#api-keys-and-scopes
 [bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Change
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Epoch

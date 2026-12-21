@@ -54,7 +54,7 @@ API: [`KindSpec`][KindSpec] `Kept` (15 minutes to 400 days, so a kind sets it to
 
 ## What a record may hold
 
-**A kept job's payload MUST be safe to store: it MUST hold a reference to any credential its owning store keeps, never the credential.** The executor stores the whole payload with the record, so a token in it would sit in the product file unsealed, against [security standard rule 7.4][std-secrets], and would leave with every export and any answer that shows the record. The jobs namespace then holds no secret and needs no export codec of the [store guide](app-store.md#export). **Every list, get, history and replay answer MUST carry only the status fields the caller may read, as [rules 3.8][std-keys] and [10.2][std-logging] say,** and never the payload or the replay key's material.
+**A kept job's payload MUST be safe to store: it MUST hold a reference to any credential its owning store keeps, never the credential.** The executor stores the whole payload with the record, so a token in it would sit in the product file unsealed, against [security standard rule 7.4][std-secrets], and would leave with every export and any answer that shows the record. The jobs namespace then holds no secret and needs no export codec of the [store guide](app-store.md#export). **Every list, get and history answer MUST carry only the status fields the caller may read, as [rules 3.8][std-keys] and [10.2][std-logging] say, and a replay only the receipt or kept refusal of [rule 3.15][std-keys],** and none of them the payload or the replay key's material.
 
 **A job's end reasons, facts and line facts MUST follow [security standard rule 10.2][std-logging],** since a person reads them as the job's status.
 
@@ -93,7 +93,7 @@ API: the kinds are go/jobs', which has no tag yet. They do their work through bo
 - [ ] Every ended record is kept 24 hours or more, each kind's retention is published, pruning waits for both retention and the replay window, and a last end is pruned only once no cadence, deadline or fresh window counts from it.
 - [ ] Records are bounded per kind, and per owner where several principals start work; a new record is refused only when nothing may be pruned, after a matching resend is answered.
 - [ ] History pages newest first by kind with an exact total from one snapshot, and an invalid cursor is an error the caller restarts from.
-- [ ] Payloads hold credential references only (rule 7.4), so the jobs namespace needs no export codec, and record answers carry only authorized status fields (rules 3.8, 10.2).
+- [ ] Payloads hold credential references only (rule 7.4), so the jobs namespace needs no export codec, and record answers carry only authorized status fields (rules 3.8, 10.2), a replay only its receipt or kept refusal (rule 3.15).
 - [ ] End reasons and facts follow rule 10.2.
 - [ ] A keyed record is found by credential, row and key together, bound to the request's fingerprint, and a mismatch is refused.
 - [ ] Queued records commit before the start is acknowledged. Record, line and last-end changes go on one logged jobs kind, the live overlay on the unlogged source, and lists merge the overlay over stored records.
@@ -117,11 +117,11 @@ API: the kinds are go/jobs', which has no tag yet. They do their work through bo
 [bt-OnOpen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.OnOpen
 [bt-Report]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Report
 [bt-Reopen]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Reopen
-[std]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md
-[std-secrets]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#exports-backup-and-restore
-[std-keys]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#api-keys-and-scopes
-[std-logging]: https://github.com/cplieger/access/blob/446302f/docs/app-security-standard.md#logging-and-what-errors-carry
+[std]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md
+[std-secrets]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#exports-backup-and-restore
+[std-keys]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#api-keys-and-scopes
+[std-logging]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#logging-and-what-errors-carry
 [rfc2119]: https://www.rfc-editor.org/rfc/rfc2119
 [rfc9110-202]: https://www.rfc-editor.org/rfc/rfc9110#section-15.3.3
 [outbox]: https://microservices.io/patterns/data/transactional-outbox.html

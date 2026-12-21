@@ -121,20 +121,20 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	var db *bolttable.DB
 	calls := []struct {
-		run  func(fn func(*bolttable.Tx) error) error
+		run  func(st *testing.T, fn func(*bolttable.Tx) error) error
 		name string
 	}{
-		{name: "Create", run: func(fn func(*bolttable.Tx) error) error {
+		{name: "Create", run: func(st *testing.T, fn func(*bolttable.Tx) error) error {
 			d, err := bolttable.Create(t.Context(), path, s, storeOptions(), fn)
-			if d != nil && err == nil {
+			if d != nil && err == nil && gate.fail == nil {
 				closeAtEnd(t, d)
 				db = d
 				return nil
 			}
-			return closeAnswer(t, d, err)
+			return closeAnswer(st, d, err)
 		}},
-		{name: "Update", run: func(fn func(*bolttable.Tx) error) error { return db.Update(t.Context(), fn) }},
-		{name: "Batch", run: func(fn func(*bolttable.Tx) error) error { return db.Batch(t.Context(), fn) }},
+		{name: "Update", run: func(_ *testing.T, fn func(*bolttable.Tx) error) error { return db.Update(t.Context(), fn) }},
+		{name: "Batch", run: func(_ *testing.T, fn func(*bolttable.Tx) error) error { return db.Batch(t.Context(), fn) }},
 	}
 	key := uint64(0)
 	for _, c := range calls {
@@ -153,7 +153,7 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 				putErr := make(chan error, 2)
 				answered := make(chan error, 1)
 				go func() {
-					answered <- c.run(func(tx *bolttable.Tx) error {
+					answered <- c.run(t, func(tx *bolttable.Tx) error {
 						go func() { putErr <- users.Put(tx, k, &user{Name: "leaked"}) }()
 						<-gate.entered
 						return nil
@@ -167,7 +167,7 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 				case <-time.After(100 * time.Millisecond):
 				}
 				close(gate.release)
-				perr, err := <-putErr, <-answered
+				perr, err := await(t, putErr, "the leaked Put's answer"), await(t, answered, c.name+"'s answer")
 				if fail == nil {
 					if perr != nil || err != nil {
 						t.Errorf("leaked Put = %v, %s = %v; want both nil", perr, c.name, err)
@@ -337,8 +337,10 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 }
 
 // TestLeakedReadTxNeverReadsReleasedMemory reads through a View's ReadTx
-// from a goroutine that outlives the View while commits grow the mapping:
-// each read answers the snapshot's value until the end, then ErrTxDone.
+// from another goroutine while commits grow the mapping: each read answers
+// the snapshot's value while the View is held, and the ReadTx answers
+// ErrTxDone once the View returned. A read across the end is
+// TestViewEndWaitsForReadsInProgress's.
 func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
 	for _, c := range []struct {
 		read func(f *fixture, r *bolttable.ReadTx) (bool, error) // true when the snapshot's value
@@ -362,7 +364,7 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	for k := range uint64(50) {
 		mustPut(t, f, k+1, user{Name: "seed"})
 	}
-	held, release, viewed := make(chan *bolttable.ReadTx), make(chan struct{}), make(chan error, 1)
+	held, release, viewed := make(chan *bolttable.ReadTx, 1), make(chan struct{}), make(chan error, 1)
 	go func() {
 		defer close(held)
 		viewed <- f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
@@ -371,118 +373,93 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 			return nil
 		})
 	}()
-	r := await(t, held, "the View's callback")
+	r, ok := receive(held)
 	if r == nil {
-		t.Fatalf("View = %v before its callback ran", await(t, viewed, "the View's answer"))
-	}
-	type result struct {
-		err error
-		ok  bool
-	}
-	var released atomic.Bool // stored before release closes, so before the View's end
-	var reads, done int
-	var bad error // the reader's, read once it finished
-	first, stop, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	record := func(ok bool, err error) {
-		switch late := released.Load(); {
-		case err == nil && ok && done == 0:
-			if reads++; reads == 20 {
-				close(first)
-			}
-		case late && errors.Is(err, bolttable.ErrTxDone):
-			done++
-		case bad == nil:
-			bad = fmt.Errorf("value %v, error %v after %d ErrTxDone answers (released: %v)", ok, err, done, late)
+		close(release)
+		err := await(t, viewed, "the View's answer")
+		if !ok {
+			t.Fatalf("the View's callback never came (View = %v)", err)
 		}
+		t.Fatalf("View = %v before its callback ran", err)
 	}
-	ask := make(chan chan result, 1)
+	var grown atomic.Bool // stored once the growth writes ended
+	var reads int
+	var bad error // the reader's, read once it finished
+	first, again, stop, finished := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		for {
-			record(read(f, r))
+		for after := false; ; {
+			late := grown.Load()
+			ok, err := read(f, r)
+			if err != nil || !ok {
+				if bad == nil {
+					bad = fmt.Errorf("value %v, error %v after %d values while the View was held", ok, err, reads)
+				}
+			} else if reads++; reads == 20 {
+				close(first)
+			}
+			if late && !after {
+				after = true
+				close(again)
+			}
 			select {
-			case reply := <-ask:
-				ok, err := read(f, r)
-				record(ok, err)
-				reply <- result{err, ok}
 			case <-stop:
 				return
 			default:
 			}
 		}
 	}()
-	var stopped, ended bool
-	var grown chan error
+	var growth chan error
 	fail := func(format string, args ...any) {
-		if !stopped {
-			close(stop)
-			await(t, finished, "the leaked reader's end")
-		}
-		if !released.Load() {
-			released.Store(true)
-			close(release)
-		}
-		if !ended {
-			await(t, viewed, "the View's end")
-		}
-		if grown != nil {
-			await(t, grown, "the growth writes' end")
+		close(stop)
+		await(t, finished, "the leaked reader's end")
+		close(release)
+		await(t, viewed, "the View's end")
+		if growth != nil {
+			await(t, growth, "the growth writes' end")
 		}
 		t.Fatalf(format+" (the leaked reader saw %v)", append(args, bad)...)
-	}
-	query := func(what string) result {
-		reply := make(chan result, 1)
-		ask <- reply
-		got, ok := receive(reply)
-		if !ok {
-			fail("%s never came", what)
-		}
-		return got
 	}
 	if _, ok := receive(first); !ok {
 		fail("the leaked reader's first results never came")
 	}
-	grown = make(chan error, 1)
+	growth = make(chan error, 1)
 	go func() {
 		for k := range uint64(200) {
 			if err := update(t, f.db, func(tx *bolttable.Tx) error {
 				return f.users.Put(tx, 1000+k, &user{Name: string(make([]byte, 4096))})
 			}); err != nil {
-				grown <- fmt.Errorf("Put %d: %w", 1000+k, err)
+				growth <- fmt.Errorf("Put %d: %w", 1000+k, err)
 				return
 			}
 		}
-		grown <- nil
+		growth <- nil
 	}()
-	err, ok := receive(grown)
+	err, ok := receive(growth)
 	switch {
 	case !ok:
 		fail("the growth writes never ended while the View was held")
 	case err != nil:
-		grown = nil
+		growth = nil
 		fail("%v", err)
 	}
-	grown = nil
-	if got := query("a read while the View is held after the growth"); got.err != nil || !got.ok {
-		fail("a read while the View is held after the growth = %v, %v; want the snapshot's value", got.ok, got.err)
+	growth = nil
+	grown.Store(true)
+	if _, ok := receive(again); !ok {
+		fail("the leaked reader read nothing after the growth")
 	}
-	released.Store(true)
-	close(release)
-	err, ok = receive(viewed)
-	if !ok {
-		fail("the View's end never came while the reader ran")
-	}
-	ended = true
-	if err != nil {
-		fail("View = %v", err)
-	}
-	if got := query("a read after the View returned"); !errors.Is(got.err, bolttable.ErrTxDone) {
-		fail("a read after the View returned = %v, %v; want ErrTxDone", got.ok, got.err)
-	}
-	stopped = true
 	close(stop)
 	await(t, finished, "the leaked reader's end")
 	if bad != nil {
-		t.Errorf("the leaked reader saw %v, want only the snapshot's value and then ErrTxDone", bad)
+		close(release)
+		await(t, viewed, "the View's end")
+		t.Fatalf("the leaked reader saw %v, want the snapshot's value", bad)
+	}
+	close(release)
+	if err := await(t, viewed, "the View's end"); err != nil {
+		t.Fatalf("View = %v", err)
+	}
+	if ok, err := read(f, r); ok || !errors.Is(err, bolttable.ErrTxDone) {
+		t.Errorf("a read after the View returned = %v, %v; want ErrTxDone alone", ok, err)
 	}
 }

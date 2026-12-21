@@ -47,9 +47,6 @@ func goldenConditions() []health.Condition {
 	unavailableFolder := health.Condition{Code: string(CodeExportFolderUnavailable), Level: health.LevelWarning, Since: since}
 	unavailableFolder.Facts.SetText("class", "export_dir_unmarked")
 
-	exposed := health.Condition{Code: string(CodeExportFolderExposed), ID: "folder_mode", Level: health.LevelWarning, Since: since}
-	exposed.Facts.SetText("mode", "0755")
-
 	unavailableStore := health.Condition{Code: string(CodeStoreUnavailable), ID: "product", Level: health.LevelProblem, Since: since}
 	unavailableStore.Facts.SetText("class", "unwritable")
 
@@ -59,12 +56,10 @@ func goldenConditions() []health.Condition {
 		drift,
 		failed,
 		unavailableFolder,
-		exposed,
 		unavailableStore,
 		{Code: string(CodeStoreSpaceLow), Level: health.LevelWarning, Since: since},
 		{Code: string(CodeStoreDrift), Level: health.LevelProblem, Since: since},
 		{Code: string(CodeExportFailed), Level: health.LevelWarning, Since: since},
-		{Code: string(CodeExportFolderExposed), ID: "filesystem", Level: health.LevelWarning, Since: since},
 		{Code: string(CodeStoreUnavailable), ID: "accounts", Level: health.LevelProblem, Since: since},
 	}
 }
@@ -94,11 +89,11 @@ func TestConditionCodes(t *testing.T) {
 	t.Run("names", func(t *testing.T) {
 		want := []string{
 			"store_full", "store_space_low", "store_drift", "export_failed",
-			"export_folder_unavailable", "export_folder_exposed", "store_unavailable",
+			"export_folder_unavailable", "store_unavailable",
 		}
 		constants := []ConditionCode{
 			CodeStoreFull, CodeStoreSpaceLow, CodeStoreDrift, CodeExportFailed,
-			CodeExportFolderUnavailable, CodeExportFolderExposed, CodeStoreUnavailable,
+			CodeExportFolderUnavailable, CodeStoreUnavailable,
 		}
 		got := Codes().Names()
 		if !slices.Equal(got, want) {
@@ -155,10 +150,7 @@ func TestConditionCodes(t *testing.T) {
 			}, "The newest scheduled export failed or could not run, or the newest published export is over 48 hours old."},
 			{health.LevelWarning, false, "", []fact{
 				{"class", text, false, []string{"export_dir_missing", "export_dir_unmarked"}, "Why the folder cannot be used."},
-			}, "The configured export folder is missing, or its marker does not match this installation."},
-			{health.LevelWarning, false, "check", []fact{
-				{"mode", text, true, nil, "The permission bits in octal."},
-			}, "An export in the export folder may be readable beyond the app's own user."},
+			}, "The configured export folder is missing, or its marker is missing, unreadable or names another destination than the one the folder setting recorded."},
 			{health.LevelProblem, true, "store", []fact{
 				{"class", text, true, bolttable.Class("").Values(), "The outage class of the open's or the fault's error."},
 			}, "A store file did not open, a fault closed it, or a fault fenced its writes, so the app cannot serve its data."},
@@ -193,7 +185,6 @@ func TestConditionCodes(t *testing.T) {
 			string(CodeStoreDrift):              {"accounts_findings_count", "product_findings_count"},
 			string(CodeExportFailed):            nil,
 			string(CodeExportFolderUnavailable): nil,
-			string(CodeExportFolderExposed):     nil,
 			string(CodeStoreUnavailable):        nil,
 		}
 		codes := Codes()

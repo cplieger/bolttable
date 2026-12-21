@@ -144,23 +144,7 @@
           "meaning": "Why the folder cannot be used."
         }
       ],
-      "meaning": "The configured export folder is missing, or its marker does not match this installation."
-    },
-    {
-      "name": "export_folder_exposed",
-      "subject": "check",
-      "level": "warning",
-      "urgent": false,
-      "seen": false,
-      "facts": [
-        {
-          "name": "mode",
-          "kind": "text",
-          "optional": true,
-          "meaning": "The permission bits in octal."
-        }
-      ],
-      "meaning": "An export in the export folder may be readable beyond the app's own user."
+      "meaning": "The configured export folder is missing, or its marker is missing, unreadable or names another destination than the one the folder setting recorded."
     },
     {
       "name": "store_unavailable",
@@ -244,15 +228,6 @@
       }
     },
     {
-      "code": "export_folder_exposed",
-      "id": "folder_mode",
-      "level": "warning",
-      "since": "2026-12-10T09:00:00Z",
-      "facts": {
-        "mode": "0755"
-      }
-    },
-    {
       "code": "store_unavailable",
       "id": "product",
       "level": "problem",
@@ -276,12 +251,6 @@
     {
       "code": "export_failed",
       "id": "",
-      "level": "warning",
-      "since": "2026-12-10T09:00:00Z"
-    },
-    {
-      "code": "export_folder_exposed",
-      "id": "filesystem",
       "level": "warning",
       "since": "2026-12-10T09:00:00Z"
     },

@@ -340,8 +340,7 @@ func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedI
 	}
 }
 
-// storesAt reports whether d declares a structure stored where id is.
-// Both index kinds share the bucket i:<name>.
+// storesAt matches by storage: both index kinds share the bucket i:<name>.
 func (d *tableDef) storesAt(id derivedID) bool {
 	if id.kind == 'c' {
 		return slices.ContainsFunc(d.counters, func(ct *counterDef) bool { return ct.name == id.name })
@@ -911,9 +910,8 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 	return err
 }
 
-// write is the commit point's transaction: moves out and in first, before
-// any write into a moved bucket, then creations, totals, records and the
-// clean-up.
+// write is the commit point's transaction. Its moves come before any
+// write into a moved bucket, since bbolt drops such a write.
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)

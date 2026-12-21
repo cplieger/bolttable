@@ -1956,7 +1956,7 @@ func TestDroppedStructuresLeaveTheFile(t *testing.T) {
 // the name of a unique index its tombstone removes is built from the rows
 // and published at the shared bucket, the unique entries retired.
 func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
-	var built rebuildSide
+	var ix *bolttable.Index[uint64, row]
 	path := createContract(t, storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		declareIndex(t, tables["app.t"], "by_m", "u1", true)
 	}))
@@ -1964,12 +1964,26 @@ func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("i:by_m")).Put([]byte("old"), rowKey(1))
 	})
-	build := built.declaring(storedPair().with("app.t", func(d *ctable) {
+	build := storedPair().with("app.t", func(d *ctable) {
 		d.removals = []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_m", Revision: "u1"}}
-	}), "i1", "", 1, nil)
+	}).declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		var err error
+		if ix, err = bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i1"}, func(_ uint64, v *row) ([]bolttable.Entry, error) {
+			return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N % 2)), Value: []byte("p" + strconv.Itoa(v.N))}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	openKeepingRetired(t, path, build, func(r *bolttable.ReadTx) {
-		if keys := indexKeys(t, r, built.ix); !slices.Equal(keys, []string{"1", "2", "3"}) {
-			t.Errorf("the replacement holds %v, want [1 2 3]", keys)
+		var hits []string
+		if err := ix.Scan(r, bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
+			hits = append(hits, fmt.Sprintf("%s/%d/%s", h.IndexKey, h.RowKey, h.Proj))
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"0/2/p2", "1/1/p1", "1/3/p3"}; !slices.Equal(hits, want) {
+			t.Errorf("the replacement holds %v, want %v: one non-unique entry per row with its projection", hits, want)
 		}
 	})
 	if got := retiredUnder(t, path, 1, "app.t", "i:by_m"); !slices.Equal(got, []string{"old"}) {

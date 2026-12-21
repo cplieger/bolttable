@@ -514,7 +514,7 @@ func TestCommitPointScalesWithBuckets(t *testing.T) {
 			}
 			small, large := pages(2_000), pages(200_000)
 			if large > small+8 {
-				t.Errorf("the commit point %s over 200,000 rows wrote %d pages, over 2,000 wrote %d: want a bound independent of the row count", c.name, large, small)
+				t.Errorf("the commit point %s over 200,000 rows made %d write operations, over 2,000 made %d: want a bound independent of the row count", c.name, large, small)
 			}
 		})
 	}

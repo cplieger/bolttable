@@ -173,8 +173,6 @@ func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, e
 	return res, nil
 }
 
-// take records a row the chunk staged: its weights, its damage when it
-// gave no entries for that, and the chunk's last key.
 func (res *chunkResult) take(key []byte, weights []int64, ok bool, fp fingerprintKey) {
 	for i, w := range weights {
 		res.sums[i].add(w)
@@ -286,7 +284,9 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stage
 	for i, ix := range t.indexes {
 		entries, eerr := ix.entriesOf(ck, cv, key, fp)
 		if eerr != nil {
-			return nil, nil, false, d.stagingRefusal(ix.id(), callbackOf(eerr, CallbackIndex, ix.qualified(), fp()))
+			return nil, nil, false, d.stagingRefusal(ix.id(), callbackOf(eerr, func() *CallbackError {
+				return &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: eerr}
+			}))
 		}
 		for _, e := range entries {
 			out = append(out, stagedEntry{key: ix.storedKey(e.Key, key), value: ix.storedValue(e.Value, key), i: i})
@@ -296,21 +296,22 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stage
 	for i, ct := range t.counters {
 		w, werr := ct.weightOf(ck, cv, fp)
 		if werr != nil {
-			return nil, nil, false, d.stagingRefusal(ct.id(), callbackOf(werr, CallbackCounter, ct.qualified(), fp()))
+			return nil, nil, false, d.stagingRefusal(ct.id(), callbackOf(werr, func() *CallbackError {
+				return &CallbackError{Kind: CallbackCounter, Name: ct.qualified(), Key: fp(), Err: werr}
+			}))
 		}
 		weights[i] = w
 	}
 	return out, weights, true, nil
 }
 
-// callbackOf is err as the *CallbackError a declared function's run
-// answers, or err in one of kind for the structure named name at the row
-// key: an entry the store cannot hold.
-func callbackOf(err error, kind CallbackKind, name, key string) *CallbackError {
+// callbackOf answers wrap's *CallbackError only for an error that is not
+// one already: an entry the store cannot hold.
+func callbackOf(err error, wrap func() *CallbackError) *CallbackError {
 	if cbe, ok := err.(*CallbackError); ok { //nolint:errorlint // a function's run answers its own *CallbackError, never one wrapped
 		return cbe
 	}
-	return &CallbackError{Kind: kind, Name: name, Key: key, Err: err}
+	return wrap()
 }
 
 // stagingRefusal is the open's refusal of d's structure id whose function
@@ -515,9 +516,7 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 }
 
 // writeCounters writes each summed counter's total and deletes its drift
-// flag, and deletes each dropped counter's total and drift flag, then the
-// counters bucket of a table that declares no counter, as Create makes
-// none for it.
+// flag, and deletes each dropped counter's total and drift flag.
 func (p *plan) writeCounters(ph *physical) error {
 	for _, t := range p.staged {
 		if err := t.writeSums(ph); err != nil {
@@ -565,7 +564,7 @@ func (ds droppedStructure) dropCounter(ph *physical) error {
 		}
 	}
 	ph.writes += 2
-	if len(ds.d.counters) == 0 {
+	if len(ds.d.counters) == 0 { // Create makes no counters bucket for a table that declares no counter
 		if err := tb.DeleteBucket(countersBucket); err != nil {
 			return engineFault("delete a counters bucket", err)
 		}

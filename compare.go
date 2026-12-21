@@ -910,8 +910,9 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 	return err
 }
 
-// write is the commit point's transaction. Its moves come before any
-// write into a moved bucket, since bbolt drops such a write.
+// write is the commit point's transaction. Its moves come first: bbolt's
+// MoveBucket drops the writes this transaction made earlier to the moved
+// bucket or its descendants (TestMoveBucketDropsEarlierWrites).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)

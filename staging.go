@@ -305,8 +305,8 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stage
 	return out, weights, true, nil
 }
 
-// callbackOf answers wrap's *CallbackError only for an error that is not
-// one already: an entry the store cannot hold.
+// An entry the store cannot hold is the one refusal of a function's run
+// that is not a *CallbackError already.
 func callbackOf(err error, wrap func() *CallbackError) *CallbackError {
 	if cbe, ok := err.(*CallbackError); ok { //nolint:errorlint // a function's run answers its own *CallbackError, never one wrapped
 		return cbe
@@ -515,8 +515,6 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 	return nil
 }
 
-// writeCounters writes each summed counter's total and deletes its drift
-// flag, and deletes each dropped counter's total and drift flag.
 func (p *plan) writeCounters(ph *physical) error {
 	for _, t := range p.staged {
 		if err := t.writeSums(ph); err != nil {

@@ -224,7 +224,7 @@ func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
 
 // deleteChildren is children for a delete of the parent. It first
 // requires every bucket the child records, since deleting a child it finds
-// writes buckets the walk does not read.
+// can write buckets the walk does not read.
 func (cs *cascadeDef) deleteChildren(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	if err := cs.child.requireBuckets(tableBucket(tx, cs.child)); err != nil {
 		return nil, err

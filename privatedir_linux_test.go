@@ -201,7 +201,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
-		if err == nil {
+		if db != nil {
 			closeDB(t, db)
 		}
 		return err
@@ -386,11 +386,16 @@ func waitForDeadHolder(t *testing.T, path string) {
 	}
 	defer func() { _ = f.Close() }()
 	eventually(t, "the killed child's engine lock going", func() bool {
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+		case err == nil:
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			return true
+		case errors.Is(err, syscall.EWOULDBLOCK), errors.Is(err, syscall.EINTR):
 			return false
+		default:
+			t.Fatalf("flock of the killed child's data file: %v", err)
+			return true
 		}
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		return true
 	})
 }
 

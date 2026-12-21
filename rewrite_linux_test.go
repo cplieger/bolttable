@@ -52,7 +52,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 	open := func(t *testing.T, path string) error {
 		t.Helper()
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		if err == nil {
+		if db != nil {
 			closeDB(t, db)
 		}
 		return err

@@ -707,9 +707,10 @@ func TestDescriptorClosedOnce(t *testing.T) {
 		path := newStore(t)
 		db := openStore(t, path)
 		var cause error = syscall.EIO
-		restore := bolttable.SetEngineClose(func(error) error { return cause })
-		err := db.Close(closeContext(t))
-		restore()
+		err := func() error {
+			defer bolttable.SetEngineClose(func(error) error { return cause })()
+			return db.Close(closeContext(t))
+		}()
 		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, cause) {
 			t.Errorf("Close = %v, want ErrCloseFailed with the cause", err)
 		}

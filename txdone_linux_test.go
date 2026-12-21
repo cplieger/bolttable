@@ -365,8 +365,7 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 	var reads, done atomic.Int64
 	var other error
 	var mu sync.Mutex
-	stop := make(chan struct{})
-	finished := make(chan struct{})
+	first, stop, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
 		for {
@@ -377,7 +376,9 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 			ok, err := read(f, r)
 			switch {
 			case err == nil && ok:
-				reads.Add(1)
+				if reads.Add(1) == 20 {
+					close(first)
+				}
 			case errors.Is(err, bolttable.ErrTxDone):
 				if done.Add(1) >= 200 {
 					return
@@ -394,13 +395,21 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 			}
 		}
 	}()
+	var started bool
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		leaked.Store(r)
-		eventually(t, "the leaked reader's first results", func() bool { return reads.Load() >= 20 })
+		if _, started = receive(first); !started {
+			return
+		}
 		for k := range uint64(200) {
 			mustPut(t, f, 1000+k, user{Name: string(make([]byte, 4096))})
 		}
 	})
+	if !started {
+		close(stop)
+		await(t, finished, "the leaked reader's end")
+		t.Fatal("the leaked reader's first results never came")
+	}
 	if _, ended := receive(finished); !ended {
 		close(stop)
 		await(t, finished, "the leaked reader's end")

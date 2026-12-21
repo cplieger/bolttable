@@ -125,7 +125,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-			if err == nil {
+			if db != nil {
 				closeDB(t, db)
 			}
 			return want{"data": reachOf(path)}, err
@@ -165,7 +165,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
-			if err == nil {
+			if db != nil {
 				closeDB(t, db)
 			}
 			return want{"data": reachOf(path)}, err
@@ -175,7 +175,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
-			if err == nil {
+			if db != nil {
 				closeDB(t, db)
 			}
 			return want{"data": unproven}, err
@@ -288,7 +288,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			o := storeOptions()
 			o.Logger = l
 			db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o, nil)
-			if err == nil {
+			if db != nil {
 				closeDB(t, db)
 			}
 			if m := mode(t, target); m != os.ModeDir|0o770 {
@@ -315,7 +315,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
-		if err == nil {
+		if db != nil {
 			closeDB(t, db)
 		}
 		return want{"work": unproven}, err

@@ -707,9 +707,10 @@ func TestAdmissionStates(t *testing.T) {
 			}
 			return during, before
 		}
-		restore := bolttable.SetCloseLeaseHook(func() { during = l.Err() })
-		err := closeJoined(t, l)
-		restore()
+		err := func() error {
+			defer bolttable.SetCloseLeaseHook(func() { during = l.Err() })()
+			return closeJoined(t, l)
+		}()
 		if err != before {
 			t.Errorf("Close = %v, want %v: nil, or the open's fence alone", err, before)
 		}

@@ -382,8 +382,9 @@ func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
 	}
 	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
-		if err == nil {
-			err = closeJoined(t, db)
+		if db != nil {
+			cerr := closeJoined(t, db)
+			err = errors.Join(err, cerr)
 		}
 		return err
 	}

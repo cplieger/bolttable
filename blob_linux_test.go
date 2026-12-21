@@ -494,13 +494,15 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 	err, answered := receive(written)
 	close(release)
 	if !answered {
-		t.Error("the overwrite waited on the held View")
 		err = await(t, written, "the overwrite after the View's release")
+	}
+	wg.Wait()
+	if !answered {
+		t.Error("the overwrite waited on the held View")
 	}
 	if err != nil {
 		t.Errorf("the overwrite = %v", err)
 	}
-	wg.Wait()
 	if heldErr != nil {
 		t.Fatal(heldErr)
 	}

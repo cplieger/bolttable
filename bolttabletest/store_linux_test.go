@@ -35,8 +35,6 @@ func storeFixture(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, ite
 	return s, items
 }
 
-// watchdog bounds each wait a test puts it on, which a correct run ends
-// long before; it is never a verdict.
 const watchdog = 2 * time.Minute
 
 func deadline(t *testing.T) context.Context {

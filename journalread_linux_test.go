@@ -182,7 +182,7 @@ func TestNoncanonicalCycleMarkerIsRefused(t *testing.T) {
 		return bolttable.SetDescriptorBytes("app", b, "app.t", bytes.Replace(desc, marker, damaged, 1))
 	})
 	db, err := bolttable.Open(t.Context(), path, cl.schema(t), bolttable.Options{Name: "app"})
-	if err == nil {
+	if db != nil {
 		closeDB(t, db)
 	}
 	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptManifest {

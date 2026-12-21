@@ -26,8 +26,8 @@ import (
 // wait that cannot end the work ends the binary by name (abortStray), since
 // the work may still touch what the cleanups restore; one that can (a
 // receive answering ok=false) ends the work and waits for that before it
-// fails; a context or flock timeout drawn from it makes the call answer. A
-// wait it does not bound falls to the binary's -timeout.
+// fails. A context or flock timeout drawn from it bounds the parts of a
+// call that observe it. A wait with no bound of its own falls to -timeout.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -142,10 +142,9 @@ func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
 	return nil
 }
 
-// closeJoined closes c, a DB, a ReadDB or a Live, and answers joinClosed.
-// The drain and the joins' waits end at one deadline of its own, since a
-// cleanup sees t.Context ended; the engine close and the joins' lock of
-// the handle do not wait on it.
+// closeJoined's deadline is its own, since a cleanup sees t.Context
+// ended; the engine close and the joins' lock of the handle do not wait on
+// it.
 func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
@@ -153,10 +152,10 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) erro
 	return joinClosed(t, ctx, c, c.Close(ctx))
 }
 
-// joinClosed joins, by ctx, the maintenance workers of every writable open
-// c served, which a Close does not wait for once their transactions ended,
-// and answers err, c's Close answer. A refused Close (ErrMisuse, no
-// ErrCloseFailed) joins nothing: the store still serves.
+// joinClosed joins the maintenance workers of every writable open c
+// served, which a Close does not wait for once their transactions ended.
+// A refused Close (ErrMisuse, no ErrCloseFailed) joins nothing: the store
+// still serves.
 func joinClosed(t testing.TB, ctx context.Context, c interface{ Close(context.Context) error }, err error) error {
 	t.Helper()
 	closed := errors.Is(err, bolttable.ErrCloseFailed)
@@ -179,9 +178,8 @@ func joinClosed(t testing.TB, ctx context.Context, c interface{ Close(context.Co
 	return err
 }
 
-// closeChecked is closeJoined failing the test on a close error; a fenced
-// store's bare *WriteFenceError passes, since it only repeats the write
-// failure that fenced it.
+// closeChecked passes a fenced store's bare *WriteFenceError, which only
+// repeats the write failure that fenced it.
 func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
 	err := closeJoined(t, c)
@@ -190,11 +188,9 @@ func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 	}
 }
 
-// closeAbandoned closes db, whose engine a rollback that panicked or
-// ended its goroutine abandoned, and requires a close that skipped the
-// engine's: the open's fence and ErrCloseFailed, the engine close never
-// called. The Close is awaited, since an engine close there waits on the
-// writer lock the abandoned rollback holds.
+// closeAbandoned requires the close of a store whose engine a rollback
+// abandoned to skip the engine's close. The Close is awaited, since an
+// engine close there can wait on the writer lock the rollback left held.
 func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	t.Helper()
 	fence, fenced := db.Err().(*bolttable.WriteFenceError)
@@ -207,6 +203,9 @@ func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	restore()
 	if !fenced || !errors.Is(err, fence) || !errors.Is(err, bolttable.ErrCloseFailed) || engineClosed.Load() {
 		t.Errorf("Close = %v (the engine close called: %v), want the open's fence and the engine close skipped", err, engineClosed.Load())
+	}
+	if _, err := db.DiskFree(); !errors.Is(err, bolttable.ErrClosed) {
+		t.Errorf("DiskFree after the Close = %v, want ErrClosed", err)
 	}
 }
 

@@ -16,7 +16,7 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **A list the person edits MAY give each object entry its own secret, sealed under a purpose keyed by the entry's `id`, never its position in the list.** A position changes when an entry is removed or moved, and the seal binds the value to the path it was written at ([security standard rule 7.4][std-secrets]). A list of scalars holds no secret. Per-entry state the app writes is a product row keyed by the same `id`.
 
-**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be an owner's within a recent full sign-in.** [Security standard rules 4.2 and 4.3][std-who] govern the person-only actions and how a key is refused; this guide asks the full sign-in for every person-only path. The mark belongs to the field, so it holds for every entry of a list under it. A save that changes no person-only path needs no person for the mark, and a save that carries a person-only action of rule 4.2 needs its person whichever field it changes. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. The save checks the full sign-in with access's `RequireRecentFullAuth`.
+**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be an owner's within a recent full sign-in.** [Security standard rules 4.2 and 4.3][std-who] govern the person-only actions and how a key is refused; this guide asks the full sign-in for every person-only path. On a save a key can call, a key's save that changes a person-only path answers `person_required`. The mark belongs to the field, so it holds for every entry of a list under it. A save that changes no person-only path needs no person for the mark, and a save that carries a person-only action of rule 4.2 needs its person whichever field it changes. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. The save checks the full sign-in with access's `RequireRecentFullAuth`.
 
 API: none in the current release. The sealing primitives are go's [`sealed.Purpose`][sealed-Purpose] and [`Sealer.SealAtRest`][sealed-SealAtRest].
 
@@ -26,7 +26,7 @@ API: none in the current release. The sealing primitives are go's [`sealed.Purpo
 
 ## Where each setting is stored
 
-**Each product setting MUST live in the product file and commit in the same transaction as the product rows it changes, and each security setting MUST live in the accounts store under its write contract** (security standard rules [4.5][std-who] and [8.1][std-archives]). A product setting then never commits apart from the rows it governs. The Settings page MAY show both stores on one screen, with one save per store, since the [store guide](app-store.md#files) rules out a save that writes both files.
+**Each product setting MUST live in the product file and commit in the same transaction as the product rows it changes, and each security setting MUST live in the accounts store under its write contract** ([security standard rule 8.1][std-archives]; [rule 4.5][std-who] for the trusted proxies and the host allowlist). A product setting then never commits apart from the rows it governs. The Settings page MAY show both stores on one screen, with one save per store, since the [store guide](app-store.md#files) rules out a save that writes both files.
 
 The export schedule, the export folder and the retention count are security settings, as the store guide's [Export](app-store.md#export) says, so they live in the accounts store. A restore of the product file then never brings one back, and Product settings only, which reads the product file's settings document alone, never carries one.
 
@@ -114,7 +114,7 @@ API: `Gate.Bind(ctx, credential)` checks the stored disables from `callgate/v1.0
 
 **A settings import MUST be one save of the product file's whole settings document, through the same validators, phases and tags as any save.** The source is read through the read-only staged open that Product settings only uses.
 
-**The Import settings action MUST be person-only: an owner within a recent full sign-in, with a key refused before admission.** An import can point every upstream at a new destination, a person-only action of [security standard rule 4.2][std-who], so this guide asks an owner's recent full sign-in for the whole import.
+**The Import settings action MUST be person-only: an owner within a recent full sign-in, with a key refused before admission.** An import can point every upstream at a new destination, so this guide asks an owner's recent full sign-in for the whole import, and [security standard rule 4.3][std-who] governs how a key is refused.
 
 **The settings package MUST enforce three limits by construction, on both import entry points, this action and Product settings only:**
 
@@ -126,7 +126,7 @@ API: `Gate.Bind(ctx, credential)` checks the stored disables from `callgate/v1.0
 
 **The import MUST carry the tag of each target section from a current read of the target, keyed by section, never the tags saved in the export.** An export's tags never match once the target has been reopened. An HTTP `If-Match` list matches any one of its tags ([RFC 9110][rfc9110-ifmatch]), so it cannot test every section at once, and the tags travel in the body.
 
-**The import MUST prepare the complete proposed document, and its one write transaction MUST compare every target tag (first setup's Product settings only, below, takes none), validate every section against the final proposed values, apply the dependent product writes and advance each changed revision.** Checking each section against the other sections' old values can pass an invalid pair or refuse a valid one. One stale tag answers 412 for the whole import. **Every secret MUST arrive unset, whatever the export holds,** and no secret of the export is installed, sealed or logged; at first setup, the archive check (below) decodes the secret-bearing namespaces only to check the export. The export carries secrets decrypted so that a restore can seal them again, but it may be old, and a credential it holds may since have been revoked or pointed elsewhere. Each credential then reads `not_set` ([security standard rule 7.1][std-secrets]) until the person enters it, in a save that rule 7.2 governs and that binds it to its destination as rule 7.3 says.
+**The import MUST prepare the complete proposed document, and its one write transaction MUST compare every target tag (first setup's Product settings only, below, takes none), validate every section against the final proposed values, apply the dependent product writes and advance each changed revision.** Checking each section against the other sections' old values can pass an invalid pair or refuse a valid one. One stale tag answers 412 for the whole import. **Every secret MUST arrive unset, whatever the export holds,** and no secret of the export is installed, sealed or logged. Only the archive check decodes the secret-bearing namespaces, to check the export; the import's prepare and its save read none of those values. The export carries secrets decrypted so that a restore can seal them again, but it may be old, and a credential it holds may since have been revoked or pointed elsewhere. Each credential then reads `not_set` ([security standard rule 7.1][std-secrets]) until the person enters it, in a save that rule 7.2 governs and that binds it to its destination as rule 7.3 says.
 
 **There is no export of the settings document alone.** The settings travel inside the store's export, in the export folder, with no download, as the store guide's [Export](app-store.md#export) says.
 
@@ -146,18 +146,18 @@ API: none in the current release.
 
 ## Reviewer checklist
 
-- [ ] The opening rule: the shared settings package, or the features deferred, and no interim settings store.
+- [ ] [The opening rule](#designing-an-apps-settings-on-bolttable): the shared settings package, or the features deferred, and no interim settings store.
 - [ ] [What is a setting](#what-is-a-setting): the section's requirements (rules 4.2, 4.3, 4.6 and 7.4).
 - [ ] [Environment or settings](#environment-or-settings): the section's requirements (rule 7.7).
 - [ ] [Where each setting is stored](#where-each-setting-is-stored): the section's requirements (rules 4.5, 8.1 and 10.4).
 - [ ] [Sections and revisions](#sections-and-revisions): the section's requirements.
 - [ ] [Section saves and conflicts](#section-saves-and-conflicts): the section's requirements (rule 7.2).
-- [ ] [The three-phase save](#the-three-phase-save): the section's requirements (rules 4.2, 4.6, 7.3 and 11.10).
+- [ ] [The three-phase save](#the-three-phase-save): the section's requirements (rules 4.2, 4.3, 4.6, 7.3 and 11.10).
 - [ ] [The plan a save answers](#the-plan-a-save-answers): the section's requirements.
 - [ ] [Secrets](#secrets): the section's requirements (rules 7.1 to 7.6, 10.1 and 10.2).
 - [ ] [When a credential is refused](#when-a-credential-is-refused): the section's requirements (rule 12.1).
-- [ ] [Import and export of the document](#import-and-export-of-the-document): the section's requirements (rules 4.2, 7.1, 7.2, 7.3, 8.5 and 8.7).
-- [ ] [Product settings only at first setup](#product-settings-only-at-first-setup): the section's requirements (rule 8.7).
+- [ ] [Import and export of the document](#import-and-export-of-the-document): the section's requirements (rules 4.3, 7.1, 7.2, 7.3, 8.5 and 8.7).
+- [ ] [Product settings only at first setup](#product-settings-only-at-first-setup): the section's requirements (rules 5.3 and 8.7).
 
 [std]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md
 [std-who]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#who-may-do-what

@@ -310,9 +310,7 @@ func init() {
 			f := newFixture(t)
 			closeDB(t, f.db)
 			db, err := bolttable.OpenReadOnly(t.Context(), f.path, fixtureSchema(t), bolttable.ReadOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := db.Close(closeContext(t)); err != nil {
 				t.Fatal(err)
 			}

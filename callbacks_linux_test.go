@@ -141,10 +141,7 @@ func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttab
 	s, users := storeTables(t)
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, o, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db, users, path
 }
 

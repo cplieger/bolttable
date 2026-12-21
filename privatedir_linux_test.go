@@ -188,10 +188,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	dir := t.TempDir()
 	if viaOpen {
 		db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	}
 	pd := openPrivateDir(t, dir, "x.db")
 	clean := func(l *slog.Logger) error {
@@ -201,10 +198,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
-		if db != nil {
-			closeDB(t, db)
-		}
-		return err
+		return closeAnswer(t, db, err)
 	}
 	private := filepath.Join(dir, ".x.db.bolttable")
 	work := filepath.Join(private, "work")

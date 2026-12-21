@@ -32,10 +32,7 @@ func TestHeadRecordContradictionRefused(t *testing.T) {
 				t.Errorf("Open = %v, want a *CorruptError CorruptRecord", err)
 			}
 			ro, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-			if ro != nil {
-				t.Error("OpenReadOnly answered a ReadDB")
-				_ = ro.Close(closeContext(t))
-			}
+			closeIfOpen(t, ro)
 			if !isCorrupt(err, bolttable.CorruptRecord) {
 				t.Errorf("OpenReadOnly = %v, want a *CorruptError CorruptRecord", err)
 			}

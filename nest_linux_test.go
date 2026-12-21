@@ -123,9 +123,7 @@ func TestNestedTxRefused(t *testing.T) {
 	path := f.path
 	closeDB(t, f.db)
 	ro, err := bolttable.OpenReadOnly(t.Context(), path, readSchema(t), bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	closeAtEnd(t, wantStore(t, ro, err))
 	defer func() { _ = ro.Close(closeContext(t)) }()
 	if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
 		wantReentrant(t, ro.View(r.Context(), viewNothing), "View")
@@ -201,9 +199,7 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 		live, other := newFixture(t), newFixture(t)
 		closeDB(t, other.db)
 		ro, err := bolttable.OpenReadOnly(t.Context(), other.path, readSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, ro, err))
 		defer func() { _ = ro.Close(closeContext(t)) }()
 		before := servedID(t, live.db)
 		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
@@ -463,9 +459,7 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 				arm(t, ctx, p)
 			}
 			ro, err := bolttable.OpenReadOnly(ctx, p, readSchema(t), bolttable.ReadOptions{})
-			if ro != nil {
-				_ = ro.Close(closeContext(t))
-			}
+			closeIfOpen(t, ro)
 			if !errors.Is(err, bolttable.ErrLocked) {
 				t.Errorf("OpenReadOnly of %s = %v, want ErrLocked", what, err)
 			}

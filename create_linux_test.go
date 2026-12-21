@@ -77,10 +77,7 @@ func wantBirthRecords(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatalf("Open of the created store: %v", err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		got, err := r.Declarations()
 		if err == nil && !slices.Equal(got, want) {
@@ -145,10 +142,7 @@ func TestCreateInit(t *testing.T) {
 		}
 		wantNoDataFile(t, path)
 		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("the next Create: %v", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	})
 	t.Run("a commit hook that answers nil without the engine's commit", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
@@ -162,10 +156,7 @@ func TestCreateInit(t *testing.T) {
 		}
 		wantNoDataFile(t, path)
 		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("the next Create: %v", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
 		var failed error = syscall.EIO
@@ -200,10 +191,7 @@ func TestCreateInit(t *testing.T) {
 				}
 				wantNoDataFile(t, path)
 				db, err = bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-				if err != nil {
-					t.Fatalf("the next Create, which needs the lease released: %v", err)
-				}
-				closeDB(t, db)
+				closeDB(t, wantStore(t, db, err))
 			})
 		}
 	})
@@ -235,10 +223,7 @@ func TestCreateInit(t *testing.T) {
 		}
 		wantNoDataFile(t, path)
 		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("the next Create, which needs the lease released: %v", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	})
 	t.Run("init reads the birth records", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
@@ -251,20 +236,14 @@ func TestCreateInit(t *testing.T) {
 			}
 			return err
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		wantBirthRecords(t, path)
 	})
 	t.Run("a row init wrote reads after a later Open", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s, users := storeTables(t)
 		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		wantInitRow(t, path)
 	})
 	t.Run("the birth commit runs BeforeCommit and delivers nothing", func(t *testing.T) {
@@ -278,10 +257,7 @@ func TestCreateInit(t *testing.T) {
 		}
 		o.OnCommit = func(context.Context, bolttable.Change) { delivered.Add(1) }
 		db, err := bolttable.Create(t.Context(), path, s, o, writeInitRow(users))
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		view(t, db, func(r *bolttable.ReadTx) {
 			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 1 || !slices.Equal(revs, []uint64{1}) {
 				t.Errorf("head %d, log %v (%v), want the birth's row logged at revision 1", head, revs, err)
@@ -332,10 +308,7 @@ func wantInitRow(t *testing.T, path string) {
 	t.Helper()
 	s, users := storeTables(t)
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatalf("Open of the created store: %v", err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	var got row
 	var found bool
 	err = db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
@@ -413,10 +386,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 			}
 		}))
 		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		synced := s.synced()
 		closeDB(t, db)
 		if linkedAt < 0 || !slices.Contains(synced[linkedAt:], dir) {

@@ -32,10 +32,7 @@ func liveStore(t *testing.T) (string, *bolttable.Schema, *bolttable.Table[uint64
 	s, users := storeTables(t)
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	return path, s, users
 }
 
@@ -43,10 +40,7 @@ func liveStore(t *testing.T) (string, *bolttable.Schema, *bolttable.Table[uint64
 func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) *bolttable.Live {
 	t.Helper()
 	l, err := bolttable.NewLive(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, l)
+	closeAtEnd(t, wantStore(t, l, err))
 	return l
 }
 
@@ -410,10 +404,7 @@ func TestLiveOpenNeverCreates(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err := bolttable.Create(t.Context(), missing, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	fresh := newLive(t, missing, s, storeOptions())
 	var h hookLog
 	mustOnOpen(t, fresh, h.hook)
@@ -784,9 +775,7 @@ func TestDBReportNamesItsOpen(t *testing.T) {
 	var epochs [][16]byte
 	for range 2 {
 		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, ro, err))
 		epochs = append(epochs, ro.Epoch())
 		if err := ro.Close(closeContext(t)); err != nil {
 			t.Fatal(err)

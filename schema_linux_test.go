@@ -176,18 +176,12 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 		}},
 		{"NewLive", func() error {
 			live, err := bolttable.NewLive(t.Context(), path, s, storeOptions())
-			if live != nil {
-				t.Error("NewLive answered a Live")
-				closeChecked(t, live)
-			}
+			closeIfOpen(t, live)
 			return err
 		}},
 		{"OpenReadOnly", func() error {
 			read, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-			if read != nil {
-				t.Error("OpenReadOnly answered a ReadDB")
-				_ = read.Close(closeContext(t))
-			}
+			closeIfOpen(t, read)
 			return err
 		}},
 		{"Seal", s.Seal},

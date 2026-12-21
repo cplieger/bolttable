@@ -118,9 +118,7 @@ func TestDurableMetaStep(t *testing.T) {
 		m := recordMetaStep(t, nil, nil)
 		path := newStore(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, db, err))
 		if err := db.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -171,9 +169,7 @@ func TestTornMetaFallsBack(t *testing.T) {
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, -1)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, r, err))
 		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error { return earlierCommit(tx) })
 		if err != nil {
 			t.Errorf("OpenReadOnly: %v", err)
@@ -201,9 +197,7 @@ func TestTornMetaFallsBack(t *testing.T) {
 			t.Errorf("Open = %v, want ErrInvalidFile", err)
 		}
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if r != nil {
-			_ = r.Close(closeContext(t))
-		}
+		closeIfOpen(t, r)
 		if !errors.Is(err, bolttable.ErrInvalidFile) {
 			t.Errorf("OpenReadOnly = %v, want ErrInvalidFile", err)
 		}

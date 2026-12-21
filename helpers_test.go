@@ -21,14 +21,13 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog is how long a test waits on work it started before it calls
-// that work stuck (fake time in a synctest bubble). Past it, a wait that
-// cannot end the work ends the binary by name (abortStray), since the work
-// may still touch what the cleanups restore; one that can (a receive
-// answering ok=false) ends the work and waits for it before it fails. A
-// context or flock timeout drawn from it bounds the steps that observe it.
-// Any other wait of a test falls to -timeout; a child action's, to its
-// parent's deadline.
+// watchdog is the backstop for named waits, using fake time in synctest.
+// await, eventually and worker joins call abortStray on expiry.
+// If receive times out, stop or release the work and join it within
+// the watchdog before failing the test. If it still runs, call abortStray
+// so cleanup cannot race it. Context and flock deadlines bound only
+// the steps that observe them. Local timers set their own wait bounds.
+// An otherwise unbounded test wait falls to -timeout when enabled.
 const watchdog = 2 * time.Minute
 
 // receive answers what ch gives within the watchdog; ok is false when it
@@ -210,7 +209,7 @@ func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	}
 	go func() { closed <- db.Close(ctx) }()
 	if err := await(t, closed, "the abandoned store's second Close"); err != nil {
-		t.Errorf("a second Close = %v, want nil: the first did not close", err)
+		t.Errorf("second Close = %v, want nil", err)
 	}
 }
 

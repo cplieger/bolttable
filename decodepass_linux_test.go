@@ -419,9 +419,7 @@ func TestDecodePassOverAMissingRowsBucket(t *testing.T) {
 	}
 	refusedUnchanged(t, path, build, func(t *testing.T, err error) { want(t, "Open", err) })
 	db, err := bolttable.OpenReadOnly(t.Context(), path, build.schema(t), bolttable.ReadOptions{})
-	if db != nil {
-		_ = db.Close(closeContext(t))
-	}
+	closeIfOpen(t, db)
 	want(t, "OpenReadOnly", err)
 }
 
@@ -616,10 +614,7 @@ func withTable[V any](t *testing.T, path string, c contract, id string, fn func(
 		t.Fatalf("table %q holds %T", id, tables[id])
 	}
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	fn(db, tb)
 }
 
@@ -637,9 +632,7 @@ func init() {
 		path := createContract(t, valued(base, jsonValue[labelsRow]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"labels":{"` + marker + `":1},"` + marker + `":"` + marker + `"}`})
 		db, err := bolttable.Open(t.Context(), path, valued(base, jsonValue[labelsPlus]()).schema(t), bolttable.Options{Name: "app", Logger: logger})
-		if db != nil {
-			closeDB(t, db)
-		}
+		closeIfOpen(t, db)
 		if _, ok := errors.AsType[*bolttable.ContractError](err); !ok {
 			t.Errorf("err = %v, want a *ContractError", err)
 		}

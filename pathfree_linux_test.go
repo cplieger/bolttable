@@ -47,10 +47,7 @@ func tenantStore(t *testing.T) string {
 func createAt(t *testing.T, path string) {
 	t.Helper()
 	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 }
 
 func openTenant(t *testing.T, path string) error {
@@ -70,9 +67,7 @@ func createTenant(t *testing.T, path string) error {
 func readTenant(t *testing.T, path string) error {
 	t.Helper()
 	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-	if r != nil {
-		_ = r.Close(closeContext(t))
-	}
+	closeIfOpen(t, r)
 	return err
 }
 
@@ -527,10 +522,7 @@ var pathFreeFailures = []failure{
 	{"a Close whose engine close fails", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		err = func() error {
 			defer bolttable.SetEngineClose(func(error) error {
 				return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
@@ -545,10 +537,7 @@ var pathFreeFailures = []failure{
 	{"a Close whose engine close fails with an error of an incomparable type", syscall.EIO, func(t *testing.T, path string) error {
 		createAt(t, path)
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		err = func() error {
 			defer bolttable.SetEngineClose(func(error) error {
 				return fmt.Errorf("db file close %s: %w", path, closeFaults{syscall.EIO})

@@ -103,10 +103,7 @@ func upgradeFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, mustUpgradeFixture(t, false).s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	putRows(t, path, "app", "app.t", manyRows(stagedRows))
 	putRows(t, path, "app", "app.u", manyRows(10))
 	return path
@@ -245,7 +242,9 @@ func at(kind bolttabletest.UpgradeStepKind, n int, f error) func(bolttabletest.U
 // stored.
 func crashedAttempt(t *testing.T, path string) {
 	t.Helper()
-	if _, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)}); !errors.Is(err, bolttabletest.ErrCrash) {
+	db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	closeIfOpen(t, db)
+	if !errors.Is(err, bolttabletest.ErrCrash) {
 		t.Fatalf("the crashed open answered %v, want ErrCrash", err)
 	}
 	if left := libraryKeys(t, path, "attempt", "staging"); !left["attempt"] || !left["staging"] {
@@ -1158,7 +1157,9 @@ func TestStagingNeverWritesLiveBuckets(t *testing.T) {
 		if k == chunks {
 			next = at(bolttabletest.StepCopy, 0, bolttabletest.ErrCrash)
 		}
-		if _, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: next}); !errors.Is(err, bolttabletest.ErrCrash) {
+		db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: next})
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttabletest.ErrCrash) {
 			t.Fatalf("the open stopped after chunk %d answered %v, want ErrCrash", k, err)
 		}
 		sameLive(t, path, fmt.Sprintf("after chunk %d", k), stored)
@@ -1221,10 +1222,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	stored := declare(t, false)
 	db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	// Notes go through the store, so the stored index of work.notes holds
 	// their entries; each sits under a task's key, the cascade's prefix.
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -1251,10 +1249,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	before := liveTree(t, path)
 	built := declare(t, true)
 	db, err = bolttable.Open(t.Context(), path, built.s, storeOptions())
-	if err != nil {
-		t.Fatalf("the open that adds an index to a populated namespace: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	if got := db.UpgradeReport().Attempt; got == 0 {
 		t.Error("UpgradeReport.Attempt = 0, want the staging attempt")
 	}
@@ -1323,10 +1318,7 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 	}
 	badKey, badValue := fileFingerprint(t, path, []byte{1, 2, 3}), fileFingerprint(t, path, rowKey(2))
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatalf("the open that stages over damaged rows: %v", err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	damaged := db.UpgradeReport().Damaged
 	if len(damaged) != 1 || damaged[0].Namespace != "app" || damaged[0].Table != "app.t" || damaged[0].Count != 3 || len(damaged[0].Keys) != 3 ||
 		!slices.Contains(damaged[0].Keys, badKey) || !slices.Contains(damaged[0].Keys, badValue) {
@@ -1462,10 +1454,7 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	published := func(t *testing.T, path string) {
 		t.Helper()
 		db, err := bolttable.Open(t.Context(), path, declare(t, nil).s, storeOptions())
-		if err != nil {
-			t.Fatalf("the open with the function fixed: %v", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		tree, n := liveTree(t, path), 0
 		for k := range tree {
 			if strings.HasPrefix(k, "app/app.t/i:by_n/") {
@@ -1521,7 +1510,9 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	errClose := errors.New("the close failed")
 	another := map[string]error{"unknown commit": fmt.Errorf("another store: %w", bolttable.ErrCommitUnknown)}
 	crashed := upgradeFile(t)
-	_, another["crash"] = openBuilt(t, crashed, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	crashedDB, crashErr := openBuilt(t, crashed, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
+	closeIfOpen(t, crashedDB)
+	another["crash"] = crashErr
 	if !errors.Is(another["crash"], bolttabletest.ErrCrash) {
 		t.Fatalf("the other open answered %v, want ErrCrash", another["crash"])
 	}
@@ -1626,10 +1617,7 @@ func TestStagingChunksByBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	stored := mustUpgradeFixture(t, false)
 	db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	putRows(t, path, "app", "app.t", manyRows(3))
 	// Row 1's projection is 9 MiB, past a chunk's 8 MiB alone, and rows 2
 	// and 3 carry 5 MiB each, which two rows together pass: every row
@@ -1656,10 +1644,7 @@ func TestStagingChunksByBytes(t *testing.T) {
 		}
 		return nil
 	}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	if chunks != 3 || row2.Load() != 1 {
 		t.Errorf("staging ran %d chunks, row 2's function %d times, want 3 chunks and one run", chunks, row2.Load())
 	}
@@ -1668,10 +1653,7 @@ func TestStagingChunksByBytes(t *testing.T) {
 	for k := 1; k < 3; k++ {
 		path := filepath.Join(t.TempDir(), "x.db")
 		db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		putRows(t, path, "app", "app.t", manyRows(3))
 		opened, err := bolttable.Open(t.Context(), path, f.s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, k+1, bolttabletest.ErrCrash)}))
 		closeIfOpen(t, opened)
@@ -1691,7 +1673,9 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("r"))
 	})
 	stored := liveTree(t, path)
-	if _, err := openBuilt(t, path, bolttabletest.Faults{}); !isCorrupt(err, bolttable.CorruptMissing) {
+	db, err := openBuilt(t, path, bolttabletest.Faults{})
+	closeIfOpen(t, db)
+	if !isCorrupt(err, bolttable.CorruptMissing) {
 		t.Errorf("the open = %v, want a *CorruptError CorruptMissing", err)
 	}
 	sameLive(t, path, "after the refused open", stored)
@@ -1701,10 +1685,7 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 	t.Run("a read-only open serves the other tables", func(t *testing.T) {
 		f := indexOnlyFixture(t)
 		ro, err := bolttable.OpenReadOnly(t.Context(), path, f.s, bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatalf("OpenReadOnly = %v, want it to serve: only a writable open stages app.t", err)
-		}
-		closeAtEnd(t, ro)
+		closeAtEnd(t, wantStore(t, ro, err))
 		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
 			if v, found, err := f.u.Get(r, 1); err != nil || !found || v.N != 1 {
 				return fmt.Errorf("app.u's row 1 = %v, %v, %v, want {N: 1}", v, found, err)
@@ -1721,10 +1702,7 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 		bolttable.Must(bolttable.DefineTable(ns, 2, "app.u", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a"}), bolttable.TableOptions{ID: "app.u"}))
 		bolttable.Must(bolttable.DefineIndex(tt, "by_n", bolttable.IndexOptions{Revision: "i1"}, rowEntries))
 		db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-		if err != nil {
-			t.Fatalf("Open = %v, want app.t cleared, so nothing reads its rows", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 		if n := tableKeys(t, path, "app", "app.t"); n != 0 {
 			t.Errorf("the cleared app.t holds %d keys, want none", n)
 		}

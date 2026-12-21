@@ -79,9 +79,7 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 				}
 			})
 			ro, err := bolttable.OpenReadOnly(t.Context(), path, storedPair().schema(t), bolttable.ReadOptions{})
-			if ro != nil {
-				closeAtEnd(t, ro)
-			}
+			closeIfOpen(t, ro)
 			if !isCorrupt(err, bolttable.CorruptRecord) {
 				t.Errorf("OpenReadOnly = %v, want a *CorruptError CorruptRecord", err)
 			}
@@ -91,9 +89,6 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 		path := createContract(t, storedPair())
 		writeEngine(t, path, all(put("attempts", two), put("attempt", two), bucket("staging"), retired(one, false)))
 		db, err := bolttable.Open(t.Context(), path, storedPair().schema(t), storeOptions())
-		if err != nil {
-			t.Fatalf("Open = %v, want the records a crash after an earlier clear leaves accepted", err)
-		}
-		closeDB(t, db)
+		closeDB(t, wantStore(t, db, err))
 	})
 }

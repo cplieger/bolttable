@@ -263,10 +263,7 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 	}
 	o.Name = "app"
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db, path
 }
 
@@ -411,10 +408,7 @@ func TestTxClear(t *testing.T) {
 			}
 			s, tables := declareRows(t, txClearContract(h))
 			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-			if err != nil {
-				t.Fatalf("Open without app.u: %v", err)
-			}
-			closeAtEnd(t, db)
+			closeAtEnd(t, wantStore(t, db, err))
 			wantClearRefused(t, db, path, tables, []bolttable.ClearBlock{{Namespace: "app", Table: "[*]", Why: "unknown"}})
 		})
 	})
@@ -466,10 +460,7 @@ func TestTxClear(t *testing.T) {
 			build := revised(c, "app.w", "b")
 			s, tables := declareRows(t, build)
 			db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeAtEnd(t, db)
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := update(t, db, func(tx *bolttable.Tx) error {
 				if err := bind(tx, time.Now()); err != nil {
 					return err
@@ -763,10 +754,7 @@ func testTxClearCommitUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err := bolttable.Open(t.Context(), image, s, bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatalf("Open of the image before the commit: %v", err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	wantUncleared(t, db, tables)
 }
 
@@ -892,10 +880,7 @@ func TestTableGenerationAnswers(t *testing.T) {
 		build.tables = append(slices.Clone(c.tables), ctable{ns: "app", id: "app.x", prefix: 6, rev: "a"})
 		s, tables := declareRows(t, build)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatalf("OpenReadOnly: %v", err)
-		}
-		closeAtEnd(t, r)
+		closeAtEnd(t, wantStore(t, r, err))
 		if err := r.View(t.Context(), func(rt *bolttable.ReadTx) error {
 			if _, err := rt.TableGeneration(tables["app.x"]); !errors.Is(err, bolttable.ErrUpgradePending) {
 				t.Errorf("TableGeneration of a table the file does not store = %v, want ErrUpgradePending", err)
@@ -936,10 +921,7 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 			o.Logger = slog.New(slog.DiscardHandler)
 			synctest.Test(t, func(t *testing.T) {
 				db, err := bolttable.Open(t.Context(), path, s, o)
-				if err != nil {
-					t.Fatal(err)
-				}
-				closeAtEnd(t, db)
+				closeAtEnd(t, wantStore(t, db, err))
 				for i := range 2 {
 					if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: i}) }); err != nil {
 						t.Fatal(err)
@@ -979,10 +961,7 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 				return nil
 			})
 			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeAtEnd(t, db)
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := join(t, "the reopen's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
 				t.Fatal(err)
 			}
@@ -1010,10 +989,7 @@ func TestTxClearDuringTheDeletionsLastWalk(t *testing.T) {
 		}
 	}))
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	clearTable := func(n int) {
 		t.Helper()
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: n}) }); err != nil {
@@ -1055,10 +1031,7 @@ func TestTxClearBeforeTheDeletionRecordsItsLastWalk(t *testing.T) {
 	// before the worker records what it left.
 	restoreWorkerHook(t, bolttable.SetRetiredTxHook(func(int) { once.Do(func() { close(walked); <-proceed }) }))
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	// Bounded, so a hook that ran under the writer fails the test.
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 	defer cancel()
@@ -1104,10 +1077,7 @@ func TestTxClearDuringTheDeletionsLastLine(t *testing.T) {
 		o := storeOptions()
 		o.Logger = slog.New(h)
 		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		ctx, cancel := context.WithTimeout(t.Context(), watchdog)
 		defer cancel()
 		clearTable := func(n int) {

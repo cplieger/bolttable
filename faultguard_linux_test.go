@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,10 +67,7 @@ func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *b
 	o := storeOptions()
 	o.Retention = retention
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db
 }
 
@@ -92,7 +90,8 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		opened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, opened)
 		faulted(t, err)
-		_, err = bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		ro, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		closeIfOpen(t, ro)
 		faulted(t, err)
 		restore()
 		t.Cleanup(bolttable.SetFaultHook(func(s string) {
@@ -331,8 +330,12 @@ func pageZeroUnreadableChild(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{}); err != nil {
-		return err
+	ro, err := bolttable.OpenReadOnly(context.Background(), path, s, bolttable.ReadOptions{})
+	if ro == nil {
+		return cmp.Or(err, errors.New("OpenReadOnly answered neither a store nor an error"))
+	}
+	if err != nil {
+		return fmt.Errorf("OpenReadOnly answered a store and %w", err)
 	}
 	if !protected {
 		return errors.New("the open served without its library step: page zero was never made unreadable")
@@ -382,18 +385,11 @@ func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
 	}
 	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
-		if db != nil {
-			cerr := closeJoined(t, db)
-			err = errors.Join(err, cerr)
-		}
-		return err
+		return closeAnswer(t, db, err)
 	}
 	readOnly := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
 		db, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: l})
-		if err == nil {
-			err = db.Close(closeContext(t))
-		}
-		return err
+		return closeAnswer(t, db, err)
 	}
 	for _, arm := range []struct {
 		name, msg string

@@ -441,10 +441,7 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
 	closeAbandoned(t, db)
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("an open after the rollback panic's Close = %v, want the lease and the engine lock released", err)
-	}
-	closeDB(t, reopened)
+	closeDB(t, wantStore(t, reopened, err))
 }
 
 // TestFenceKeepsTheFirstCause fails a commit whose rollback panics: the
@@ -517,10 +514,7 @@ func TestFenceKeepsTheFirstCause(t *testing.T) {
 			wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 2, 1)))
 			closeAbandoned(t, db)
 			reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-			if err != nil {
-				t.Fatalf("Open after the close = %v", err)
-			}
-			closeDB(t, reopened)
+			closeDB(t, wantStore(t, reopened, err))
 		})
 	}
 }
@@ -540,10 +534,7 @@ func TestFencedCloseIsComplete(t *testing.T) {
 		t.Error("a completed fenced close matches ErrCloseFailed")
 	}
 	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("Open after the fenced close = %v, want the lease released", err)
-	}
-	closeAtEnd(t, reopened)
+	closeAtEnd(t, wantStore(t, reopened, err))
 	if reopened.Err() != nil {
 		t.Errorf("the new open's Err = %v, want nil: a new open lifts the fence", reopened.Err())
 	}
@@ -564,10 +555,7 @@ func TestFencedCloseFailure(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "x.db")
 			s, users := storeTables(t)
 			db, err := bolttable.Create(t.Context(), path, s, bolttabletest.WithFaults(storeOptions(), faults), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeAtEnd(t, db)
+			closeAtEnd(t, wantStore(t, db, err))
 			f.armed.Store(fenced)
 			_ = db.Update(t.Context(), putRow(users, 1, 1))
 			f.armed.Store(false)
@@ -579,10 +567,7 @@ func TestFencedCloseFailure(t *testing.T) {
 				t.Errorf("Faults.Close asked %d times, want once", n)
 			}
 			reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-			if err != nil {
-				t.Fatalf("Open after the failed close = %v, want the file opened as any open does", err)
-			}
-			closeDB(t, reopened)
+			closeDB(t, wantStore(t, reopened, err))
 		})
 	}
 	t.Run("Live.Reopen", fencedCloseFailureLive)
@@ -643,10 +628,7 @@ func TestOpenFencedByItsOwnCommit(t *testing.T) {
 		}
 	})
 	reopened, err := bolttable.Open(t.Context(), path, extendedSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("the next open = %v, want the lease released", err)
-	}
-	closeDB(t, reopened)
+	closeDB(t, wantStore(t, reopened, err))
 }
 
 func TestFaultsDescribeEachAttempt(t *testing.T) {
@@ -657,10 +639,7 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 	asked := 0
 	faults.Commit = func(context.Context) error { asked++; return nil }
 	db, err := bolttable.Open(t.Context(), path, extendedSchema(t), bolttabletest.WithFaults(storeOptions(), faults))
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	if asked != 0 {
 		t.Errorf("Faults.Commit asked %d times by the open, want 0: library transactions never ask it", asked)
 	}
@@ -954,10 +933,7 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 				return nil
 			}})
 			db, err := bolttable.Open(t.Context(), path, s, o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeAtEnd(t, db)
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
 				t.Fatal(err)
 			}
@@ -1047,10 +1023,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	o.OnCommit = after.onCommit
 	s, users := storeTables(t)
 	again, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, again)
+	closeAtEnd(t, wantStore(t, again, err))
 	if err := again.Update(t.Context(), putRow(users, 4, 1)); err != nil {
 		t.Fatalf("an Update after the reopen = %v", err)
 	}

@@ -98,10 +98,7 @@ func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o 
 	t.Helper()
 	closeDB(t, db)
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db
 }
 
@@ -494,10 +491,7 @@ func stampStore(t *testing.T, b []byte, logger *slog.Logger) (*fixture, *bolttab
 	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	f.path = filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), f.path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	putRecord(t, db, b)
 	o := storeOptions()
 	o.Logger = logger
@@ -524,10 +518,7 @@ func TestStampRecordLayout(t *testing.T) {
 			}
 			return users.Put(tx, 1, &user{Name: "born"})
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		wantRecord(t, db, born)
 	})
 
@@ -602,9 +593,7 @@ func TestDamagedStampRecordReplaced(t *testing.T) {
 	before := snapshot(t, filepath.Dir(g.path))
 	roRec, roLogger := newRecorder()
 	ro, err := bolttable.OpenReadOnly(t.Context(), g.path, readSchema(t), bolttable.ReadOptions{Logger: roLogger})
-	if err != nil {
-		t.Fatal(err)
-	}
+	closeAtEnd(t, wantStore(t, ro, err))
 	for range 2 {
 		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
 			_, _, err := r.StampHead()
@@ -639,9 +628,7 @@ func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
 	}{{"refused", refusing, true}, {"served", stored, false}} {
 		rec, logger := newRecorder()
 		db, err := bolttable.Open(t.Context(), path, arm.c.schema(t), bolttable.Options{Name: "app", Logger: logger})
-		if db != nil {
-			closeDB(t, db)
-		}
+		err = closeAnswer(t, db, err)
 		_, contract := errors.AsType[*bolttable.ContractError](err)
 		if handle := db != nil; handle == arm.refused || (err == nil) == arm.refused || contract != arm.refused {
 			t.Fatalf("the %s open: a handle %v, error %v", arm.name, handle, err)

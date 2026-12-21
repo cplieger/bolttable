@@ -246,10 +246,7 @@ func TestUpgradeReportClearedIsThePendingEntries(t *testing.T) {
 	path := createContract(t, valued(cl, jsonValue[moreMembers]()))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"x"}`})
 	db, err := bolttable.Open(t.Context(), path, cl.schema(t), bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	cleared, pending := db.UpgradeReport().Cleared, pendingOf(t, db)
 	closeDB(t, db)
 	if len(cleared) != 1 || !reflect.DeepEqual(cleared, pending) {

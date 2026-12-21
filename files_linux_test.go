@@ -148,10 +148,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		o := storeOptions()
 		o.Lock = l
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		if err := l.Release(); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Release while a DB runs under the Lock = %v, want ErrMisuse", err)
 		}
@@ -188,9 +185,7 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 	t.Run("a read-only open holds only the engine lock", func(t *testing.T) {
 		path := newStore(t)
 		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, r, err))
 		defer func() { _ = r.Close(closeContext(t)) }()
 		l, err := bolttable.TryLockPath(path, nil)
 		if err != nil {
@@ -437,10 +432,7 @@ func TestPathRules(t *testing.T) {
 		here, elsewhere := t.TempDir(), t.TempDir()
 		t.Chdir(here)
 		db, err := bolttable.Create(t.Context(), "rel.db", storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		t.Chdir(elsewhere)
 		closeDB(t, db)
 		if _, err := os.Lstat(filepath.Join(here, "rel.db")); err != nil {
@@ -474,9 +466,7 @@ func TestStoreInsidePrivateDirRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := bolttable.OpenReadOnly(t.Context(), filepath.Join(private, "copies", "old-2"), storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		closeAtEnd(t, wantStore(t, r, err))
 		if err := r.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}

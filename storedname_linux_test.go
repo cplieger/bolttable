@@ -130,11 +130,9 @@ func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable
 	t.Helper()
 	s, tables := c.declare(t)
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logs.writable})
-	if db != nil {
-		closeDB(t, db)
-	}
-	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logs.readOnly})
+	err = closeAnswer(t, db, err)
 	var reads error
+	r, rerr := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: logs.readOnly})
 	if r != nil {
 		reads = r.View(t.Context(), func(rt *bolttable.ReadTx) error {
 			var errs []error
@@ -146,10 +144,8 @@ func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable
 			}
 			return errors.Join(errs...)
 		})
-		if cerr := r.Close(closeContext(t)); cerr != nil {
-			t.Error(cerr)
-		}
 	}
+	rerr = closeAnswer(t, r, rerr)
 	t.Logf("Open = %v; OpenReadOnly = %v; reads = %v", err, rerr, reads)
 	return err, errors.Join(err, rerr, reads)
 }
@@ -344,10 +340,7 @@ var storedNameArms = []storedBytesCase{
 		path := storedNamesFile(t, stored, [2]string{holder, name})
 		s, tables := declareRows(t, grouped(clearable(), "app.t", "app.g"))
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: logger})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeDB(t, db)
+		defer closeDB(t, wantStore(t, db, err))
 		err = update(t, db, func(tx *bolttable.Tx) error {
 			if err := bind(tx, time.Now()); err != nil {
 				return err
@@ -491,10 +484,7 @@ var storedNameArms = []storedBytesCase{
 		name, _ := planted(m, "app.", 0)
 		path := createContract(t, clearable())
 		db, err := bolttable.Open(t.Context(), path, clearable().schema(t), bolttable.Options{Name: "app", Logger: logger})
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		var g bolttable.Generation
 		epoch := db.Epoch()
 		copy(g[:], epoch[:])

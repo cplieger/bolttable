@@ -22,10 +22,7 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 	o := storeOptions()
 	o.Retention = retention
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db
 }
 
@@ -161,7 +158,11 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		closeDB(t, db)
 
 		tr := recordTrim(t, true)
-		opened := make(chan *bolttable.DB, 1)
+		type answer struct {
+			db  *bolttable.DB
+			err error
+		}
+		opened := make(chan answer, 1)
 		go func() {
 			o := storeOptions()
 			o.Retention = 2
@@ -169,16 +170,14 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			if db != nil {
 				closeAtEnd(t, db)
 			}
-			if err != nil {
-				t.Error(err)
-			}
-			opened <- db
+			opened <- answer{db, err}
 		}()
-		db = await(t, opened, "Open's answer while its trim is held")
-		if db == nil {
-			t.FailNow()
-		}
+		a := await(t, opened, "Open's answer while its trim is held")
 		t.Cleanup(tr.unblock)
+		if a.db == nil || a.err != nil {
+			t.Fatalf("Open while its trim is held answered a store %v and %v, want a store alone", a.db != nil, a.err)
+		}
+		db = a.db
 		tr.waitFirst(t)
 
 		wantFull(t, "Since(999) after the trim's first transaction", since(t, db, 999, 10))
@@ -249,10 +248,7 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 				return true
 			},
 		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		tr.waitFirst(t)
 		err = db.Update(t.Context(), func(tx *bolttable.Tx) error {
 			tr.unblock()

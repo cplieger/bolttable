@@ -41,10 +41,7 @@ func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	o := storeOptions()
 	o.Logger = l
 	db, err := bolttable.Open(t.Context(), path, s, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
+	closeAtEnd(t, wantStore(t, db, err))
 	return db, rec
 }
 

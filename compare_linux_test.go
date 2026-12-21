@@ -267,10 +267,7 @@ func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeDB(t, db)
+	closeDB(t, wantStore(t, db, err))
 	return path
 }
 
@@ -278,10 +275,7 @@ func createContract(t *testing.T, c contract) string {
 func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
-	if db != nil {
-		closeDB(t, db)
-	}
-	return err
+	return closeAnswer(t, db, err)
 }
 
 // opensUnder requires the open of path under c to succeed.
@@ -537,10 +531,7 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 		var tables map[string]*bolttable.Table[uint64, row]
 		build.structures = func(_ *testing.T, m map[string]*bolttable.Table[uint64, row]) { tables = m }
 		db, err := bolttable.OpenReadOnly(t.Context(), path, build.schema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeAtEnd(t, db)
+		closeAtEnd(t, wantStore(t, db, err))
 		var kept *bolttable.ReadTx
 		if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 			kept = r
@@ -662,9 +653,7 @@ func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx
 		}
 	}
 	db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-	if err != nil {
-		t.Fatalf("OpenReadOnly over a differing file: %v", err)
-	}
+	closeAtEnd(t, wantStore(t, db, err))
 	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { fn(r, tables); return nil }); err != nil {
 		t.Error(err)
 	}
@@ -929,9 +918,7 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 			rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "zz", sc.scope) })
 			refusedUnchanged(t, path, c, wantContract(sc.want...))
 			db, err := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-			if err != nil {
-				t.Fatalf("OpenReadOnly: %v", err)
-			}
+			closeAtEnd(t, wantStore(t, db, err))
 			if err := db.Close(closeContext(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -1031,10 +1018,7 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 		})
 		s, tables := build.declare(t)
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer closeDB(t, db)
+		defer closeDB(t, wantStore(t, db, err))
 		created := tables["app.v"].(*bolttable.Table[uint64, row])
 		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return created.Put(tx, 1, &row{N: 7}) }); err != nil {
 			t.Fatalf("Put: %v", err)
@@ -1388,10 +1372,7 @@ func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 	opensUnder(t, path, build)
 	sameTree(t, dir, before)
 	db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeDB(t, db)
+	defer closeDB(t, wantStore(t, db, err))
 	wantTotal := func(want int64) {
 		t.Helper()
 		view(t, db, func(r *bolttable.ReadTx) {
@@ -1415,9 +1396,7 @@ func init() {
 		putStoredRow(t, path, "app", "app.t", `{"n":1,"`+marker+`":"`+marker+`"}`)
 		build := base.with("app.t", func(d *ctable) { d.rev = "b" })
 		db, err := bolttable.Open(t.Context(), path, build.schema(t), bolttable.Options{Name: "app", Logger: logger})
-		if db != nil {
-			closeDB(t, db)
-		}
+		closeIfOpen(t, db)
 		if _, ok := errors.AsType[*bolttable.ContractError](err); !ok {
 			t.Errorf("err = %v, want a *ContractError", err)
 		}
@@ -1457,10 +1436,7 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 				t.Errorf("%d descriptors still open beside the store", n)
 			}
 			db, err := bolttable.Open(t.Context(), path, schema, bolttable.Options{Name: "app"})
-			if err != nil {
-				t.Fatalf("the next Open, which needs the lease and the engine lock released: %v", err)
-			}
-			closeDB(t, db)
+			closeDB(t, wantStore(t, db, err))
 		})
 	}
 }

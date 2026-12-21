@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -23,12 +24,7 @@ func init() {
 		}},
 		entryPoint{"OpenReadOnly", func(t *testing.T, path string) error {
 			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-			if db != nil {
-				t.Error("the call answered a ReadDB")
-				if err := db.Close(closeContext(t)); err != nil {
-					t.Error(err)
-				}
-			}
+			closeIfOpen(t, db)
 			return err
 		}},
 	)
@@ -84,14 +80,53 @@ func closeContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// closeIfOpen fails the test when an entry point that should have refused
-// answered a DB, and closes it.
-func closeIfOpen(t *testing.T, db *bolttable.DB) {
+type store interface {
+	comparable
+	Close(ctx context.Context) error
+}
+
+// A store answered beside an error is closed here: the caller's closer is
+// never reached.
+func wantStore[S store](t testing.TB, s S, err error) S {
 	t.Helper()
-	if db != nil {
-		t.Error("the call answered a DB")
-		if err := closeJoined(t, db); err != nil {
+	var none S
+	switch {
+	case s != none && err != nil:
+		if cerr := closeJoined(t, s); cerr != nil {
+			t.Error(cerr)
+		}
+		t.Fatalf("the open answered a store and %v", err)
+	case err != nil:
+		t.Fatalf("the open: %v", err)
+	case s == none:
+		t.Fatal("the open answered neither a store nor an error")
+	}
+	return s
+}
+
+// closeIfOpen takes an open's store where the test needs a refusal.
+func closeIfOpen[S store](t testing.TB, s S) {
+	t.Helper()
+	var none S
+	if s != none {
+		t.Error("the call answered a store")
+		if err := closeJoined(t, s); err != nil {
 			t.Error(err)
 		}
 	}
+}
+
+func closeAnswer[S store](t testing.TB, s S, err error) error {
+	t.Helper()
+	var none S
+	if s == none {
+		if err == nil {
+			t.Error("the open answered neither a store nor an error")
+		}
+		return err
+	}
+	if err != nil {
+		t.Errorf("the open answered a store and %v", err)
+	}
+	return errors.Join(err, closeJoined(t, s))
 }

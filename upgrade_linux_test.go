@@ -718,9 +718,7 @@ func TestRetiredDeletionRollbackPanicFencesTheOpen(t *testing.T) {
 	if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 	}
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
-	}
+	closeAbandoned(t, db)
 	restore()
 	reopened, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
 	if err != nil {

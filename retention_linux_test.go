@@ -166,6 +166,9 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 			o := storeOptions()
 			o.Retention = 2
 			db, err := bolttable.Open(t.Context(), path, s, o)
+			if db != nil {
+				closeAtEnd(t, db)
+			}
 			if err != nil {
 				t.Error(err)
 			}
@@ -175,7 +178,6 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 		if db == nil {
 			t.FailNow()
 		}
-		closeAtEnd(t, db)
 		t.Cleanup(tr.unblock)
 		tr.waitFirst(t)
 
@@ -527,9 +529,7 @@ func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 		t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 	}
 	wantFenced(t, "a later Update", db.Update(t.Context(), putRow(users, 9, 1)))
-	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || !errors.Is(err, bolttable.ErrCloseFailed) {
-		t.Errorf("Close = %v, want the fence joined with ErrCloseFailed", err)
-	}
+	closeAbandoned(t, db)
 	restore()
 	closeDB(t, openRetention(t, path, s, 2))
 }

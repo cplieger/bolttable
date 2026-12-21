@@ -454,13 +454,14 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 		interrupted
 	)
 	for _, c := range []struct {
-		name    string
-		outcome int
-		exits   int32  // the exit calls the arm makes; 0 for one
-		line    string // the log line that ends the goroutine
-		dropped string // the one fence.cause_dropped code the arm logs; empty for none checked
-		faults  func(x *exitArm) bolttabletest.Faults
-		hooks   func(t *testing.T, x *exitArm)
+		name     string
+		outcome  int
+		exits    int32  // the exit calls the arm makes; 0 for one
+		line     string // the log line that ends the goroutine
+		dropped  string // the one fence.cause_dropped code the arm logs; empty for none checked
+		faults   func(x *exitArm) bolttabletest.Faults
+		hooks    func(t *testing.T, x *exitArm)
+		abandons bool
 	}{
 		{name: "the drift.flagged line", line: "bolttable.drift.flagged"},
 		{name: "Faults.AfterMeta", faults: func(x *exitArm) bolttabletest.Faults {
@@ -488,7 +489,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				return commit()
 			}))
 		}},
-		{name: "the commit hook before the engine's commit, then the clean-up's rollback", outcome: unknown, exits: 2, hooks: func(t *testing.T, x *exitArm) {
+		{name: "the commit hook before the engine's commit, then the clean-up's rollback", outcome: unknown, exits: 2, abandons: true, hooks: func(t *testing.T, x *exitArm) {
 			t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
 				if x.armed.CompareAndSwap(true, false) {
 					x.failing.Store(true)
@@ -539,7 +540,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			}))
 			exitAtLatch(3)(t, x)
 		}},
-		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", hooks: func(t *testing.T, x *exitArm) {
+		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", abandons: true, hooks: func(t *testing.T, x *exitArm) {
 			// A failed commit whose rollback panics and whose meta check
 			// cannot read the file: unknown, its fence the rollback's.
 			failCommit(t, x, errFailed)
@@ -557,7 +558,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 				return nil
 			}))
 		}},
-		{name: "latch step 3 after a rollback incident", outcome: unknown, dropped: "commit_unknown", hooks: func(t *testing.T, x *exitArm) {
+		{name: "latch step 3 after a rollback incident", outcome: unknown, dropped: "commit_unknown", abandons: true, hooks: func(t *testing.T, x *exitArm) {
 			// The failed commit's rollback panics and its meta check cannot
 			// read the file: one fence, the incident's, drops the unknown
 			// commit's cause before the hook ends the goroutine.
@@ -596,7 +597,7 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			}))
 			exitAtLatch(2)(t, x)
 		}},
-		{name: "the rollback after a failed commit", outcome: unknown, hooks: func(t *testing.T, x *exitArm) {
+		{name: "the rollback after a failed commit", outcome: unknown, abandons: true, hooks: func(t *testing.T, x *exitArm) {
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
 				if x.failing.CompareAndSwap(true, false) {
@@ -708,6 +709,9 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 					case c.outcome == unknown && (len(after) != 1 || after[0].Reserved == nil || after[0].Reserved.Kind != bolttable.ReservedGap ||
 						after[0].Rev != last+1 || after[0].Reserved.Through != last+uint64(members)):
 						t.Errorf("OnCommit received %+v after an unknown commit, want one gap from %d through %d", after, last+1, last+uint64(members))
+					}
+					if c.abandons {
+						closeAbandoned(t, f.db)
 					}
 					return
 				}
@@ -956,6 +960,7 @@ func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 		}
 	}
 	wantFenced(t, "the next Update", db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") }))
+	closeAbandoned(t, db)
 }
 
 // TestRollbackIncidentFenceWaitsForTheGap fails an app commit's engine
@@ -1024,6 +1029,7 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 		if _, ok := errors.AsType[*bolttable.PanicError](fenceOf(t, db).Cause); !ok {
 			t.Errorf("the fence's Cause = %v, want the rollback's *PanicError", fenceOf(t, db).Cause)
 		}
+		closeAbandoned(t, db)
 	})
 }
 

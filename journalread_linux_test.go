@@ -251,6 +251,7 @@ func TestUpgradeReportClearedIsThePendingEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	cleared, pending := db.UpgradeReport().Cleared, pendingOf(t, db)
 	closeDB(t, db)
 	if len(cleared) != 1 || !reflect.DeepEqual(cleared, pending) {

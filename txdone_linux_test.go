@@ -120,18 +120,16 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	})
 	path := filepath.Join(t.TempDir(), "x.db")
 	var db *bolttable.DB
-	t.Cleanup(func() {
-		if db != nil {
-			closeChecked(t, db)
-		}
-	})
 	calls := []struct {
 		run  func(fn func(*bolttable.Tx) error) error
 		name string
 	}{
 		{name: "Create", run: func(fn func(*bolttable.Tx) error) error {
 			d, err := bolttable.Create(t.Context(), path, s, storeOptions(), fn)
-			db = d
+			if d != nil {
+				closeAtEnd(t, d)
+				db = d
+			}
 			return err
 		}},
 		{name: "Update", run: func(fn func(*bolttable.Tx) error) error { return db.Update(t.Context(), fn) }},

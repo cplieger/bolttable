@@ -173,13 +173,41 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) erro
 	return err
 }
 
-// closeChecked is closeJoined failing the test on a close error other than
-// a fenced store's, whose answer the test that fenced it judges.
+// closeChecked is closeJoined failing the test on any close error but a
+// fenced store's bare *WriteFenceError, which only repeats the write
+// failure that fenced it. A fence joined with another error fails here.
 func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Helper()
 	err := closeJoined(t, c)
-	if _, fenced := errors.AsType[*bolttable.WriteFenceError](err); err != nil && !fenced {
+	if _, fenced := err.(*bolttable.WriteFenceError); err != nil && !fenced {
 		t.Errorf("the store's Close: %v", err)
+	}
+}
+
+// closeAbandoned closes db, whose engine a rollback that panicked or
+// ended its goroutine abandoned, and requires the answer that says the
+// engine's close was skipped: the open's fence joined with that one
+// ErrCloseFailed. The Close is awaited, so one that waits on the engine's
+// writer lock ends the binary rather than hanging it; closeChecked then
+// joins the workers, its second Close answering nil.
+func closeAbandoned(t testing.TB, db *bolttable.DB) {
+	t.Helper()
+	fence, fenced := db.Err().(*bolttable.WriteFenceError)
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(closeContext(t)) }()
+	err := await(t, closed, "the abandoned store's Close")
+	closeChecked(t, db)
+	parts, joined := err.(interface{ Unwrap() []error })
+	if !fenced || !joined || len(parts.Unwrap()) != 2 || parts.Unwrap()[0] != error(fence) || errors.Unwrap(parts.Unwrap()[1]) != bolttable.ErrCloseFailed {
+		t.Errorf("Close = %v, want the open's fence joined with the skipped engine close alone", err)
+	}
+}
+
+func closeFenced(t testing.TB, c interface{ Close(context.Context) error }, fence error) {
+	t.Helper()
+	err := closeJoined(t, c)
+	if _, fenced := fence.(*bolttable.WriteFenceError); !fenced || err != fence || errors.Is(err, bolttable.ErrCloseFailed) {
+		t.Errorf("Close = %v, want the open's fence %v alone", err, fence)
 	}
 }
 

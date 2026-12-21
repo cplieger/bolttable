@@ -1212,6 +1212,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeAtEnd(t, db)
 	// Notes go through the store, so the stored index of work.notes holds
 	// their entries; each sits under a task's key, the cascade's prefix.
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {

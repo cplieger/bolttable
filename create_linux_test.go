@@ -220,8 +220,16 @@ func TestCreateInit(t *testing.T) {
 		restoreRollback := bolttable.SetRollbackGoexitFirst()
 		restore := sync.OnceFunc(func() { restoreRollback(); restoreCommit() })
 		t.Cleanup(restore)
-		exitsUnanswered(t, "Create", func() { _, _ = bolttable.Create(t.Context(), path, s, storeOptions(), nil) })
+		var returned *bolttable.DB
+		exitsUnanswered(t, "Create", func() {
+			db, _ := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+			if db != nil {
+				closeAtEnd(t, db)
+			}
+			returned = db
+		})
 		restore()
+		closeIfOpen(t, returned)
 		if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 			t.Errorf("the engine's descriptor after the ended Create: Stat = %v, want it closed", err)
 		}
@@ -273,6 +281,7 @@ func TestCreateInit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		view(t, db, func(r *bolttable.ReadTx) {
 			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 1 || !slices.Equal(revs, []uint64{1}) {
 				t.Errorf("head %d, log %v (%v), want the birth's row logged at revision 1", head, revs, err)
@@ -407,6 +416,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		closeAtEnd(t, db)
 		synced := s.synced()
 		closeDB(t, db)
 		if linkedAt < 0 || !slices.Contains(synced[linkedAt:], dir) {

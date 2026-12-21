@@ -207,6 +207,21 @@ func reaches(from, to *tableDef) bool {
 	return false
 }
 
+// requireWalked answers a *CorruptError CorruptMissing naming the first
+// bucket of the child's table bucket tb, tb included, that cs's walk
+// reads: the rows bucket, and the via index's bucket for a walk through
+// one.
+func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
+	d := cs.child
+	switch {
+	case tb == nil || tb.Bucket(rowsBucket) == nil:
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	case cs.via != nil && tb.Bucket(cs.via.bucket) == nil:
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: CorruptMissing}
+	}
+	return nil
+}
+
 // childHit is one child row a cascade's walk reaches: its encoded key and
 // stored bytes, copied, with its canonical key and a fresh decode.
 type childHit struct {
@@ -225,7 +240,7 @@ type childHit struct {
 func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	tb := tableBucket(tx, d)
-	if err := d.requireBuckets(tb); err != nil {
+	if err := cs.requireWalked(tb); err != nil {
 		return nil, err
 	}
 	p, err := cs.prefixOf(pk, func() string { return fp(parent) })

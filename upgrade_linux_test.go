@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -422,25 +423,59 @@ func TestMoveBucketDropsEarlierWrites(t *testing.T) {
 		})
 		opensUnder(t, path, build)
 	})
+	t.Run("the commit point keeps the totals it writes beside a replaced index", func(t *testing.T) {
+		var stored, built rebuildSide
+		path := createContract(t, stored.declaring(storedPair(), "i1", "c1", 1, nil))
+		putRows(t, path, "app", "app.t", manyRows(3))
+		openKeepingRetired(t, path, built.declaring(storedPair(), "i2", "c2", 2, nil), func(r *bolttable.ReadTx) {
+			if keys := indexKeys(t, r, built.ix); !slices.Equal(keys, []string{"2", "4", "6"}) {
+				t.Errorf("the replaced index holds %v, want [2 4 6]", keys)
+			}
+			if total, err := built.count.Total(r); err != nil || total != 12 {
+				t.Errorf("Total = %d, %v, want 12", total, err)
+			}
+		})
+		readEngine(t, path, func(tx *bbolt.Tx) error {
+			v := tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("c")).Get([]byte("rows"))
+			if len(v) != 8 || binary.BigEndian.Uint64(v) != 12 {
+				t.Errorf("the stored total = %x, want 12: the write after the move kept", v)
+			}
+			return nil
+		})
+	})
 }
 
 func TestCommitPointScalesWithBuckets(t *testing.T) {
-	pages := func(rows int) int {
-		cl := clearable()
-		path := createContract(t, cl)
-		putRows(t, path, "app", "app.t", manyRows(rows))
-		var stats []bbolt.TxStats
-		restore := bolttable.SetCommitPointStatsHook(func(s bbolt.TxStats) { stats = append(stats, s) })
-		defer restore()
-		clearsOne("app.t", bolttable.ClearCodec)(t, path, revised(cl, "app.t", "b"))
-		if len(stats) != 1 {
-			t.Fatalf("%d commit points recorded, want 1", len(stats))
-		}
-		return int(stats[0].GetWrite())
-	}
-	small, large := pages(2_000), pages(200_000)
-	if large > small+8 {
-		t.Errorf("the commit point clearing 200,000 rows wrote %d pages, clearing 2,000 wrote %d: want a bound independent of the row count", large, small)
+	var stored, built rebuildSide
+	for _, c := range []struct {
+		name          string
+		stored, build contract
+		upgrade       outcome
+	}{
+		{name: "clearing", stored: clearable(), build: revised(clearable(), "app.t", "b"), upgrade: clearsOne("app.t", bolttable.ClearCodec)},
+		{
+			name: "replacing an index and a counter", stored: stored.declaring(storedPair(), "i1", "c1", 1, nil),
+			build: built.declaring(storedPair(), "i2", "c2", 2, nil), upgrade: opens(nil),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pages := func(rows int) int {
+				path := createContract(t, c.stored)
+				putRows(t, path, "app", "app.t", manyRows(rows))
+				var stats []bbolt.TxStats
+				restore := bolttable.SetCommitPointStatsHook(func(s bbolt.TxStats) { stats = append(stats, s) })
+				defer restore()
+				c.upgrade(t, path, c.build)
+				if len(stats) != 1 {
+					t.Fatalf("%d commit points recorded, want 1", len(stats))
+				}
+				return int(stats[0].GetWrite())
+			}
+			small, large := pages(2_000), pages(200_000)
+			if large > small+8 {
+				t.Errorf("the commit point %s over 200,000 rows wrote %d pages, over 2,000 wrote %d: want a bound independent of the row count", c.name, large, small)
+			}
+		})
 	}
 }
 

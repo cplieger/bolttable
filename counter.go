@@ -117,6 +117,9 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 		return 0, fmt.Errorf("%w: Total of a counter of another schema (%s)", ErrMisuse, c.name())
 	}
 	absent, err := r.admitRead(d.table, "Total")
+	if err == nil && !absent && r.gate != nil {
+		err = r.gate.counter(d)
+	}
 	if err != nil || absent {
 		return 0, err
 	}
@@ -143,9 +146,15 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 }
 
 // flagKey is the counter's drift flag in its table's counters bucket,
-// empty-valued and present only while set. A counter name holds no ':',
-// so it never equals a total's key.
-func (c *counterDef) flagKey() []byte { return []byte("c:" + c.name) }
+// empty-valued and present only while set.
+func (c *counterDef) flagKey() []byte { return counterFlagKey(c.name) }
+
+// counterFlagKey is the drift flag of the counter named name. A counter
+// name holds no ':', so it never equals a total's key.
+func counterFlagKey(name string) []byte { return []byte("c:" + name) }
+
+// id is the counter's identity in its table's manifest entry.
+func (c *counterDef) id() derivedID { return derivedID{kind: 'c', name: c.name, revision: c.revision} }
 
 // flagged reports whether c's drift flag is set in its counters bucket cb.
 func (c *counterDef) flagged(cb *bbolt.Bucket) bool {

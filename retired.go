@@ -66,21 +66,13 @@ func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 }
 
 // moveCleared moves each cleared table's whole bucket into
-// retired/<attempt>/<namespace ID>/ under its table ID, taking the attempt
-// number when staging took none, and answers each moved rows bucket's
-// sequence by table ID.
+// retired/<attempt>/<namespace ID>/ under its table ID, and answers each
+// moved rows bucket's sequence by table ID.
 func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
 	}
 	lib := tx.Bucket(libraryBucket)
-	if p.attempt == 0 {
-		a, err := nextAttempt(lib)
-		if err != nil {
-			return nil, err
-		}
-		p.attempt = a
-	}
 	seqs := make(map[string]uint64, len(p.cleared))
 	for _, ct := range p.cleared {
 		nsb := tx.Bucket([]byte(ct.d.ns.id))

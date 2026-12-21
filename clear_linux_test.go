@@ -215,6 +215,53 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) { pendingIndex(t, stray, pending) })
 	}
+	t.Run("an index and a counter a writable open rebuilds", func(t *testing.T) {
+		var stored, built rebuildSide
+		path := createContract(t, stored.declaring(storedPair(), "i1", "c1", 1, nil))
+		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+		readOnly(t, path, built.declaring(storedPair(), "i2", "c2", 2, nil), func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row]) {
+			if _, found, err := tables["app.t"].Get(r, 1); err != nil || !found {
+				t.Errorf("Get of the table they are built over = %v, %v, want its row", found, err)
+			}
+			pending(t, built.ix.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil }), "Index.Scan")
+			_, err := built.count.Total(r)
+			pending(t, err, "Total")
+		})
+	})
+	t.Run("a counter a writable open adds", func(t *testing.T) {
+		var built rebuildSide
+		path := createContract(t, storedPair())
+		readOnly(t, path, built.declaring(storedPair(), "", "c1", 1, nil), func(r *bolttable.ReadTx, _ map[string]*bolttable.Table[uint64, row]) {
+			_, err := built.count.Total(r)
+			pending(t, err, "Total")
+		})
+	})
+	t.Run("a cascade walk to a child whose other structures a writable open builds", func(t *testing.T) {
+		var owns *bolttable.Cascade
+		cascaded := func(child func(t *testing.T, tb *bolttable.Table[uint64, row])) contract {
+			return storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+				prefix := func(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
+				var err error
+				if owns, err = bolttable.DefineCascadePrefix(tables["app.t"], tables["app.u"], "owns", prefix, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "c1"}); err != nil {
+					t.Fatal(err)
+				}
+				if child != nil {
+					child(t, tables["app.u"])
+				}
+			})
+		}
+		path := createContract(t, cascaded(nil))
+		putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
+		build := cascaded(func(t *testing.T, tb *bolttable.Table[uint64, row]) {
+			declareIndex(t, tb, "by_m", "i1", false)
+			declareCounter(t, tb, "rows", "c1")
+		})
+		readOnly(t, path, build, func(r *bolttable.ReadTx, _ map[string]*bolttable.Table[uint64, row]) {
+			if keys, err := seam.CascadeChildren(r, owns, binary.BigEndian.AppendUint64(nil, 1)); err != nil || len(keys) != 1 {
+				t.Errorf("CascadeChildren = %d keys, %v, want the one child: the walk reads the child's rows alone", len(keys), err)
+			}
+		})
+	})
 	t.Run("a member a row holds, on a table clearable on both sides", func(t *testing.T) {
 		path := createContract(t, valued(cl, jsonValue[moreMembers]()))
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1,"extra":"e"}`})

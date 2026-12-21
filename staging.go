@@ -29,22 +29,35 @@ const (
 	chunkBytes = 8 << 20
 )
 
+// stagedTable is one stored table's staging: the indexes it builds into
+// staged buckets and the counters it sums in memory, sums[i] counters[i]'s
+// total over the rows of its committed chunks.
 type stagedTable struct {
-	d       *tableDef
-	indexes []*indexDef
-	damaged DamagedRows
+	d        *tableDef
+	indexes  []*indexDef
+	counters []*counterDef
+	sums     []wide
+	damaged  DamagedRows
 }
 
-// stagedTables groups the indexes staging builds by their table, in the
-// order of builds.
-func stagedTables(builds []*indexDef) []*stagedTable {
+// stagedTables groups the indexes and counters staging builds by their
+// table, in the order of builds, then counts.
+func stagedTables(builds []*indexDef, counts []*counterDef) []*stagedTable {
 	var out []*stagedTable
-	for _, ix := range builds {
-		i := slices.IndexFunc(out, func(t *stagedTable) bool { return t.d == ix.table })
+	of := func(d *tableDef) *stagedTable {
+		i := slices.IndexFunc(out, func(t *stagedTable) bool { return t.d == d })
 		if i < 0 {
-			out, i = append(out, &stagedTable{d: ix.table}), len(out)
+			out, i = append(out, &stagedTable{d: d}), len(out)
 		}
-		out[i].indexes = append(out[i].indexes, ix)
+		return out[i]
+	}
+	for _, ix := range builds {
+		t := of(ix.table)
+		t.indexes = append(t.indexes, ix)
+	}
+	for _, ct := range counts {
+		t := of(ct.table)
+		t.counters, t.sums = append(t.counters, ct), append(t.sums, wide{})
 	}
 	return out
 }
@@ -74,7 +87,7 @@ func (p *plan) stage(ctx context.Context, u *upgrading) error {
 }
 
 // stageTable runs t's chunks until its rows end, n counting the open's
-// chunks.
+// chunks; a counter whose total leaves int64 refuses the open.
 func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *int) error {
 	var after []byte
 	for done := false; !done; {
@@ -94,6 +107,12 @@ func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *
 			t.damaged.Keys = appendKey(t.damaged.Keys, k)
 		}
 		after, done = c.last, c.done
+	}
+	for i, ct := range t.counters {
+		if _, ok := t.sums[i].total(0); !ok {
+			cbe := &CallbackError{Kind: CallbackCounter, Name: ct.qualified(), Err: fmt.Errorf("%w: counter %s", ErrCounterRange, ct.qualified())}
+			return t.d.stagingRefusal(ct.id(), cbe).err
+		}
 	}
 	return nil
 }
@@ -179,8 +198,12 @@ func resume(cur *bbolt.Cursor, after []byte) (k, v []byte) {
 }
 
 // stagedBuckets answers each of t's staged buckets in its order, under
-// staging/<namespace ID>/<table ID>/, which the table's first chunk creates.
+// staging/<namespace ID>/<table ID>/, which the table's first chunk creates;
+// a table staging only sums creates none.
 func stagedBuckets(ph *physical, lib *bbolt.Bucket, t *stagedTable, first bool) ([]*bbolt.Bucket, error) {
+	if len(t.indexes) == 0 {
+		return nil, nil
+	}
 	if first {
 		ph.writes += 1 + len(t.indexes)
 	}
@@ -228,9 +251,10 @@ func (es stagedEntries) write(staged []*bbolt.Bucket) error {
 }
 
 // rowEntries answers the entries the stored row key, value gives t's
-// indexes; ok is false, with none, for a row whose key does not parse or
-// whose value does not decode, or a nested bucket at the key. A declared
-// function's failure, or an entry the store cannot hold, refuses the open.
+// indexes and adds its weight to each of t's sums; ok is false,
+// with none, for a row whose key does not parse or whose value does not
+// decode, or a nested bucket at the key. A declared function's failure, or
+// an entry the store cannot hold, refuses the open.
 func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEntries, bool, error) {
 	d := t.d
 	if value == nil {
@@ -248,26 +272,35 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEnt
 	for i, ix := range t.indexes {
 		entries, err := ix.entriesOf(ck, cv, key, fp)
 		if err != nil {
-			return nil, false, d.stagingRefusal(ix, fp(), err)
+			cbe, ok := err.(*CallbackError) //nolint:errorlint // entriesOf answers its own *CallbackError, or an entry's refusal
+			if !ok {
+				cbe = &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
+			}
+			return nil, false, d.stagingRefusal(ix.id(), cbe)
 		}
 		for _, e := range entries {
 			out = append(out, stagedEntry{key: ix.storedKey(e.Key, key), value: ix.storedValue(e.Value, key), i: i})
 		}
 	}
+	for i, ct := range t.counters {
+		w, err := ct.weightOf(ck, cv, fp)
+		if err != nil {
+			return nil, false, d.stagingRefusal(ct.id(), err.(*CallbackError)) //nolint:errorlint,forcetypeassert // weightOf answers only its own *CallbackError
+		}
+		t.sums[i].add(w)
+	}
 	return out, true, nil
 }
 
-// stagingRefusal is the open's refusal of a structure of d whose function
-// failed on the row with fingerprint key, or gave an entry the store cannot
-// hold: a *ContractError with one callback finding, whose Unwrap answers
-// the *CallbackError.
-func (d *tableDef) stagingRefusal(ix *indexDef, key string, err error) refusedError {
-	cbe, ok := err.(*CallbackError) //nolint:errorlint // entriesOf answers its own *CallbackError, or an entry's refusal
-	if !ok {
-		cbe = &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: key, Err: err}
+// stagingRefusal is the open's refusal of d's structure id whose function
+// failed on a row, gave an entry the store cannot hold or summed to a
+// total it cannot hold: a *ContractError with one callback finding naming
+// cbe's row, whose Unwrap answers cbe.
+func (d *tableDef) stagingRefusal(id derivedID, cbe *CallbackError) refusedError {
+	f := newFinding(FindingCallback, d.derivedPiece(id))
+	if cbe.Key != "" {
+		f.keys = []string{cbe.Key}
 	}
-	f := newFinding(FindingCallback, d.derivedPiece(derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision}))
-	f.keys = []string{key}
 	r := renderer{s: d.ns.schema}
 	return refusedError{&ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}}
 }
@@ -404,6 +437,9 @@ func (ws *writeState) upgradeFault(step uint8, n int) error {
 func (p *plan) moveStaged(tx *bbolt.Tx) error {
 	lib := tx.Bucket(libraryBucket)
 	for _, t := range p.staged {
+		if len(t.indexes) == 0 {
+			continue
+		}
 		from := lib.Bucket(stagingBucket).Bucket([]byte(t.d.ns.id)).Bucket([]byte(t.d.id))
 		for _, ix := range t.indexes {
 			if err := p.moveIn(lib, from, tableBucket(tx, t.d), t.d, ix.bucket); err != nil {
@@ -425,6 +461,80 @@ func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) err
 		}
 	}
 	return moveBucket(from, to, name)
+}
+
+// droppedStructure is a stored structure of d's table the commit point
+// drops: one the build no longer declares, or a unique index its tombstone
+// removes.
+type droppedStructure struct {
+	d  *tableDef
+	id derivedID
+}
+
+// moveDropped moves each dropped index's bucket of p into
+// retired/<attempt>/<namespace ID>/<table ID>/ under its own name; one
+// the file does not hold has nothing to move.
+func (p *plan) moveDropped(tx *bbolt.Tx) error {
+	lib := tx.Bucket(libraryBucket)
+	for _, ds := range p.dropped {
+		name := []byte("i:" + ds.id.name)
+		tb := tableBucket(tx, ds.d)
+		if ds.id.kind == 'c' || tb.Bucket(name) == nil {
+			continue
+		}
+		out, err := retiredParent(lib, p.attempt, ds.d.ns.id, ds.d.id)
+		if err != nil {
+			return err
+		}
+		if err := moveBucket(tb, out, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeCounters writes each summed counter's total over its drift flag,
+// and deletes each dropped counter's total and drift flag, then the
+// counters bucket of a table that declares no counter.
+func (p *plan) writeCounters(ph *physical) error {
+	for _, t := range p.staged {
+		if len(t.counters) == 0 {
+			continue
+		}
+		cb, err := tableBucket(ph.tx, t.d).CreateBucketIfNotExists(countersBucket)
+		if err != nil {
+			return engineFault("create a counters bucket", err)
+		}
+		for i, ct := range t.counters {
+			total, _ := t.sums[i].total(0)
+			if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+				return engineFault("write a counter total", err)
+			}
+			if err := cb.Delete(ct.flagKey()); err != nil {
+				return engineFault("delete a drift flag", err)
+			}
+			ph.writes += 2
+		}
+	}
+	for _, ds := range p.dropped {
+		tb := tableBucket(ph.tx, ds.d)
+		cb := tb.Bucket(countersBucket)
+		if ds.id.kind != 'c' || cb == nil {
+			continue
+		}
+		for _, k := range [][]byte{[]byte(ds.id.name), counterFlagKey(ds.id.name)} {
+			if err := cb.Delete(k); err != nil {
+				return engineFault("delete a counter record", err)
+			}
+		}
+		ph.writes += 2
+		if len(ds.d.counters) == 0 && tb.Bucket(countersBucket) != nil {
+			if err := tb.DeleteBucket(countersBucket); err != nil {
+				return engineFault("delete a counters bucket", err)
+			}
+		}
+	}
+	return nil
 }
 
 // endAttempt is the commit point's clean-up: attempt and the staging

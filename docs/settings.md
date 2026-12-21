@@ -86,11 +86,11 @@ API: none in the current release.
 
 ## Secrets
 
-**[Security standard rule 7.4][std-secrets] governs how a setting's secret is sealed,** and a list entry's secret is keyed as [What is a setting](#what-is-a-setting) says. [Rules 7.1, 7.2 and 7.3][std-secrets] govern how a read reports a secret, how a save keeps, replaces or clears one, and when a change to its destination needs a person. The person action a retarget needs is httpwire's [`PersonSecretRetarget`][hw-PersonSecretRetarget] (`secret_retarget`).
+**[Security standard rule 7.4][std-secrets] governs how a setting's secret is sealed,** and a list entry's secret is keyed as [What is a setting](#what-is-a-setting) says. [Rules 7.1, 7.2 and 7.3][std-secrets] govern how a read reports a secret, how a save keeps, replaces or clears one, and when a change to its destination needs a person. The person action a retarget needs is httpwire's [`PersonSecretRetarget`][hw-PersonSecretRetarget] (`secret_retarget`), and a key that attempts one gets `person_required` ([rule 4.3][std-who]), as [What is a setting](#what-is-a-setting) says for a person-only path.
 
-**The read MUST carry rule 7.1's `secrets` map for every secret path, unset paths included, and a save MUST validate its `clear` list as one unit under rule 7.2.** A field the save omits or sends as null keeps the existing seal for the same entry, field and destination, a seal that will not open included. **A save MUST answer `secret_changes`, keyed by each secret's ID-based field path, with `kept`, `replaced` or `cleared`, and `{}` for a section with no secrets,** so a client that cleared a token can tell it was cleared. Serializing and logging these values follows [rules 7.1 and 7.6][std-secrets] and [10.1 and 10.2][std-logging].
+**The read MUST carry rule 7.1's `secrets` map for every secret path, unset paths included, and a save MUST validate its `clear` list as one unit under rule 7.2.** A field the save omits or sends as null, whose path the `clear` list does not name, keeps the existing seal for the same entry, field and destination, a seal that will not open included. **A save MUST answer `secret_changes`, keyed by each secret's ID-based field path, with `kept`, `replaced` or `cleared`, and `{}` for a section with no secrets,** so a client that cleared a token can tell it was cleared. Serializing and logging these values follows [rules 7.1 and 7.6][std-secrets] and [10.1 and 10.2][std-logging].
 
-**A secret whose seal will not open MUST read as `unreadable` ([rule 7.1][std-secrets]) and MUST NOT fail the store's open.** The rest of the document stays usable, and the person replaces the one value.
+**A secret whose seal will not open reads as [rule 7.1][std-secrets] says and MUST NOT fail the store's open.** The rest of the document stays usable, and the person replaces the one value.
 
 API: [`sealed.Purpose`][sealed-Purpose], [`Sealer.SealAtRest`][sealed-SealAtRest] and [`Sealer.OpenAtRest`][sealed-OpenAtRest] seal and open a value. The refusal code `person_required` is in httpwire's catalogue. bolttable's current release has no secret field type.
 
@@ -166,9 +166,9 @@ API: none in the current release.
 [std-archives]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#exports-backup-and-restore
 [std-browser]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#the-browser
 [std-outages]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#outages-and-store-failure
-[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
-[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
-[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
+[bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#DB.Epoch
+[bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#Tx.AfterCommit
+[bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2#pkg-variables
 [std-logging]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#logging-and-what-errors-carry
 [access-storage]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/storage.md
 [access-applog]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/security-log.md#app-entries

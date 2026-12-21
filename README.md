@@ -18,7 +18,7 @@ Consider bbolt alone if you need a few buckets and no declared layout.
 ## Install
 
 ```sh
-go get github.com/cplieger/bolttable/v2@v2.0.0-dev.1
+go get github.com/cplieger/bolttable/v2@latest
 ```
 
 ## Usage

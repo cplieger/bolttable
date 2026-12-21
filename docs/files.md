@@ -17,7 +17,7 @@ For a store at `/d/x.db`:
 | `/d/.x.db.bolttable/copies/old-<n>` | a copy an open takes before it deletes or rewrites rows | 0600 | a writable open, before it applies a clear or retires a table | the open's pruning to `Options.Reset.Keep`, and `(*Lock).PruneCopies` |
 | `/d/.x.db.bolttable/install.mark` | an install's mark | 0600 | `(*Lock).MarkInstall`, before the install's first rename | `(*Lock).ClearInstall`, once every rename is durable |
 
-Every path in the table keeps the app's own data, which the app's documentation says, as the [store guide](app-store.md#files) asks. Everything under `work/` is disposable, and nothing else is. You may delete `work/`'s contents and filesafe's temporary files while the store is closed. A writable open removes them itself.
+Every path in the table keeps the app's own data, which the app's documentation says, as the [store guide](app-store.md#files) asks. Everything under `work/` is disposable while no install mark stands, and nothing else is. You may then delete `work/`'s contents and filesafe's temporary files while the store is closed. A writable open removes them itself. A standing install mark refuses every open, and its staged files in `work/` are what finishes the install ([Publishing a restore](app-store.md#publishing-a-restore)).
 
 ## Copies
 

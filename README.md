@@ -83,7 +83,7 @@ Schema evolution, `Verify`, backups, compaction, the snapshot exports and restor
 
 ## Files beside a store
 
-A store at `/d/x.db` keeps its lock file `/d/x.db.lock` and a private directory `/d/.x.db.bolttable/` beside it. Everything under the private directory's `work/` is disposable and may be deleted while the store is closed. `copies/` holds the operator's copies. Leases need a local filesystem. A store has one name, and renaming or linking its paths while it is open is outside the contract. [Files beside a store](docs/files.md) lists every file with its mode and who removes it.
+A store at `/d/x.db` keeps its lock file `/d/x.db.lock` and a private directory `/d/.x.db.bolttable/` beside it. Everything under the private directory's `work/` is disposable while no install mark stands, and may then be deleted while the store is closed; a standing mark's staged files are what finishes the install ([Publishing a restore](docs/app-store.md#publishing-a-restore)). `copies/` holds the operator's copies. Leases need a local filesystem. A store has one name, and renaming or linking its paths while it is open is outside the contract. [Files beside a store](docs/files.md) lists every file with its mode and who removes it.
 
 ## Durability
 

@@ -26,7 +26,6 @@ const (
 	slogx      = firstParty + "slogx"
 	httpwire   = firstParty + "httpwire"
 	sse        = firstParty + "sse/v3"
-	xsysUnix   = "golang.org/x/sys/unix"
 	engine     = "go.etcd.io/bbolt"
 	apiGolden  = "testdata/api.golden"
 )

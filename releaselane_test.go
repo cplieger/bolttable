@@ -6,7 +6,6 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -20,9 +19,8 @@ import (
 // TestReleaseLaneRules checks the release lane rules that are no import rules,
 // over every non-test file of each package directory whatever its build
 // constraint: a core file names the engine bbolt only, so TestAPIGolden's deny
-// line catches every engine type; a file with a build constraint exports
-// nothing, so the host build's API is every target's; and x/sys/unix is
-// imported only in files with the linux build constraint. The violations case
+// line catches every engine type; and a file with a build constraint exports
+// nothing, so the host build's API is every target's. The violations case
 // lays a module breaking each rule beside files, a nested module and skipped
 // directories, which it accepts.
 func TestReleaseLaneRules(t *testing.T) {
@@ -42,9 +40,8 @@ func TestReleaseLaneRules(t *testing.T) {
 			"dot.go":                 pkg + "import . \"go.etcd.io/bbolt\"\n\nvar _ *DB\n",
 			"blank.go":               pkg + "import _ \"go.etcd.io/bbolt\"\n",
 			"errors.go":              pkg + "import berrors \"go.etcd.io/bbolt/errors\"\n\nvar _ = berrors.ErrTimeout\n",
-			"lock_windows.go":        pkg + "func Open() {}\n",
 			"close_amd64.go":         pkg + "type file struct{}\n\nfunc (*file) Close() {}\n",
-			"fs.go":                  "//go:build linux || darwin\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
+			"fs.go":                  "//go:build linux\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
 			"store_unix.go":          pkg + "// Store has no suffix the go command reads.\nfunc Store() {}\n",
 			"core_test.go":           pkg + "import bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
 			"ordkey/ordkey.go":       "package ordkey\n\nimport _ \"fmt\"\n",
@@ -52,22 +49,6 @@ func TestReleaseLaneRules(t *testing.T) {
 			"ordkey/ordkey_test.go":  "//go:build linux\n\npackage ordkey\n\nfunc Exported() {}\n",
 			"snapshot/engine.go":     goFile("snapshot", engine),
 			"snapshot/rename.go":     "package snapshot\n\nimport bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
-			"statfs.go":              goFile("bolttable", xsysUnix),
-			"mmap.go":                "//go:build linux || darwin\n\n" + goFile("bolttable", xsysUnix),
-			"trace.go":               "//go:build custom && !linux\n\n" + goFile("bolttable", xsysUnix),
-			"page.go":                "//go:build linux && (amd64 || arm64)\n\n" + goFile("bolttable", xsysUnix),
-			"mac.go":                 "//go:build darwin && custom\n\n" + goFile("bolttable", xsysUnix),
-			"purego.go":              "//go:build !cgo && !linux\n\n" + goFile("bolttable", xsysUnix),
-			"fsync_linux_arm64.go":   goFile("bolttable", xsysUnix),
-			"droid.go":               "//go:build android\n\n" + goFile("bolttable", xsysUnix),
-			"fs_android.go":          goFile("bolttable", xsysUnix),
-			"cgo.go":                 "//go:build linux && amd64 && cgo\n\n" + goFile("bolttable", xsysUnix),
-			"page_linux_darwin.go":   goFile("bolttable", xsysUnix),
-			"page_linux_x.go":        goFile("bolttable", xsysUnix),
-			"stat_darwin.go":         goFile("bolttable", xsysUnix),
-			"unix_test.go":           goFile("bolttable", xsysUnix),
-			"snapshot/link_linux.go": goFile("snapshot", xsysUnix),
-			"snapshot/link.go":       goFile("snapshot", xsysUnix),
 			"nested/go.mod":          "module example.com/nested\n",
 			"nested/nested.go":       "package nested\n\nimport bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
 			"nested/nested_linux.go": "package nested\n\nfunc Exported() {}\n",
@@ -79,30 +60,17 @@ func TestReleaseLaneRules(t *testing.T) {
 		t.Chdir(root)
 		got := releaseLaneViolations(t, moduleFiles(t))
 		const (
-			exports   = "; only files every build selects export"
-			linuxOnly = " in a file without the linux build constraint"
-			renamed   = "; the core names it bbolt only"
+			exports = "; only files with no build constraint export"
+			renamed = "; the core names it bbolt only"
 		)
 		want := []string{
 			"blank.go imports " + engine + " as _" + renamed,
 			"close_amd64.go has a build constraint and declares Close" + exports,
 			"dot.go imports " + engine + " as ." + renamed,
-			"droid.go imports " + xsysUnix + linuxOnly,
 			"engine.go imports " + engine + " as bolt" + renamed,
 			"fs.go has a build constraint and declares FS" + exports,
 			"fs.go has a build constraint and declares Size" + exports,
-			"fs_android.go imports " + xsysUnix + linuxOnly,
-			"lock_windows.go has a build constraint and declares Open" + exports,
-			"mac.go imports " + xsysUnix + linuxOnly,
-			"mmap.go imports " + xsysUnix + linuxOnly,
 			"ordkey/key_linux.go has a build constraint and declares Exported" + exports,
-			"page_linux_darwin.go imports " + xsysUnix + linuxOnly,
-			"page_linux_x.go imports " + xsysUnix + linuxOnly,
-			"purego.go imports " + xsysUnix + linuxOnly,
-			"snapshot/link.go imports " + xsysUnix + linuxOnly,
-			"stat_darwin.go imports " + xsysUnix + linuxOnly,
-			"statfs.go imports " + xsysUnix + linuxOnly,
-			"trace.go imports " + xsysUnix + linuxOnly,
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("the rules found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -110,8 +78,8 @@ func TestReleaseLaneRules(t *testing.T) {
 	})
 }
 
-// releaseLaneViolations lists, sorted, what in files breaks the rename ban,
-// the export rule or the linux-only rule for x/sys/unix.
+// releaseLaneViolations lists, sorted, what in files breaks the rename ban
+// or the export rule.
 func releaseLaneViolations(t *testing.T, files []sourceFile) []string {
 	t.Helper()
 	var out []string
@@ -121,16 +89,13 @@ func releaseLaneViolations(t *testing.T, files []sourceFile) []string {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch {
-			case f.dir == "" && imp == engine && spec.Name != nil && spec.Name.Name != "bbolt":
+			if f.dir == "" && imp == engine && spec.Name != nil && spec.Name.Name != "bbolt" {
 				out = append(out, f.path+" imports "+imp+" as "+spec.Name.Name+"; the core names it bbolt only")
-			case within(imp, xsysUnix) && !linuxOnly(t, f):
-				out = append(out, f.path+" imports "+imp+" in a file without the linux build constraint")
 			}
 		}
 		if constrained(t, f) {
 			for _, name := range exportedNames(f.ast) {
-				out = append(out, f.path+" has a build constraint and declares "+name+"; only files every build selects export")
+				out = append(out, f.path+" has a build constraint and declares "+name+"; only files with no build constraint export")
 			}
 		}
 	}
@@ -224,55 +189,6 @@ func matchFile(t *testing.T, ctx build.Context, f sourceFile) bool {
 		t.Fatal(err)
 	}
 	return selected
-}
-
-// linuxOnly reports whether f carries the linux build constraint: a _linux
-// or _linux_<arch> name, or a build line that holds only where linux does
-// (linux, or linux and other terms).
-func linuxOnly(t *testing.T, f sourceFile) bool {
-	t.Helper()
-	// The go command matches a name's GOOS suffix against GOARCH too, so a
-	// name is linux's when a linux build selects it and the same build for
-	// no system does not, on no architecture or the one the name ends in.
-	base := strings.TrimSuffix(path.Base(f.path), ".go")
-	for _, arch := range []string{"none", base[strings.LastIndex(base, "_")+1:]} {
-		if nameMatches(t, "linux", arch, f) && !nameMatches(t, "none", arch, f) {
-			return true
-		}
-	}
-	for _, line := range buildLines(f.ast) {
-		expr, err := constraint.Parse(line)
-		if err != nil {
-			t.Fatalf("%s: %v", f.path, err)
-		}
-		if requiresLinux(expr) {
-			return true
-		}
-	}
-	return false
-}
-
-// nameMatches reports whether a goos and goarch build selects f by its name
-// alone.
-func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
-	t.Helper()
-	ctx := build.Context{
-		GOOS: goos, GOARCH: goarch, Compiler: "gc",
-		OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil },
-	}
-	return matchFile(t, ctx, f)
-}
-
-// requiresLinux reports whether expr is the linux tag or a conjunction with
-// it as one of its terms.
-func requiresLinux(expr constraint.Expr) bool {
-	switch e := expr.(type) {
-	case *constraint.TagExpr:
-		return e.Tag == "linux"
-	case *constraint.AndExpr:
-		return requiresLinux(e.X) || requiresLinux(e.Y)
-	}
-	return false
 }
 
 // exportedNames lists the exported names f declares, methods included.

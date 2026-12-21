@@ -6,7 +6,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The retired area's deletion logs on every system the package builds for.
+// The retired area's deletion logs its progress.
 func init() {
 	eventRows["bolttable.retired.deleted"] = bolttable.LogEventRow{Level: slog.LevelInfo, Fields: []string{"rows"}}
 	eventRows["bolttable.retired.retried"] = bolttable.LogEventRow{Level: slog.LevelWarn, Fields: []string{"error_type"}}

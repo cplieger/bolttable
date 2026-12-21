@@ -2,6 +2,12 @@
 
 This page lists each change to `/v2`'s API or file format that asks an app to change, newest first: what changed, then what to edit. To see what changed between the tag you build on and a newer one, run `git diff <old-tag>..<new-tag> -- docs/migrating.md`. The [app guides](app-store.md) describe the current API.
 
+## The module builds for Linux only
+
+The module no longer builds for a system other than Linux. The stubs through which every open on another system answered an error matching `errors.ErrUnsupported` are removed. On Linux nothing changes: an open on a big-endian host still answers that error.
+
+1. Build, vet and test the app for Linux only, and remove any other system from its build and CI.
+
 ## bolthealth no longer declares `export_folder_exposed`
 
 `bolthealth` removes `CodeExportFolderExposed` and its `export_folder_exposed` entry from `Codes()`, so an app's condition family no longer seeds that code's series. Under the [Export](app-store.md#export) guide, a kept export's reach is the shared `data_reach_wide` condition with the id `exports:data`, and the export folder's own access is never judged.

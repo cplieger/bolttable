@@ -2,7 +2,7 @@
 // core's unexported test faults and fixture rewrite, and the declaration
 // readers through which bolttabletest's golden helpers call declared
 // functions no exported handle exposes. The core assigns each one when it
-// is initialised, RewriteLayout on Linux only; nothing else assigns them.
+// is initialised; nothing else assigns them.
 package seam
 
 import (

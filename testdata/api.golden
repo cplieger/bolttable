@@ -2634,8 +2634,8 @@ package seam // import "github.com/cplieger/bolttable/v2/internal/seam"
 Package seam holds the test hooks through which the test kits reach the core's
 unexported test faults and fixture rewrite, and the declaration readers through
 which bolttabletest's golden helpers call declared functions no exported handle
-exposes. The core assigns each one when it is initialised, RewriteLayout on
-Linux only; nothing else assigns them.
+exposes. The core assigns each one when it is initialised; nothing else assigns
+them.
 
 VARIABLES
 

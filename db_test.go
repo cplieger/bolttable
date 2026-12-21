@@ -85,9 +85,8 @@ type store interface {
 	Close(ctx context.Context) error
 }
 
-// wantStore takes an open's answer where the test needs the store. A store
-// answered beside an error is closed here: the caller's closer is never
-// reached.
+// A store answered beside an error is closed here: the caller's closer is
+// never reached.
 func wantStore[S store](t testing.TB, s S, err error) S {
 	t.Helper()
 	var none S
@@ -117,8 +116,6 @@ func closeIfOpen[S store](t testing.TB, s S) {
 	}
 }
 
-// closeAnswer takes an open's answer where the caller judges the error,
-// joined with the close's.
 func closeAnswer[S store](t testing.TB, s S, err error) error {
 	t.Helper()
 	var none S

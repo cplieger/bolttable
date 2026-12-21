@@ -269,6 +269,15 @@ func (a *wide) check(x, y, result uint64) {
 	}
 }
 
+// addWide adds b's sum to a's, exactly.
+func (a *wide) addWide(b wide) {
+	lo, carry := bits.Add64(a.lo, b.lo, 0)
+	hi, _ := bits.Add64(a.hi, b.hi, carry)
+	a.check(a.hi, b.hi, hi)
+	a.hi, a.lo = hi, lo
+	a.overflow = a.overflow || b.overflow
+}
+
 func (a *wide) zero() bool { return a.hi == 0 && a.lo == 0 && !a.overflow }
 
 // total answers stored plus the accumulated delta, ok false when it

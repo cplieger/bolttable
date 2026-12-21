@@ -44,7 +44,7 @@ type plan struct {
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
-	staged        []*stagedTable     // the stored tables whose structures staging builds, in schema order
+	staged        []*stagedTable     // the stored tables whose structures staging builds or sums
 	dropped       []droppedStructure // the stored structures the commit point drops
 	damaged       []DamagedRows      // the rows the decode pass or staging skipped, by table
 	cleared       []clearedTable
@@ -327,9 +327,9 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 }
 
 // storedStructure takes a stored structure of d that differs from the
-// build: one whose storage the build declares again (an index of either
-// kind at its bucket, a counter at its total) is replaced by the declared
-// side's build or refused there.
+// build: a unique index no tombstone removes is a constraint, and any
+// other is dropped unless the build declares a structure at its storage,
+// which the declared side replaces or refuses.
 func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedID) {
 	switch {
 	case slices.Contains(built, id):
@@ -340,9 +340,9 @@ func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedI
 	}
 }
 
-// storesAt reports whether d declares a structure stored where id is: an
-// index of either kind named id's index, whose bucket is i:<name>, or a
-// counter named id's counter.
+// storesAt reports whether d declares a structure stored where id is:
+// both index kinds share the bucket i:<name>, and a counter's total is
+// keyed by its name.
 func (d *tableDef) storesAt(id derivedID) bool {
 	if id.kind == 'c' {
 		return slices.ContainsFunc(d.counters, func(ct *counterDef) bool { return ct.name == id.name })
@@ -914,14 +914,11 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 
 // write is the commit point's transaction: moves out and in first, before
 // any write into a moved bucket, then creations, totals, records and the
-// clean-up, every move under the one attempt staging or this transaction
+// clean-up, every move under the one attempt staging or its first move
 // took.
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
-	if err := p.takeAttempt(lib); err != nil {
-		return err
-	}
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
 		return err
@@ -961,22 +958,6 @@ func (p *plan) write(ph *physical) error {
 	if p.marks() {
 		return ph.logMark()
 	}
-	return nil
-}
-
-// takeAttempt takes the attempt number the commit point's moves run under
-// when staging took none and a clear or a dropped index moves a bucket
-// into the retired area.
-func (p *plan) takeAttempt(lib *bbolt.Bucket) error {
-	retires := len(p.cleared) > 0 || slices.ContainsFunc(p.dropped, func(ds droppedStructure) bool { return ds.id.kind != 'c' })
-	if p.attempt != 0 || !retires {
-		return nil
-	}
-	a, err := nextAttempt(lib)
-	if err != nil {
-		return err
-	}
-	p.attempt = a
 	return nil
 }
 

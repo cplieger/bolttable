@@ -1,6 +1,7 @@
 package bolttable_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"maps"
@@ -257,8 +258,18 @@ func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 			declareCounter(t, tb, "rows", "c1")
 		})
 		readOnly(t, path, build, func(r *bolttable.ReadTx, _ map[string]*bolttable.Table[uint64, row]) {
-			if keys, err := seam.CascadeChildren(r, owns, binary.BigEndian.AppendUint64(nil, 1)); err != nil || len(keys) != 1 {
-				t.Errorf("CascadeChildren = %d keys, %v, want the one child: the walk reads the child's rows alone", len(keys), err)
+			child := binary.BigEndian.AppendUint64(nil, 1)
+			if keys, err := seam.CascadeChildren(r, owns, child); err != nil || len(keys) != 1 || !bytes.Equal(keys[0], child) {
+				t.Errorf("CascadeChildren = %x, %v, want the one child %x", keys, err, child)
+			}
+		})
+		writeEngine(t, path, func(tx *bbolt.Tx) error {
+			return tx.Bucket([]byte("app")).Bucket([]byte("app.u")).DeleteBucket([]byte("r"))
+		})
+		readOnly(t, path, cascaded(nil), func(r *bolttable.ReadTx, _ map[string]*bolttable.Table[uint64, row]) {
+			_, err := seam.CascadeChildren(r, owns, binary.BigEndian.AppendUint64(nil, 1))
+			if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptMissing || ce.Table != "app.u" {
+				t.Errorf("CascadeChildren over a child with no rows bucket = %v, want a CorruptMissing naming app.u", err)
 			}
 		})
 	})

@@ -372,7 +372,7 @@ var storedNameArms = []storedBytesCase{
 		wantRefused(t, err)
 		return both
 	}},
-	{"stored indexes and a counter the build does not declare", func(t *testing.T, m string, logger *slog.Logger) error {
+	{"stored indexes and a counter the build drops", func(t *testing.T, m string, logger *slog.Logger) error {
 		var pairs [][2]string
 		holders := make([]string, 3)
 		for i := range holders {
@@ -386,7 +386,9 @@ var storedNameArms = []storedBytesCase{
 		})
 		path := storedNamesFile(t, stored, pairs...)
 		err, both := openBoth(t, path, storedPair(), logger)
-		wantRefused(t, err)
+		if err != nil {
+			t.Errorf("Open = %v, want the stored structures dropped", err)
+		}
 		return both
 	}},
 	{"a stored unique index the build does not declare", func(t *testing.T, m string, logger *slog.Logger) error {

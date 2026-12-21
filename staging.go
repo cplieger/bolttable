@@ -106,6 +106,9 @@ func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *
 		for _, k := range c.keys {
 			t.damaged.Keys = appendKey(t.damaged.Keys, k)
 		}
+		for i := range t.sums {
+			t.sums[i].addWide(c.sums[i])
+		}
 		after, done = c.last, c.done
 	}
 	for i, ct := range t.counters {
@@ -118,10 +121,12 @@ func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *
 }
 
 // chunkResult is what one committed chunk read; attempt is 0 when an
-// earlier chunk took the attempt number.
+// earlier chunk took the attempt number; sums[i] is the chunk's sum of its
+// table's i-th counter.
 type chunkResult struct {
 	last    []byte
 	keys    []string
+	sums    []wide
 	damaged int
 	attempt uint64
 	done    bool
@@ -131,7 +136,7 @@ type chunkResult struct {
 // key after, or the table's first row when after is nil. A row whose
 // entries would carry the chunk past chunkBytes starts the next chunk.
 func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, error) {
-	var res chunkResult
+	res := chunkResult{sums: make([]wide, len(t.counters))}
 	lib := ph.tx.Bucket(libraryBucket)
 	if p.attempt == 0 {
 		a, err := beginAttempt(ph, lib)
@@ -149,7 +154,7 @@ func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, e
 	k, v := resume(cur, after)
 	for rows, size := 0, 0; k != nil && rows < chunkRows && size < chunkBytes; k, v = cur.Next() {
 		key := bytes.Clone(k)
-		entries, ok, err := t.rowEntries(key, v, func() string { return fp.of(key) })
+		entries, weights, ok, err := t.rowEntries(key, v, func() string { return fp.of(key) })
 		if err != nil {
 			return res, err
 		}
@@ -159,6 +164,9 @@ func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, e
 		}
 		if err := entries.write(staged); err != nil {
 			return res, err
+		}
+		for i, w := range weights {
+			res.sums[i].add(w)
 		}
 		if !ok {
 			res.damaged++
@@ -251,22 +259,22 @@ func (es stagedEntries) write(staged []*bbolt.Bucket) error {
 }
 
 // rowEntries answers the entries the stored row key, value gives t's
-// indexes and adds its weight to each of t's sums; ok is false,
-// with none, for a row whose key does not parse or whose value does not
+// indexes and its weight for each of t's counters; ok is false, with
+// none, for a row whose key does not parse or whose value does not
 // decode, or a nested bucket at the key. A declared function's failure, or
 // an entry the store cannot hold, refuses the open.
-func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEntries, bool, error) {
+func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEntries, []int64, bool, error) {
 	d := t.d
 	if value == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	ck, err := d.parse(bytes.Clone(key))
 	if err != nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	cv, err := d.readDerived(bytes.Clone(d.headerPrefix(value)), true)
 	if err != nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	var out stagedEntries
 	for i, ix := range t.indexes {
@@ -276,20 +284,21 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (stagedEnt
 			if !ok {
 				cbe = &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
 			}
-			return nil, false, d.stagingRefusal(ix.id(), cbe)
+			return nil, nil, false, d.stagingRefusal(ix.id(), cbe)
 		}
 		for _, e := range entries {
 			out = append(out, stagedEntry{key: ix.storedKey(e.Key, key), value: ix.storedValue(e.Value, key), i: i})
 		}
 	}
+	weights := make([]int64, len(t.counters))
 	for i, ct := range t.counters {
 		w, err := ct.weightOf(ck, cv, fp)
 		if err != nil {
-			return nil, false, d.stagingRefusal(ct.id(), err.(*CallbackError)) //nolint:errorlint,forcetypeassert // weightOf answers only its own *CallbackError
+			return nil, nil, false, d.stagingRefusal(ct.id(), err.(*CallbackError)) //nolint:errorlint,forcetypeassert // weightOf answers only its own *CallbackError
 		}
-		t.sums[i].add(w)
+		weights[i] = w
 	}
-	return out, true, nil
+	return out, weights, true, nil
 }
 
 // stagingRefusal is the open's refusal of d's structure id whose function
@@ -452,7 +461,7 @@ func (p *plan) moveStaged(tx *bbolt.Tx) error {
 
 func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) error {
 	if to.Bucket(name) != nil {
-		out, err := retiredParent(lib, p.attempt, d.ns.id, d.id)
+		out, err := p.retiredAt(lib, d.ns.id, d.id)
 		if err != nil {
 			return err
 		}
@@ -482,7 +491,7 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 		if ds.id.kind == 'c' || tb.Bucket(name) == nil {
 			continue
 		}
-		out, err := retiredParent(lib, p.attempt, ds.d.ns.id, ds.d.id)
+		out, err := p.retiredAt(lib, ds.d.ns.id, ds.d.id)
 		if err != nil {
 			return err
 		}
@@ -493,9 +502,10 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 	return nil
 }
 
-// writeCounters writes each summed counter's total over its drift flag,
-// and deletes each dropped counter's total and drift flag, then the
-// counters bucket of a table that declares no counter.
+// writeCounters writes each summed counter's total and deletes its drift
+// flag, and deletes each dropped counter's total and drift flag, then the
+// counters bucket of a table that declares no counter, so the table holds
+// what Create gives its declaration.
 func (p *plan) writeCounters(ph *physical) error {
 	for _, t := range p.staged {
 		if len(t.counters) == 0 {

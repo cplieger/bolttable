@@ -207,10 +207,10 @@ func reaches(from, to *tableDef) bool {
 	return false
 }
 
-// requireWalked answers a *CorruptError CorruptMissing naming the first
-// bucket of the child's table bucket tb, tb included, that cs's walk
-// reads: the rows bucket, and the via index's bucket for a walk through
-// one.
+// requireWalked answers a *CorruptError CorruptMissing for a bucket cs's
+// walk reads that the child's table bucket tb lacks, tb included. It
+// checks no other bucket: a read-only open's walk reads none, and a
+// child's other structure may be one a writable open builds first.
 func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
 	d := cs.child
 	switch {

@@ -97,6 +97,10 @@ func TestClassificationTable(t *testing.T) {
 		}
 	}
 	nonUnique := nonUniqueAt("i1")
+	uniqueByM := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareIndex(t, tables["app.t"], "by_m", "u1", true)
+	}
+	reservedByM := finding(bolttable.FindingReserved, "unique index by_m (reserved under revision u1)")
 	counted := func(revision string) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		return func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 			declareCounter(t, tables["app.t"], "rows", revision)
@@ -233,6 +237,17 @@ func TestClassificationTable(t *testing.T) {
 			{
 				name: "a non-unique index under a new revision", stored: c.declaring(nonUnique), build: c.declaring(nonUniqueAt("i2")), rows: n1,
 				forward: opens(nil), reverse: opens(nil),
+			},
+			{
+				name: "a non-unique index made unique under its name", stored: c.declaring(nonUnique), build: c.declaring(uniqueByM), rows: n1,
+				forward: pick(blocked("the unique-index build", "app.t", "unique index by_m (revision u1)"), clearsOne("app.t", bolttable.ClearConstraint)),
+				reverse: pick(opensUnchanged, clearsOne("app.t", bolttable.ClearConstraint)),
+			},
+			{
+				name: "a unique index made non-unique under its name by its tombstone", stored: c.declaring(uniqueByM),
+				build: removing(c.declaring(nonUnique), bolttable.RemoveIndex, "by_m", "u1"), rows: n1,
+				forward: opens(nil),
+				reverse: pick(refusesWith(diff("app", "app.t", reservedByM)), clearsOne("app.t", bolttable.ClearConstraint)),
 			},
 			{
 				name: "a counter added", stored: c, build: c.declaring(counted("c1")), rows: n1,

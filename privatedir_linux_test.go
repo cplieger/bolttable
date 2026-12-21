@@ -201,7 +201,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		o := storeOptions()
 		o.Logger = l
 		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
-		if err == nil {
+		if db != nil {
 			closeDB(t, db)
 		}
 		return err
@@ -385,18 +385,18 @@ func waitForDeadHolder(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	deadline := time.Now().Add(watchdog)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
+	eventually(t, "the killed child's engine lock going", func() bool {
+		switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+		case err == nil:
 			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			return
+			return true
+		case errors.Is(err, syscall.EWOULDBLOCK), errors.Is(err, syscall.EINTR):
+			return false
+		default:
+			t.Fatalf("flock of the killed child's data file: %v", err)
+			return true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the killed child's engine lock is still held at the watchdog: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	})
 }
 
 // staged writes a work/ file of kind holding b and answers its name.

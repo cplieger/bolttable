@@ -491,16 +491,18 @@ func TestBlobOverwriteSnapshot(t *testing.T) {
 			return f.blobs.Put(tx, k, &bolttable.Blob{Base: blobBase, Data: next})
 		})
 	}()
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Errorf("the overwrite = %v", err)
-		}
-	case <-time.After(watchdog):
+	err, answered := receive(written)
+	close(release)
+	if !answered {
+		err = await(t, written, "the overwrite after the View's release")
+	}
+	wg.Wait()
+	if !answered {
 		t.Error("the overwrite waited on the held View")
 	}
-	close(release)
-	wg.Wait()
+	if err != nil {
+		t.Errorf("the overwrite = %v", err)
+	}
 	if heldErr != nil {
 		t.Fatal(heldErr)
 	}

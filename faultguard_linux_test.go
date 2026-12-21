@@ -282,17 +282,16 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				_, after, named := strings.Cut(stderr.String(), faultInjected)
-				addr, _, _ := strings.Cut(after, "\n")
-				if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
-					t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
-				}
-			case <-time.After(watchdog):
+			err, ended := receive(done)
+			if !ended {
 				_ = cmd.Process.Kill()
 				await(t, done, "the killed faulting child's end")
 				t.Fatal("child still ran at the watchdog after the fault")
+			}
+			_, after, named := strings.Cut(stderr.String(), faultInjected)
+			addr, _, _ := strings.Cut(after, "\n")
+			if err == nil || !named || !strings.Contains(after, "unexpected fault address "+addr+"\n") {
+				t.Fatalf("child answered %v: %s, want it ended by the injected fault", err, stderr.String())
 			}
 		})
 	}
@@ -383,8 +382,9 @@ func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
 	}
 	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
-		if err == nil {
-			err = closeJoined(t, db)
+		if db != nil {
+			cerr := closeJoined(t, db)
+			err = errors.Join(err, cerr)
 		}
 		return err
 	}

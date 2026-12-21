@@ -26,14 +26,17 @@ func TestHeadRecordContradictionRefused(t *testing.T) {
 			handEdit(t, db, c.edit)
 			closeDB(t, db)
 			before := snapshot(t, filepath.Dir(path))
-			if db, err := bolttable.Open(t.Context(), path, s, storeOptions()); !isCorrupt(err, bolttable.CorruptRecord) {
-				closeIfOpen(t, db)
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			closeIfOpen(t, db)
+			if !isCorrupt(err, bolttable.CorruptRecord) {
 				t.Errorf("Open = %v, want a *CorruptError CorruptRecord", err)
 			}
-			if ro, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{}); !isCorrupt(err, bolttable.CorruptRecord) {
-				if ro != nil {
-					_ = ro.Close(closeContext(t))
-				}
+			ro, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
+			if ro != nil {
+				t.Error("OpenReadOnly answered a ReadDB")
+				_ = ro.Close(closeContext(t))
+			}
+			if !isCorrupt(err, bolttable.CorruptRecord) {
 				t.Errorf("OpenReadOnly = %v, want a *CorruptError CorruptRecord", err)
 			}
 			sameTree(t, filepath.Dir(path), before)

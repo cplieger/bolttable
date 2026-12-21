@@ -953,18 +953,17 @@ func TestInterruptedUpgrade(t *testing.T) {
 		stored := liveTree(t, path)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+		schema := indexOnlyFixture(t).s
 		restore := bolttable.SetRollbackPanic()
 		t.Cleanup(restore)
-		db, err := bolttable.Open(ctx, path, indexOnlyFixture(t).s, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
+		db, err := bolttable.Open(ctx, path, schema, bolttabletest.WithFaults(storeOptions(), bolttabletest.Faults{Upgrade: func(s bolttabletest.UpgradeStep) error {
 			if s == (bolttabletest.UpgradeStep{Kind: bolttabletest.StepChunk, N: 2}) {
 				cancel()
 			}
 			return nil
 		}}))
+		closeIfOpen(t, db)
 		restore()
-		if db != nil {
-			closeAtEnd(t, db)
-		}
 		_, panicked := errors.AsType[*bolttable.PanicError](err)
 		openRefused(t, db, err, panicked && errors.Is(err, context.Canceled) && errors.Is(err, bolttable.ErrUpgrade), "its cancellation joined with the rollback's panic under ErrUpgrade")
 		sameLive(t, path, "after the abandoned open", stored)
@@ -995,13 +994,21 @@ func TestInterruptedUpgrade(t *testing.T) {
 			}
 			stored := liveTree(t, path)
 			var last atomic.Value
+			var opening atomic.Bool
+			opening.Store(true)
 			db, err := openBuilt(t, path, bolttabletest.Faults{
 				Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil },
 				AfterMeta: func(m bolttabletest.Commit) bool {
 					return m.Library && last.Load() == bolttabletest.UpgradeStep{Kind: c.kind, N: c.n}
 				},
-				Close: func() error { return c.closeErr },
+				Close: func() error {
+					if opening.Load() {
+						return c.closeErr
+					}
+					return nil
+				},
 			})
+			opening.Store(false)
 			openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommitUnknown), "ErrCommitUnknown joined under ErrUpgrade")
 			if c.closeErr != nil && (!errors.Is(err, c.closeErr) || !errors.Is(err, bolttable.ErrCloseFailed)) {
 				t.Errorf("the open = %v, want the engine's failed close joined beside the upgrade's failure", err)
@@ -1050,7 +1057,12 @@ func TestInterruptedUpgrade(t *testing.T) {
 		}))
 		db, err := openBuilt(t, path, bolttabletest.Faults{
 			Upgrade: func(s bolttabletest.UpgradeStep) error { last.Store(s); return nil },
-			Close:   func() error { return errClose },
+			Close: func() error {
+				if fired.Load() && armed.Load() {
+					return errClose
+				}
+				return nil
+			},
 		})
 		armed.Store(false)
 		openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrCommitUnknown) && !errors.Is(err, bolttable.ErrCommit), "ErrCommitUnknown joined under ErrUpgrade")
@@ -1516,13 +1528,12 @@ func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	t.Run("the refusal's rollback panics", func(t *testing.T) {
 		path := upgradeFile(t)
 		stored := liveTree(t, path)
+		schema := declare(t, failed).s
 		restore := bolttable.SetRollbackPanic()
 		t.Cleanup(restore)
-		db, err := bolttable.Open(t.Context(), path, declare(t, failed).s, storeOptions())
+		db, err := bolttable.Open(t.Context(), path, schema, storeOptions())
+		closeIfOpen(t, db)
 		restore()
-		if db != nil {
-			closeAtEnd(t, db)
-		}
 		refusal(t, path, err, failed)
 		if _, panicked := errors.AsType[*bolttable.PanicError](err); !panicked || !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("the open = %v, want the refusal joined with the rollback's panic under ErrUpgrade", err)

@@ -326,8 +326,6 @@ func closedSchema(t *testing.T, extra bool) *bolttable.Schema {
 	return s
 }
 
-// watchdog bounds every wait a correct run ends long before; it is never
-// a verdict.
 const watchdog = 2 * time.Minute
 
 func deadline(t *testing.T) context.Context {

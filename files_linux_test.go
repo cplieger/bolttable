@@ -155,8 +155,9 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		if err := l.Release(); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("Release while a DB runs under the Lock = %v, want ErrMisuse", err)
 		}
-		if second, err := bolttable.Open(t.Context(), path, storeSchema(t), o); !errors.Is(err, bolttable.ErrLocked) {
-			closeIfOpen(t, second)
+		second, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+		closeIfOpen(t, second)
+		if !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("a second Open under the Lock = %v, want ErrLocked", err)
 		}
 		closeDB(t, db)

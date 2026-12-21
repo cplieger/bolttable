@@ -124,9 +124,9 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 [feed-apply]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#how-the-client-applies-frames
 [feed-paths]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#every-path-to-a-seed-and-a-stream-position
 [feedwire]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28/feedwire
-[std]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md
-[std-sessions]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#sessions-and-cookies
-[std-keys]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#api-keys-and-scopes
+[std]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md
+[std-sessions]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#sessions-and-cookies
+[std-keys]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#api-keys-and-scopes
 [bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Change
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Epoch

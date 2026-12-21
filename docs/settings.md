@@ -16,7 +16,7 @@ The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Eac
 
 **A list the person edits MAY give each object entry its own secret, sealed under a purpose keyed by the entry's `id`, never its position in the list.** A position changes when an entry is removed or moved, and the seal binds the value to the path it was written at ([security standard rule 7.4][std-secrets]). A list of scalars holds no secret. Per-entry state the app writes is a product row keyed by the same `id`.
 
-**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be a person action: an owner within a recent full sign-in (rule 4.2), with a key's save that changes it refused `person_required` as [security standard rule 4.3][std-who] says of person-only rows.** The mark belongs to the field, so it holds for every entry of a list under it, and a save that changes no person-only path needs no person. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. The save checks the full sign-in with access's `RequireRecentFullAuth`, since a code alone renews a recent sign-in and is never a full sign-in (rule 4.2).
+**A setting MAY be marked person-only, and a save that changes a person-only path, in either direction, MUST be a person action: an owner within a recent full sign-in, the check rule 4.2 asks for the actions it lists and this guide asks for every person-only path, with a key's save that changes it refused `person_required` as [security standard rule 4.3][std-who] says of person-only rows.** The mark belongs to the field, so it holds for every entry of a list under it, and a save that changes no person-only path needs no person. The settings that carry it, and why, are the store guide's [Export](app-store.md#export): a key that could move the export folder or cut retention could expose or delete the exports. The save checks the full sign-in with access's `RequireRecentFullAuth`, since a step-up by an authenticator-app code alone renews a recent sign-in and is never a full sign-in (rule 4.2).
 
 API: none in the current release. The sealing primitives are go's [`sealed.Purpose`][sealed-Purpose] and [`Sealer.SealAtRest`][sealed-SealAtRest].
 
@@ -118,7 +118,7 @@ API: `Gate.Bind(ctx, credential)` checks the stored disables from `callgate/v1.0
 
 **The settings package MUST enforce three limits by construction, on both import entry points, this action and Product settings only:**
 
-1. Each member the schema marks `host` keeps its live value, or its default where it has none, as a restore does under [security standard rule 8.5][std-archives], so no import installs host authority.
+1. Each member the schema marks `host` keeps its live value, or takes its schema default where it has none, so no import installs host authority, as [security standard rule 8.5][std-archives] forbids a restore to.
 2. Each member the schema marks `starts` arrives at zero, so a schedule an import brings arrives off.
 3. Only a store of the product file mounts the import row. access's accounts store mounts none, so a security setting is never imported.
 
@@ -126,7 +126,7 @@ API: `Gate.Bind(ctx, credential)` checks the stored disables from `callgate/v1.0
 
 **The import MUST carry the tag of each target section from a current read of the target, keyed by section, never the tags saved in the export.** An export's tags never match once the target has been reopened. An HTTP `If-Match` list matches any one of its tags ([RFC 9110][rfc9110-ifmatch]), so it cannot test every section at once, and the tags travel in the body.
 
-**The import MUST prepare the complete proposed document, and its one write transaction MUST compare every target tag, validate every section against the final proposed values, apply the dependent product writes and advance each changed revision.** Checking each section against the other sections' old values can pass an invalid pair or refuse a valid one. One stale tag answers 412 for the whole import. **Every secret MUST arrive unset, whatever the export holds,** and no secret of the export is opened, sealed or logged. The export carries secrets decrypted so that a restore can seal them again, but it may be old, and a credential it holds may since have been revoked or pointed elsewhere. Each connection then reads as needing a credential until the person enters it, under [security standard rules 7.2 and 7.3][std-secrets].
+**The import MUST prepare the complete proposed document, and its one write transaction MUST compare every target tag, validate every section against the final proposed values, apply the dependent product writes and advance each changed revision.** Checking each section against the other sections' old values can pass an invalid pair or refuse a valid one. One stale tag answers 412 for the whole import. **Every secret MUST arrive unset, whatever the export holds,** and no secret of the export is opened, sealed or logged. The export carries secrets decrypted so that a restore can seal them again, but it may be old, and a credential it holds may since have been revoked or pointed elsewhere. Each credential then reads `not_set` ([security standard rule 7.1][std-secrets]) until the person enters it, in a save that rule 7.2 governs and that binds it to its destination as rule 7.3 says.
 
 **There is no export of the settings document alone.** The settings travel inside the store's export, in the export folder, with no download, as the store guide's [Export](app-store.md#export) says.
 
@@ -167,24 +167,24 @@ API: none in the current release.
 - [ ] A secret whose seal will not open reads `unreadable` and never fails the open. In an app that rotates its key file, rotation reports unreadable paths and failed writes, and an incomplete pass never certifies completion.
 - [ ] A credential whose seal will not open degrades only what it serves, with a condition naming the entry, and the app still starts (rule 12.1). The refused-credential condition is read from the gate's state for the credential the setting holds now, naming the path, with no refusal record of the app's own, and a replacing or clearing save forgets the old credential at its gate after the commit.
 - [ ] Every app offers the Import settings action in the Data section of Settings, owner-only within a recent full sign-in with a key refused before admission (rule 4.2). It is one whole-document save of the product file's settings, read from a recorded export in the export folder, with per-section tags from a current read, validated against the final document in one write, and every secret arrives unset.
-- [ ] On both import entry points each `host` member keeps its live value or default, each `starts` member arrives at zero, and only a product-file store mounts the row, so security settings are never imported (rule 8.5).
+- [ ] On both import entry points each `host` member keeps its live value or default, each `starts` member arrives at zero, and only a product-file store mounts the row, so security settings are never imported and, as rule 8.5 says of a restore, no import installs host authority.
 - [ ] The import uses the shared picker over `snapshot.exports`, an unrecorded export greyed out with "Restore with the host command", and the confirmation is bound to the export's SHA-256 digest and lists every setting that arrives unset or off.
 - [ ] No row exports or downloads the settings document alone, and a settings reset writes validated defaults in place.
 - [ ] Product settings only is a settings import into a fresh installation with a newly enrolled owner, under the session setup signed that owner in with: no accounts data and no export setting, every secret unset, every person-only switch that starts work off. The screen shows what each choice brings back, the docs name the local-only records it loses, and an app whose settings need their accounts or credentials offers a full restore alone.
 - [ ] The settings read, save, probe and rotation are checked against rules 4.3, 4.6, 7.1 to 7.6, 10.1, 10.2 and 11.10.
 
-[std]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md
-[std-who]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#who-may-do-what
-[std-secrets]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#secrets
-[std-archives]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#exports-backup-and-restore
-[std-browser]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#the-browser
-[std-outages]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#outages-and-store-failure
+[std]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md
+[std-who]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#who-may-do-what
+[std-secrets]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#secrets
+[std-archives]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#exports-backup-and-restore
+[std-browser]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#the-browser
+[std-outages]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#outages-and-store-failure
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-AfterCommit]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Tx.AfterCommit
 [bt-errors]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#pkg-variables
-[std-logging]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#logging-and-what-errors-carry
-[access-storage]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/storage.md
-[access-applog]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/security-log.md#app-entries
+[std-logging]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#logging-and-what-errors-carry
+[access-storage]: https://github.com/cplieger/access/blob/97e13bd6/docs/storage.md
+[access-applog]: https://github.com/cplieger/access/blob/97e13bd6/docs/security-log.md#app-entries
 [hw-Endpoint]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Endpoint
 [hw-Call]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#Call
 [hw-OpenToken]: https://pkg.go.dev/github.com/cplieger/go/httpwire@v1.0.0-dev.19#OpenToken

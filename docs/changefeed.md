@@ -2,7 +2,7 @@
 
 This guide is for the developers and reviewers of a cplieger app that keeps its web views, or a waiter outside the browser, current with the state in its bolttable store. It settles the server and app half of the change feed: which state becomes a kind, what a source is in the app, why a frame carries no data, whether an app offers a catch-up, what one answers and when it answers `full`, how state the running process holds is announced, how a wake for one recipient is addressed, and what the app's guard checks on a stream. It is methodology, not API reference.
 
-The wire and the browser half are go/sse's [change feed page][feed]: the `changed` and `listening` frames, the `Feed-Position` header, the client's rules for applying frames, every path to a seed, sharing one stream between tabs, and the lockstep rule. This guide does not repeat them. The [store guide](app-store.md) covers the file the feed reads. Every security point below cites the [app security standard][std] by rule number and does not restate it.
+The wire and the browser half are go/sse's [change feed page][feed]: the `changed` and `listening` frames, the `Feed-Position` header, the client's rules for applying frames, every path to a seed, sharing one stream between tabs, and the lockstep rule. This guide does not repeat them. The [store guide](app-store.md) covers the file the feed reads. Rule numbers point to relevant provisions of the [app security standard][std]. Follow every applicable rule and every requirement in this guide. When this guide says what a rule requires or allows, it keeps that rule's actor, scope, timing and exceptions.
 
 The words MUST, SHOULD and MAY are used as [RFC 2119][rfc2119] defines them. Each rule names the API that implements it in the current release of bolttable or of the go module, or says that none does yet. bolttable's current release has no change feed package and no read of its change log, so an app builds its feed from the changes [`Options.OnCommit`][bt-Options] delivers and go/sse's hub and encoders.
 
@@ -46,7 +46,7 @@ API: [`DB.Epoch`][bt-Epoch], or [`Live.Epoch`][bt-LiveEpoch] for a store held th
 
 **A full read answered in pages MUST carry the revision of the read that produced its first page, and the client MUST set its position only after it applied the last page.** Later pages may show newer rows, and a later frame then delivers again what moved meanwhile, so the client converges.
 
-**What a catch-up and the stream may send to each caller is [security standard rule 3.11][std-keys], applied per kind.** A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares. An app that relays access's `accounts` events on the feed admits each one with access's `Service.AdmitsSecurityLog` at delivery, replay and resync, as rule 3.11 says.
+**A catch-up and the stream MUST send each caller only the events it could read over the API, checked per event against its current principal ([security standard rule 3.11][std-keys]).** A kind is the unit the feed filters, so each kind MUST name the API read whose access it shares, and each event of a kind is checked against that read's access for the caller's current principal. An app that relays access's `accounts` events on the feed admits each one with access's `Service.AdmitsSecurityLog` at delivery, replay and resync, as rule 3.11 says.
 
 **A row kind's changes, removed keys included, MUST go whole to every principal of each view that holds the kind, and a fact about one recipient MUST NOT ride in a frame or an answer that others share.** A commit that deletes a row or moves it to another recipient leaves no row from which to look up the old audience after the commit, so the feed never looks one up. A kind whose rows differ per person is therefore a feed kind only in an app with one person, as [Waiters and per-recipient wakes](#waiters-and-per-recipient-wakes) says.
 
@@ -86,7 +86,7 @@ API: none in the current release. go/sse's pinned wire has no `listening` member
 
 **A wake is a signal, not state. It MAY ride an unlogged source of its own, such as an `inbox` source with kind `messages`,** because the waiter's durable read after it registers is its resume.
 
-**A wake meant for one recipient MUST be published to that recipient's topic, and the connection's scope MUST come from its authenticated identity, never from a scope the client names** ([security standard rule 3.11][std-keys]). A frame on the shared topic would wake every waiter, and a client that picks its own topic could listen for another's wakes. After the commit, the app publishes one frame on each woken identity's topic. **For a commit that deletes a row or moves it to another recipient, the write transaction MUST compute the old and the new recipients before the row changes,** and the app wakes both topics after the commit.
+**A wake meant for one recipient MUST be published to that recipient's topic, and the connection's scope MUST come from its authenticated identity, never from a scope the client names.** A frame on the shared topic would wake every waiter, and a client that picks its own topic could listen for another's wakes. After the commit, the app publishes one frame on each woken identity's topic. **For a commit that deletes a row or moves it to another recipient, the write transaction MUST compute the old and the new recipients before the row changes,** and the app wakes both topics after the commit.
 
 **Every connection to a hub that carries private wakes MUST be given an explicit scope derived on the server, every private publish MUST name a recipient topic that is not empty, and a publish whose recipient cannot be resolved MUST be refused.** On go/sse's hub a bare `Serve`, the zero `Scope` and `WithTopic("")` receive every event, and an event with an empty topic is a broadcast. A broadcast on such a hub MAY carry only kinds every connection on it may read, and the route MUST NOT take a scope from the client. No client scope header or scope change has any effect.
 
@@ -98,7 +98,7 @@ API: none in the current release. The planned change feed package will publish a
 
 ## When a stream ends
 
-When a stream ends and whether a poll counts as activity is [security standard rule 2.10][std-sessions]. **The app's guard MUST apply rules [2.10][std-sessions] and [3.11][std-keys] on every path that writes to a stream:** delivery, replay, `listening`, resync, commands and keepalives. A key that still verifies may have lost access to a kind while its frame waits in the queue. **A change of the readable view MUST end the stream,** which discards the old queue, and the reconnect is scoped anew, as [The source and its epoch](#the-source-and-its-epoch) says. The app's tests exercise the real guard with a credential narrowed while it stays valid and a frame queued, and again across a replay.
+When a stream ends and whether a poll counts as activity is [security standard rule 2.10][std-sessions]. **The app's guard MUST run on every path that writes to a stream: delivery, replay, `listening`, resync, commands and keepalives.** It rechecks the principal as rule [2.10][std-sessions] says, before each event, on every replay, resync and stream command, and at least once per the shortest keepalive interval the app's streams use. It checks each event it sends against what the principal may read now, as rule [3.11][std-keys] asks for a key and this guide asks for every caller. A key that still verifies may have lost access to a kind while its frame waits in the queue. **A change of the readable view MUST end the stream,** which discards the old queue, and the reconnect is scoped anew, as [The source and its epoch](#the-source-and-its-epoch) says. The app's tests exercise the real guard with a credential narrowed while it stays valid and a frame queued, and again across a replay.
 
 API: at the pinned release, go/sse's hub writes a queued frame and replays without checking the principal again, and it runs [`WithOnConnect`][sse-WithOnConnect] after the replay. The per-event check is the app guard's until go/sse makes it.
 
@@ -110,23 +110,23 @@ API: at the pinned release, go/sse's hub writes a queued frame and replays witho
 - [ ] The store's epoch identifies the open file. The wire epoch is per view and source and is never stored. A view change ends the stream.
 - [ ] The app offers a catch-up or treats every kind as a signal re-read below its floor. A catch-up checks the epoch first, scans every page it needs in one read transaction, answers `full` when coverage is not shown, and moves only the subscriptions it covered. A paged full read carries its first page's revision.
 - [ ] In an app with a catch-up, the log's retention covers the reconnect gap the app expects.
-- [ ] The catch-up and the stream follow rule 3.11 per kind, each kind names the API read whose access it shares, and row changes, removed keys included, go whole to every principal of the view.
+- [ ] The catch-up and the stream send each caller only the events it could read over the API, checked per event against its current principal (rule 3.11), each kind names the API read whose access it shares, and row changes, removed keys included, go whole to every principal of the view.
 - [ ] Frames publish after commit, in commit order, from a hook that never blocks. A test publishes the largest frame through the app's hub, and a failed publish after commit ends the affected streams.
 - [ ] An unlogged source holds only the process's state or addressed wakes. The process's own state is on one unlogged source whose reads carry no position. It is re-read in full on every connect and on every frame that names its kind, and never written to the store to gain a revision.
 - [ ] The client lists, in one place, each unlogged kind and the views that reload on it.
 - [ ] A wait registers first, then reads the durable inbox, and repeats both after a disconnect. A narrower wake has its own topic. Shutting the server down cancels every held wait rather than waiting out its timeout.
 - [ ] A per-recipient wake goes to the recipient's topic, and a delete or move wakes the old and new recipients. Every connection on a hub with private wakes has an explicit server scope, private publishes name a topic, and a scope the client names has no effect.
 - [ ] A kind whose rows differ per person is a feed kind only in a one-person app. Elsewhere a change to one person's data is an addressed wake on that person's topic that carries no position or floor and moves nothing another connection reads, the reader re-reads its view on the wake and on every reconnect, and a test shows a write only B can see changes nothing A observes.
-- [ ] The app's guard applies rules 2.10 and 3.11 on every stream write path, tested with a narrowed valid credential and a queued frame.
+- [ ] The app's guard runs on every stream write path, rechecking the principal (rule 2.10) and checking each event sent to any caller, as rule 3.11 asks for a key, tested with a narrowed valid credential and a queued frame.
 
 [feed]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md
 [feed-listen]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#listen-first-read-second
 [feed-apply]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#how-the-client-applies-frames
 [feed-paths]: https://github.com/cplieger/go/blob/sse/v2.3.0-dev.28/sse/docs/feed.md#every-path-to-a-seed-and-a-stream-position
 [feedwire]: https://pkg.go.dev/github.com/cplieger/go/sse/v2@v2.3.0-dev.28/feedwire
-[std]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md
-[std-sessions]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#sessions-and-cookies
-[std-keys]: https://github.com/cplieger/access/blob/6c4bbc2d/docs/app-security-standard.md#api-keys-and-scopes
+[std]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md
+[std-sessions]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#sessions-and-cookies
+[std-keys]: https://github.com/cplieger/access/blob/97e13bd6/docs/app-security-standard.md#api-keys-and-scopes
 [bt-Change]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Change
 [bt-Epoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#DB.Epoch
 [bt-LiveEpoch]: https://pkg.go.dev/github.com/cplieger/bolttable/v2@v2.0.0-dev.1#Live.Epoch

@@ -2197,6 +2197,15 @@ type UpgradeReport struct {
 	// Copy is the path of the copy the open took
 	// (<private>/copies/old-<n>), or empty.
 	Copy string
+	// Created, Rebuilt and Removed name tables and structures in
+	// SchemaGolden's form ("grelot.work.tasks", "grelot.work.tasks index
+	// by_project (revision k2)"), sorted. A created or cleared table is
+	// listed alone: its structures come with it. A stored name or revision
+	// the build does not declare reads [*].
+	Created, Rebuilt, Removed []string
+	// Recorded names the tables whose stored descriptor the open replaced,
+	// and each reservation it recorded, in the same form, sorted.
+	Recorded []string
 	// Cleared holds the journal entries the open's clears wrote, each with
 	// its reason and typed findings (JournalEntry.Findings).
 	Cleared []JournalEntry

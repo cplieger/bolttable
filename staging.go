@@ -40,6 +40,18 @@ type stagedTable struct {
 	damaged  DamagedRows
 }
 
+// ids answers the identities of t's indexes, then its counters.
+func (t *stagedTable) ids() []derivedID {
+	out := make([]derivedID, 0, len(t.indexes)+len(t.counters))
+	for _, ix := range t.indexes {
+		out = append(out, ix.id())
+	}
+	for _, ct := range t.counters {
+		out = append(out, ct.id())
+	}
+	return out
+}
+
 // stagedTables groups the indexes and counters staging builds by their
 // table, in the order of builds, then counts.
 func stagedTables(builds []*indexDef, counts []*counterDef) []*stagedTable {

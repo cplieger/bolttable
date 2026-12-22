@@ -167,6 +167,17 @@ func cascadeEnds(id []byte) (parent, child string) {
 	return r.str(), r.str()
 }
 
+// cascadeFields answers the name, parent table ID and revision of the
+// stored cascade identity id.
+func cascadeFields(id []byte) (name, parent, revision string) {
+	r := byteReader{b: id}
+	name, parent = r.str(), r.str()
+	r.str()
+	r.bytes()
+	r.byte1()
+	return name, parent, r.str()
+}
+
 // tableIDs answers every stored and declared table ID, sorted.
 func (c *comparison) tableIDs() []string {
 	ids := slices.Collect(maps.Keys(c.tables))

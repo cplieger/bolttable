@@ -48,6 +48,7 @@ type plan struct {
 	dropped       []droppedStructure // the stored structures the commit point drops
 	damaged       []DamagedRows      // the rows the decode pass or staging skipped, by table
 	cleared       []clearedTable
+	changes       changeLists
 	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
 	attempt       uint64 // the attempt the upgrade's library transactions ran under; 0 when it wrote nothing
@@ -431,11 +432,8 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 // declares, and a differing edge for the clear closures. A parent Removal
 // that applies drops both, removing the cascade at the commit point.
 func (c *comparison) storedCascadeDiffers(ns string, id []byte) {
-	r := byteReader{b: id}
-	name, parent, child := r.str(), r.str(), r.str()
-	r.bytes()
-	r.byte1()
-	revision := r.str()
+	name, parent, revision := cascadeFields(id)
+	_, child := cascadeEnds(id)
 	if d := c.s.tableOf(ns, parent); d != nil && removes(d, RemoveCascade, name, revision) {
 		c.removed[string(id)] = true
 		return
@@ -772,10 +770,13 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 		}
 		m.carry(stored, rules)
 		was, _ := stored.encode()
-		if same, _ := m.withStoredFormats(stored).encode(); !bytes.Equal(same, was) {
+		k := m.withStoredFormats(stored)
+		if same, _ := k.encode(); !bytes.Equal(same, was) {
 			p.manifests[ns.id], _ = m.encode()
+			p.changes.recorded = append(p.changes.recorded, c.recorded(ns, k, rules)...)
 		}
 	}
+	p.changes = c.changes(p, rules)
 	return p, nil
 }
 

@@ -219,6 +219,54 @@ func TestJournalSurvivesCrash(t *testing.T) {
 	}
 }
 
+// TestDamagedJournalLeavesTheUpgradeCommitted: a Live whose hook report
+// meets a journal entry that does not split fails its open after the
+// upgrade committed, and the file stays whole: the next open upgrades
+// nothing, the clear holds and the damage still answers.
+func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		j, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("journal"))
+		if err != nil {
+			return err
+		}
+		return j.Put([]byte("no split"), []byte{0xff})
+	})
+	build := revised(cl, "app.t", "b")
+	l := newLive(t, path, build.schema(t), bolttable.Options{Name: "app"})
+	ran := false
+	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error {
+		ran = true
+		return nil
+	})
+	err := l.Open(t.Context())
+	var ce *bolttable.CorruptError
+	if !errors.As(err, &ce) || ce.What != bolttable.CorruptRecord || ran {
+		t.Fatalf("the Live's open = %v, hook ran %v; want the journal's CorruptRecord and no hook", err, ran)
+	}
+	if err := l.Close(closeContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	db, tables := openUnder(t, path, build)
+	if r := db.UpgradeReport(); r.Attempt != 0 || r.Cleared != nil {
+		t.Errorf("the next open's report = %+v, want no upgrade", r)
+	}
+	view(t, db, func(r *bolttable.ReadTx) {
+		if _, found, err := tables["app.t"].Get(r, 1); found || err != nil {
+			t.Errorf("app.t's row 1: found %v, %v; want the clear committed", found, err)
+		}
+		if _, err := r.PendingResets(); !errors.As(err, &ce) || ce.What != bolttable.CorruptRecord {
+			t.Errorf("PendingResets = %v, want the damage's CorruptRecord", err)
+		}
+	})
+	closeDB(t, db)
+	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+		t.Errorf("the file holds %v, want no attempt in progress", left)
+	}
+}
+
 func TestAckClearExact(t *testing.T) {
 	path, last := clearedTwice(t)
 	db, tables := openUnder(t, path, last)

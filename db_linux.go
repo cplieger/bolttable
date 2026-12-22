@@ -118,6 +118,8 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		}
 		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.cleared
 		db.upgrade.Copy = op.copy
+		ch := op.plan.changes
+		db.upgrade.Created, db.upgrade.Rebuilt, db.upgrade.Removed, db.upgrade.Recorded = ch.created, ch.rebuilt, ch.removed, ch.recorded
 	}
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live

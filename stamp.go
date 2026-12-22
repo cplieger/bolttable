@@ -11,7 +11,7 @@ import (
 
 // stampKeyName is the library bucket's stamp record: the last commit
 // stamp in Unix milliseconds, a big-endian two's-complement int64.
-var stampKeyName = []byte("stamp")
+var stampKeyName = []byte(LibraryStamp)
 
 // lastStamp is an open's last commit stamp, ok false when the file has
 // issued none or its record is not 8 bytes. The writer guards it.
@@ -90,8 +90,8 @@ func (p *physical) writeStamp() error {
 // bucket. ok is false when the file has issued no stamp. Every stamp a
 // committed row holds in this snapshot is at or below it, and every
 // stamp issued after the snapshot is strictly above it. A record that
-// is not 8 bytes answers a *CorruptError (CorruptRecord) until a stamped
-// commit rewrites it. It answers ErrTxDone after the transaction ended.
+// is not 8 bytes answers a *CorruptError (CorruptRecord, Record
+// LibraryStamp) until a stamped commit rewrites it. It answers ErrTxDone after the transaction ended.
 // It reads only: it needs no Op.
 func (r *ReadTx) StampHead() (head time.Time, ok bool, err error) {
 	if !r.state.enter() {

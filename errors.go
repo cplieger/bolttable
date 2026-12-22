@@ -189,7 +189,7 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 // CorruptError reports stored damage or a derived structure that
 // contradicts its rows. It matches ErrCorrupt and omits codec errors.
 // Locations use declared names, LibraryRecord constants or "[*]".
-// Subject alone can hold stored bytes. It is never formatted.
+// In errors returned by the library, only Subject can hold stored bytes.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
@@ -285,7 +285,7 @@ const (
 // constants below.
 type LibraryRecord string
 
-// The library records a *CorruptError names.
+// The library records.
 const (
 	LibraryLayout         LibraryRecord = "layout"     // the file's layout
 	LibraryFingerprintKey LibraryRecord = "fpkey"      // the key of the file's fingerprints

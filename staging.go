@@ -17,8 +17,8 @@ import (
 // their staged buckets under <namespace ID>/<table ID>/, each by its final
 // name.
 var (
-	attemptKeyName = []byte("attempt")
-	stagingBucket  = []byte("staging")
+	attemptKeyName = []byte(LibraryAttempt)
+	stagingBucket  = []byte(LibraryStaging)
 )
 
 // A staging chunk reads at most chunkRows source rows and writes at most

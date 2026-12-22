@@ -376,9 +376,9 @@ func joinRoot(root *os.Root, name string) string {
 
 // The library bucket and the core's records in it.
 var (
-	libraryBucket = []byte("bolttable")
-	fpKeyName     = []byte("fpkey")
-	layoutKeyName = []byte("layout")
+	libraryBucket = []byte(libraryName)
+	fpKeyName     = []byte(LibraryFingerprintKey)
+	layoutKeyName = []byte(LibraryLayout)
 )
 
 // fingerprintKey keys a file's fingerprints: born with the file and kept

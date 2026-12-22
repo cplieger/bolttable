@@ -51,11 +51,11 @@ The engine's begin of a transaction also panics, with no fault, when neither met
 
 `ErrCommit` and `ErrCommitUnknown` are two outcomes, and neither ever matches the other. `ErrCommit` means nothing is visible. `ErrCommitUnknown` means the commit may be visible and durable. A failed remap of the file's mapping inside a commit is an unknown commit.
 
-## Damaged rows
+## Damaged rows and library records
 
 A row that does not decode, or an index entry or counter total that does not match its rows, answers a `*CorruptError`. Its `What` field holds a `CorruptWhat` constant, which an app may switch on. Reads never turn such an error into absence.
 
-A `*CorruptError` with `What` set to `CorruptRecord` has namespace `bolttable`. When it identifies a damaged record, `Record` holds that record's key in the library bucket. `StampHead` reports a malformed stamp record. A malformed journal entry reported by `PendingResets` also includes the entry key's fingerprint in `Key`.
+A `*CorruptError` with `What` set to `CorruptRecord` has namespace `bolttable`. When it identifies a damaged record, `Record` holds that record's key in the library bucket; `Record` is empty when the library bucket itself is missing. `StampHead` reports a stamp value of the wrong byte length. A malformed journal entry reported by `PendingResets` also includes the entry key's fingerprint in `Key`.
 
 `Table.DeleteDamaged` deletes the row a `*CorruptError` reported, only when its stored value does not decode or a nested bucket stands at its key. Its index entries and cascades go with it. `DeleteUnparsableRows` deletes every row whose key does not parse, run with the app stopped.
 

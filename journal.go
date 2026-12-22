@@ -73,7 +73,7 @@ type JournalEntry struct {
 // journalBucket is the reset journal in the library bucket: one key per
 // pending entry, the namespace ID, a zero byte, the table ID, a zero byte
 // and the 8-byte table generation.
-var journalBucket = []byte("journal")
+var journalBucket = []byte(LibraryJournal)
 
 // journalKey is the entry key of table id of namespace ns at table
 // generation gen.
@@ -128,8 +128,6 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	return nil
 }
 
-// journalFault is the journal entry at key k that does not split, its key
-// fingerprinted under fp.
 func journalFault(fp *fingerprintKey, k []byte) *CorruptError {
 	return &CorruptError{Namespace: libraryName, Record: LibraryJournal, Key: fp.of(k), What: CorruptRecord}
 }

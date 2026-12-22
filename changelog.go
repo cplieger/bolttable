@@ -50,7 +50,7 @@ type Reserved struct {
 // The change log's records in the library bucket: the head record and
 // the log bucket, one entry per revision under its 8-byte big-endian key.
 var (
-	headKeyName = []byte("head")
+	headKeyName = []byte(LibraryHead)
 	logBucket   = []byte("log")
 )
 
@@ -61,7 +61,6 @@ const revLimit = 1 << 63
 // reserved-mark revision ever recorded, 0 for none.
 type head struct{ rev, lastMark uint64 }
 
-// headFault is the error of a damaged head record.
 func headFault() *CorruptError {
 	return &CorruptError{Namespace: libraryName, Record: LibraryHead, What: CorruptRecord}
 }

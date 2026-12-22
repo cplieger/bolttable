@@ -745,8 +745,8 @@ type CorruptError struct {
 }
     CorruptError reports stored damage or a derived structure that contradicts
     its rows. It matches ErrCorrupt and omits codec errors. Locations use
-    declared names, LibraryRecord constants or "[*]". Subject alone can hold
-    stored bytes. It is never formatted.
+    declared names, LibraryRecord constants or "[*]". In errors returned by the
+    library, only Subject can hold stored bytes.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.
@@ -1239,7 +1239,7 @@ const (
 	LibraryJournal        LibraryRecord = "journal"    // the reset journal
 	LibraryStamp          LibraryRecord = "stamp"      // the last commit stamp
 )
-    The library records a *CorruptError names.
+    The library records.
 
 type Live struct {
 	// Has unexported fields.
@@ -1694,7 +1694,7 @@ func (r *ReadTx) PendingResets() ([]JournalEntry, error)
 func (r *ReadTx) Rev() (uint64, error)
     Rev returns the head revision: the newest committed one, 0 in a new file.
     It answers ErrTxDone after the transaction ended and a *CorruptError
-    (CorruptRecord) when the head record is damaged.
+    (CorruptRecord, Record LibraryHead) when the head record is damaged.
 
 func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error)
     Since returns at most limit changes with Rev above after, in revision order.
@@ -1702,7 +1702,8 @@ func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error)
     retained revision minus one, when a reserved mark lies above after, and when
     the log is damaged in the range (a hole or an entry that does not decode).
     limit below 1 answers ErrMisuse. To read on, call again with after set to
-    the last returned Rev; pages read in one transaction agree.
+    the last returned Rev; pages read in one transaction agree. A damaged head
+    returns the same error as Rev.
 
 func (r *ReadTx) Space() (Space, error)
     Space measures the data file in r's transaction: the size of the descriptor
@@ -1719,8 +1720,9 @@ func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     ok is false when the file has issued no stamp. Every stamp a committed row
     holds in this snapshot is at or below it, and every stamp issued after
     the snapshot is strictly above it. A record that is not 8 bytes answers a
-    *CorruptError (CorruptRecord) until a stamped commit rewrites it. It answers
-    ErrTxDone after the transaction ended. It reads only: it needs no Op.
+    *CorruptError (CorruptRecord, Record LibraryStamp) until a stamped commit
+    rewrites it. It answers ErrTxDone after the transaction ended. It reads
+    only: it needs no Op.
 
 func (r *ReadTx) TableGeneration(t TableRef) (Generation, error)
     TableGeneration returns t's Generation: the open's epoch (DB.Epoch),

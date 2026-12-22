@@ -132,7 +132,7 @@ func (jsonCodec[V]) Decode(b []byte, v *V) error {
 const (
 	maxFormat     = 128
 	maxRevision   = 64
-	libraryPrefix = "bolttable."
+	libraryPrefix = libraryName + "."
 )
 
 // checkFormat answers the rule an app-supplied format breaks, or "".

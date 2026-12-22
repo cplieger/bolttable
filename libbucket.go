@@ -33,8 +33,7 @@ func (e *LayoutError) Error() string {
 func (*LayoutError) Is(target error) bool { return target == ErrNewerBuild }
 
 // checkLayout judges the layout record an open read, ok false when the
-// key is absent: ErrFormat for none or one below the build's, a
-// *LayoutError above it, CorruptRecord for a value not 4 bytes wide.
+// key is absent.
 func checkLayout(value []byte, ok bool) error {
 	if !ok {
 		return fmt.Errorf("%w: no layout record", ErrFormat)
@@ -51,15 +50,13 @@ func checkLayout(value []byte, ok bool) error {
 	return nil
 }
 
-// The library bucket's records beyond the layout; files.go names the
-// fingerprint key and the layout.
-// libraryName is the library's namespace in a *CorruptError of its own
-// records.
+// libraryName is the library bucket's name, and the namespace of a
+// *CorruptError of its records.
 const libraryName = "bolttable"
 
 var (
 	schemaKeyName     = []byte("schema")
-	generationKeyName = []byte("generation")
+	generationKeyName = []byte(LibraryGeneration)
 	manifestBucket    = []byte("manifest")
 	rowsBucket        = []byte("r")
 )
@@ -128,11 +125,7 @@ func decodeManifests(s *Schema, entries []entry) ([]*manifest, error) {
 	return out, nil
 }
 
-// checkLibrary is the open's planning read of the library bucket: the
-// schema name (ErrFormat for another), the fixed-width records
-// (CorruptRecord) and every manifest, cross-checked against the buckets
-// (CorruptManifest naming the namespace and table), and answers the
-// manifests. It writes nothing.
+// checkLibrary is read-only so it can validate a read-only open.
 func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	lib := tx.Bucket(libraryBucket)
 	if lib == nil {
@@ -167,12 +160,8 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	return manifests, nil
 }
 
-// malformedRecord answers the first of lib's records that lacks its kind
-// or width (the fingerprint key, the generation, and the attempts record,
-// non-zero, where it stands) or, of the upgrade's records, its shape:
-// attempt, where it stands, a record naming the last attempt issued,
-// staging a bucket only beside it, and retired as retiredWell checks it;
-// "" when every record is well formed.
+// Validate attempts before retired so retiredWell can read a counter of
+// known width.
 func malformedRecord(lib *bbolt.Bucket) LibraryRecord {
 	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
 	switch {

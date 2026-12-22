@@ -18,8 +18,6 @@ func (db *DB) DiskFree() (int64, error) {
 	return db.diskFree()
 }
 
-// diskFree asks the open's free-space call for the directory of db's data
-// file.
 func (db *DB) diskFree() (int64, error) { return db.ws.diskFree(filepath.Dir(db.data.path)) }
 
 // diskFree is an open's free-space call for dir: Faults.Free's answer when

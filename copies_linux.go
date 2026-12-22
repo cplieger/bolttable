@@ -256,10 +256,10 @@ func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy,
 var upgradeCopyHook func(name string)
 
 // oldCopy is the copy an open whose plan deletes rows takes before its
-// commit point: the copy routine writes e's live tables into work/,
-// asking space for its free space, the copy is published as the next
-// copies/old-<n>, and copies/ is pruned to keep. It answers the published
-// copy's path, and ended as copyStore does.
+// commit point: the copy routine writes e's live tables into work/, the
+// copy is published as the next copies/old-<n>, and copies/ is pruned to
+// keep. It answers the published copy's path, and ended as copyStore
+// does.
 func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, space func(dir string) (int64, error), lg *slog.Logger) (path string, ended bool, err error) {
 	work, ended, err := copyStore(ctx, e, p.work, "upgrade", space, lg)
 	if err != nil {

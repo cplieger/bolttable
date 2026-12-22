@@ -263,11 +263,11 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 }
 
 // freeAnswering answers Faults whose Free records each directory it is
-// asked for in asked and answers n.
-func freeAnswering(n int64, asked *[]string) bolttabletest.Faults {
+// asked for and answers the next of answers, the last from then on.
+func freeAnswering(asked *[]string, answers ...int64) bolttabletest.Faults {
 	return bolttabletest.Faults{Free: func(dir string) (int64, error) {
 		*asked = append(*asked, dir)
-		return n, nil
+		return answers[min(len(*asked), len(answers))-1], nil
 	}}
 }
 
@@ -278,11 +278,11 @@ func TestPreflightRefuses(t *testing.T) {
 		putRows(t, path, "app", "app.t", manyRows(100))
 		before := fileBytes(t, path)
 		var asked []string
-		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(1, &asked)))
-		closeIfOpen(t, db)
-		var se *bolttable.SpaceError
-		if !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, bolttable.ErrNoSpace) || !errors.As(err, &se) {
-			t.Fatalf("Open with Faults.Free answering 1 = %v, want a *SpaceError matching ErrUpgrade and ErrNoSpace", err)
+		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(&asked, 1)))
+		se, isSpace := errors.AsType[*bolttable.SpaceError](err)
+		openRefused(t, db, err, isSpace && errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrNoSpace), "a *SpaceError matching ErrUpgrade and ErrNoSpace")
+		if !isSpace {
+			t.FailNow()
 		}
 		if se.Op != "upgrade" || se.Free != 1 || se.Need <= se.Free || se.Err != nil {
 			t.Errorf("the *SpaceError has Op %q, Need %d, Free %d, Err %v, want upgrade with Need above Free 1 and no Err", se.Op, se.Need, se.Free, se.Err)
@@ -294,10 +294,8 @@ func TestPreflightRefuses(t *testing.T) {
 			t.Error("the refused open changed the file")
 		}
 		asked = nil
-		db, err = openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(se.Need, &asked)))
-		if err != nil {
-			t.Fatalf("Open with exactly the need free = %v, want it to run", err)
-		}
+		db, err = openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(&asked, se.Need)))
+		db = wantStore(t, db, err)
 		report := db.UpgradeReport()
 		closeDB(t, db)
 		if report.Copy == "" || len(report.Cleared) != 1 || report.Cleared[0].Table != "app.t" {
@@ -314,14 +312,14 @@ func TestPreflightRefuses(t *testing.T) {
 		before := fileBytes(t, path)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return syscall.ENOSPC }))
 		var asked []string
-		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(1<<40, &asked)))
-		closeIfOpen(t, db)
-		var se *bolttable.SpaceError
-		if !errors.Is(err, bolttable.ErrUpgrade) || !errors.As(err, &se) || !errors.Is(err, syscall.ENOSPC) {
-			t.Fatalf("Open with a copy write out of space = %v, want a *SpaceError wrapping ENOSPC under ErrUpgrade", err)
+		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(&asked, 1<<40, 7)))
+		se, isSpace := errors.AsType[*bolttable.SpaceError](err)
+		openRefused(t, db, err, isSpace && errors.Is(err, bolttable.ErrUpgrade), "a *SpaceError under ErrUpgrade")
+		if !isSpace {
+			t.FailNow()
 		}
-		if se.Op != "upgrade" || se.Free != 1<<40 || se.Need <= 0 {
-			t.Errorf("the *SpaceError has Op %q, Need %d, Free %d, want upgrade with Free from Faults.Free", se.Op, se.Need, se.Free)
+		if se.Op != "upgrade" || se.Free != 7 || se.Need <= 0 || !errors.Is(se.Err, syscall.ENOSPC) {
+			t.Errorf("the *SpaceError has Op %q, Need %d, Free %d, Err %v, want upgrade, Free 7 read again and Err ENOSPC", se.Op, se.Need, se.Free, se.Err)
 		}
 		if w := workOf(path); !slices.Equal(asked, []string{w, w}) {
 			t.Errorf("Faults.Free was asked for %v, want work/ before the copy and after its failed write", asked)
@@ -335,13 +333,20 @@ func TestPreflightRefuses(t *testing.T) {
 		path := upgradeFile(t)
 		stored := liveTree(t, path)
 		var asked []string
-		db, err := openBuilt(t, path, freeAnswering(1, &asked))
-		openRefused(t, db, err, errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrNoSpace), "ErrUpgrade and ErrNoSpace")
+		db, err := openBuilt(t, path, freeAnswering(&asked, 1))
+		se, isSpace := errors.AsType[*bolttable.SpaceError](err)
+		openRefused(t, db, err, isSpace && errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, bolttable.ErrNoSpace), "a *SpaceError matching ErrUpgrade and ErrNoSpace")
+		if isSpace && (se.Op != "upgrade" || se.Free != 1 || se.Need <= se.Free) {
+			t.Errorf("the *SpaceError has Op %q, Need %d, Free %d, want upgrade with Need above Free 1", se.Op, se.Need, se.Free)
+		}
+		if !slices.Equal(asked, []string{workOf(path)}) {
+			t.Errorf("Faults.Free was asked for %v, want work/ once", asked)
+		}
 		sameLive(t, path, "after the refused copy", stored)
 		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
 			t.Errorf("the refused open left %v, want its attempt retired", left)
 		}
-		if got := retiredStaged(t, path); got[1] != stagedRows {
+		if got := retiredStaged(t, path); !maps.Equal(got, map[uint64]int{1: stagedRows}) {
 			t.Errorf("the retired area holds %v staged entries by attempt, want attempt 1's %d", got, stagedRows)
 		}
 		finish(t, path)
@@ -356,6 +361,9 @@ func TestPreflightRefuses(t *testing.T) {
 		if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
 			t.Errorf("the refused open left %v, want its attempt retired", left)
 		}
+		if got := retiredStaged(t, path); !maps.Equal(got, map[uint64]int{1: 10_000}) {
+			t.Errorf("the retired area holds %v staged entries by attempt, want the first chunk's 10,000 under attempt 1", got)
+		}
 		finish(t, path)
 		sameLive(t, path, "after the finishing open", want)
 	})
@@ -366,18 +374,24 @@ func TestUpgradeCopyUnderDeadline(t *testing.T) {
 	path := createContract(t, stored.declaring(clearable(), "i1", "", 1, nil))
 	putRows(t, path, "app", "app.t", manyRows(50_000))
 	putRows(t, path, "app", "app.u", manyRows(10))
+	s := built.declaring(revised(clearable(), "app.u", "b"), "i2", "", 2, nil).schema(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	db, err := bolttable.Open(ctx, path, built.declaring(revised(clearable(), "app.u", "b"), "i2", "", 2, nil).schema(t), bolttable.Options{Name: "app"})
-	defer closeDB(t, wantStore(t, db, err))
-	if report := db.UpgradeReport(); report.Copy == "" || len(report.Cleared) != 1 || report.Cleared[0].Table != "app.u" {
-		t.Errorf("UpgradeReport has Copy %q and Cleared %+v, want the copy and app.u's clear", report.Copy, report.Cleared)
-	}
+	db, err := bolttable.Open(ctx, path, s, bolttable.Options{Name: "app"})
+	closeAtEnd(t, wantStore(t, db, err))
+	report := db.UpgradeReport()
 	view(t, db, func(r *bolttable.ReadTx) {
 		if n := len(indexKeys(t, r, built.ix)); n != 50_000 {
 			t.Errorf("by_m holds %d entries after its rebuild, want 50000", n)
 		}
 	})
+	closeDB(t, db)
+	if report.Copy == "" || len(report.Cleared) != 1 || report.Cleared[0].Table != "app.u" {
+		t.Errorf("UpgradeReport has Copy %q and Cleared %+v, want the copy and app.u's clear", report.Copy, report.Cleared)
+	}
+	if copies, err := bolttable.Copies(path, nil); err != nil || len(copies) != 1 || copies[0].Path != report.Copy {
+		t.Errorf("Copies = %+v (%v), want the one copy at UpgradeReport.Copy %q", copies, err, report.Copy)
+	}
 }
 
 func TestMoveBucketRules(t *testing.T) {

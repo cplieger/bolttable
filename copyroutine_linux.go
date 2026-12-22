@@ -40,9 +40,9 @@ var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 // copyStore copies src through a read transaction into a fresh
 // work/copy-<n>, which it answers, once work's free space is checked; op
 // names the operation in a *SpaceError, and space is the free-space call
-// asked for work, before the copy writes and after a write runs out of
-// space. ended reports that ctx ended at one of the copy's checks, err
-// then ctx's error.
+// it asks for work: before the copy, and again when a step of the copy
+// runs out of space. ended reports that ctx ended at one of the copy's
+// checks, err then ctx's error.
 func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, space func(dir string) (int64, error), lg *slog.Logger) (name string, ended bool, err error) {
 	read, err := beginEngine(src, false)
 	if err != nil {

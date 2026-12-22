@@ -20,9 +20,9 @@ import (
 // over every non-test file of each package directory whatever its build
 // constraint: a core file names the engine bbolt only, so TestAPIGolden's deny
 // line catches every engine type; and a file with a build constraint exports
-// nothing, so the host build's API is every target's. The violations case
-// lays a module breaking each rule beside files, a nested module and skipped
-// directories, which it accepts.
+// nothing, so the API golden one host writes holds for every architecture.
+// The violations case lays a module breaking each rule beside files, a nested
+// module and skipped directories, which it accepts.
 func TestReleaseLaneRules(t *testing.T) {
 	t.Run("module", func(t *testing.T) {
 		for _, v := range releaseLaneViolations(t, moduleFiles(t)) {

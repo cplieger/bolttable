@@ -189,7 +189,10 @@ func TestImportGateFindsViolations(t *testing.T) {
 		{"rule1-tests-only", []string{". imports " + domainModule + "/bolttabletest (OnlyFrom, production: rule 1"}},
 		{"rule1-no-row", []string{"rule 1: package ./newpkg has no row"}},
 		{"rule4-engine", []string{". imports " + engine + " (OnlyFrom: rule 4"}},
-		{"rule4-internal", []string{". imports " + domainModule + "/internal/seam (OnlyFrom: rule"}},
+		{"rule4-internal", []string{
+			". imports " + domainModule + "/internal/seam (OnlyFrom: rule 1",
+			". imports " + domainModule + "/internal/seam (OnlyFrom: rule 4",
+		}},
 		{"rule5-replace", []string{"rule 5: go.mod replaces " + domainModule}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

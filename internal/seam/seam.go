@@ -79,8 +79,8 @@ var SetFaults func(o any, f Faults)
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
 
-// RewriteLayout is assigned by the core on Linux, for the test kits'
-// fixtures: it stores the layout the build serves plus offset as the
+// RewriteLayout is assigned by the core, for the test kits' fixtures: it
+// stores the layout the build serves plus offset as the
 // layout of the stopped store file that lock, a held *bolttable.Lock,
 // leases. The caller has made the store file's name durable first. It
 // answers ErrLocked while a DB or Live runs under lock or another open

@@ -6,10 +6,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-func init() {
-	sealedStoredArms["undeclared in Report"] = undeclaredSealedArm
-}
-
 // undeclaredSealedArm: an undeclared Sealed table counts whether or not it
 // holds a row, and a declared one never does.
 func undeclaredSealedArm(t *testing.T) {

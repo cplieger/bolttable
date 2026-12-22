@@ -431,10 +431,6 @@ func TestSealOnceAnswersTheFirstResult(t *testing.T) {
 	wantMisuse(t, "Namespace after a failed Seal", err, "sealed")
 }
 
-// sealRefusalOpen, when a platform's opens are built, runs an open over a
-// schema that does not seal.
-var sealRefusalOpen func(t *testing.T, s *bolttable.Schema)
-
 func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 	t.Run("group holds a kept table", func(t *testing.T) {
 		s := mustSchema(t, "app")
@@ -443,9 +439,7 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 		mustTable(t, cache, 1, "pages", bolttable.TableOptions{ID: "app.cache.pages", ClearGroup: "app.scan"})
 		mustTable(t, kept, 2, "users", bolttable.TableOptions{ID: "app.kept.users", ClearGroup: "app.scan"})
 		wantMisuse(t, "Seal", s.Seal(), `"app.kept.users"`, `"app.scan"`)
-		if sealRefusalOpen != nil {
-			sealRefusalOpen(t, s)
-		}
+		sealRefusalOpen(t, s)
 	})
 	t.Run("group is not an ID", func(t *testing.T) {
 		for _, group := range []string{"App", "a..b", "bolttable", strings.Repeat("g", 129)} {
@@ -480,9 +474,7 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 		if strings.Contains(err.Error(), `"cached"`) {
 			t.Errorf("%v names the kept-to-clearable cascade, which seals", err)
 		}
-		if sealRefusalOpen != nil {
-			sealRefusalOpen(t, s)
-		}
+		sealRefusalOpen(t, s)
 	})
 	t.Run("a cycle of three cascades", func(t *testing.T) {
 		s := mustSchema(t, "app")
@@ -503,9 +495,7 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 		if strings.Contains(err.Error(), `"cd"`) {
 			t.Errorf("%v names cd, which is on no cycle", err)
 		}
-		if sealRefusalOpen != nil {
-			sealRefusalOpen(t, s)
-		}
+		sealRefusalOpen(t, s)
 	})
 	t.Run("a cascade into its own table", func(t *testing.T) {
 		s := mustSchema(t, "app")
@@ -544,10 +534,6 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 	})
 }
 
-// sealedStoredArms are TestSealedIsStored's arms over a file, appended
-// from the platform's test files.
-var sealedStoredArms = map[string]func(*testing.T){}
-
 func TestSealedIsStored(t *testing.T) {
 	s, _ := sealSchema(t)
 	for _, info := range s.Tables() {
@@ -555,7 +541,5 @@ func TestSealedIsStored(t *testing.T) {
 			t.Errorf("%s: Sealed = %v, want %v", info.ID, info.Sealed, want)
 		}
 	}
-	for name, arm := range sealedStoredArms {
-		t.Run(name, arm)
-	}
+	t.Run("undeclared in Report", undeclaredSealedArm)
 }

@@ -40,9 +40,9 @@ func init() {
 	)
 }
 
-// entryPoint is one call that opens or locks a store path; the platform
-// and byte-order refusals run over every one. A unit that adds an entry
-// point appends it from its own test file's init function.
+// entryPoint is one call that opens or locks a store path; the byte-order
+// refusal runs over every one. A unit that adds an entry point appends it
+// from its own test file's init function.
 type entryPoint struct {
 	name string
 	call func(t *testing.T, path string) error

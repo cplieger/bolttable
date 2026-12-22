@@ -4,9 +4,10 @@ This page lists each change to `/v2`'s API or file format that asks an app to ch
 
 ## The module builds for Linux only
 
-The module no longer builds for a system other than Linux. The stubs through which every open on another system answered an error matching `errors.ErrUnsupported` are removed. On Linux nothing changes: an open on a big-endian host still answers that error.
+The maintainer now builds every library for Linux only, so this module no longer builds for another system: the stubs and fallbacks that let it compile there are removed. Nothing changes on Linux, and an open on a big-endian host still answers an error matching `errors.ErrUnsupported`.
 
-1. Build, vet and test the app for Linux only, and remove any other system from its build and CI.
+1. Build the app for Linux only.
+2. Run its tests on Linux, and remove any other system from its CI.
 
 ## bolthealth no longer declares `export_folder_exposed`
 

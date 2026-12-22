@@ -904,10 +904,14 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt
 	err := u.tx(ctx, seam.StepCommit, 0, func(ph *physical) error {
 		committed = ph
 		ph.writes++
+		if err := p.takeAttempt(ph.tx.Bucket(libraryBucket)); err != nil {
+			return err
+		}
 		if err := p.write(ph); err != nil {
 			return err
 		}
-		return read(ph.tx)
+		_, err := guardRead(func() (struct{}, error) { return struct{}{}, read(ph.tx) })
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -918,16 +922,14 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt
 	return committed.flagged, nil
 }
 
-// write is the commit point's transaction. Its moves come first: bbolt
-// v1.5.1's MoveBucket (bucket.go) can drop the writes this transaction made
-// earlier to the moved bucket or its descendants
+// write is the commit point's transaction after its attempt number. Each
+// bucket it moves is moved before any write into it or its descendants:
+// bbolt v1.5.1's MoveBucket (bucket.go) can drop the writes this
+// transaction made earlier to the moved bucket or its descendants
 // (TestMoveBucketDropsEarlierWrites).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
-	if err := p.takeAttempt(lib); err != nil {
-		return err
-	}
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
 		return err

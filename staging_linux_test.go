@@ -1344,8 +1344,10 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 // set and staging's sum over the rows that decode, and the open logs one
 // bolttable.drift.flagged line for the table, code upgrade_damaged, once
 // the commit point commits; Total then recounts and answers the damaged
-// row's *CorruptError. A commit point that fails logs no line; a counter
-// staged over a table with no damaged row keeps no flag and logs no line.
+// row's *CorruptError. Rebuilt at a new revision once the row is gone, the
+// counter loses its flag. A commit point that fails logs no line; a
+// counter staged over a table with no damaged row keeps no flag and logs no
+// line.
 func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 	for _, c := range []struct {
 		name            string
@@ -1363,13 +1365,17 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 				rows[2] = `{"meta":`
 			}
 			putRows(t, path, "app", "app.t", rows)
-			s, tables := base.declare(t)
-			ct, err := bolttable.DefineCounter(tables["app.t"].(*bolttable.Table[uint64, metaX]), "sum_x", bolttable.CounterOptions{Revision: "c1"}, func(_ uint64, v *metaX) (int64, error) {
-				return int64(v.Meta.X), nil
-			})
-			if err != nil {
-				t.Fatal(err)
+			declare := func(rev string) (*bolttable.Schema, *bolttable.Counter[uint64, metaX]) {
+				s, tables := base.declare(t)
+				ct, err := bolttable.DefineCounter(tables["app.t"].(*bolttable.Table[uint64, metaX]), "sum_x", bolttable.CounterOptions{Revision: rev}, func(_ uint64, v *metaX) (int64, error) {
+					return int64(v.Meta.X), nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s, ct
 			}
+			s, ct := declare("c1")
 			rec, l := newRecorder()
 			o := storeOptions()
 			o.Logger = l
@@ -1379,8 +1385,8 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 			if c.failed {
 				db, err := bolttable.Open(t.Context(), path, s, o)
 				closeIfOpen(t, db)
-				if n := len(driftLines(rec)); !errors.Is(err, bolttable.ErrUpgrade) || n != 0 {
-					t.Fatalf("the failed commit point answered %v and logged %d drift.flagged lines, want ErrUpgrade and none", err, n)
+				if n := len(driftLines(rec)); !errors.Is(err, bolttable.ErrUpgrade) || !errors.Is(err, errStepFault) || n != 0 {
+					t.Fatalf("the failed commit point answered %v and logged %d drift.flagged lines, want its fault under ErrUpgrade and none", err, n)
 				}
 				if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
 					t.Errorf("the failed open left %v, want its attempt retired", left)
@@ -1388,7 +1394,7 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 				return
 			}
 			db, err := bolttable.Open(t.Context(), path, s, o)
-			defer closeDB(t, wantStore(t, db, err))
+			closeAtEnd(t, wantStore(t, db, err))
 			lines := driftLines(rec)
 			if !c.damaged {
 				if flagged(t, db, ct) || len(lines) != 0 {
@@ -1408,7 +1414,36 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 					t.Errorf("Total = %v, want the recount's *CorruptError for the damaged row", err)
 				}
 			})
+			closeDB(t, db)
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Delete(rowKey(2))
+			})
+			s, ct = declare("c2")
+			db, err = bolttable.Open(t.Context(), path, s, o)
+			defer closeDB(t, wantStore(t, db, err))
+			if flagged(t, db, ct) || storedTotal(t, db, ct) != 5 || len(driftLines(rec)) != 1 {
+				t.Errorf("rebuilt over clean rows: flag %v, stored total %d, %d drift.flagged lines; want the flag cleared over 5 and no new line", flagged(t, db, ct), storedTotal(t, db, ct), len(driftLines(rec)))
+			}
 		})
+	}
+}
+
+// TestQuietOpenDeletesARetiredAttempt: an open under the stored
+// declarations after an interrupted upgrade changes no contract and
+// reports attempt zero; it retires the earlier attempt's staging and
+// deletes the retired area once it admits.
+func TestQuietOpenDeletesARetiredAttempt(t *testing.T) {
+	path := upgradeFile(t)
+	crashedAttempt(t, path)
+	db, err := bolttable.Open(t.Context(), path, mustUpgradeFixture(t, false).s, storeOptions())
+	closeAtEnd(t, wantStore(t, db, err))
+	attempt := db.UpgradeReport().Attempt
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if left := libraryKeys(t, path, "attempt", "staging", "retired"); attempt != 0 || left["attempt"] || left["staging"] || left["retired"] {
+		t.Errorf("the quiet open reported attempt %d and left %v, want attempt 0 and nothing of the interrupted upgrade", attempt, left)
 	}
 }
 
@@ -2064,13 +2099,11 @@ func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
 	}
 }
 
-// TestDropTakesAnAttemptOnlyToMove: a drop that moves no bucket, a
-// counter's or one of an index whose bucket the file lacks, issues no
-// attempt number.
 // TestRecordsOnlyCommitTakesAnAttempt: a commit point that moves no
 // bucket, the drop of a counter or of an index whose bucket the file
 // lacks, still takes the file's next attempt number, which the open's
-// report names, and retires nothing.
+// report names and the attempts record holds, and retires nothing, so no
+// retired-area deletion runs.
 func TestRecordsOnlyCommitTakesAnAttempt(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -2088,12 +2121,24 @@ func TestRecordsOnlyCommitTakesAnAttempt(t *testing.T) {
 					return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).DeleteBucket([]byte("i:by_m"))
 				})
 			}
-			db, err := openWith(t, path, storedPair(), bolttable.Options{})
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				return tx.Bucket(bolttable.LibraryBucket).Put([]byte("attempts"), binary.BigEndian.AppendUint64(nil, 4))
+			})
+			var deletions atomic.Int32
+			db, err := openWith(t, path, storedPair(), retiredFault(bolttable.Options{}, func() error { deletions.Add(1); return nil }))
 			attempt := wantStore(t, db, err).UpgradeReport().Attempt
+			if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); err != nil {
+				t.Fatal(err)
+			}
 			closeDB(t, db)
 			wantManifestOf(t, path, storedPair(), "app", nil)
-			if left := libraryKeys(t, path, "attempts", "retired"); attempt != 1 || !left["attempts"] || left["retired"] {
-				t.Errorf("the drop's report names attempt %d and left %v, want attempt 1 issued and nothing retired", attempt, left)
+			var recorded uint64
+			readEngine(t, path, func(tx *bbolt.Tx) error {
+				recorded = binary.BigEndian.Uint64(tx.Bucket(bolttable.LibraryBucket).Get([]byte("attempts")))
+				return nil
+			})
+			if attempt != 5 || recorded != 5 || deletions.Load() != 0 {
+				t.Errorf("the drop's report names attempt %d, the attempts record %d, %d deletion transactions; want attempt 5 after 4, recorded, and nothing retired", attempt, recorded, deletions.Load())
 			}
 		})
 	}

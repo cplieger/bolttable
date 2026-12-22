@@ -1071,9 +1071,11 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 }
 
 // TestNoReadAfterTheCommitPoint: the open reads its report's state in the
-// commit point's own transaction, so a library read that fails once that
-// transaction has run cannot fail an open whose upgrade committed: the open
-// serves, its report names the clear's entry, and the next open is quiet.
+// commit point's own transaction, so a planning-style library read that
+// fails once that transaction has begun cannot fail an open whose upgrade
+// committed: the open serves, its report names the clear's entry, and the
+// next open is quiet. The hook is restored only after the store's close has
+// joined its workers.
 func TestNoReadAfterTheCommitPoint(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
@@ -1089,9 +1091,9 @@ func TestNoReadAfterTheCommitPoint(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
-	restore()
 	report := wantStore(t, db, err).UpgradeReport()
 	closeDB(t, db)
+	restore()
 	if report.Attempt != 1 || len(report.Cleared) != 1 || report.Cleared[0].Table != "app.t" {
 		t.Errorf("the report = %+v, want attempt 1 and app.t's entry", report)
 	}

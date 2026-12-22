@@ -342,8 +342,9 @@ type upgrading struct {
 // retired/<attempt>/ under its own name and deletes attempt. A file with no
 // attempt writes nothing, and no context stops it. moved reports a
 // staging bucket moved into the retired area.
-func (u *upgrading) retire() (moved bool, err error) {
-	err = u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
+func (u *upgrading) retire() (bool, error) {
+	moved := false
+	err := u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
 		lib := ph.tx.Bucket(libraryBucket)
 		a := lib.Get(attemptKeyName)
 		if a == nil {
@@ -532,10 +533,9 @@ func (p *plan) writeCounters(ph *physical) error {
 	return nil
 }
 
-// writeSums writes each of t's counters' totals from staging's sums. Over
-// a table whose rows staging skipped as damaged, each counter also gets its
-// drift flag, so its reads recount from the rows; otherwise its flag is
-// deleted.
+// writeSums writes each of t's counters' totals from staging's sums. A sum
+// that skipped a damaged row is not the table's total, so over such a table
+// each counter gets its drift flag; otherwise its flag is deleted.
 func (t *stagedTable) writeSums(ph *physical) error {
 	if len(t.counters) == 0 {
 		return nil
@@ -550,12 +550,13 @@ func (t *stagedTable) writeSums(ph *physical) error {
 		if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 			return engineFault("write a counter total", err)
 		}
-		flag := cb.Delete(ct.flagKey())
 		if damaged {
-			flag = cb.Put(ct.flagKey(), []byte{})
+			err = cb.Put(ct.flagKey(), []byte{})
+		} else {
+			err = cb.Delete(ct.flagKey())
 		}
-		if flag != nil {
-			return engineFault("write a drift flag", flag)
+		if err != nil {
+			return engineFault("write a drift flag", err)
 		}
 		ph.writes += 2
 	}

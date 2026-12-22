@@ -42,7 +42,7 @@ type opening struct {
 	pgSize  int            // the engine's page size
 	owned   bool
 	retired bool // retired/ holds something after the upgrade
-	logTrim bool // the log holds an entry at or below head − retention after the upgrade
+	logTrim bool // the change log's trim is due after the upgrade
 }
 
 // openStore runs the open's file steps, with the new store's steps for
@@ -395,7 +395,7 @@ func (op *opening) planningRead() error {
 			earlier = lib.Get(attemptKeyName) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
-		if err == nil {
+		if err == nil && p.empty() {
 			err = op.readState(tx, nil)
 		}
 		return err
@@ -477,9 +477,10 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 
 // readState reads in tx what the open's report and admission need: the
 // pending resets it logs, whether the retired area's deletion and the log
-// trim are due, and the entries p's clears wrote, p nil before the commit
-// point. The planning read reads it, and the commit point again in its
-// own transaction, so no read after a committed upgrade can fail the open.
+// trim are due, and the entries p's clears wrote. The commit point reads
+// it in its own transaction, and the planning read, with p nil, for a plan
+// that changes nothing, so no read after a committed upgrade can fail the
+// open.
 func (op *opening) readState(tx *bbolt.Tx, p *plan) (err error) {
 	op.pending = pendingResets(tx, op.schema)
 	if p != nil {

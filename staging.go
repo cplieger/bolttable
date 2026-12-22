@@ -340,15 +340,17 @@ type upgrading struct {
 // retire is step 2 of the upgrade at open: in one library write
 // transaction it moves an earlier attempt's staging bucket whole into
 // retired/<attempt>/ under its own name and deletes attempt. A file with no
-// attempt writes nothing, and no context stops it.
-func (u *upgrading) retire() error {
-	return u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
+// attempt writes nothing, and no context stops it. moved reports a
+// staging bucket moved into the retired area.
+func (u *upgrading) retire() (moved bool, err error) {
+	err = u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
 		lib := ph.tx.Bucket(libraryBucket)
 		a := lib.Get(attemptKeyName)
 		if a == nil {
 			return nil
 		}
-		if lib.Bucket(stagingBucket) != nil {
+		moved = lib.Bucket(stagingBucket) != nil
+		if moved {
 			to, err := retiredParent(lib, binary.BigEndian.Uint64(a))
 			if err != nil {
 				return err
@@ -363,6 +365,7 @@ func (u *upgrading) retire() error {
 		ph.writes += 2
 		return nil
 	})
+	return moved && err == nil, err
 }
 
 // tx runs write in one library write transaction and commits it. Its two
@@ -474,7 +477,7 @@ func (p *plan) moveStaged(tx *bbolt.Tx) error {
 
 func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) error {
 	if to.Bucket(name) != nil {
-		out, err := p.retiredAt(lib, d.ns.id, d.id)
+		out, err := retiredParent(lib, p.attempt, d.ns.id, d.id)
 		if err != nil {
 			return err
 		}
@@ -504,7 +507,7 @@ func (p *plan) moveDropped(tx *bbolt.Tx) error {
 		if ds.id.kind == 'c' || tb.Bucket(name) == nil {
 			continue
 		}
-		out, err := p.retiredAt(lib, ds.d.ns.id, ds.d.id)
+		out, err := retiredParent(lib, p.attempt, ds.d.ns.id, ds.d.id)
 		if err != nil {
 			return err
 		}
@@ -529,6 +532,10 @@ func (p *plan) writeCounters(ph *physical) error {
 	return nil
 }
 
+// writeSums writes each of t's counters' totals from staging's sums. Over
+// a table whose rows staging skipped as damaged, each counter also gets its
+// drift flag, so its reads recount from the rows; otherwise its flag is
+// deleted.
 func (t *stagedTable) writeSums(ph *physical) error {
 	if len(t.counters) == 0 {
 		return nil
@@ -537,15 +544,23 @@ func (t *stagedTable) writeSums(ph *physical) error {
 	if err != nil {
 		return engineFault("create a counters bucket", err)
 	}
+	damaged := t.damaged.Count > 0
 	for i, ct := range t.counters {
 		total, _ := t.sums[i].total(0)
 		if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 			return engineFault("write a counter total", err)
 		}
-		if err := cb.Delete(ct.flagKey()); err != nil {
-			return engineFault("delete a drift flag", err)
+		flag := cb.Delete(ct.flagKey())
+		if damaged {
+			flag = cb.Put(ct.flagKey(), []byte{})
+		}
+		if flag != nil {
+			return engineFault("write a drift flag", flag)
 		}
 		ph.writes += 2
+	}
+	if damaged {
+		ph.flag(t.d.id, "upgrade_damaged")
 	}
 	return nil
 }

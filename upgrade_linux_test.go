@@ -1070,6 +1070,39 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 	})
 }
 
+// TestNoReadAfterTheCommitPoint: the open reads its report's state in the
+// commit point's own transaction, so a library read that fails once that
+// transaction has run cannot fail an open whose upgrade committed: the open
+// serves, its report names the clear's entry, and the next open is quiet.
+func TestNoReadAfterTheCommitPoint(t *testing.T) {
+	cl := clearable()
+	path := createContract(t, cl)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
+	var upgrading atomic.Bool
+	restore := bolttable.SetFaultHook(func(site string) {
+		if site == "upgrade" {
+			upgrading.Store(true)
+		}
+		if site == "library read" && upgrading.Load() {
+			memoryFault()
+		}
+	})
+	t.Cleanup(restore)
+	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	restore()
+	report := wantStore(t, db, err).UpgradeReport()
+	closeDB(t, db)
+	if report.Attempt != 1 || len(report.Cleared) != 1 || report.Cleared[0].Table != "app.t" {
+		t.Errorf("the report = %+v, want attempt 1 and app.t's entry", report)
+	}
+	db, _ = openUnder(t, path, revised(cl, "app.t", "b"))
+	quiet := db.UpgradeReport()
+	closeDB(t, db)
+	if quiet.Attempt != 0 || quiet.Cleared != nil {
+		t.Errorf("the next open's report = %+v, want a quiet open", quiet)
+	}
+}
+
 func TestUpgradeReport(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)

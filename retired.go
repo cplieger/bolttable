@@ -54,19 +54,14 @@ func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bu
 	return b, nil
 }
 
-// retiredAt is retiredParent under p's attempt: the first bucket a
-// commit point or a Tx.Clear moves into the retired area takes the next
-// attempt number when staging took none, so every move of the transaction
-// shares one attempt and a transaction that moves nothing takes none.
-func (p *plan) retiredAt(lib *bbolt.Bucket, path ...string) (*bbolt.Bucket, error) {
+// takeAttempt gives p the next attempt number of lib when staging took
+// none: an open's commit point and a Tx.Clear take it before their first
+// write, so every move of the transaction shares one attempt.
+func (p *plan) takeAttempt(lib *bbolt.Bucket) (err error) {
 	if p.attempt == 0 {
-		a, err := nextAttempt(lib)
-		if err != nil {
-			return nil, err
-		}
-		p.attempt = a
+		p.attempt, err = nextAttempt(lib)
 	}
-	return retiredParent(lib, p.attempt, path...)
+	return err
 }
 
 // moveBucket moves from's child bucket name, whole, under to. bbolt drops
@@ -95,7 +90,7 @@ func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 		if rb := nsb.Bucket(id).Bucket(rowsBucket); rb != nil {
 			seqs[ct.d.id] = rb.Sequence()
 		}
-		to, err := p.retiredAt(lib, ct.d.ns.id)
+		to, err := retiredParent(lib, p.attempt, ct.d.ns.id)
 		if err != nil {
 			return nil, err
 		}

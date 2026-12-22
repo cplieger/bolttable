@@ -892,22 +892,30 @@ func unionRecords(a, b [][]byte) [][]byte {
 var commitPointStatsHook func(bbolt.TxStats)
 
 // commitPoint applies p in one library write transaction, which ctx stops
-// before its commit; a plan that changes nothing writes nothing, and ctx
-// ended by then still stops the open before its admission.
-func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
+// before its commit, and runs read in it after p's writes; a plan that
+// changes nothing writes nothing, and ctx ended by then still stops the
+// open before its admission. It answers the drift flags the transaction
+// wrote once it committed.
+func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt.Tx) error) ([]driftFlag, error) {
 	if p.empty() {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	var committed *physical
 	err := u.tx(ctx, seam.StepCommit, 0, func(ph *physical) error {
 		committed = ph
 		ph.writes++
-		return p.write(ph)
+		if err := p.write(ph); err != nil {
+			return err
+		}
+		return read(ph.tx)
 	})
-	if err == nil && commitPointStatsHook != nil {
+	if err != nil {
+		return nil, err
+	}
+	if commitPointStatsHook != nil {
 		commitPointStatsHook(committed.tx.Stats())
 	}
-	return err
+	return committed.flagged, nil
 }
 
 // write is the commit point's transaction. Its moves come first: bbolt
@@ -917,6 +925,9 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
+	if err := p.takeAttempt(lib); err != nil {
+		return err
+	}
 	seqs, err := p.moveCleared(tx)
 	if err != nil {
 		return err

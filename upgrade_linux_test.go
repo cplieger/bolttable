@@ -263,11 +263,16 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 }
 
 // freeAnswering answers Faults whose Free records each directory it is
-// asked for and answers the next of answers, the last from then on.
-func freeAnswering(asked *[]string, answers ...int64) bolttabletest.Faults {
+// asked for in asked and answers first, then each of more in turn, the
+// last from then on.
+func freeAnswering(asked *[]string, first int64, more ...int64) bolttabletest.Faults {
+	answers := append([]int64{first}, more...)
+	calls := 0
 	return bolttabletest.Faults{Free: func(dir string) (int64, error) {
 		*asked = append(*asked, dir)
-		return answers[min(len(*asked), len(answers))-1], nil
+		n := answers[min(calls, len(answers)-1)]
+		calls++
+		return n, nil
 	}}
 }
 
@@ -314,7 +319,7 @@ func TestPreflightRefuses(t *testing.T) {
 		var asked []string
 		db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttabletest.WithFaults(bolttable.Options{}, freeAnswering(&asked, 1<<40, 7)))
 		se, isSpace := errors.AsType[*bolttable.SpaceError](err)
-		openRefused(t, db, err, isSpace && errors.Is(err, bolttable.ErrUpgrade), "a *SpaceError under ErrUpgrade")
+		openRefused(t, db, err, isSpace && errors.Is(err, bolttable.ErrUpgrade) && errors.Is(err, syscall.ENOSPC), "a *SpaceError wrapping ENOSPC under ErrUpgrade")
 		if !isSpace {
 			t.FailNow()
 		}

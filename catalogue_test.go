@@ -85,9 +85,15 @@ var typedErrors = []typedRow{
 	},
 	{
 		name:  "CorruptError library record",
-		err:   &bolttable.CorruptError{Namespace: "bolttable", What: bolttable.CorruptRecord},
+		err:   &bolttable.CorruptError{Namespace: "bolttable", Record: bolttable.LibraryStamp, What: bolttable.CorruptRecord},
 		match: bolttable.ErrCorrupt, class: damaged, outcome: corruptRow,
-		parts: []string{"bolttable", string(bolttable.CorruptRecord)}, absent: []string{"key"},
+		parts: []string{"(bolttable.stamp)", string(bolttable.CorruptRecord)}, absent: []string{"key"},
+	},
+	{
+		name:  "CorruptError journal entry",
+		err:   &bolttable.CorruptError{Namespace: "bolttable", Record: bolttable.LibraryJournal, Key: fingerprint, What: bolttable.CorruptRecord},
+		match: bolttable.ErrCorrupt, class: damaged, outcome: corruptRow,
+		parts: []string{"(bolttable.journal, key " + fingerprint + ")", string(bolttable.CorruptRecord)},
 	},
 	{
 		name:  "CallbackError",

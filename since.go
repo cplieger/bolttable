@@ -145,11 +145,11 @@ func checkedHead(tx *bbolt.Tx) (head, error) {
 	}
 	c := lb.Cursor()
 	if last, ok := keyRev(lastKey(c)); ok && last > h.rev {
-		return head{}, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return head{}, headFault()
 	}
 	if first, ok := keyRev(firstKey(c)); ok && h.lastMark != 0 && h.lastMark >= first {
 		if v := lb.Get(revKey(h.lastMark)); v != nil && !bytes.Equal(v, []byte{entryMark}) {
-			return head{}, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+			return head{}, headFault()
 		}
 	}
 	return h, nil

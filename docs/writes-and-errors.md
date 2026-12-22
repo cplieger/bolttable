@@ -55,6 +55,8 @@ The engine's begin of a transaction also panics, with no fault, when neither met
 
 A row that does not decode, or an index entry or counter total that does not match its rows, answers a `*CorruptError`. Its `What` field holds a `CorruptWhat` constant, which an app may switch on. Reads never turn such an error into absence.
 
+A damaged record of the library's own, such as the layout, the change log's head, the commit stamp or a reset-journal entry, answers `What` `CorruptRecord` with namespace `bolttable`, and its `Record` field holds the `LibraryRecord` constant that names the record. For a reset-journal entry, `Key` holds the entry key's fingerprint.
+
 `Table.DeleteDamaged` deletes the row a `*CorruptError` reported, only when its stored value does not decode or a nested bucket stands at its key. Its index entries and cascades go with it. `DeleteUnparsableRows` deletes every row whose key does not parse, run with the app stopped.
 
 A package that decodes a row's value further after the core, and finds damage in a row the core codec decodes, returns `table.Corrupt(r, k)` from inside the read that found it. That error names the row as the core's own errors do, fingerprint included. The package repairs the row itself: `Table.Key` reads the row's key back from the error's `Subject`, and `Table.Delete` in a write transaction removes the row.

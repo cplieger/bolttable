@@ -40,7 +40,7 @@ func checkLayout(value []byte, ok bool) error {
 		return fmt.Errorf("%w: no layout record", ErrFormat)
 	}
 	if len(value) != 4 {
-		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return &CorruptError{Namespace: libraryName, Record: LibraryLayout, What: CorruptRecord}
 	}
 	switch stored := binary.BigEndian.Uint32(value); {
 	case stored < servedLayout:
@@ -141,8 +141,8 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
 		return nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
 	}
-	if !recordsWell(lib) {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+	if rec := malformedRecord(lib); rec != "" {
+		return nil, &CorruptError{Namespace: libraryName, Record: rec, What: CorruptRecord}
 	}
 	if _, err := checkedHead(tx); err != nil {
 		return nil, err
@@ -167,26 +167,29 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
 	return manifests, nil
 }
 
-// recordsWell reports whether lib's records have their kinds and widths
-// (the fingerprint key, the generation, and the attempts record, non-zero,
-// where it stands) and the upgrade's records their shapes: attempt, where
-// it stands, a record naming the last attempt issued, staging a bucket only
-// beside it, and retired as retiredWell checks it.
-func recordsWell(lib *bbolt.Bucket) bool {
+// malformedRecord answers the first of lib's records that lacks its kind
+// or width (the fingerprint key, the generation, and the attempts record,
+// non-zero, where it stands) or, of the upgrade's records, its shape:
+// attempt, where it stands, a record naming the last attempt issued,
+// staging a bucket only beside it, and retired as retiredWell checks it;
+// "" when every record is well formed.
+func malformedRecord(lib *bbolt.Bucket) LibraryRecord {
 	a, r := lib.Get(attemptsKeyName), lib.Get(attemptKeyName)
 	switch {
-	case len(lib.Get(fpKeyName)) != len(fingerprintKey{}), len(lib.Get(generationKeyName)) != 8:
-		return false
-	case lib.Bucket(attemptsKeyName) != nil, lib.Bucket(attemptKeyName) != nil, lib.Get(stagingBucket) != nil, lib.Get(retiredBucket) != nil:
-		return false
-	case a != nil && (len(a) != 8 || binary.BigEndian.Uint64(a) == 0):
-		return false
-	case r != nil && (a == nil || !bytes.Equal(r, a)):
-		return false
-	case r == nil && lib.Bucket(stagingBucket) != nil:
-		return false
+	case len(lib.Get(fpKeyName)) != len(fingerprintKey{}):
+		return LibraryFingerprintKey
+	case len(lib.Get(generationKeyName)) != 8:
+		return LibraryGeneration
+	case lib.Bucket(attemptsKeyName) != nil, a != nil && (len(a) != 8 || binary.BigEndian.Uint64(a) == 0):
+		return LibraryAttempts
+	case lib.Bucket(attemptKeyName) != nil, r != nil && (a == nil || !bytes.Equal(r, a)):
+		return LibraryAttempt
+	case lib.Get(stagingBucket) != nil, r == nil && lib.Bucket(stagingBucket) != nil:
+		return LibraryStaging
+	case lib.Get(retiredBucket) != nil, !retiredWell(lib.Bucket(retiredBucket), a, r):
+		return LibraryRetired
 	}
-	return retiredWell(lib.Bucket(retiredBucket), a, r)
+	return ""
 }
 
 // retiredWell reports whether each entry of retired, where it stands, is a

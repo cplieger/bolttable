@@ -60,8 +60,8 @@ func TestLayoutMarker(t *testing.T) {
 	for _, v := range [][]byte{{}, {0, 0, 3}, {0, 0, 0, 0, 3}} {
 		err := bolttable.CheckLayout(v, true)
 		ce, ok := errors.AsType[*bolttable.CorruptError](err)
-		if !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" {
-			t.Errorf("a layout of %d bytes: %v, want CorruptRecord", len(v), err)
+		if !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" || ce.Record != bolttable.LibraryLayout {
+			t.Errorf("a layout of %d bytes: %v, want the layout's CorruptRecord", len(v), err)
 		}
 	}
 }

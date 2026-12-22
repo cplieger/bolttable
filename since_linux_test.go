@@ -132,9 +132,16 @@ func TestSinceRange(t *testing.T) {
 	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		_, err := r.Since(0, 10)
 		return err
-	}); !isCorrupt(err, bolttable.CorruptRecord) {
-		t.Errorf("Since over a 15-byte head = %v, want a *CorruptError CorruptRecord", err)
+	}); !isCorruptRecord(err, bolttable.LibraryHead) {
+		t.Errorf("Since over a 15-byte head = %v, want the head record's CorruptRecord", err)
 	}
+}
+
+// isCorruptRecord reports whether err is the *CorruptError CorruptRecord
+// of the library record rec.
+func isCorruptRecord(err error, rec bolttable.LibraryRecord) bool {
+	var ce *bolttable.CorruptError
+	return errors.As(err, &ce) && ce.What == bolttable.CorruptRecord && ce.Namespace == "bolttable" && ce.Record == rec
 }
 
 // isCorrupt reports whether err is a *CorruptError of what.

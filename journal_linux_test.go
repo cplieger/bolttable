@@ -232,6 +232,7 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		}
 		return j.Put([]byte("no split"), []byte{0xff})
 	})
+	damagedFP := fileFingerprint(t, path, []byte("no split"))
 	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
 	var byN *bolttable.Index[uint64, row]
 	build := revised(cl, "app.t", "b").declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
@@ -247,9 +248,12 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		return nil
 	})
 	err := l.Open(t.Context())
-	var ce *bolttable.CorruptError
-	if !errors.As(err, &ce) || ce.What != bolttable.CorruptRecord || ran {
-		t.Fatalf("the Live's open = %v, hook ran %v; want the journal's CorruptRecord and no hook", err, ran)
+	if ran {
+		t.Fatal("the Live's open ran its hook over a damaged journal")
+	}
+	wantJournalFault(t, err, damagedFP)
+	if err == nil || !strings.Contains(err.Error(), "(bolttable.journal, key "+damagedFP+")") {
+		t.Errorf("the Live's open = %v, want its text to name the journal entry", err)
 	}
 	if err := l.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
@@ -265,9 +269,8 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		if _, found, err := tables["app.t"].Get(r, 1); found || err != nil {
 			t.Errorf("app.t's row 1: found %v, %v; want the clear committed", found, err)
 		}
-		if _, err := r.PendingResets(); !errors.As(err, &ce) || ce.What != bolttable.CorruptRecord {
-			t.Errorf("PendingResets = %v, want the damage's CorruptRecord", err)
-		}
+		_, err := r.PendingResets()
+		wantJournalFault(t, err, damagedFP)
 	})
 	view(t, db, func(r *bolttable.ReadTx) {
 		var hits []bolttable.IndexHit[uint64]
@@ -512,14 +515,13 @@ func TestPendingResetsRefusesDamagedEntries(t *testing.T) {
 				}
 				return j.Put(kv[0], kv[1])
 			})
+			fp := fileFingerprint(t, path, kv[0])
 			db, _ = openUnder(t, path, cl)
 			err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 				_, err := r.PendingResets()
 				return err
 			})
-			if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRecord {
-				t.Errorf("PendingResets = %v, want a *CorruptError CorruptRecord", err)
-			}
+			wantJournalFault(t, err, fp)
 		})
 	}
 	t.Run("an entry an earlier tag wrote reads [*]", func(t *testing.T) {

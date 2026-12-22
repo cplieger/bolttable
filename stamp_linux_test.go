@@ -207,8 +207,8 @@ func TestStampHeadBoundsCommittedStamps(t *testing.T) {
 
 func wantCorruptRecord(t *testing.T, err error) {
 	t.Helper()
-	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" {
-		t.Errorf("StampHead = %v, want a *CorruptError of namespace bolttable, CorruptRecord", err)
+	if !isCorruptRecord(err, bolttable.LibraryStamp) {
+		t.Errorf("StampHead = %v, want the stamp record's CorruptRecord", err)
 	}
 }
 

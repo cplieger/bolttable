@@ -44,7 +44,11 @@ func sealRefusalOpen(t *testing.T, s *bolttable.Schema) {
 	if err != s.Seal() {
 		t.Errorf("Create = %v, want Seal's error", err)
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
 		t.Errorf("a Create refused for its schema left %v", entries)
 	}
 }

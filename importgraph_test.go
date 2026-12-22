@@ -301,8 +301,7 @@ func TestAPIGolden(t *testing.T) {
 }
 
 // apiSurface is the go doc -all output of every package of the module the
-// host builds. No file with a build constraint exports a name
-// (TestReleaseLaneRules), so it holds for every architecture.
+// host builds.
 func apiSurface(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder

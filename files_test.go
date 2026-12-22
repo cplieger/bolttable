@@ -60,10 +60,12 @@ func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
 	}
 }
 
-// refusedTouchingNothing runs every entry point on a path in an empty
-// directory and requires an error matching want and an empty directory.
-func refusedTouchingNothing(t *testing.T, want error) {
-	t.Helper()
+// TestOpenRefusesBigEndian runs every entry point on a path in an empty
+// directory of a big-endian host and requires an error matching
+// errors.ErrUnsupported and an empty directory.
+func TestOpenRefusesBigEndian(t *testing.T) {
+	restore := bolttable.SetHostLittleEndian(false)
+	defer restore()
 	if len(entryPoints) == 0 {
 		t.Fatal("no entry points")
 	}
@@ -71,8 +73,8 @@ func refusedTouchingNothing(t *testing.T, want error) {
 		t.Run(e.name, func(t *testing.T) {
 			dir := t.TempDir()
 			err := e.call(t, filepath.Join(dir, "x.db"))
-			if !errors.Is(err, want) {
-				t.Errorf("err = %v, want %v", err, want)
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Errorf("err = %v, want errors.ErrUnsupported", err)
 			}
 			entries, rerr := os.ReadDir(dir)
 			if rerr != nil {
@@ -83,12 +85,6 @@ func refusedTouchingNothing(t *testing.T, want error) {
 			}
 		})
 	}
-}
-
-func TestOpenRefusesBigEndian(t *testing.T) {
-	restore := bolttable.SetHostLittleEndian(false)
-	defer restore()
-	refusedTouchingNothing(t, errors.ErrUnsupported)
 }
 
 func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {

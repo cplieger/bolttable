@@ -1,7 +1,7 @@
 github.com/cplieger/bolttable/v2 v2.0.0-dev.27 h1:DfWyaQamfhI5DLpCSmVsXMDA3pAPn358UixLxLke//U=
 github.com/cplieger/bolttable/v2 v2.0.0-dev.27/go.mod h1:HAgYbOPSlgqU7tkv5j9JD/pnbz+h46pSpqDg6GSjz08=
-github.com/cplieger/go/apptest v1.0.0-dev.19 h1:tNof6bbAGnlHIusI/lTJ/H9NQOIGMka+i/nHjLPn0bc=
-github.com/cplieger/go/apptest v1.0.0-dev.19/go.mod h1:3krtQQwz+BdID4Xs92LH+ZnecMXlkcCDfP3VO3m48aU=
+github.com/cplieger/go/apptest v1.0.0-dev.20 h1:p/v1rmY1Y+ouafCRYI8QC16AjyWvIjnMH/RHKBwEBIo=
+github.com/cplieger/go/apptest v1.0.0-dev.20/go.mod h1:/lRydI+r8/JS7lAnb6HtrMHYjKs+xZWVuqNoElC3roM=
 github.com/cplieger/go/errcode v1.0.0-dev.9 h1:EiWsHdI7gobSlYHJZiY8zWpR83GqfjLBAr+z5ITMldQ=
 github.com/cplieger/go/errcode v1.0.0-dev.9/go.mod h1:ZRlFEtYmWNmee3TuFi5kHL2FIc/gqmVW43OiF6XnMsA=
 github.com/cplieger/go/filesafe v1.3.0-dev.16 h1:2oMo12KQ2Q6+leanoCChkl6ZRqTtG8q+pP6XS/x9LQQ=
@@ -22,8 +22,8 @@ github.com/cplieger/go/slogx v1.2.0-dev.6 h1:jFf+qUR2DMFA66+a6NdW0Rk8CHffNWJOAHZ
 github.com/cplieger/go/slogx v1.2.0-dev.6/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
 github.com/cplieger/go/sse/v3 v3.0.0-dev.34 h1:4W3Phq56Jr32bN2aGaNfkoNMbLVfPC0qOPwclJVLjrQ=
 github.com/cplieger/go/sse/v3 v3.0.0-dev.34/go.mod h1:3lB4ITLtMYxtIOMd9X1gDp5NfuOgNxzncF+D6Ww6T9k=
-github.com/cplieger/go/ssrf/v2 v2.0.0-dev.15 h1:wiAsWiU1jSaOj8hSfgQiSIuEzPGPUK+eyy5uPiC5bXI=
-github.com/cplieger/go/ssrf/v2 v2.0.0-dev.15/go.mod h1:Y4rnB3twusXqcqwk46qSruFShnB6i6Q5mDbE4ZSkMtI=
+github.com/cplieger/go/ssrf/v2 v2.0.0-dev.16 h1:HUbbABqlQRWNpjjASXxlM3pncbCK/zBHAICPwJHj+Ng=
+github.com/cplieger/go/ssrf/v2 v2.0.0-dev.16/go.mod h1:3JsBjOc4sUosXjBLNLYBLvs3VcWR1QEZQGMN4Spw598=
 github.com/cplieger/go/textsafe v1.2.0-dev.3 h1:TvyPxET3BOu9Rflte2zXyILuVtDh3Cv0vBol3RBQ/C8=
 github.com/cplieger/go/textsafe v1.2.0-dev.3/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/go/urlform v1.3.0-dev.2 h1:vy/2eO26zrubrD7hsyBPfuKcHQ5jImocvkBm5UPO1ug=

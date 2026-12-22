@@ -40,7 +40,7 @@ func TestReleaseLaneRules(t *testing.T) {
 			"blank.go":               pkg + "import _ \"go.etcd.io/bbolt\"\n",
 			"errors.go":              pkg + "import berrors \"go.etcd.io/bbolt/errors\"\n\nvar _ = berrors.ErrTimeout\n",
 			"close_amd64.go":         pkg + "type file struct{}\n\nfunc (*file) Close() {}\n",
-			"fs.go":                  "//go:build linux\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
+			"fs.go":                  "//go:build linux && (amd64 || arm64)\n\n" + pkg + "type FS struct{}\n\nvar Size, count int\n",
 			"store_unix.go":          pkg + "// Store has no suffix the go command reads.\nfunc Store() {}\n",
 			"core_test.go":           pkg + "import bolt \"go.etcd.io/bbolt\"\n\nvar _ *bolt.DB\n",
 			"ordkey/ordkey.go":       "package ordkey\n\nimport _ \"fmt\"\n",

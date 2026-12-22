@@ -40,9 +40,9 @@ func init() {
 	)
 }
 
-// entryPoint is one call that opens or locks a store path; the platform
-// and byte-order refusals run over every one. A unit that adds an entry
-// point appends it from its own test file's init function.
+// entryPoint is one call that opens or locks a store path; the byte-order
+// refusal runs over every one. A unit that adds an entry point appends it
+// from its own test file's init function.
 type entryPoint struct {
 	name string
 	call func(t *testing.T, path string) error
@@ -60,10 +60,9 @@ func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
 	}
 }
 
-// refusedTouchingNothing runs every entry point on a path in an empty
-// directory and requires an error matching want and an empty directory.
-func refusedTouchingNothing(t *testing.T, want error) {
-	t.Helper()
+func TestOpenRefusesBigEndian(t *testing.T) {
+	restore := bolttable.SetHostLittleEndian(false)
+	defer restore()
 	if len(entryPoints) == 0 {
 		t.Fatal("no entry points")
 	}
@@ -71,8 +70,8 @@ func refusedTouchingNothing(t *testing.T, want error) {
 		t.Run(e.name, func(t *testing.T) {
 			dir := t.TempDir()
 			err := e.call(t, filepath.Join(dir, "x.db"))
-			if !errors.Is(err, want) {
-				t.Errorf("err = %v, want %v", err, want)
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Errorf("err = %v, want errors.ErrUnsupported", err)
 			}
 			entries, rerr := os.ReadDir(dir)
 			if rerr != nil {
@@ -83,12 +82,6 @@ func refusedTouchingNothing(t *testing.T, want error) {
 			}
 		})
 	}
-}
-
-func TestOpenRefusesBigEndian(t *testing.T) {
-	restore := bolttable.SetHostLittleEndian(false)
-	defer restore()
-	refusedTouchingNothing(t, errors.ErrUnsupported)
 }
 
 func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {

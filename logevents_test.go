@@ -10,8 +10,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// eventRows and every row added to it sit in files with no build
-// constraint, since the package declares every event on every OS.
 var eventRows = map[string]bolttable.LogEventRow{
 	"bolttable.entry.left":       {Level: slog.LevelWarn, Fields: []string{"code"}},
 	"bolttable.file.reachable":   {Level: slog.LevelWarn, Fields: []string{"file", "reach"}},

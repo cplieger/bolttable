@@ -2,7 +2,7 @@
 // core's unexported test faults and fixture rewrite, and the declaration
 // readers through which bolttabletest's golden helpers call declared
 // functions no exported handle exposes. The core assigns each one when it
-// is initialised, RewriteLayout on Linux only; nothing else assigns them.
+// is initialised; nothing else assigns them.
 package seam
 
 import (
@@ -79,8 +79,8 @@ var SetFaults func(o any, f Faults)
 // cannot crash.
 var Crash func(h any, wait time.Duration) error
 
-// RewriteLayout is assigned by the core on Linux, for the test kits'
-// fixtures: it stores the layout the build serves plus offset as the
+// RewriteLayout is assigned by the core, for the test kits' fixtures: it
+// stores the layout the build serves plus offset as the
 // layout of the stopped store file that lock, a held *bolttable.Lock,
 // leases. The caller has made the store file's name durable first. It
 // answers ErrLocked while a DB or Live runs under lock or another open

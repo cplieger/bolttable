@@ -26,7 +26,6 @@ const (
 	slogx      = firstParty + "slogx"
 	httpwire   = firstParty + "httpwire"
 	sse        = firstParty + "sse/v3"
-	xsysUnix   = "golang.org/x/sys/unix"
 	engine     = "go.etcd.io/bbolt"
 	apiGolden  = "testdata/api.golden"
 )
@@ -302,8 +301,7 @@ func TestAPIGolden(t *testing.T) {
 }
 
 // apiSurface is the go doc -all output of every package of the module the
-// host builds. No file with a build constraint exports a name
-// (TestReleaseLaneRules), so it is every build's.
+// host builds.
 func apiSurface(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder

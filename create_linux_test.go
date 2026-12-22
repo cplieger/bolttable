@@ -32,16 +32,24 @@ func init() {
 			return err
 		}, unreadable},
 	)
-	sealRefusalOpen = func(t *testing.T, s *bolttable.Schema) {
-		dir := t.TempDir()
-		db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), s, storeOptions(), nil)
-		closeIfOpen(t, db)
-		if err != s.Seal() {
-			t.Errorf("Create = %v, want Seal's error", err)
-		}
-		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-			t.Errorf("a Create refused for its schema left %v", entries)
-		}
+}
+
+// sealRefusalOpen runs a Create over s, a schema that does not seal, and
+// requires Seal's error and an empty directory.
+func sealRefusalOpen(t *testing.T, s *bolttable.Schema) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), s, storeOptions(), nil)
+	closeIfOpen(t, db)
+	if err != s.Seal() {
+		t.Errorf("Create = %v, want Seal's error", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a Create refused for its schema left %v", entries)
 	}
 }
 

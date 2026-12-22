@@ -1702,8 +1702,8 @@ func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error)
     retained revision minus one, when a reserved mark lies above after, and when
     the log is damaged in the range (a hole or an entry that does not decode).
     limit below 1 answers ErrMisuse. To read on, call again with after set to
-    the last returned Rev; pages read in one transaction agree. A damaged head
-    returns the same error as Rev.
+    the last returned Rev; pages read in one transaction agree. With a positive
+    limit, Since reports head damage as documented by ReadTx.Rev.
 
 func (r *ReadTx) Space() (Space, error)
     Space measures the data file in r's transaction: the size of the descriptor

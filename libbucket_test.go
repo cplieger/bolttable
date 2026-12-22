@@ -27,7 +27,7 @@ var layoutMarkerArms []layoutMarkerArm
 
 func corruptRecord(err error, rec bolttable.LibraryRecord) *bolttable.CorruptError {
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
-	if !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" || ce.Table != "" || ce.Record != rec {
+	if !ok || ce == nil || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" || ce.Table != "" || ce.Record != rec {
 		return nil
 	}
 	return ce

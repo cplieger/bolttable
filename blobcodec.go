@@ -69,7 +69,7 @@ type blobCodec struct {
 	desc     Descriptor
 }
 
-func (blobCodec) Format() string       { return "bolttable.blob" }
+func (blobCodec) Format() string       { return libraryPrefix + "blob" }
 func (c blobCodec) Revision() string   { return c.revision + "+b1" }
 func (c blobCodec) Schema() Descriptor { return c.desc }
 

@@ -32,8 +32,7 @@ func (e *LayoutError) Error() string {
 // Is reports whether target is ErrNewerBuild.
 func (*LayoutError) Is(target error) bool { return target == ErrNewerBuild }
 
-// checkLayout judges the layout record an open read, ok false when the
-// key is absent.
+// Set ok from the lookup result so a zero-length value still reports corruption.
 func checkLayout(value []byte, ok bool) error {
 	if !ok {
 		return fmt.Errorf("%w: no layout record", ErrFormat)

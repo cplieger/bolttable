@@ -101,7 +101,7 @@ type jsonCodec[V any] struct {
 	canonical bool
 }
 
-func (jsonCodec[V]) Format() string       { return "bolttable.json" }
+func (jsonCodec[V]) Format() string       { return libraryPrefix + "json" }
 func (c jsonCodec[V]) Revision() string   { return c.revision + "+j1" }
 func (c jsonCodec[V]) Schema() Descriptor { return c.desc }
 
@@ -141,7 +141,7 @@ func checkFormat(f string) string {
 	case f == "" || len(f) > maxFormat || strings.IndexFunc(f, notFormatChar) >= 0:
 		return "a format is 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_'"
 	case strings.HasPrefix(f, libraryPrefix):
-		return "a format starting \"bolttable.\" belongs to the library's own codecs"
+		return fmt.Sprintf("a format starting %q belongs to the library's own codecs", libraryPrefix)
 	}
 	return ""
 }

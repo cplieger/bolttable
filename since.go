@@ -43,7 +43,8 @@ func (r *ReadTx) Rev() (uint64, error) {
 // above after, and when the log is damaged in the range (a hole or an
 // entry that does not decode). limit below 1 answers ErrMisuse. To read
 // on, call again with after set to the last returned Rev; pages read in
-// one transaction agree. A damaged head returns the same error as Rev.
+// one transaction agree. With a positive limit, Since reports head damage
+// as documented by [ReadTx.Rev].
 func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error) {
 	if !r.state.enter() {
 		return ChangePage{}, ErrTxDone

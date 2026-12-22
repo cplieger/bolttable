@@ -14,9 +14,9 @@ import (
 )
 
 // TestClearedEntriesNamesAnEntryThatDoesNotSplit reads back a clear plan's
-// journal entry whose stored value does not split: no entries, and the
-// error names the reset journal and the entry key's fingerprint under the
-// file's key.
+// journal entry: a readable value answers its entry, and a value that does
+// not split answers no entries and an error naming the reset journal and
+// the entry key's fingerprint under the file's key.
 func TestClearedEntriesNamesAnEntryThatDoesNotSplit(t *testing.T) {
 	e, err := bbolt.Open(filepath.Join(t.TempDir(), "f.db"), 0o600, &bbolt.Options{Timeout: time.Second})
 	if err != nil {
@@ -42,7 +42,21 @@ func TestClearedEntriesNamesAnEntryThatDoesNotSplit(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return j.Put(key, []byte{0xff})
+		return j.Put(key, encodeJournalValue(ClearRequested, "", nil, time.Unix(1, 0), nil))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.View(func(tx *bbolt.Tx) error {
+		entries, err := p.clearedEntries(tx, nil)
+		if err != nil || len(entries) != 1 || entries[0].Reason != ClearRequested {
+			t.Errorf("clearedEntries = %+v, %v; want the one entry, reason %s", entries, err, ClearRequested)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(libraryBucket).Bucket(journalBucket).Put(key, []byte{0xff})
 	}); err != nil {
 		t.Fatal(err)
 	}

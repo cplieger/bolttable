@@ -39,9 +39,11 @@ var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
 
 // copyStore copies src through a read transaction into a fresh
 // work/copy-<n>, which it answers, once work's free space is checked; op
-// names the operation in a *SpaceError. ended reports that ctx ended at
-// one of the copy's checks, err then ctx's error.
-func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *slog.Logger) (name string, ended bool, err error) {
+// names the operation in a *SpaceError, and space is the free-space call
+// it asks for work: before the copy, and again when creating, writing or
+// committing the copy's file answers ENOSPC or EDQUOT. ended reports that
+// ctx ended at one of the copy's checks, err then ctx's error.
+func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, space func(dir string) (int64, error), lg *slog.Logger) (name string, ended bool, err error) {
 	read, err := beginEngine(src, false)
 	if err != nil {
 		return "", false, engineFault("begin the copy's read", err)
@@ -51,7 +53,7 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 	if err != nil {
 		return "", false, err
 	}
-	avail, err := freeSpace(work.Name())
+	avail, err := space(work.Name())
 	if err != nil {
 		return "", false, err
 	}
@@ -69,7 +71,7 @@ func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, op string, lg *
 		}
 		se.Op, se.Need = op, need
 		var ferr error
-		if se.Free, ferr = freeSpace(work.Name()); ferr != nil {
+		if se.Free, ferr = space(work.Name()); ferr != nil {
 			se.Free = 0
 		}
 		return err

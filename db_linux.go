@@ -452,7 +452,7 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 		if err := u.fault(seam.StepCopy, 0); err != nil {
 			return opFailed.answer(err, nil)
 		}
-		c, ended, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
+		c, ended, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.ws.diskFree, op.logger)
 		switch {
 		case ended:
 			return opCancelled.answer(err, nil)

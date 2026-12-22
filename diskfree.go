@@ -18,14 +18,15 @@ func (db *DB) DiskFree() (int64, error) {
 	return db.diskFree()
 }
 
-// diskFree asks the free-space call, or Faults.Free, for the directory of
-// db's data file.
-func (db *DB) diskFree() (int64, error) {
-	dir := filepath.Dir(db.data.path)
-	if db.ws.faults.Free == nil {
+func (db *DB) diskFree() (int64, error) { return db.ws.diskFree(filepath.Dir(db.data.path)) }
+
+// diskFree is an open's free-space call for dir: Faults.Free's answer when
+// a test set it, the filesystem's otherwise.
+func (ws *writeState) diskFree(dir string) (int64, error) {
+	if ws.faults.Free == nil {
 		return freeSpace(dir)
 	}
-	n, err := db.ws.faults.Free(dir)
+	n, err := ws.faults.Free(dir)
 	if err != nil {
 		return 0, fmt.Errorf("bolttable: read the free space: %w", err)
 	}

@@ -53,10 +53,12 @@ type Faults struct {
 	// ErrCloseFailed.
 	Close func() error
 
-	// Free is asked by DiskFree in place of the filesystem's free-space
-	// call, with the data file's directory. Its answer is the bytes
-	// available; an error is answered as the call's own failure. nil asks
-	// the filesystem.
+	// Free is asked in place of the filesystem's free-space call by
+	// DiskFree, with the data file's directory, and by the copy an
+	// upgrade at open takes, with the directory it writes the copy in. Its
+	// answer is the bytes available. An error fails DiskFree or the copy's
+	// check; asked after a copy step ran out of space, an error leaves the
+	// *SpaceError's Free at 0. nil asks the filesystem.
 	Free func(dir string) (int64, error)
 
 	// Upgrade is asked at each step of the open's stored-contract work

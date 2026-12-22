@@ -128,8 +128,11 @@ func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	return nil
 }
 
-// errJournalRecord is a journal key or value that does not split.
-var errJournalRecord = &CorruptError{Namespace: libraryName, What: CorruptRecord}
+// journalFault is the journal entry at key k that does not split, its key
+// fingerprinted under fp.
+func journalFault(fp *fingerprintKey, k []byte) *CorruptError {
+	return &CorruptError{Namespace: libraryName, Record: LibraryJournal, Key: fp.of(k), What: CorruptRecord}
+}
 
 // journalEntries reads every entry of tx's journal in key order, each
 // Generation carrying epoch, its findings named as the build s reads
@@ -145,7 +148,7 @@ func journalEntries(tx *bbolt.Tx, s *Schema, epoch [16]byte) ([]JournalEntry, er
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		e, ok := decodeJournalEntry(k, v, names)
 		if !ok {
-			return nil, errJournalRecord
+			return nil, journalFault(&names.key, k)
 		}
 		copy(e.Generation[:16], epoch[:])
 		out = append(out, e)
@@ -230,8 +233,8 @@ func readFinding(r *byteReader, pieces bool) (finding, bool) {
 // ID, table ID and table generation (the last 8 bytes of Generation,
 // big-endian), as this transaction sees them. Each entry's Generation
 // carries this open's epoch. An entry that does not split answers a
-// *CorruptError (CorruptRecord); after the transaction ended it answers
-// ErrTxDone.
+// *CorruptError (CorruptRecord, Record LibraryJournal, Key the entry key's
+// fingerprint); after the transaction ended it answers ErrTxDone.
 func (r *ReadTx) PendingResets() ([]JournalEntry, error) {
 	if !r.state.enter() {
 		return nil, ErrTxDone
@@ -317,7 +320,7 @@ func (p *plan) clearedEntries(tx *bbolt.Tx, s *Schema) ([]JournalEntry, error) {
 		}
 		e, ok := decodeJournalEntry(k, v, names)
 		if !ok {
-			return nil, errJournalRecord
+			return nil, journalFault(&names.key, k)
 		}
 		out = append(out, e)
 	}

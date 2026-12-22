@@ -28,7 +28,7 @@ func TestCorruptErrorProducers(t *testing.T) {
 			if !ok {
 				t.Fatalf("%v, want a *CorruptError", err)
 			}
-			if ce.Namespace != want.Namespace || ce.Table != want.Table || ce.Index != want.Index || ce.Key != want.Key || ce.What != want.What {
+			if ce.Namespace != want.Namespace || ce.Table != want.Table || ce.Record != want.Record || ce.Index != want.Index || ce.Key != want.Key || ce.What != want.What {
 				t.Errorf("%#v, want %#v", ce, want)
 			}
 			if !bytes.Equal(ce.Subject, want.Subject) {

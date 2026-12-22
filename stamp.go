@@ -101,7 +101,7 @@ func (r *ReadTx) StampHead() (head time.Time, ok bool, err error) {
 	last, err := guardRead(func() (lastStamp, error) {
 		last, well := readStampRecord(r.tx.Bucket(libraryBucket))
 		if !well {
-			return last, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+			return last, &CorruptError{Namespace: libraryName, Record: LibraryStamp, What: CorruptRecord}
 		}
 		return last, nil
 	})

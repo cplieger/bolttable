@@ -10,7 +10,8 @@ import (
 // TestMalformedLibraryRecordsRefused stores each fixed-width library
 // record at a width it never has, and each upgrade record in a shape this
 // library never writes: a writable and a read-only open answer a
-// *CorruptError CorruptRecord, the file byte-identical.
+// *CorruptError CorruptRecord naming the damaged record, the file
+// byte-identical.
 func TestMalformedLibraryRecordsRefused(t *testing.T) {
 	put := func(key, value string) func(tx *bbolt.Tx) error {
 		return func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte(key), []byte(value)) }
@@ -46,42 +47,43 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 	}
 	zero, one, two := "\x00\x00\x00\x00\x00\x00\x00\x00", "\x00\x00\x00\x00\x00\x00\x00\x01", "\x00\x00\x00\x00\x00\x00\x00\x02"
 	for _, c := range []struct {
-		name  string
-		plant func(tx *bbolt.Tx) error
+		name   string
+		plant  func(tx *bbolt.Tx) error
+		record bolttable.LibraryRecord
 	}{
-		{"fpkey", put("fpkey", "short")},
-		{"generation", put("generation", "\x00\x01")},
-		{"attempts", put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01")},
-		{"attempt", put("attempt", "\x01")},
-		{"staging without attempt", bucket("staging")},
-		{"attempt a bucket", bucket("attempt")},
-		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x"))},
-		{"attempt not the last issued", all(put("attempts", two), put("attempt", one), bucket("staging"))},
-		{"attempt with none issued", all(put("attempt", zero), bucket("staging"))},
-		{"attempt zero, as the last issued", all(put("attempts", zero), put("attempt", zero), bucket("staging"))},
-		{"attempts a bucket", bucket("attempts")},
-		{"attempts zero", put("attempts", zero)},
-		{"retired a record", all(put("attempts", one), put("retired", "x"))},
-		{"retired holding a record", all(put("attempts", one), retired(one, true))},
-		{"retired with none issued", retired(one, false)},
-		{"retired above the last issued", all(put("attempts", one), retired(two, false))},
-		{"retired at zero", all(put("attempts", one), retired(zero, false))},
-		{"retired by a short name", all(put("attempts", one), retired("\x01", false))},
-		{"retired at the attempt in progress", all(put("attempts", one), put("attempt", one), bucket("staging"), retired(one, false))},
+		{"fpkey", put("fpkey", "short"), bolttable.LibraryFingerprintKey},
+		{"generation", put("generation", "\x00\x01"), bolttable.LibraryGeneration},
+		{"attempts", put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01"), bolttable.LibraryAttempts},
+		{"attempt", put("attempt", "\x01"), bolttable.LibraryAttempt},
+		{"staging without attempt", bucket("staging"), bolttable.LibraryStaging},
+		{"attempt a bucket", bucket("attempt"), bolttable.LibraryAttempt},
+		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x")), bolttable.LibraryStaging},
+		{"attempt not the last issued", all(put("attempts", two), put("attempt", one), bucket("staging")), bolttable.LibraryAttempt},
+		{"attempt with none issued", all(put("attempt", zero), bucket("staging")), bolttable.LibraryAttempt},
+		{"attempt zero, as the last issued", all(put("attempts", zero), put("attempt", zero), bucket("staging")), bolttable.LibraryAttempts},
+		{"attempts a bucket", bucket("attempts"), bolttable.LibraryAttempts},
+		{"attempts zero", put("attempts", zero), bolttable.LibraryAttempts},
+		{"retired a record", all(put("attempts", one), put("retired", "x")), bolttable.LibraryRetired},
+		{"retired holding a record", all(put("attempts", one), retired(one, true)), bolttable.LibraryRetired},
+		{"retired with none issued", retired(one, false), bolttable.LibraryRetired},
+		{"retired above the last issued", all(put("attempts", one), retired(two, false)), bolttable.LibraryRetired},
+		{"retired at zero", all(put("attempts", one), retired(zero, false)), bolttable.LibraryRetired},
+		{"retired by a short name", all(put("attempts", one), retired("\x01", false)), bolttable.LibraryRetired},
+		{"retired at the attempt in progress", all(put("attempts", one), put("attempt", one), bucket("staging"), retired(one, false)), bolttable.LibraryRetired},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := createContract(t, storedPair())
 			writeEngine(t, path, c.plant)
 			refusedUnchanged(t, path, storedPair(), func(t *testing.T, err error) {
 				t.Helper()
-				if !isCorrupt(err, bolttable.CorruptRecord) {
-					t.Errorf("Open = %v, want a *CorruptError CorruptRecord", err)
+				if !isCorruptRecord(err, c.record) {
+					t.Errorf("Open = %v, want the CorruptRecord of %s", err, c.record)
 				}
 			})
 			ro, err := bolttable.OpenReadOnly(t.Context(), path, storedPair().schema(t), bolttable.ReadOptions{})
 			closeIfOpen(t, ro)
-			if !isCorrupt(err, bolttable.CorruptRecord) {
-				t.Errorf("OpenReadOnly = %v, want a *CorruptError CorruptRecord", err)
+			if !isCorruptRecord(err, c.record) {
+				t.Errorf("OpenReadOnly = %v, want the CorruptRecord of %s", err, c.record)
 			}
 		})
 	}

@@ -186,26 +186,25 @@ var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 // bytes an operation needs.
 var ErrNoSpace = errors.New("bolttable: not enough free space")
 
-// CorruptError reports stored bytes that do not decode, or a derived
-// structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes: a location is the name of
-// the build's declaration there, or "[*]" where the build declares none.
-// Subject holds the row's prefix and stored key and is never formatted. It
-// does not wrap the codec's error.
+// CorruptError reports stored damage or a derived structure that
+// contradicts its rows. It matches ErrCorrupt and omits codec errors.
+// Locations use declared names, LibraryRecord constants or "[*]".
+// Subject alone can hold stored bytes. It is never formatted.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
-	Namespace string      // namespace name; "bolttable" for the library's own records
-	Table     string      // table name; empty for a namespace or library record
-	Index     string      // the index, counter or grouped counter; empty for a row
-	Key       string      // fingerprint of the stored key; empty when no key or no file applies
-	Subject   Subject     // the row's key for CorruptRowValue, which Table.Key reads back; never formatted
-	What      CorruptWhat // which fault was found; never data
+	Namespace string        // namespace name; "bolttable" for the library's own records
+	Table     string        // table name; empty for a namespace or library record
+	Record    LibraryRecord // the library record for CorruptRecord; empty otherwise and for the library bucket itself
+	Index     string        // the index, counter or grouped counter; empty for a row
+	Key       string        // fingerprint of the stored key; empty when no key or no file applies
+	Subject   Subject       // the row's key for CorruptRowValue, which Table.Key reads back; never formatted
+	What      CorruptWhat   // which fault was found; never data
 }
 
 // Error names the fault, the structure and the key's fingerprint.
 func (e *CorruptError) Error() string {
-	return ErrCorrupt.Error() + ": " + string(e.What) + location(qualified(e.Namespace, e.Table, e.Index), e.Key)
+	return ErrCorrupt.Error() + ": " + string(e.What) + location(qualified(e.Namespace, e.Table, string(e.Record), e.Index), e.Key)
 }
 
 // Is reports whether target is ErrCorrupt.
@@ -279,6 +278,25 @@ const (
 	CorruptDerived       CorruptWhat = "derived structure disagrees with its rows"
 	CorruptPayload       CorruptWhat = "blob payload does not match its header"
 	CorruptPage          CorruptWhat = "page check failed"
+)
+
+// LibraryRecord identifies a record by its key in the library bucket. A
+// nonempty CorruptError.Record returned by the library is one of the
+// constants below.
+type LibraryRecord string
+
+// The library records a *CorruptError names.
+const (
+	LibraryLayout         LibraryRecord = "layout"     // the file's layout
+	LibraryFingerprintKey LibraryRecord = "fpkey"      // the key of the file's fingerprints
+	LibraryGeneration     LibraryRecord = "generation" // the table generation counter
+	LibraryAttempts       LibraryRecord = "attempts"   // the last upgrade attempt issued
+	LibraryAttempt        LibraryRecord = "attempt"    // the upgrade attempt in progress
+	LibraryStaging        LibraryRecord = "staging"    // the upgrade's staged structures
+	LibraryRetired        LibraryRecord = "retired"    // the retired areas awaiting deletion
+	LibraryHead           LibraryRecord = "head"       // the change log's head record
+	LibraryJournal        LibraryRecord = "journal"    // the reset journal
+	LibraryStamp          LibraryRecord = "stamp"      // the last commit stamp
 )
 
 // CallbackKind names the kind of declared function a *CallbackError

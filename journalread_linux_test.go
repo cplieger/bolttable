@@ -79,6 +79,15 @@ func TestJournalNamesAsTheReadingBuildDeclares(t *testing.T) {
 	}
 }
 
+// wantJournalFault requires err to be the *CorruptError of the reset-journal
+// entry whose key's fingerprint is fp.
+func wantJournalFault(t *testing.T, err error, fp string) {
+	t.Helper()
+	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || !isCorruptRecord(err, bolttable.LibraryJournal) || ce.Key != fp {
+		t.Errorf("%v, want the CorruptRecord of the journal entry with key %s", err, fp)
+	}
+}
+
 // piecesValue is a journal value of the current layout, its first byte
 // lead, whose one finding of reason holds one piece of kind and side
 // naming name and revision in app.t.
@@ -115,14 +124,13 @@ func TestPendingResetsRefusesDamagedPieces(t *testing.T) {
 				}
 				return j.Put(good, v)
 			})
+			fp := fileFingerprint(t, path, good)
 			db, _ := openUnder(t, path, cl)
 			err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 				_, err := r.PendingResets()
 				return err
 			})
-			if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != bolttable.CorruptRecord {
-				t.Errorf("PendingResets = %v, want a *CorruptError CorruptRecord", err)
-			}
+			wantJournalFault(t, err, fp)
 		})
 	}
 	t.Run("a member piece reads", func(t *testing.T) {

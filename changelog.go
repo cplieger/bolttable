@@ -61,6 +61,11 @@ const revLimit = 1 << 63
 // reserved-mark revision ever recorded, 0 for none.
 type head struct{ rev, lastMark uint64 }
 
+// headFault is the error of a damaged head record.
+func headFault() *CorruptError {
+	return &CorruptError{Namespace: libraryName, Record: LibraryHead, What: CorruptRecord}
+}
+
 // readHead reads the head record of tx, zero when absent; a record that
 // is not 16 bytes, at or above 2^63, or whose lastmark is above its head
 // is damaged.
@@ -70,11 +75,11 @@ func readHead(tx *bbolt.Tx) (head, error) {
 		return head{}, nil
 	}
 	if len(b) != 16 {
-		return head{}, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return head{}, headFault()
 	}
 	h := head{rev: binary.BigEndian.Uint64(b), lastMark: binary.BigEndian.Uint64(b[8:])}
 	if h.rev >= revLimit || h.lastMark > h.rev {
-		return head{}, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return head{}, headFault()
 	}
 	return h, nil
 }

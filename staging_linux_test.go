@@ -1339,15 +1339,11 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 	})
 }
 
-// TestStagingFlagsCountersOverDamagedRows: a counter staging sums over a
-// table holding a row it skips as damaged is published with its drift flag
-// set and staging's sum over the rows that decode, and the open logs one
-// bolttable.drift.flagged line for the table, code upgrade_damaged, once
-// the commit point commits; Total then recounts and answers the damaged
-// row's *CorruptError. Rebuilt at a new revision once the row is gone, the
-// counter loses its flag. A commit point that fails logs no line; a
-// counter staged over a table with no damaged row keeps no flag and logs no
-// line.
+// TestStagingFlagsCountersOverDamagedRows: a counter staged over a table
+// holding a damaged row is published flagged over the readable rows' sum,
+// and its open logs one drift.flagged line, code upgrade_damaged, after the
+// commit; rebuilt once the row is gone, it loses the flag. A failed commit
+// logs nothing; a counter staged over clean rows is never flagged.
 func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 	for _, c := range []struct {
 		name            string
@@ -1365,17 +1361,17 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 				rows[2] = `{"meta":`
 			}
 			putRows(t, path, "app", "app.t", rows)
-			declare := func(rev string) (*bolttable.Schema, *bolttable.Counter[uint64, metaX]) {
+			declare := func(rev string, scale int64) (*bolttable.Schema, *bolttable.Counter[uint64, metaX]) {
 				s, tables := base.declare(t)
 				ct, err := bolttable.DefineCounter(tables["app.t"].(*bolttable.Table[uint64, metaX]), "sum_x", bolttable.CounterOptions{Revision: rev}, func(_ uint64, v *metaX) (int64, error) {
-					return int64(v.Meta.X), nil
+					return scale * int64(v.Meta.X), nil
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
 				return s, ct
 			}
-			s, ct := declare("c1")
+			s, ct := declare("c1", 1)
 			rec, l := newRecorder()
 			o := storeOptions()
 			o.Logger = l
@@ -1418,12 +1414,17 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 			writeEngine(t, path, func(tx *bbolt.Tx) error {
 				return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Delete(rowKey(2))
 			})
-			s, ct = declare("c2")
+			s, ct = declare("c2", 10)
 			db, err = bolttable.Open(t.Context(), path, s, o)
 			defer closeDB(t, wantStore(t, db, err))
-			if flagged(t, db, ct) || storedTotal(t, db, ct) != 5 || len(driftLines(rec)) != 1 {
-				t.Errorf("rebuilt over clean rows: flag %v, stored total %d, %d drift.flagged lines; want the flag cleared over 5 and no new line", flagged(t, db, ct), storedTotal(t, db, ct), len(driftLines(rec)))
+			if flagged(t, db, ct) || storedTotal(t, db, ct) != 50 || len(driftLines(rec)) != 1 {
+				t.Errorf("rebuilt over clean rows: flag %v, stored total %d, %d drift.flagged lines; want the flag cleared over 50 and no new line", flagged(t, db, ct), storedTotal(t, db, ct), len(driftLines(rec)))
 			}
+			view(t, db, func(r *bolttable.ReadTx) {
+				if total, err := ct.Total(r); err != nil || total != 50 {
+					t.Errorf("Total after the rebuild = %d, %v, want 50", total, err)
+				}
+			})
 		})
 	}
 }
@@ -2132,13 +2133,15 @@ func TestRecordsOnlyCommitTakesAnAttempt(t *testing.T) {
 			}
 			closeDB(t, db)
 			wantManifestOf(t, path, storedPair(), "app", nil)
-			var recorded uint64
+			var record []byte
+			var retired bool
 			readEngine(t, path, func(tx *bbolt.Tx) error {
-				recorded = binary.BigEndian.Uint64(tx.Bucket(bolttable.LibraryBucket).Get([]byte("attempts")))
+				lib := tx.Bucket(bolttable.LibraryBucket)
+				record, retired = bytes.Clone(lib.Get([]byte("attempts"))), lib.Bucket([]byte("retired")) != nil
 				return nil
 			})
-			if attempt != 5 || recorded != 5 || deletions.Load() != 0 {
-				t.Errorf("the drop's report names attempt %d, the attempts record %d, %d deletion transactions; want attempt 5 after 4, recorded, and nothing retired", attempt, recorded, deletions.Load())
+			if attempt != 5 || !bytes.Equal(record, binary.BigEndian.AppendUint64(nil, 5)) || retired || deletions.Load() != 0 {
+				t.Errorf("the drop's report names attempt %d, the attempts record %x, retired area %v, %d deletion transactions; want attempt 5 after 4, recorded in 8 bytes, and nothing retired", attempt, record, retired, deletions.Load())
 			}
 		})
 	}

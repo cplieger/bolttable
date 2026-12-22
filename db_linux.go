@@ -475,12 +475,11 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 	return err
 }
 
-// readState reads in tx what the open's report and admission need: the
-// pending resets it logs, whether the retired area's deletion and the log
-// trim are due, and the entries p's clears wrote. The commit point reads
-// it in its own transaction, and the planning read, with p nil, for a plan
-// that changes nothing, so no read after a committed upgrade can fail the
-// open.
+// readState reads in tx the open's UpgradeReport entries of p's clears,
+// the pending resets it logs, and whether the retired area's deletion and
+// the log trim are due. An upgrading open reads them in its commit point's
+// transaction, before the commit; one whose plan changes nothing, with p
+// nil, in its planning read.
 func (op *opening) readState(tx *bbolt.Tx, p *plan) (err error) {
 	op.pending = pendingResets(tx, op.schema)
 	if p != nil {

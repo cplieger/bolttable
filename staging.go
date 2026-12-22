@@ -534,8 +534,8 @@ func (p *plan) writeCounters(ph *physical) error {
 }
 
 // writeSums writes each of t's counters' totals from staging's sums. A sum
-// that skipped a damaged row is not the table's total, so over such a table
-// each counter gets its drift flag; otherwise its flag is deleted.
+// cannot hold a damaged row's weight, so over a table whose rows staging
+// skipped as damaged each counter gets its drift flag and Total recounts.
 func (t *stagedTable) writeSums(ph *physical) error {
 	if len(t.counters) == 0 {
 		return nil

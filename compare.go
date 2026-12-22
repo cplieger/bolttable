@@ -923,10 +923,8 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt
 }
 
 // write is the commit point's transaction after its attempt number. Each
-// bucket it moves is moved before any write into it or its descendants:
-// bbolt v1.5.1's MoveBucket (bucket.go) can drop the writes this
-// transaction made earlier to the moved bucket or its descendants
-// (TestMoveBucketDropsEarlierWrites).
+// bucket it moves is moved before any write into it or its descendants
+// (moveBucket).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)

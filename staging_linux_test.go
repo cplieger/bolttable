@@ -1343,7 +1343,7 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 // holding a damaged row is published flagged over the readable rows' sum,
 // and its open logs one drift.flagged line, code upgrade_damaged, after the
 // commit; rebuilt once the row is gone, it loses the flag. A failed commit
-// logs nothing; a counter staged over clean rows is never flagged.
+// emits no drift warning; a counter staged over clean rows is never flagged.
 func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 	for _, c := range []struct {
 		name            string

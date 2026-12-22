@@ -534,8 +534,8 @@ func (p *plan) writeCounters(ph *physical) error {
 }
 
 // writeSums writes each of t's counters' totals from staging's sums. A sum
-// cannot hold a damaged row's weight, so over a table whose rows staging
-// skipped as damaged each counter gets its drift flag and Total recounts.
+// cannot hold the weight of a row staging skipped as damaged, so over such
+// a table each counter gets its drift flag.
 func (t *stagedTable) writeSums(ph *physical) error {
 	if len(t.counters) == 0 {
 		return nil
@@ -547,7 +547,7 @@ func (t *stagedTable) writeSums(ph *physical) error {
 	damaged := t.damaged.Count > 0
 	for i, ct := range t.counters {
 		total, _ := t.sums[i].total(0)
-		if err := cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+		if err = cb.Put([]byte(ct.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 			return engineFault("write a counter total", err)
 		}
 		if damaged {

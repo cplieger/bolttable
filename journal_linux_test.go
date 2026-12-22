@@ -233,8 +233,12 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		return j.Put([]byte("no split"), []byte{0xff})
 	})
 	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
+	var byN *bolttable.Index[uint64, row]
 	build := revised(cl, "app.t", "b").declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
-		declareIndex(t, tables["app.u"], "by_n", "r1", false)
+		var err error
+		if byN, err = bolttable.DefineIndex(tables["app.u"], "by_n", bolttable.IndexOptions{Revision: "r1"}, rowEntries); err != nil {
+			t.Fatal(err)
+		}
 	})
 	l := newLive(t, path, build.schema(t), bolttable.Options{Name: "app"})
 	ran := false
@@ -265,13 +269,17 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 			t.Errorf("PendingResets = %v, want the damage's CorruptRecord", err)
 		}
 	})
-	closeDB(t, db)
-	readEngine(t, path, func(tx *bbolt.Tx) error {
-		if b := tx.Bucket([]byte("app")).Bucket([]byte("app.u")).Bucket([]byte("i:by_n")); b == nil || b.Stats().KeyN != 1 {
-			t.Error("app.u's index by_n does not hold one entry, want the staged build of its one row published")
+	view(t, db, func(r *bolttable.ReadTx) {
+		var hits []bolttable.IndexHit[uint64]
+		err := byN.Scan(r, bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
+			hits = append(hits, h)
+			return true, nil
+		})
+		if err != nil || len(hits) != 1 || string(hits[0].IndexKey) != "1" || hits[0].RowKey != 1 {
+			t.Errorf("by_n holds %+v (%v), want the staged entry 1 of row 1", hits, err)
 		}
-		return nil
 	})
+	closeDB(t, db)
 }
 
 func TestAckClearExact(t *testing.T) {

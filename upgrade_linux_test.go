@@ -1229,30 +1229,22 @@ func TestUpgradeReport(t *testing.T) {
 
 func TestUpgradeReportKeepsADeclaredTombstone(t *testing.T) {
 	stored, next := reportContracts()
-	next = next.with("app.t", func(d *ctable) {
+	kept := next.with("app.t", func(d *ctable) {
 		d.removals = append(slices.Clone(d.removals), bolttable.Removal{Kind: bolttable.RemoveCascade, Name: "back", Revision: "k0"})
 	})
 	path := createContract(t, stored)
 	putRows(t, path, "cache", "cache.c", map[uint64]string{1: `{"n":1}`})
-	db, err := openWith(t, path, next, bolttable.Options{})
+	db, err := openWith(t, path, kept, bolttable.Options{})
 	report := wantStore(t, db, err).UpgradeReport()
 	closeDB(t, db)
 	if !slices.Contains(report.Created, "app.t cascade back (revision k0)") || slices.Contains(report.Removed, "app.t cascade back (reserved under revision k0)") {
 		t.Errorf("Created = %q, Removed = %q; want the cascade created and its reservation, still declared, kept", report.Created, report.Removed)
 	}
-	db, err = openWith(t, path, reportedNext(t), bolttable.Options{})
+	db, err = openWith(t, path, revised(next, "cache.c", "c"), bolttable.Options{})
 	if r := wantStore(t, db, err).UpgradeReport(); !slices.Contains(r.Removed, "app.t cascade back (reserved under revision k0)") {
 		t.Errorf("a build that no longer declares the tombstone reports Removed = %q, want the stored reservation withdrawn", r.Removed)
 	}
 	closeDB(t, db)
-}
-
-// reportedNext is reportContracts' next build with cache.c's revision
-// moved on, so its open clears cache.c again.
-func reportedNext(t *testing.T) contract {
-	t.Helper()
-	_, next := reportContracts()
-	return revised(next, "cache.c", "c")
 }
 
 func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {

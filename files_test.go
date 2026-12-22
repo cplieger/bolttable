@@ -60,9 +60,6 @@ func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
 	}
 }
 
-// TestOpenRefusesBigEndian runs every entry point on a path in an empty
-// directory of a big-endian host and requires an error matching
-// errors.ErrUnsupported and an empty directory.
 func TestOpenRefusesBigEndian(t *testing.T) {
 	restore := bolttable.SetHostLittleEndian(false)
 	defer restore()

@@ -1105,10 +1105,6 @@ func TestNoReadAfterTheCommitPoint(t *testing.T) {
 	}
 }
 
-// reportContracts are TestUpgradeReport's stored and next builds; the
-// next changes app.t's structures, app.u's descriptor and drops, app.v's
-// name and app.t's cascades, creates app.w and extra.e, and clears
-// cache.c, whose index and drop come with its clear.
 func reportContracts() (stored, next contract) {
 	stored = contract{
 		namespaces: []cns{{id: "app"}, {id: "cache", clearable: true}},
@@ -1229,6 +1225,21 @@ func TestUpgradeReport(t *testing.T) {
 		t.Errorf("the next clear's report = %+v, want Attempt 2, app.x created and the stored reservations not listed again", again)
 	}
 	closeDB(t, db)
+}
+
+func TestUpgradeReportKeepsADeclaredTombstone(t *testing.T) {
+	stored, next := reportContracts()
+	next = next.with("app.t", func(d *ctable) {
+		d.removals = append(slices.Clone(d.removals), bolttable.Removal{Kind: bolttable.RemoveCascade, Name: "back", Revision: "k0"})
+	})
+	path := createContract(t, stored)
+	putRows(t, path, "cache", "cache.c", map[uint64]string{1: `{"n":1}`})
+	db, err := openWith(t, path, next, bolttable.Options{})
+	report := wantStore(t, db, err).UpgradeReport()
+	closeDB(t, db)
+	if !slices.Contains(report.Created, "app.t cascade back (revision k0)") || slices.Contains(report.Removed, "app.t cascade back (reserved under revision k0)") {
+		t.Errorf("Created = %q, Removed = %q; want the cascade created and its reservation, still declared, kept", report.Created, report.Removed)
+	}
 }
 
 func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {

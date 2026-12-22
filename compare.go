@@ -773,6 +773,7 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 		if same, _ := m.withStoredFormats(stored).encode(); !bytes.Equal(same, was) {
 			p.manifests[ns.id], _ = m.encode()
 			p.changes.recorded = append(p.changes.recorded, c.recorded(ns, m, rules)...)
+			p.changes.removed = append(p.changes.removed, c.withdrawn(ns, stored, m, rules)...)
 		}
 	}
 	p.changes = c.changes(p, rules)

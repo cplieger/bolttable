@@ -266,6 +266,12 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		}
 	})
 	closeDB(t, db)
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		if b := tx.Bucket([]byte("app")).Bucket([]byte("app.u")).Bucket([]byte("i:by_n")); b == nil || b.Stats().KeyN == 0 {
+			t.Error("app.u's index by_n holds no entry, want the staged build published")
+		}
+		return nil
+	})
 }
 
 func TestAckClearExact(t *testing.T) {

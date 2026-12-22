@@ -105,7 +105,7 @@ func (u *UpgradeReport) clone() UpgradeReport {
 type changeLists struct{ created, rebuilt, removed, recorded []string }
 
 func (c *comparison) changes(p *plan, rules carryRules) changeLists {
-	ch := changeLists{recorded: p.changes.recorded}
+	ch := changeLists{recorded: p.changes.recorded, removed: p.changes.removed}
 	for _, d := range p.created {
 		ch.created = append(ch.created, d.qualified())
 	}
@@ -146,7 +146,7 @@ func (c *comparison) staged(t *stagedTable, ch *changeLists) {
 func (c *comparison) cascadeChanges(rules carryRules, ch *changeLists) {
 	for _, d := range c.s.tables {
 		if st, ok := c.kept(d, rules); ok {
-			c.declaredCascadeChanges(d, st, rules, ch)
+			c.declaredCascadeChanges(d, st, ch)
 		}
 	}
 	for ns, m := range c.ns {
@@ -158,18 +158,33 @@ func (c *comparison) cascadeChanges(rules carryRules, ch *changeLists) {
 	}
 }
 
-// declaredCascadeChanges adds each cascade of the kept table d that the
-// file does not store, and the stored reservation a cascade redeclared
-// over a cleared child withdraws.
-func (c *comparison) declaredCascadeChanges(d *tableDef, st storedTable, rules carryRules, ch *changeLists) {
+func (c *comparison) declaredCascadeChanges(d *tableDef, st storedTable, ch *changeLists) {
 	for _, cs := range d.cascades {
 		if !holds(st.m.cascades, cs.identity()) {
 			ch.created = append(ch.created, d.qualified()+" "+c.s.render(new(d.cascadePiece(cs))))
 		}
-		if rules.redeclared[string(cascadeReservation(cs))] && holds(st.m.cascadeReservations, cascadeReservation(cs)) {
-			ch.removed = append(ch.removed, d.qualified()+" "+c.s.reserved(new(d.cascadePiece(cs))))
+	}
+}
+
+// withdrawn names each cascade reservation of a kept parent that stored
+// holds and written drops.
+func (c *comparison) withdrawn(ns *Namespace, stored, written *manifest, rules carryRules) []string {
+	var out []string
+	for _, rec := range stored.cascadeReservations {
+		if holds(written.cascadeReservations, rec) {
+			continue
+		}
+		r := byteReader{b: rec}
+		r.byte1()
+		r.byte1()
+		name, revision, parent := r.str(), r.str(), r.str()
+		if d := c.s.tableOf(ns.id, parent); d != nil {
+			if _, ok := c.kept(d, rules); ok {
+				out = append(out, d.qualified()+" "+c.s.reserved(&piece{kind: pieceCascade, ns: ns.id, name: name, revision: revision}))
+			}
 		}
 	}
+	return out
 }
 
 func (c *comparison) removedCascade(ns string, id []byte, rules carryRules) (string, bool) {
@@ -190,10 +205,6 @@ func (s *Schema) reserved(p *piece) string {
 	return r.render(p, FindingReserved)
 }
 
-// recorded names what a commit point writing written records for ns's
-// kept tables: each table whose stored declaration it rewrites, beside
-// its structures, reservations and generation, and each of the build's
-// reservations the file does not hold.
 func (c *comparison) recorded(ns *Namespace, written *manifest, rules carryRules) []string {
 	var out []string
 	for _, d := range c.s.tables {

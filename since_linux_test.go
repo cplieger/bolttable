@@ -141,7 +141,7 @@ func TestSinceRange(t *testing.T) {
 // of the library record rec.
 func isCorruptRecord(err error, rec bolttable.LibraryRecord) bool {
 	var ce *bolttable.CorruptError
-	return errors.As(err, &ce) && ce.What == bolttable.CorruptRecord && ce.Namespace == "bolttable" && ce.Record == rec
+	return errors.As(err, &ce) && ce.What == bolttable.CorruptRecord && ce.Namespace == "bolttable" && ce.Table == "" && ce.Record == rec
 }
 
 // isCorrupt reports whether err is a *CorruptError of what.

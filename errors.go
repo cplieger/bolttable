@@ -186,13 +186,10 @@ var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 // bytes an operation needs.
 var ErrNoSpace = errors.New("bolttable: not enough free space")
 
-// CorruptError reports stored bytes that do not decode, or a derived
-// structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes: a location is the name of
-// the build's declaration there, a LibraryRecord, or "[*]" where the build
-// declares none.
-// Subject holds the row's prefix and stored key and is never formatted. It
-// does not wrap the codec's error.
+// CorruptError reports stored damage or a derived structure that
+// contradicts its rows. It matches ErrCorrupt and omits codec errors.
+// Locations use declared names, LibraryRecord constants or "[*]".
+// Subject alone can hold stored bytes. It is never formatted.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
@@ -283,10 +280,9 @@ const (
 	CorruptPage          CorruptWhat = "page check failed"
 )
 
-// LibraryRecord names the record of the library's own bucket that a
-// *CorruptError with What CorruptRecord found damaged: the key it is
-// stored under. Its only values are the Library constants of this
-// package; an app may switch on them.
+// LibraryRecord identifies a record by its key in the library bucket. A
+// nonempty CorruptError.Record returned by the library is one of the
+// constants below.
 type LibraryRecord string
 
 // The library records a *CorruptError names.
@@ -299,7 +295,7 @@ const (
 	LibraryStaging        LibraryRecord = "staging"    // the upgrade's staged structures
 	LibraryRetired        LibraryRecord = "retired"    // the retired areas awaiting deletion
 	LibraryHead           LibraryRecord = "head"       // the change log's head record
-	LibraryJournal        LibraryRecord = "journal"    // a reset-journal entry; Key is its key's fingerprint
+	LibraryJournal        LibraryRecord = "journal"    // the reset journal
 	LibraryStamp          LibraryRecord = "stamp"      // the last commit stamp
 )
 

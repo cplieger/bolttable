@@ -38,6 +38,26 @@ func init() {
 		entries := pendingOf(t, db)
 		closeDB(t, db)
 		return fmt.Errorf("entries %+v, stored %q", entries, journalBytes(t, path))
+	}}, storedBytesCase{"a reset-journal entry that does not split", func(t *testing.T, marker string, logger *slog.Logger) error {
+		cl := clearable()
+		path := createContract(t, cl)
+		writeEngine(t, path, func(tx *bbolt.Tx) error {
+			j, err := tx.Bucket(bolttable.LibraryBucket).CreateBucketIfNotExists([]byte("journal"))
+			if err != nil {
+				return err
+			}
+			return j.Put([]byte(marker), []byte(marker))
+		})
+		db, err := bolttable.Open(t.Context(), path, cl.schema(t), bolttable.Options{Name: "app", Logger: logger})
+		closeAtEnd(t, wantStore(t, db, err))
+		err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
+			_, err := r.PendingResets()
+			return err
+		})
+		if !isCorruptRecord(err, bolttable.LibraryJournal) {
+			t.Fatalf("PendingResets = %v, want the journal entry's CorruptRecord", err)
+		}
+		return err
 	}})
 }
 
@@ -248,10 +268,10 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		return nil
 	})
 	err := l.Open(t.Context())
-	if ran {
-		t.Fatal("the Live's open ran its hook over a damaged journal")
-	}
 	wantJournalFault(t, err, damagedFP)
+	if ran {
+		t.Error("the Live's open ran its hook over a damaged journal")
+	}
 	if err == nil || !strings.Contains(err.Error(), "(bolttable.journal, key "+damagedFP+")") {
 		t.Errorf("the Live's open = %v, want its text to name the journal entry", err)
 	}

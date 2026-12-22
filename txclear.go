@@ -234,6 +234,9 @@ func (c *comparison) undeclaredCascades() {
 // transaction's first reserved revision.
 func (tx *Tx) applyClear(p *plan) error {
 	btx := tx.phys.tx
+	if err := p.takeAttempt(btx.Bucket(libraryBucket)); err != nil {
+		return err
+	}
 	seqs, err := p.moveCleared(btx)
 	if err != nil {
 		return err

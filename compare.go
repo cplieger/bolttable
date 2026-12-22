@@ -892,28 +892,39 @@ func unionRecords(a, b [][]byte) [][]byte {
 var commitPointStatsHook func(bbolt.TxStats)
 
 // commitPoint applies p in one library write transaction, which ctx stops
-// before its commit; a plan that changes nothing writes nothing, and ctx
-// ended by then still stops the open before its admission.
-func commitPoint(ctx context.Context, u *upgrading, p *plan) error {
+// before its commit, and runs read in it after p's writes; a plan that
+// changes nothing writes nothing, and ctx ended by then still stops the
+// open before its admission. It answers the drift flags the transaction
+// wrote once it committed.
+func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt.Tx) error) ([]driftFlag, error) {
 	if p.empty() {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	var committed *physical
 	err := u.tx(ctx, seam.StepCommit, 0, func(ph *physical) error {
 		committed = ph
 		ph.writes++
-		return p.write(ph)
+		if err := p.takeAttempt(ph.tx.Bucket(libraryBucket)); err != nil {
+			return err
+		}
+		if err := p.write(ph); err != nil {
+			return err
+		}
+		_, err := guardRead(func() (struct{}, error) { return struct{}{}, read(ph.tx) })
+		return err
 	})
-	if err == nil && commitPointStatsHook != nil {
+	if err != nil {
+		return nil, err
+	}
+	if commitPointStatsHook != nil {
 		commitPointStatsHook(committed.tx.Stats())
 	}
-	return err
+	return committed.flagged, nil
 }
 
-// write is the commit point's transaction. Its moves come first: bbolt
-// v1.5.1's MoveBucket (bucket.go) can drop the writes this transaction made
-// earlier to the moved bucket or its descendants
-// (TestMoveBucketDropsEarlierWrites).
+// write is the commit point's transaction after its attempt number. Each
+// bucket it moves is moved before any write into it or its descendants
+// (moveBucket).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)

@@ -29,7 +29,8 @@ type opening struct {
 	ef      *os.File // the descriptor the engine took
 	ws      *writeState
 	plan    *plan          // the planning read's
-	cleared []JournalEntry // the entries its commit point wrote, read back
+	cleared []JournalEntry // the entries its commit point wrote
+	pending [][2]string    // the pending resets it logs, by table and reason
 	reach   []PathReach    // Report.Reach's entries
 	live    *Live          // the Live the open serves, whose lease it runs under
 	abs     string
@@ -41,7 +42,7 @@ type opening struct {
 	pgSize  int            // the engine's page size
 	owned   bool
 	retired bool // retired/ holds something after the upgrade
-	logTrim bool // the log holds an entry at or below head − retention after the commit point
+	logTrim bool // the change log's trim is due after the upgrade
 }
 
 // openStore runs the open's file steps, with the new store's steps for
@@ -394,6 +395,9 @@ func (op *opening) planningRead() error {
 			earlier = lib.Get(attemptKeyName) != nil
 			p, err = compare(tx, op.schema, manifests)
 		}
+		if err == nil && p.empty() {
+			err = op.readState(tx, nil)
+		}
 		return err
 	})
 	if err != nil {
@@ -419,7 +423,8 @@ func (op *opening) planningRead() error {
 		}
 		return err
 	}
-	return op.readBack(p)
+	logPending(op.logger, op.pending)
+	return nil
 }
 
 // upgrade runs the upgrade's steps after the plan: an earlier attempt
@@ -429,13 +434,15 @@ func (op *opening) planningRead() error {
 // next open.
 func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 	if earlier {
-		if err := u.retire(); err != nil {
+		moved, err := u.retire()
+		if err != nil {
 			return err
 		}
+		op.retired = op.retired || moved
 	}
 	err := op.apply(u, p)
 	if err != nil && !u.halt && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
-		if rerr := u.retire(); rerr != nil {
+		if _, rerr := u.retire(); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}
@@ -461,25 +468,28 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 		}
 		op.copy = c
 	}
-	return commitPoint(op.ctx, u, p)
+	flagged, err := commitPoint(op.ctx, u, p, func(tx *bbolt.Tx) error { return op.readState(tx, p) })
+	for _, f := range flagged {
+		eventDriftFlagged.log(op.logger, f.table, f.code)
+	}
+	return err
 }
 
-func (op *opening) readBack(p *plan) error {
-	var pending [][2]string
-	err := readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
-		pending = pendingResets(tx, op.schema)
-		if op.cleared, derr = p.clearedEntries(tx, op.schema); derr != nil {
-			return derr
+// readState reads in tx the open's UpgradeReport entries of p's clears,
+// the pending resets it logs, and whether the retired area's deletion and
+// the log trim are due. An upgrading open reads them in its commit point's
+// transaction, before the commit; one whose plan changes nothing, with p
+// nil, in its planning read.
+func (op *opening) readState(tx *bbolt.Tx, p *plan) (err error) {
+	op.pending = pendingResets(tx, op.schema)
+	if p != nil {
+		if op.cleared, err = p.clearedEntries(tx, op.schema); err != nil {
+			return err
 		}
-		op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
-		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
-		return derr
-	})
-	if err != nil {
-		return err
 	}
-	logPending(op.logger, pending)
-	return nil
+	op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
+	op.logTrim, err = logTrimDue(tx, op.opts.retention())
+	return err
 }
 
 // readLibrary runs read in one read transaction of e. read calls no app

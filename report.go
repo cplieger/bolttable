@@ -56,14 +56,17 @@ type UpgradeReport struct {
 	// Copy is the path of the copy the open took
 	// (<private>/copies/old-<n>), or empty.
 	Copy string
-	// Created, Rebuilt and Removed name tables and structures in
-	// SchemaGolden's form ("grelot.work.tasks", "grelot.work.tasks index
-	// by_project (revision k2)"), sorted. A created or cleared table is
-	// listed alone: its structures come with it. A stored name or revision
-	// the build does not declare reads [*].
+	// Created names the tables the open created and the structures it
+	// added to a kept table, Rebuilt the structures it rebuilt over a kept
+	// table where the file held one of that name and family (counter, or
+	// index), Removed the structures and reservations it took off a kept
+	// table: "app.tasks", "app.tasks index by_project (revision k2)",
+	// sorted. A stored name or revision the build does not declare reads
+	// [*]. Cleared covers the cleared tables.
 	Created, Rebuilt, Removed []string
-	// Recorded names the tables whose stored descriptor the open replaced,
-	// and each reservation it recorded, in the same form, sorted.
+	// Recorded names each kept table whose stored declaration the open
+	// rewrote (its descriptor, name, Silent, Sealed or clear group) and
+	// each reservation it recorded on one, in the same form, sorted.
 	Recorded []string
 	// Cleared holds the journal entries the open's clears wrote, each with
 	// its reason and typed findings (JournalEntry.Findings).
@@ -99,13 +102,8 @@ func (u *UpgradeReport) clone() UpgradeReport {
 	return c
 }
 
-// changeLists are a plan's UpgradeReport.Created, Rebuilt, Removed and
-// Recorded.
 type changeLists struct{ created, rebuilt, removed, recorded []string }
 
-// changes names, sorted, the tables p creates and what it creates,
-// rebuilds and removes on the tables the open keeps, beside the records
-// p's manifests gathered.
 func (c *comparison) changes(p *plan, rules carryRules) changeLists {
 	ch := changeLists{recorded: p.changes.recorded}
 	for _, d := range p.created {
@@ -125,14 +123,15 @@ func (c *comparison) changes(p *plan, rules carryRules) changeLists {
 }
 
 // kept answers d's stored table when the open keeps it: stored at d's
-// place and not cleared.
+// place and not cleared. A created or cleared table's structures and
+// reservations come with it, so no list names them.
 func (c *comparison) kept(d *tableDef, rules carryRules) (storedTable, bool) {
 	st, ok := c.storedAt(d)
 	return st, ok && rules.cleared[d.id] == nil
 }
 
-// staged adds each structure staging builds on t's table to ch: rebuilt
-// where the file stores one at its storage, else created.
+// staged counts a structure as rebuilt where the file stores one at its
+// storage, both index kinds sharing i:<name>.
 func (c *comparison) staged(t *stagedTable, ch *changeLists) {
 	st, _ := c.storedAt(t.d)
 	for _, id := range t.ids() {
@@ -144,16 +143,10 @@ func (c *comparison) staged(t *stagedTable, ch *changeLists) {
 	}
 }
 
-// cascadeChanges adds to ch each declared cascade of a kept parent that
-// its stored namespace does not hold, and each stored cascade of a kept
-// parent that a tombstone removes.
 func (c *comparison) cascadeChanges(rules carryRules, ch *changeLists) {
 	for _, d := range c.s.tables {
-		st, ok := c.kept(d, rules)
-		for _, cs := range d.cascades {
-			if ok && !holds(st.m.cascades, cs.identity()) {
-				ch.created = append(ch.created, d.qualified()+" "+c.s.render(new(d.cascadePiece(cs))))
-			}
+		if st, ok := c.kept(d, rules); ok {
+			c.declaredCascadeChanges(d, st, rules, ch)
 		}
 	}
 	for ns, m := range c.ns {
@@ -165,8 +158,20 @@ func (c *comparison) cascadeChanges(rules carryRules, ch *changeLists) {
 	}
 }
 
-// removedCascade names the stored cascade id of namespace ns when a
-// tombstone removes it from a kept parent.
+// declaredCascadeChanges adds each cascade of the kept table d that the
+// file does not store, and the stored reservation a cascade redeclared
+// over a cleared child withdraws.
+func (c *comparison) declaredCascadeChanges(d *tableDef, st storedTable, rules carryRules, ch *changeLists) {
+	for _, cs := range d.cascades {
+		if !holds(st.m.cascades, cs.identity()) {
+			ch.created = append(ch.created, d.qualified()+" "+c.s.render(new(d.cascadePiece(cs))))
+		}
+		if rules.redeclared[string(cascadeReservation(cs))] && holds(st.m.cascadeReservations, cascadeReservation(cs)) {
+			ch.removed = append(ch.removed, d.qualified()+" "+c.s.reserved(new(d.cascadePiece(cs))))
+		}
+	}
+}
+
 func (c *comparison) removedCascade(ns string, id []byte, rules carryRules) (string, bool) {
 	name, parent, revision := cascadeFields(id)
 	d := c.s.tableOf(ns, parent)
@@ -179,12 +184,16 @@ func (c *comparison) removedCascade(ns string, id []byte, rules carryRules) (str
 	return d.qualified() + " " + c.s.render(&piece{kind: pieceCascade, ns: ns, table: string(id), name: name, revision: revision}), true
 }
 
-// removalWords name a Removal's kind in a reservation.
-var removalWords = map[RemovalKind]string{RemoveIndex: "unique index", RemoveCascade: "cascade", RemoveExpiry: "expiry"}
+// reserved prints p as a reservation.
+func (s *Schema) reserved(p *piece) string {
+	r := renderer{s: s}
+	return r.render(p, FindingReserved)
+}
 
 // recorded names what a commit point writing written records for ns's
-// kept tables with no data step: each table whose stored descriptor it
-// replaces, and each of the build's reservations the file does not hold.
+// kept tables: each table whose stored declaration it rewrites, beside
+// its structures, reservations and generation, and each of the build's
+// reservations the file does not hold.
 func (c *comparison) recorded(ns *Namespace, written *manifest, rules carryRules) []string {
 	var out []string
 	for _, d := range c.s.tables {
@@ -192,31 +201,44 @@ func (c *comparison) recorded(ns *Namespace, written *manifest, rules carryRules
 		if d.ns != ns || !ok {
 			continue
 		}
-		w := written.tables[slices.IndexFunc(written.tables, func(e tableEntry) bool { return e.id == d.id })]
-		if w.descFormat != st.entry.descFormat || !bytes.Equal(w.desc, st.entry.desc) {
+		i := slices.IndexFunc(written.tables, func(e tableEntry) bool { return e.id == d.id })
+		w, wr := &written.tables[i], &written.records[i]
+		if !w.sameDeclaration(st.entry) || wr.name != st.rec.name || wr.silent != st.rec.silent || wr.sealed != st.rec.sealed {
 			out = append(out, d.qualified())
 		}
-		out = append(out, d.reservationsAdded(st)...)
+		out = append(out, c.reservationsAdded(d, st)...)
 	}
 	return out
 }
 
+// sameDeclaration compares e and o but for their structures and
+// reservations.
+func (e *tableEntry) sameDeclaration(o *tableEntry) bool {
+	return e.keyFormat == o.keyFormat && e.keyRevision == o.keyRevision && e.valueFormat == o.valueFormat && e.valueRevision == o.valueRevision &&
+		e.clearGroup == o.clearGroup && e.descFormat == o.descFormat && e.prefix == o.prefix && bytes.Equal(e.desc, o.desc)
+}
+
 // reservationsAdded names each reservation d's removals and drops record
 // that st does not hold.
-func (d *tableDef) reservationsAdded(st storedTable) []string {
+func (c *comparison) reservationsAdded(d *tableDef, st storedTable) []string {
 	var out []string
 	for _, r := range d.removals {
 		rec, stored := removalRecord(r.Kind, r.Name, r.Revision), st.entry.reservations
-		if r.Kind == RemoveCascade {
+		p := piece{kind: pieceDerived, side: 'u', ns: d.ns.id, table: d.id, name: r.Name, revision: r.Revision}
+		switch r.Kind {
+		case RemoveCascade:
 			rec, stored = appendString(rec, d.id), st.m.cascadeReservations
+			p = piece{kind: pieceCascade, ns: d.ns.id, name: r.Name, revision: r.Revision}
+		case RemoveExpiry:
+			p = literal("expiry " + r.Name + " (reserved under revision " + r.Revision + ")")
 		}
 		if !holds(stored, rec) {
-			out = append(out, d.qualified()+" "+removalWords[r.Kind]+" "+r.Name+" (reserved under revision "+r.Revision+")")
+			out = append(out, d.qualified()+" "+c.s.reserved(&p))
 		}
 	}
 	for _, dr := range d.dropped {
 		if dr.Revision == d.valueRevision && !holds(st.entry.reservations, dropRecord(dr)) {
-			out = append(out, d.qualified()+" member "+dr.Path.String()+" (reserved under revision "+dr.Revision+")")
+			out = append(out, d.qualified()+" "+reservedMember(dr.Path, dr.Revision))
 		}
 	}
 	return out

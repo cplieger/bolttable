@@ -237,10 +237,12 @@ func (d *tableDef) reservations() (table, namespace [][]byte) {
 	return table, namespace
 }
 
-// dropRecord is the reservation record of dr: its typed path, then its
-// revision.
 func dropRecord(dr Dropped) []byte {
 	return appendString(appendString([]byte{recordDrop}, dr.Path.segs), dr.Revision)
+}
+
+func reservedMember(p Path, revision string) string {
+	return "member " + p.String() + " (reserved under revision " + revision + ")"
 }
 
 // removalRecord is the reservation record of a removal of kind, name and

@@ -167,8 +167,6 @@ func cascadeEnds(id []byte) (parent, child string) {
 	return r.str(), r.str()
 }
 
-// cascadeFields answers the name, parent table ID and revision of the
-// stored cascade identity id.
 func cascadeFields(id []byte) (name, parent, revision string) {
 	r := byteReader{b: id}
 	name, parent = r.str(), r.str()

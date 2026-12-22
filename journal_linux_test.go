@@ -219,10 +219,8 @@ func TestJournalSurvivesCrash(t *testing.T) {
 	}
 }
 
-// TestDamagedJournalLeavesTheUpgradeCommitted: a Live whose hook report
-// meets a journal entry that does not split fails its open after the
-// upgrade committed, and the file stays whole: the next open upgrades
-// nothing, the clear holds and the damage still answers.
+// The hook report is read after the commit point, so the upgrade stays
+// committed when it fails.
 func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
@@ -234,7 +232,10 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		}
 		return j.Put([]byte("no split"), []byte{0xff})
 	})
-	build := revised(cl, "app.t", "b")
+	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
+	build := revised(cl, "app.t", "b").declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareIndex(t, tables["app.u"], "by_n", "r1", false)
+	})
 	l := newLive(t, path, build.schema(t), bolttable.Options{Name: "app"})
 	ran := false
 	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error {
@@ -249,8 +250,11 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 	if err := l.Close(closeContext(t)); err != nil {
 		t.Fatal(err)
 	}
+	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
+		t.Errorf("the failed Live left %v, want its upgrade finished", left)
+	}
 	db, tables := openUnder(t, path, build)
-	if r := db.UpgradeReport(); r.Attempt != 0 || r.Cleared != nil {
+	if r := db.UpgradeReport(); r.Attempt != 0 || r.Cleared != nil || r.Created != nil {
 		t.Errorf("the next open's report = %+v, want no upgrade", r)
 	}
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -262,9 +266,6 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 		}
 	})
 	closeDB(t, db)
-	if left := libraryKeys(t, path, "attempt", "staging"); left["attempt"] || left["staging"] {
-		t.Errorf("the file holds %v, want no attempt in progress", left)
-	}
 }
 
 func TestAckClearExact(t *testing.T) {

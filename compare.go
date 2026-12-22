@@ -576,7 +576,7 @@ func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
 			segs := m.path.segments()
 			if len(segs) >= len(reserved) && slices.EqualFunc(segs[:len(reserved)], reserved, func(a, b string) bool { return sameSegment(a, b, true) }) {
 				at := Path{segs: joinSegments(segs[:len(reserved)])}
-				decl := "member " + at.String() + " (reserved under revision " + revision + ")"
+				decl := reservedMember(at, revision)
 				if c.clearableBoth(d) {
 					decl += ": change the value revision of " + d.id + " in this release, or declare the member under a new path"
 				}
@@ -770,10 +770,9 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 		}
 		m.carry(stored, rules)
 		was, _ := stored.encode()
-		k := m.withStoredFormats(stored)
-		if same, _ := k.encode(); !bytes.Equal(same, was) {
+		if same, _ := m.withStoredFormats(stored).encode(); !bytes.Equal(same, was) {
 			p.manifests[ns.id], _ = m.encode()
-			p.changes.recorded = append(p.changes.recorded, c.recorded(ns, k, rules)...)
+			p.changes.recorded = append(p.changes.recorded, c.recorded(ns, m, rules)...)
 		}
 	}
 	p.changes = c.changes(p, rules)

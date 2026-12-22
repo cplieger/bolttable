@@ -166,12 +166,10 @@ func (c *comparison) declaredCascadeChanges(d *tableDef, st storedTable, ch *cha
 	}
 }
 
-// withdrawn names each cascade reservation of a kept parent that stored
-// holds and written drops.
 func (c *comparison) withdrawn(ns *Namespace, stored, written *manifest, rules carryRules) []string {
 	var out []string
 	for _, rec := range stored.cascadeReservations {
-		if holds(written.cascadeReservations, rec) {
+		if _, ok := slices.BinarySearchFunc(written.cascadeReservations, rec, bytes.Compare); ok {
 			continue
 		}
 		r := byteReader{b: rec}

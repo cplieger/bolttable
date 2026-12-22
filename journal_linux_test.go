@@ -267,8 +267,8 @@ func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 	})
 	closeDB(t, db)
 	readEngine(t, path, func(tx *bbolt.Tx) error {
-		if b := tx.Bucket([]byte("app")).Bucket([]byte("app.u")).Bucket([]byte("i:by_n")); b == nil || b.Stats().KeyN == 0 {
-			t.Error("app.u's index by_n holds no entry, want the staged build published")
+		if b := tx.Bucket([]byte("app")).Bucket([]byte("app.u")).Bucket([]byte("i:by_n")); b == nil || b.Stats().KeyN != 1 {
+			t.Error("app.u's index by_n does not hold one entry, want the staged build of its one row published")
 		}
 		return nil
 	})

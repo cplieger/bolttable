@@ -137,8 +137,9 @@ func TestLibraryUpdateAloneChangesNoDescriptor(t *testing.T) {
 	}
 	build := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})}
 	db, err := openWith(t, path, build, bolttable.Options{})
-	if r := wantStore(t, db, err).UpgradeReport(); !slices.Contains(r.Recorded, "app.app.t") {
-		t.Errorf("Recorded = %q, want app.t, whose descriptor the rewrite records in d2", r.Recorded)
+	const kept = "app.app.t"
+	if r := wantStore(t, db, err).UpgradeReport(); !slices.Contains(r.Recorded, kept) {
+		t.Errorf("Recorded = %q, want %s, whose descriptor the rewrite records in d2", r.Recorded, kept)
 	}
 	closeDB(t, db)
 	if f := storedFormat(t, path, "app", "app.v"); f != 2 {

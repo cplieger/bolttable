@@ -1240,6 +1240,19 @@ func TestUpgradeReportKeepsADeclaredTombstone(t *testing.T) {
 	if !slices.Contains(report.Created, "app.t cascade back (revision k0)") || slices.Contains(report.Removed, "app.t cascade back (reserved under revision k0)") {
 		t.Errorf("Created = %q, Removed = %q; want the cascade created and its reservation, still declared, kept", report.Created, report.Removed)
 	}
+	db, err = openWith(t, path, reportedNext(t), bolttable.Options{})
+	if r := wantStore(t, db, err).UpgradeReport(); !slices.Contains(r.Removed, "app.t cascade back (reserved under revision k0)") {
+		t.Errorf("a build that no longer declares the tombstone reports Removed = %q, want the stored reservation withdrawn", r.Removed)
+	}
+	closeDB(t, db)
+}
+
+// reportedNext is reportContracts' next build with cache.c's revision
+// moved on, so its open clears cache.c again.
+func reportedNext(t *testing.T) contract {
+	t.Helper()
+	_, next := reportContracts()
+	return revised(next, "cache.c", "c")
 }
 
 func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {

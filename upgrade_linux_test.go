@@ -1105,17 +1105,74 @@ func TestNoReadAfterTheCommitPoint(t *testing.T) {
 	}
 }
 
+func reportContracts() (stored, next contract) {
+	stored = contract{
+		namespaces: []cns{{id: "app"}, {id: "cache", clearable: true}},
+		tables: []ctable{
+			{ns: "app", id: "app.t", name: "t", prefix: 1, rev: "a", removals: []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "back", Revision: "k0"}}},
+			{ns: "app", id: "app.u", name: "u", prefix: 2, rev: "a"},
+			{ns: "app", id: "app.v", name: "v", prefix: 6, rev: "a"},
+			{ns: "cache", id: "cache.c", name: "c", prefix: 3, rev: "a"},
+		},
+	}
+	stored = stored.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		for _, ix := range []struct {
+			name   string
+			unique bool
+		}{{"by_n", false}, {"old", false}, {"old2", false}, {"uniq", true}, {"swap", true}} {
+			declareIndex(t, tables["app.t"], ix.name, "r1", ix.unique)
+		}
+		declareCounter(t, tables["app.t"], "re_ct", "r1")
+		declareCascade(t, tables["app.t"], tables["app.u"], "gone", "k1")
+		declareIndex(t, tables["cache.c"], "cidx", "r1", false)
+	})
+	next = revised(stored, "cache.c", "b").with("cache.c", func(d *ctable) {
+		d.drops = []bolttable.Dropped{{Path: bolttable.Member("gone"), Revision: "b+j1"}}
+	}).with("app.t", func(d *ctable) {
+		d.removals = []bolttable.Removal{
+			{Kind: bolttable.RemoveIndex, Name: "uniq", Revision: "r1"},
+			{Kind: bolttable.RemoveIndex, Name: "swap", Revision: "r1"},
+			{Kind: bolttable.RemoveCascade, Name: "gone", Revision: "k1"},
+		}
+	}).with("app.u", func(d *ctable) {
+		d.value = jsonValue[moreMembers]()
+		d.drops = []bolttable.Dropped{{Path: bolttable.Member("hold"), Revision: "a+j1"}, {Path: bolttable.Member("stale"), Revision: "z+j1"}}
+	}).with("app.v", func(d *ctable) { d.name = "v2" })
+	next.namespaces = append(next.namespaces, cns{id: "extra"})
+	next.tables = append(next.tables, ctable{ns: "app", id: "app.w", name: "w", prefix: 4, rev: "a"}, ctable{ns: "extra", id: "extra.e", name: "e", prefix: 5, rev: "a"})
+	next = next.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
+		declareIndex(t, tables["app.t"], "by_n", "r2", false)
+		declareIndex(t, tables["app.t"], "swap", "r2", false)
+		declareCounter(t, tables["app.t"], "total", "c1")
+		declareCounter(t, tables["app.t"], "re_ct", "r2")
+		declareCascade(t, tables["app.t"], tables["app.w"], "own", "k1")
+		declareCascade(t, tables["app.t"], tables["cache.c"], "back", "k0")
+	})
+	return stored, next
+}
+
 func TestUpgradeReport(t *testing.T) {
-	cl := clearable()
-	path := createContract(t, cl)
-	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-	db, err := openWith(t, path, revised(cl, "app.t", "b"), bolttable.Options{})
+	stored, next := reportContracts()
+	path := createContract(t, stored)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`, 2: `{"n":2}`})
+	putRows(t, path, "app", "app.u", map[uint64]string{1: `{"n":1}`})
+	putRows(t, path, "cache", "cache.c", map[uint64]string{1: `{"n":1}`})
+	db, err := openWith(t, path, next, bolttable.Options{})
 	if err != nil {
-		t.Fatalf("the clear: %v", err)
+		t.Fatalf("the upgrade: %v", err)
 	}
 	report, pending := db.UpgradeReport(), pendingOf(t, db)
+	for _, l := range [][]string{report.Created, report.Rebuilt, report.Removed, report.Recorded} {
+		if len(l) > 0 {
+			l[0] = "changed"
+		}
+	}
+	if again := db.UpgradeReport(); slices.Contains(slices.Concat(again.Created, again.Rebuilt, again.Removed, again.Recorded), "changed") {
+		t.Error("UpgradeReport answers the DB's own slices, want copies")
+	}
+	report = db.UpgradeReport()
 	closeDB(t, db)
-	db, _ = openUnder(t, path, revised(cl, "app.t", "b"))
+	db, _ = openUnder(t, path, next)
 	quiet := db.UpgradeReport()
 	closeDB(t, db)
 	copies, err := bolttable.Copies(path, nil)
@@ -1128,16 +1185,66 @@ func TestUpgradeReport(t *testing.T) {
 	if report.Copy != copies[0].Path {
 		t.Errorf("Copy = %q, want %q", report.Copy, copies[0].Path)
 	}
-	if len(report.Cleared) != 1 || len(pending) != 1 || report.Cleared[0].Table != "app.t" || report.Cleared[0].Reason != bolttable.ClearCodec ||
+	for _, f := range []struct {
+		name      string
+		got, want []string
+	}{
+		{"Created", report.Created, []string{"app.t cascade back (revision k0)", "app.t cascade own (revision k1)", "app.t counter total (revision c1)", "app.w", "extra.e"}},
+		{"Rebuilt", report.Rebuilt, []string{"app.t counter re_ct (revision r2)", "app.t index by_n (revision r2)", "app.t index swap (revision r2)"}},
+		{"Removed", report.Removed, []string{
+			"app.t cascade back (reserved under revision k0)", "app.t cascade gone (revision k1)",
+			"app.t index [*] (revision [*])", "app.t index [*] (revision [*])", "app.t unique index uniq (revision r1)",
+		}},
+		{"Recorded", report.Recorded, []string{
+			"app.t cascade gone (reserved under revision k1)", "app.t unique index swap (reserved under revision r1)",
+			"app.t unique index uniq (reserved under revision r1)", "app.u", `app.u member "hold" (reserved under revision a+j1)`, "app.v2",
+		}},
+	} {
+		if !slices.Equal(f.got, f.want) {
+			t.Errorf("%s = %q, want %q", f.name, f.got, f.want)
+		}
+	}
+	if len(report.Cleared) != 1 || len(pending) != 1 || report.Cleared[0].Table != "cache.c" || report.Cleared[0].Reason != bolttable.ClearCodec ||
 		report.Cleared[0].Generation != pending[0].Generation || len(report.Cleared[0].Findings) == 0 {
-		t.Errorf("Cleared = %+v, want app.t's codec entry with its findings, as the open's PendingResets holds it (%+v)", report.Cleared, pending)
+		t.Errorf("Cleared = %+v, want cache.c's codec entry with its findings, as the open's PendingResets holds it (%+v)", report.Cleared, pending)
 	}
-	if quiet.Attempt != 0 || quiet.Copy != "" || quiet.Cleared != nil {
-		t.Errorf("a quiet open's report = %+v, want Attempt 0, no Copy, no Cleared", quiet)
+	if len(report.Damaged) != 0 {
+		t.Errorf("Damaged = %+v, want none", report.Damaged)
 	}
-	if next := clearWith(t, path, revised(cl, "app.t", "b"), "c", 0); next.Attempt != 2 {
-		t.Errorf("the next clear's Attempt = %d, want 2", next.Attempt)
+	if quiet.Attempt != 0 || quiet.Copy != "" || quiet.Cleared != nil || quiet.Created != nil || quiet.Rebuilt != nil || quiet.Removed != nil || quiet.Recorded != nil {
+		t.Errorf("a quiet open's report = %+v, want it empty", quiet)
 	}
+	putRows(t, path, "cache", "cache.c", map[uint64]string{2: `{"n":2}`})
+	later := revised(next, "cache.c", "c")
+	later.tables = append(later.tables, ctable{ns: "app", id: "app.x", name: "x", prefix: 7, rev: "a"})
+	db, err = openWith(t, path, later, bolttable.Options{})
+	if err != nil {
+		t.Fatalf("the next clear: %v", err)
+	}
+	if again := db.UpgradeReport(); again.Attempt != 2 || !slices.Equal(again.Created, []string{"app.x"}) || again.Removed != nil || again.Recorded != nil {
+		t.Errorf("the next clear's report = %+v, want Attempt 2, app.x created and the stored reservations not listed again", again)
+	}
+	closeDB(t, db)
+}
+
+func TestUpgradeReportKeepsADeclaredTombstone(t *testing.T) {
+	stored, next := reportContracts()
+	kept := next.with("app.t", func(d *ctable) {
+		d.removals = append(slices.Clone(d.removals), bolttable.Removal{Kind: bolttable.RemoveCascade, Name: "back", Revision: "k0"})
+	})
+	path := createContract(t, stored)
+	putRows(t, path, "cache", "cache.c", map[uint64]string{1: `{"n":1}`})
+	db, err := openWith(t, path, kept, bolttable.Options{})
+	report := wantStore(t, db, err).UpgradeReport()
+	closeDB(t, db)
+	if !slices.Contains(report.Created, "app.t cascade back (revision k0)") || slices.Contains(report.Removed, "app.t cascade back (reserved under revision k0)") {
+		t.Errorf("Created = %q, Removed = %q; want the cascade created and its reservation, still declared, kept", report.Created, report.Removed)
+	}
+	db, err = openWith(t, path, revised(next, "cache.c", "c"), bolttable.Options{})
+	if r := wantStore(t, db, err).UpgradeReport(); !slices.Contains(r.Removed, "app.t cascade back (reserved under revision k0)") {
+		t.Errorf("a build that no longer declares the tombstone reports Removed = %q, want the stored reservation withdrawn", r.Removed)
+	}
+	closeDB(t, db)
 }
 
 func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {

@@ -229,12 +229,20 @@ func (d *tableDef) reservations() (table, namespace [][]byte) {
 	}
 	for _, dr := range d.dropped {
 		if dr.Revision == d.valueRevision {
-			table = append(table, appendString(appendString([]byte{recordDrop}, dr.Path.segs), dr.Revision))
+			table = append(table, dropRecord(dr))
 		}
 	}
 	slices.SortFunc(table, bytes.Compare)
 	slices.SortFunc(namespace, bytes.Compare)
 	return table, namespace
+}
+
+func dropRecord(dr Dropped) []byte {
+	return appendString(appendString([]byte{recordDrop}, dr.Path.segs), dr.Revision)
+}
+
+func reservedMember(p Path, revision string) string {
+	return "member " + p.String() + " (reserved under revision " + revision + ")"
 }
 
 // removalRecord is the reservation record of a removal of kind, name and

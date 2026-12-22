@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"bytes"
 	"context"
 	"slices"
 )
@@ -55,6 +56,18 @@ type UpgradeReport struct {
 	// Copy is the path of the copy the open took
 	// (<private>/copies/old-<n>), or empty.
 	Copy string
+	// Created names the tables the open created and the structures it
+	// added to a kept table, Rebuilt the structures it rebuilt over a kept
+	// table where the file held one of that name and family (counter, or
+	// index), Removed the structures and reservations it took off a kept
+	// table: "app.tasks", "app.tasks index by_project (revision k2)",
+	// sorted. A stored name or revision the build does not declare reads
+	// [*]. Cleared covers the cleared tables.
+	Created, Rebuilt, Removed []string
+	// Recorded names each kept table whose stored declaration the open
+	// rewrote (its descriptor, name, Silent, Sealed or clear group) and
+	// each reservation it recorded on one, in the same form, sorted.
+	Recorded []string
 	// Cleared holds the journal entries the open's clears wrote, each with
 	// its reason and typed findings (JournalEntry.Findings).
 	Cleared []JournalEntry
@@ -77,14 +90,167 @@ type DamagedRows struct {
 // copies.
 func (db *DB) UpgradeReport() UpgradeReport { return db.upgrade.clone() }
 
-func (u UpgradeReport) clone() UpgradeReport {
-	damaged := make([]DamagedRows, 0, len(u.Damaged))
+func (u *UpgradeReport) clone() UpgradeReport {
+	c := *u
+	c.Damaged = make([]DamagedRows, 0, len(u.Damaged))
 	for _, d := range u.Damaged {
 		d.Keys = slices.Clone(d.Keys)
-		damaged = append(damaged, d)
+		c.Damaged = append(c.Damaged, d)
 	}
-	u.Cleared, u.Damaged = cloneEntries(u.Cleared), damaged
-	return u
+	c.Cleared = cloneEntries(u.Cleared)
+	c.Created, c.Rebuilt, c.Removed, c.Recorded = slices.Clone(u.Created), slices.Clone(u.Rebuilt), slices.Clone(u.Removed), slices.Clone(u.Recorded)
+	return c
+}
+
+type changeLists struct{ created, rebuilt, removed, recorded []string }
+
+func (c *comparison) changes(p *plan, rules carryRules) changeLists {
+	ch := changeLists{recorded: p.changes.recorded, removed: p.changes.removed}
+	for _, d := range p.created {
+		ch.created = append(ch.created, d.qualified())
+	}
+	for _, t := range p.staged {
+		c.staged(t, &ch)
+	}
+	for _, ds := range p.dropped {
+		ch.removed = append(ch.removed, ds.d.qualified()+" "+c.s.render(new(ds.d.derivedPiece(ds.id))))
+	}
+	c.cascadeChanges(rules, &ch)
+	for _, l := range []*[]string{&ch.created, &ch.rebuilt, &ch.removed, &ch.recorded} {
+		slices.Sort(*l)
+	}
+	return ch
+}
+
+// kept answers d's stored table when the open keeps it: stored at d's
+// place and not cleared. A created or cleared table's structures and
+// reservations come with it, so no list names them.
+func (c *comparison) kept(d *tableDef, rules carryRules) (storedTable, bool) {
+	st, ok := c.storedAt(d)
+	return st, ok && rules.cleared[d.id] == nil
+}
+
+// staged counts a structure as rebuilt where the file stores one at its
+// storage, both index kinds sharing i:<name>.
+func (c *comparison) staged(t *stagedTable, ch *changeLists) {
+	st, _ := c.storedAt(t.d)
+	for _, id := range t.ids() {
+		list := &ch.created
+		if slices.ContainsFunc(st.entry.derived, func(s derivedID) bool { return s.name == id.name && (s.kind == 'c') == (id.kind == 'c') }) {
+			list = &ch.rebuilt
+		}
+		*list = append(*list, t.d.qualified()+" "+c.s.render(new(t.d.derivedPiece(id))))
+	}
+}
+
+func (c *comparison) cascadeChanges(rules carryRules, ch *changeLists) {
+	for _, d := range c.s.tables {
+		if st, ok := c.kept(d, rules); ok {
+			c.declaredCascadeChanges(d, st, ch)
+		}
+	}
+	for ns, m := range c.ns {
+		for _, id := range m.cascades {
+			if text, ok := c.removedCascade(ns, id, rules); ok {
+				ch.removed = append(ch.removed, text)
+			}
+		}
+	}
+}
+
+func (c *comparison) declaredCascadeChanges(d *tableDef, st storedTable, ch *changeLists) {
+	for _, cs := range d.cascades {
+		if !holds(st.m.cascades, cs.identity()) {
+			ch.created = append(ch.created, d.qualified()+" "+c.s.render(new(d.cascadePiece(cs))))
+		}
+	}
+}
+
+func (c *comparison) withdrawn(ns *Namespace, stored, written *manifest, rules carryRules) []string {
+	var out []string
+	for _, rec := range stored.cascadeReservations {
+		if _, ok := slices.BinarySearchFunc(written.cascadeReservations, rec, bytes.Compare); ok {
+			continue
+		}
+		r := byteReader{b: rec}
+		r.byte1()
+		r.byte1()
+		name, revision, parent := r.str(), r.str(), r.str()
+		if d := c.s.tableOf(ns.id, parent); d != nil {
+			if _, ok := c.kept(d, rules); ok {
+				out = append(out, d.qualified()+" "+c.s.reserved(&piece{kind: pieceCascade, ns: ns.id, name: name, revision: revision}))
+			}
+		}
+	}
+	return out
+}
+
+func (c *comparison) removedCascade(ns string, id []byte, rules carryRules) (string, bool) {
+	name, parent, revision := cascadeFields(id)
+	d := c.s.tableOf(ns, parent)
+	if d == nil || !rules.removed[string(id)] {
+		return "", false
+	}
+	if _, ok := c.kept(d, rules); !ok {
+		return "", false
+	}
+	return d.qualified() + " " + c.s.render(&piece{kind: pieceCascade, ns: ns, table: string(id), name: name, revision: revision}), true
+}
+
+// reserved prints p as a reservation.
+func (s *Schema) reserved(p *piece) string {
+	r := renderer{s: s}
+	return r.render(p, FindingReserved)
+}
+
+func (c *comparison) recorded(ns *Namespace, written *manifest, rules carryRules) []string {
+	var out []string
+	for _, d := range c.s.tables {
+		st, ok := c.kept(d, rules)
+		if d.ns != ns || !ok {
+			continue
+		}
+		i := slices.IndexFunc(written.tables, func(e tableEntry) bool { return e.id == d.id })
+		w, wr := &written.tables[i], &written.records[i]
+		if !w.sameDeclaration(st.entry) || wr.name != st.rec.name || wr.silent != st.rec.silent || wr.sealed != st.rec.sealed {
+			out = append(out, d.qualified())
+		}
+		out = append(out, c.reservationsAdded(d, st)...)
+	}
+	return out
+}
+
+// sameDeclaration compares e and o but for their structures and
+// reservations.
+func (e *tableEntry) sameDeclaration(o *tableEntry) bool {
+	return e.keyFormat == o.keyFormat && e.keyRevision == o.keyRevision && e.valueFormat == o.valueFormat && e.valueRevision == o.valueRevision &&
+		e.clearGroup == o.clearGroup && e.descFormat == o.descFormat && e.prefix == o.prefix && bytes.Equal(e.desc, o.desc)
+}
+
+// reservationsAdded names each reservation d's removals and drops record
+// that st does not hold.
+func (c *comparison) reservationsAdded(d *tableDef, st storedTable) []string {
+	var out []string
+	for _, r := range d.removals {
+		rec, stored := removalRecord(r.Kind, r.Name, r.Revision), st.entry.reservations
+		p := piece{kind: pieceDerived, side: 'u', ns: d.ns.id, table: d.id, name: r.Name, revision: r.Revision}
+		switch r.Kind {
+		case RemoveCascade:
+			rec, stored = appendString(rec, d.id), st.m.cascadeReservations
+			p = piece{kind: pieceCascade, ns: d.ns.id, name: r.Name, revision: r.Revision}
+		case RemoveExpiry:
+			p = literal("expiry " + r.Name + " (reserved under revision " + r.Revision + ")")
+		}
+		if !holds(stored, rec) {
+			out = append(out, d.qualified()+" "+c.s.reserved(&p))
+		}
+	}
+	for _, dr := range d.dropped {
+		if dr.Revision == d.valueRevision && !holds(st.entry.reservations, dropRecord(dr)) {
+			out = append(out, d.qualified()+" "+reservedMember(dr.Path, dr.Revision))
+		}
+	}
+	return out
 }
 
 func (r *Report) clone() Report {

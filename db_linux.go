@@ -423,9 +423,9 @@ func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 		op.retired = op.retired || moved
 	}
 	err := op.apply(u, p)
-	// After a simulated crash or a fenced commit outcome, leave staging for
-	// the next open. Another write could reuse pages still referenced by
-	// the durable meta.
+	// Stop upgrade writes after a halt or engine abandonment. Leave any
+	// surviving attempt for the next open. See durableMeta for the risk
+	// of reusing pages after an unknown commit.
 	if err != nil && !u.halt && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
 		if _, rerr := u.retire(); rerr != nil {
 			err = errors.Join(err, rerr)

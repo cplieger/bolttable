@@ -185,6 +185,7 @@ func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
 	if d.copyValue {
 		value = owned(value, "value")
 	}
+	// Give canonical decode the same non-nil empty value as a stored row read.
 	if value == nil {
 		value = []byte{}
 	}
@@ -194,9 +195,10 @@ func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
 	return value, nil
 }
 
-// owned copies an app encoder's result, since bbolt keeps a Put's slices
-// until the transaction ends (v1.5.1 bucket.go, Put) and the encoder may
-// write to them after it returns.
+// owned copies an app encoder's result, since bbolt v1.5.1's Bucket.Put
+// keeps its slices until the transaction ends and the encoder may write
+// to them after it returns.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/bucket.go
 func owned(b []byte, which string) []byte {
 	if codecCopyHook != nil {
 		codecCopyHook(which)

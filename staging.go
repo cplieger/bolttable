@@ -316,9 +316,9 @@ func (d *tableDef) stagingRefusal(id derivedID, cbe *CallbackError) refusedError
 	return refusedError{&ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}}
 }
 
-// halt: a simulated crash or a fenced commit outcome, after which the
-// open writes nothing more on its engine (opening.upgrade). See
-// opening.planningRead for close-error handling when unknown is set.
+// halt records a simulated crash or an interrupted or unknown commit.
+// See opening.upgrade for retirement after a halt.
+// See opening.planningRead for close errors when unknown is set.
 type upgrading struct {
 	h       *handle
 	halt    bool

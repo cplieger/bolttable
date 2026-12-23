@@ -21,7 +21,8 @@ type Space struct {
 }
 
 // Keep the checked or creation page size so Space avoids the page-zero
-// access in bbolt v1.5.1's DB.Info (db.go).
+// access in bbolt v1.5.1's DB.Info.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 type dataFile struct {
 	f        *os.File
 	path     string

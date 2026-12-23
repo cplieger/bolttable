@@ -3,8 +3,9 @@ package bolttable
 import "go.etcd.io/bbolt"
 
 // Probe after rollback while the caller excludes other writers.
-// The read observes the mapped meta. A failed probe leaves the
-// outcome unknown.
+// bbolt's meta writes and mmap share the page cache, so the probe can
+// see a write that never synced. A failed probe leaves the outcome
+// unknown.
 // See https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go (DB.meta).
 func metaBefore(e *bbolt.DB, attempted int) bool {
 	served, ok := servedID(e)

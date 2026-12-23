@@ -54,8 +54,8 @@ const (
 	HolderMaintenance HolderKind = "maintenance" // another Open, Reopen or Close, or a library goroutine
 )
 
-// Resolve caller PCs only in drain reports to avoid stack symbolization
-// during admission.
+// Capture caller PCs at admission and resolve them when holder.report
+// needs a fallback label.
 type holder struct {
 	started time.Time
 	pin     *pinState // leave uses this pin to release the call's in-flight reference
@@ -123,8 +123,8 @@ func (h *handle) drain(ctx context.Context, op string) error {
 	h.draining, h.idle, h.stop = false, nil, make(chan struct{})
 	err := &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
 	h.mu.Unlock()
-	// Reopen admission and release h.mu before resuming workers, which take
-	// the same lock and reject an active drain.
+	// Clear draining before h.resume so spawnLocked can start workers.
+	// Release h.mu first because resumeMaintenance acquires it synchronously.
 	if h.resume != nil {
 		h.resume()
 	}

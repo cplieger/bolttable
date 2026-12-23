@@ -47,8 +47,6 @@ func (as openAs) health() *WriteHealth {
 	return &WriteHealth{}
 }
 
-// The hook sees the operation takeSlot names before the slot select,
-// even when the slot is free.
 var slotWaitHook func(op string)
 
 // Close calls the hook after any engine close attempt and before
@@ -317,6 +315,7 @@ func (l *Live) current() (*DB, error) {
 // reports the final state.
 func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	me := newHolder(ctx, HolderMaintenance)
+	// Call slotWaitHook before the select so tests observe attempts that never wait.
 	if slotWaitHook != nil {
 		slotWaitHook(op)
 	}

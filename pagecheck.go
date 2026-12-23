@@ -13,6 +13,7 @@ import (
 // bucket.go). The module runs on little-endian hosts only, where bbolt
 // writes every field little-endian, so a file a big-endian host wrote
 // fails the meta check.
+// https://github.com/etcd-io/bbolt/tree/v1.5.1/internal/common
 const (
 	pageHeaderSize   = 16
 	elementSize      = 16 // a branch and a leaf element are both 16 bytes
@@ -99,8 +100,9 @@ func readAt(r io.ReaderAt, buf []byte, off uint64) error {
 	return free(err)
 }
 
-// Use the same meta choice as bbolt v1.5.1 (db.go). Reject either read
+// Use the same meta choice as bbolt v1.5.1 (DB.meta). Reject either read
 // failure because the engine rereads both pages after validation.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	var reads [2]metaRead
 	ps, ok, err := metaPageSize(r, size)
@@ -137,8 +139,9 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	return fileMeta{}, reads, invalidFile(checkMeta, "no valid meta page at page size %d", ps)
 }
 
-// Follow bbolt v1.5.1's probe offsets (db.go, getPageSize). Skip the
-// host page-size fallback so a file without valid meta is refused.
+// Follow bbolt v1.5.1's probe offsets (DB.getPageSize). Skip the host
+// page-size fallback so a file without valid meta is refused.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err error) {
 	var buf [pageHeaderSize + metaSize]byte
 	if size >= engineFirstMeta {
@@ -381,7 +384,8 @@ func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
 }
 
 // Reject an empty branch because bbolt v1.5.1's cursor assumes a first
-// element (cursor.go, goToFirstElementOnTheStack).
+// element (Cursor.goToFirstElementOnTheStack).
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/cursor.go
 func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error) {
 	n, err := elementCount(page)
 	if err != nil {

@@ -85,8 +85,8 @@ func fileError(check FileCheck, path string, err error) *FileError {
 // Pass no text exceptions to pathfree.Free because foreign errors can name paths.
 func free(err error) error { return pathfree.Free(err, freeSentinels, nil) }
 
-// Projection keeps these errors as themselves. A wrapped one left out
-// projects to the sentinels it wraps and loses its own fixed text.
+// Keep fixed, path-free errors by identity so projection preserves
+// their messages.
 var freeSentinels = []error{
 	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,

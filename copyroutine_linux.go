@@ -117,8 +117,8 @@ func endedBy(ctx context.Context, err error) bool {
 	return end != nil && err != nil && only(err)
 }
 
-// Include AllocSize for bbolt v1.5.1's growth headroom on mappings
-// over 1 GiB (DB.grow and DB.growSize).
+// Budget AllocSize because bbolt v1.5.1 adds it when growing a file
+// whose mapping exceeds AllocSize (DB.grow and DB.growSize).
 // https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	ps := int64(src.Info().PageSize)

@@ -133,8 +133,8 @@ func (db *DB) commit(p *physical, library bool) (*delivery, error) {
 
 func (db *DB) attempt(p *physical, library bool) {
 	p.inStep = true
-	// Defer place before writing the stamp so every exit rolls back as
-	// needed and publishes the delivery and any fence.
+	// Defer DB.place before writing the stamp so early exits still run
+	// commit cleanup and publish any required delivery or fence.
 	defer db.place(p, library)
 	if err := p.writeStamp(); err != nil {
 		p.res = commitResult{state: commitRejected, err: err}
@@ -283,9 +283,9 @@ var errHookNoCommit = errors.New("the commit hook answered without the engine's 
 
 var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a test fault)", ErrCommitUnknown)
 
-// Exclude other writers through classification so metaBefore can use
-// the predecessor as proof. Roll back a no-write transaction because
-// bbolt v1.5.1 Commit still writes the freelist and meta pages.
+// See metaBefore for the writer-exclusion requirement.
+// Roll back a no-write transaction because bbolt v1.5.1 Commit still
+// writes the freelist and meta pages.
 // https://github.com/etcd-io/bbolt/blob/v1.5.1/tx.go
 func (h *handle) commit(p *physical, library bool) {
 	if p.writes == 0 {
@@ -395,8 +395,7 @@ func faultCatch(f func()) (faulted bool, pe *PanicError) {
 
 var faultHook func(site string)
 
-// A callback's memory-fault panic becomes ErrReadFault if it reaches this
-// guard.
+// A callback panic matched by isFault is classified as ErrReadFault here.
 func guardFault(site string, do func() error) error {
 	var err error
 	faulted, pe := faultCatch(func() {

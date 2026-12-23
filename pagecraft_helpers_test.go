@@ -13,6 +13,7 @@ import (
 // The page layout of bbolt v1.5.1 (internal/common/page.go, meta.go,
 // bucket.go), written here from the engine's source so the crafted files
 // do not depend on the code under test.
+// https://github.com/etcd-io/bbolt/tree/v1.5.1/internal/common
 const (
 	craftPageSize = 4096
 	branchFlag    = 0x01

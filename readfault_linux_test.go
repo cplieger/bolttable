@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -89,10 +90,11 @@ func wantAsks(t *testing.T, rf *readFaults, want bolttabletest.Read, n int) {
 	}
 }
 
-// wantContexts fails the test unless every ask rf saw got ctx.
-func wantContexts(t *testing.T, rf *readFaults, ctx context.Context) {
+// wantContexts fails the test unless ctxs, the contexts of a phase's asks,
+// are all ctx.
+func wantContexts(t *testing.T, ctxs []context.Context, ctx context.Context) {
 	t.Helper()
-	if len(rf.ctxs) == 0 || slices.ContainsFunc(rf.ctxs, func(c context.Context) bool { return c != ctx }) {
+	if len(ctxs) == 0 || slices.ContainsFunc(ctxs, func(c context.Context) bool { return c != ctx }) {
 		t.Error("the hook did not get the transaction's context at every ask")
 	}
 }
@@ -179,7 +181,7 @@ func TestFaultsReadFailsEachRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantAsks(t, rf, c.want, c.asks)
-				wantContexts(t, rf, r.Context())
+				wantContexts(t, rf.ctxs, r.Context())
 			})
 		})
 		t.Run(c.want.Call+" in View", func(t *testing.T) {
@@ -205,7 +207,7 @@ func TestFaultsReadFailsEachRead(t *testing.T) {
 				if answered {
 					t.Error("the failed read answered a result")
 				}
-				wantContexts(t, rf, tx.Context())
+				wantContexts(t, rf.ctxs, tx.Context())
 				if tx.Err() != nil {
 					t.Errorf("Err = %v after a read fault, want nil", tx.Err())
 				}
@@ -227,10 +229,10 @@ func TestFaultsReadFailsALaterAccessOfOneRead(t *testing.T) {
 		rf := &readFaults{}
 		f := faultedFixture(t, rf)
 		rf.failing(failNth("Index.Row", 2))
-		_, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
+		v, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 		wantReadFault(t, err)
-		if found {
-			t.Error("the failed read found the row")
+		if found || !reflect.DeepEqual(v, user{}) {
+			t.Error("the failed read answered the row")
 		}
 		wantAsks(t, rf, bolttabletest.Read{Call: "Index.Row", Namespace: "app", Table: "users", Index: "by_email"}, 2)
 	})
@@ -429,7 +431,7 @@ func TestWithReadFaultFailsAReadOnlyOpensRead(t *testing.T) {
 		if found || !reflect.DeepEqual(v, user{}) {
 			t.Error("the failed read answered a row")
 		}
-		wantContexts(t, rf, r.Context())
+		wantContexts(t, rf.ctxs, r.Context())
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -458,7 +460,11 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 					t.Fatalf("%d results, %v, want the one row", n, err)
 				}
 				wantAsks(t, rf, want, c.asks)
-				wantContexts(t, rf, r.Context())
+				wantContexts(t, rf.ctxs, r.Context())
+				h, found, err := bolttable.GetBlobHeader(f.blobs, r, []byte("k"))
+				if err != nil || !found || h.Size != 1 || !h.Base.Equal(blobBase) || h.SHA256 != sha256.Sum256([]byte("p")) {
+					t.Errorf("header %+v, %v, %v, want the stored one", h, found, err)
+				}
 			})
 			rf = &readFaults{}
 			f = newBlobFixture(t, faultedOptions(rf), 0)
@@ -470,12 +476,14 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 				if n != c.fail-1 {
 					t.Errorf("%d results, want the %d before the failed step", n, c.fail-1)
 				}
-				wantContexts(t, rf, r.Context())
+				wantContexts(t, rf.ctxs, r.Context())
 			})
 			wantAsks(t, rf, want, c.fail)
 			rf.failing(failNth(c.call, c.fail+len(rf.of(c.call))))
+			before := len(rf.ctxs)
 			if err := update(t, f.db, func(tx *bolttable.Tx) error {
 				n, err := c.read(f, tx.Read())
+				wantContexts(t, rf.ctxs[before:], tx.Context())
 				wantReadFault(t, err)
 				if n != c.fail-1 {
 					t.Errorf("%d results, want the %d before the failed step", n, c.fail-1)
@@ -497,7 +505,6 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 	}
 }
 
-// getBlobHeader answers 1 for a header read with any field set.
 func getBlobHeader(f *blobFixture, r *bolttable.ReadTx) (int, error) {
 	h, found, err := bolttable.GetBlobHeader(f.blobs, r, []byte("k"))
 	if found || h.Size != 0 || !h.Base.IsZero() || h.SHA256 != [32]byte{} {

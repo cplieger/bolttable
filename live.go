@@ -315,7 +315,8 @@ func (l *Live) current() (*DB, error) {
 // reports the final state.
 func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	me := newHolder(ctx, HolderMaintenance)
-	// Call slotWaitHook before the select so tests observe attempts that never wait.
+	// Call slotWaitHook before the select so tests observe attempts that
+	// never wait.
 	if slotWaitHook != nil {
 		slotWaitHook(op)
 	}

@@ -190,8 +190,8 @@ func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) 
 }
 
 // Check contract differences, pending clears and blocked steps in that
-// order before reporting a table absent. A table can be blocked by a
-// required unique-index build even when its codecs match.
+// order before reporting a table absent. Matching codecs alone cannot
+// establish readability. See declaredStructure for the unique-index check.
 func (g *readGate) table(d *tableDef) (absent bool, err error) {
 	if g.ce != nil && slices.ContainsFunc(g.ce.Differences, func(df Difference) bool {
 		return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)

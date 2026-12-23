@@ -37,7 +37,7 @@ type turn struct {
 	err   error
 	seen  func() // a test's hook for the transaction, run once the writer is released
 	rows  int    // attempted removals, counted on success
-	done  bool   // a successful turn found no remaining work, including a no-write turn
+	done  bool   // no work is left after a successful turn, a no-write one included
 	final bool   // err ends the work for good: a simulated crash, or the open's fence
 }
 

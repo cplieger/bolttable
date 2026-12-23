@@ -195,9 +195,9 @@ func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
 	return value, nil
 }
 
-// owned copies an app encoder's result, since bbolt v1.5.1's Bucket.Put
-// keeps its slices until the transaction ends and the encoder may write
-// to them after it returns.
+// App encoders can reuse their buffers after returning. Keep the encoded
+// key stable for derivation and the value stable for bbolt v1.5.1's
+// Bucket.Put, which retains the value bytes until the transaction ends.
 // https://github.com/etcd-io/bbolt/blob/v1.5.1/bucket.go
 func owned(b []byte, which string) []byte {
 	if codecCopyHook != nil {

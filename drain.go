@@ -54,8 +54,6 @@ const (
 	HolderMaintenance HolderKind = "maintenance" // another Open, Reopen or Close, or a library goroutine
 )
 
-// Capture caller PCs at admission and resolve them when holder.report
-// needs a fallback label.
 type holder struct {
 	started time.Time
 	pin     *pinState // leave uses this pin to release the call's in-flight reference
@@ -65,6 +63,8 @@ type holder struct {
 	n       int
 }
 
+// Save unresolved caller PCs for unlabeled holders so only holder.report
+// pays for symbolization.
 func newHolder(ctx context.Context, kind HolderKind) *holder {
 	c := &holder{kind: kind, label: labelOf(ctx), started: time.Now()}
 	if c.label == "" {

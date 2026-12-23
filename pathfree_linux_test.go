@@ -664,8 +664,9 @@ type closeFaults []error
 func (c closeFaults) Error() string   { return errors.Join(c...).Error() }
 func (c closeFaults) Unwrap() []error { return c }
 
-// Model a filesafe sync WriteError (v1.3.0-dev.16, errors.go) so the
-// test exercises a path exposed by Name even when Error hides it.
+// Model a filesafe v1.3.0-dev.16 sync WriteError so the test exercises a
+// path exposed by Name even when Error hides it.
+// https://github.com/cplieger/go/blob/filesafe/v1.3.0-dev.16/filesafe/errors.go
 type syncFailure struct {
 	name string
 	err  error

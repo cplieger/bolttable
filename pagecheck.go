@@ -190,8 +190,9 @@ func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool, error
 	return m, ok, nil
 }
 
-// Match bbolt v1.5.1 meta validation (internal/common/meta.go) so page
-// checks use the same validity criteria as the engine.
+// Match bbolt v1.5.1 meta validation (Meta.Validate) so page checks use
+// the same validity criteria as the engine.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/internal/common/meta.go
 func decodeMeta(page []byte) (rawMeta, bool) {
 	b := page[pageHeaderSize : pageHeaderSize+metaSize]
 	h := fnv.New64a()

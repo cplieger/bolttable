@@ -104,11 +104,8 @@ func wantContexts(t *testing.T, ctxs []context.Context, ctx context.Context) {
 	}
 }
 
-// readCase is one read call of the faulted fixture: read runs it in r and
-// reports whether it answered anything but its zero result (a callback
-// call included) and whether it answered every part of the stored
-// answer, which it does when nothing fails; asks is how many accesses it
-// then makes.
+// readCase is one read of the faulted fixture; a callback visit counts as
+// an answer.
 type readCase struct {
 	read func(f *fixture, r *bolttable.ReadTx) (answered, stored bool, err error)
 	want bolttabletest.Read
@@ -403,6 +400,7 @@ func TestFaultsReadFailsAStoredPendingReset(t *testing.T) {
 		if stored, err = r.PendingResets(); err != nil || len(stored) == 0 {
 			t.Fatalf("%d entries, %v; want the pending ones", len(stored), err)
 		}
+		wantContexts(t, rf.ctxs, r.Context())
 	})
 	wantAsks(t, rf, want, 1)
 	rf.failing(failCall(want.Call))
@@ -423,6 +421,7 @@ func TestFaultsReadFailsAStoredPendingReset(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Update = %v, want its acknowledgements to commit", err)
 	}
+	wantAsks(t, rf, want, 1)
 	rf.failing(nil)
 	if e := pendingOf(t, db); len(e) != 0 {
 		t.Errorf("entries %v after the Update acknowledged them, want none", e)
@@ -642,23 +641,23 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 	scanAll := blobHeaderRead{call: "ScanBlobHeaders", run: scanBlobHeaders(true)}
 	getK2 := blobHeaderRead{call: "GetBlobHeader", found: true, run: getBlobHeader("k2")}
 	for _, c := range []struct {
-		read     blobHeaderRead
-		back     blobHeaderRead // reads the Update's row back
-		backSeen []seenHeader
-		name     string
-		asks     int // when nothing fails, on the one-row fixture
-		fail     int // the failing ask, from 1
-		backAsks int
+		read         blobHeaderRead
+		readBack     blobHeaderRead
+		readBackSeen []seenHeader
+		name         string
+		asks         int // when nothing fails, on the one-row fixture
+		fail         int // the failing ask, from 1
+		readBackAsks int
 	}{
 		{
 			name: "GetBlobHeader", asks: 1, fail: 1, read: blobHeaderRead{call: "GetBlobHeader", found: true, run: getBlobHeader("k")},
-			back: getK2, backAsks: 1, backSeen: []seenHeader{k2},
+			readBack: getK2, readBackAsks: 1, readBackSeen: []seenHeader{k2},
 		},
-		{name: "ScanBlobHeaders step 1", asks: 2, fail: 1, read: scanAll, back: scanAll, backAsks: 3, backSeen: []seenHeader{k, k2}},
-		{name: "ScanBlobHeaders step 2", asks: 2, fail: 2, read: scanAll, back: scanAll, backAsks: 3, backSeen: []seenHeader{k, k2}},
+		{name: "ScanBlobHeaders step 1", asks: 2, fail: 1, read: scanAll, readBack: scanAll, readBackAsks: 3, readBackSeen: []seenHeader{k, k2}},
+		{name: "ScanBlobHeaders step 2", asks: 2, fail: 2, read: scanAll, readBack: scanAll, readBackAsks: 3, readBackSeen: []seenHeader{k, k2}},
 		{
 			name: "ScanBlobHeaders its callback stops", asks: 1, fail: 1, read: blobHeaderRead{call: "ScanBlobHeaders", run: scanBlobHeaders(false)},
-			back: scanAll, backAsks: 3, backSeen: []seenHeader{k, k2},
+			readBack: scanAll, readBackAsks: 3, readBackSeen: []seenHeader{k, k2},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -694,8 +693,8 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Update = %v, want its write to commit", err)
 			}
-			rf.failing(failNth(c.back.call, c.backAsks+1))
-			view(t, f.db, func(r *bolttable.ReadTx) { phase(t, r, c.back, false, c.backAsks, c.backSeen) })
+			rf.failing(failNth(c.readBack.call, c.readBackAsks+1))
+			view(t, f.db, func(r *bolttable.ReadTx) { phase(t, r, c.readBack, false, c.readBackAsks, c.readBackSeen) })
 		})
 	}
 }

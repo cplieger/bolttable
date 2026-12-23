@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -29,7 +30,7 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 		return fmt.Errorf("%w: Scan of a nil function", ErrMisuse)
 	}
 	lo, hi := rg.bounds(false)
-	return scanRows(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
+	return scanRows(&cursor{r: r, at: d.readAt("Table.Scan"), lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
 }
 
 // scanContextRows is how many rows or entries a scan visits between two
@@ -87,7 +88,7 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 		return fmt.Errorf("%w: Index.Scan of a nil function", ErrMisuse)
 	}
 	lo, hi := rg.bounds(!def.unique)
-	return scanEntries(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.entries(def) }}, def, fn)
+	return scanEntries(&cursor{r: r, at: def.readAt("Index.Scan"), lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.entries(def) }}, def, fn)
 }
 
 // scanEntries is Index.Scan's walk of def's entries through c.
@@ -119,6 +120,7 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 // repositioned after its bucket changes and fn may write.
 type cursor struct {
 	r       *ReadTx
+	at      seam.Read // what each step names to the read fault
 	bucket  func() (*bbolt.Bucket, error)
 	b       *bbolt.Bucket
 	c       *bbolt.Cursor
@@ -146,7 +148,7 @@ func (s *cursor) contextEnded(n int) error {
 }
 
 func (s *cursor) next() (visit, error) {
-	return engineRead(func() (visit, error) {
+	return engineRead(s.r, s.at, func() (visit, error) {
 		var k, v []byte
 		switch {
 		case s.c == nil || s.r.tx.Writable():

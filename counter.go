@@ -124,7 +124,7 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 		total   int64
 		flagged bool
 	}
-	got, err := engineRead(func() (read, error) {
+	got, err := engineRead(r, d.readAt("Counter.Total"), func() (read, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {
 			return read{}, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
@@ -162,7 +162,7 @@ func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
 func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
 	d := c.table
 	var sum wide
-	cur := &cursor{r: r, header: d.blobs, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
+	cur := &cursor{r: r, at: c.readAt("Counter.Total"), header: d.blobs, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
 	for {
 		s, err := cur.next()
 		if err != nil {

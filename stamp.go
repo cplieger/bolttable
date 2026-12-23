@@ -98,7 +98,7 @@ func (r *ReadTx) StampHead() (head time.Time, ok bool, err error) {
 		return time.Time{}, false, ErrTxDone
 	}
 	defer r.state.exit()
-	last, err := guardRead(func() (lastStamp, error) {
+	last, err := engineRead(r, fileRead("ReadTx.StampHead"), func() (lastStamp, error) {
 		last, well := readStampRecord(r.tx.Bucket(libraryBucket))
 		if !well {
 			return last, &CorruptError{Namespace: libraryName, What: CorruptRecord}

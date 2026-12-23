@@ -109,7 +109,7 @@ func (db *DB) Report(ctx context.Context) (Report, error) {
 	err := db.view(ctx, func(tx *ReadTx) (err error) {
 		r, err = db.buildReport(tx)
 		return err
-	}, db.pin)
+	}, db.pin, nil)
 	return r, err
 }
 

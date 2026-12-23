@@ -106,12 +106,12 @@ type ReadDB struct {
 // (ErrReentrant lists the cases), and ErrClosed after Close; a fenced open
 // whose engine can begin no transaction answers its *WriteFenceError.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
-	return db.view(ctx, fn, db.pin)
+	return db.view(ctx, fn, db.pin, db.onRead)
 }
 
 // View is DB.View on a read-only open.
 func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
-	return db.view(ctx, fn, nil)
+	return db.view(ctx, fn, nil, db.onRead)
 }
 
 // Close stops admission, waits for the calls, pins and callbacks in
@@ -158,6 +158,7 @@ type handle struct {
 	resume   func()                                     // restarts library work a failed drain stopped; nil on a read-only open
 	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
+	onRead   readFault                                  // the open's bolttabletest read fault, which its app calls' transactions ask; nil outside tests
 	file     *os.File                                   // the data-file descriptor the engine took
 	damage   *logDamage                                 // the change-log damage this open's reads met
 	path     string                                     // the data file's absolute path, which orders writes on two files
@@ -228,7 +229,9 @@ func (h *handle) leave(c *holder) {
 	}
 }
 
-func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState) error {
+// view runs fn in a read transaction whose reads ask fault, nil for the
+// library's own.
+func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState, fault readFault) error {
 	if fn == nil {
 		return fmt.Errorf("%w: View of a nil function", ErrMisuse)
 	}
@@ -249,7 +252,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.epoch, r.fp = h.epoch, h.fp
-	r.refused, r.damage, r.data = h.refused, h.damage, h.data
+	r.refused, r.damage, r.data, r.fault = h.refused, h.damage, h.data, fault
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

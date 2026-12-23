@@ -440,12 +440,13 @@ func TestWithReadFaultFailsAReadOnlyOpensRead(t *testing.T) {
 }
 
 func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
-	stored := []bolttable.BlobHeader{{Base: blobBase, Size: 1, SHA256: sha256.Sum256([]byte("p"))}}
+	header := bolttable.BlobHeader{Base: blobBase, Size: 1, SHA256: sha256.Sum256([]byte("p"))}
+	stored := []seenHeader{{key: "k", h: header}}
 	for _, c := range []struct {
-		read  func(f *blobFixture, r *bolttable.ReadTx, key string) (found bool, seen []bolttable.BlobHeader, err error)
+		read  func(f *blobFixture, r *bolttable.ReadTx, key string) (found bool, seen []seenHeader, err error)
 		call  string
 		asks  int  // when nothing fails, on the one-row fixture
-		fail  int  // the ask that fails
+		fail  int  // the phase's failing ask, from 1
 		found bool // what the read answers when nothing fails
 	}{
 		{call: "GetBlobHeader", asks: 1, fail: 1, found: true, read: getBlobHeader},
@@ -457,7 +458,7 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 			f := newBlobFixture(t, faultedOptions(rf), 0)
 			f.put(t, []byte("k"), bolttable.Blob{Base: blobBase, Data: []byte("p")})
 			want := bolttabletest.Read{Call: c.call, Namespace: "app", Table: "blobs"}
-			phase := func(t *testing.T, r *bolttable.ReadTx, key string, fails bool, asks int, wantFound bool, wantSeen []bolttable.BlobHeader) {
+			phase := func(t *testing.T, r *bolttable.ReadTx, key string, fails bool, asks int, wantFound bool, wantSeen []seenHeader) {
 				t.Helper()
 				from := len(rf.asked)
 				found, seen, err := c.read(f, r, key)
@@ -466,7 +467,7 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 				} else if err != nil {
 					t.Errorf("err = %v, want nil", err)
 				}
-				if found != wantFound || !equalHeaders(seen, wantSeen) {
+				if found != wantFound || !slices.EqualFunc(seen, wantSeen, seenHeader.equal) {
 					t.Errorf("found %v, headers %+v, want %v, %+v", found, seen, wantFound, wantSeen)
 				}
 				if got := rf.asked[from:]; len(got) != asks || slices.ContainsFunc(got, func(a bolttabletest.Read) bool { return a != want }) {
@@ -490,33 +491,37 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 			rf.failing(nil)
 			view(t, f.db, func(r *bolttable.ReadTx) {
 				if c.found {
-					phase(t, r, "k2", false, 1, true, stored)
+					phase(t, r, "k2", false, 1, true, []seenHeader{{key: "k2", h: header}})
 				} else {
-					phase(t, r, "", false, 3, false, slices.Concat(stored, stored))
+					phase(t, r, "", false, 3, false, append(stored, seenHeader{key: "k2", h: header}))
 				}
 			})
 		})
 	}
 }
 
-func equalHeaders(a, b []bolttable.BlobHeader) bool {
-	return slices.EqualFunc(a, b, func(x, y bolttable.BlobHeader) bool {
-		return x.Size == y.Size && x.Base.Equal(y.Base) && x.SHA256 == y.SHA256
-	})
+// seenHeader is a blob header a read answered, with its row's key.
+type seenHeader struct {
+	key string
+	h   bolttable.BlobHeader
 }
 
-func getBlobHeader(f *blobFixture, r *bolttable.ReadTx, key string) (bool, []bolttable.BlobHeader, error) {
+func (a seenHeader) equal(b seenHeader) bool {
+	return a.key == b.key && a.h.Size == b.h.Size && a.h.Base.Equal(b.h.Base) && a.h.SHA256 == b.h.SHA256
+}
+
+func getBlobHeader(f *blobFixture, r *bolttable.ReadTx, key string) (bool, []seenHeader, error) {
 	h, found, err := bolttable.GetBlobHeader(f.blobs, r, []byte(key))
 	if !found && h == (bolttable.BlobHeader{}) {
 		return false, nil, err
 	}
-	return found, []bolttable.BlobHeader{h}, err
+	return found, []seenHeader{{key: key, h: h}}, err
 }
 
-func scanBlobHeaders(f *blobFixture, r *bolttable.ReadTx, _ string) (bool, []bolttable.BlobHeader, error) {
-	var seen []bolttable.BlobHeader
-	err := bolttable.ScanBlobHeaders(f.blobs, r, bolttable.Range{}, func(_ []byte, h bolttable.BlobHeader) (bool, error) {
-		seen = append(seen, h)
+func scanBlobHeaders(f *blobFixture, r *bolttable.ReadTx, _ string) (bool, []seenHeader, error) {
+	var seen []seenHeader
+	err := bolttable.ScanBlobHeaders(f.blobs, r, bolttable.Range{}, func(k []byte, h bolttable.BlobHeader) (bool, error) {
+		seen = append(seen, seenHeader{key: string(k), h: h})
 		return true, nil
 	})
 	return false, seen, err

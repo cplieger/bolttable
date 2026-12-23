@@ -58,27 +58,29 @@ type Faults struct {
 	Free func(dir string) (int64, error)
 
 	// Read is asked before each engine access of a read that a View,
-	// Update or Batch call makes, with its transaction's context: calls in
-	// parallel ask it in parallel, and a Batch rerun asks again. A non-nil
-	// error fails that read as a page the engine could not read: it
-	// answers its zero result and an error wrapping ErrReadFault and the
-	// hook's error, poisons no transaction and leaves the open open.
-	// DB.Report and the library's own reads never ask it.
+	// Update or Batch call makes, with its transaction's context; calls in
+	// parallel may ask it concurrently, and a Batch rerun asks again. A
+	// non-nil error fails that read as a page the engine could not read:
+	// it answers its zero result and an error errors.Is matches to both
+	// ErrReadFault and the hook's error, poisons no transaction and leaves
+	// the open open. DB.Report, Create's init, the report a Live's OnOpen
+	// hooks get and the library's own reads never ask it.
 	Read func(ctx context.Context, r Read) error
 }
 
-// Read describes one engine access of a read to Faults.Read. A Get,
-// Lookup, Sequence, GetBlobHeader, Rev, Since, TableGeneration,
-// PendingResets, StampHead or Declarations asks once; Index.Row asks for
-// its entry, then its row; a Scan, Index.Scan or ScanBlobHeaders asks at
-// each step, the one that finds the end included; Counter.Total asks
-// once, then at each step of the row sum it runs while the counter's
-// drift flag is set.
+// Read describes one engine access of a read to Faults.Read. A read that
+// answers before it reaches the engine, such as one of a key no row can
+// have, asks nothing. Index.Row asks for its entry, then for its row when
+// the entry stands and names it; a Scan, Index.Scan or ScanBlobHeaders
+// asks at each step, the one that finds the end included unless fn
+// stopped it; Counter.Total asks once, then at each step of the row sum
+// it runs while the counter's drift flag is set. Any other read asks
+// once.
 type Read struct {
 	Call      string // the method, its type first: "Table.Get", "Index.Row", "Counter.Total", "ReadTx.Since", "GetBlobHeader"
 	Namespace string // the table's namespace as declared; "" for ReadTx.Rev, Since, PendingResets, StampHead and Declarations
 	Table     string // the table as declared; "" where Namespace is
-	Index     string // the index or counter as declared; "" for a table's rows
+	Index     string // the index or counter the call reads through, as declared; "" for a Table or ReadTx call
 }
 
 // Commit describes one physical commit attempt to Faults.BeforeMeta and
@@ -103,13 +105,12 @@ func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocr
 }
 
 // WithReadFault returns o with read set, asked as Faults.Read is by the
-// View calls of the open OpenReadOnly makes with o.
+// View calls of the open OpenReadOnly makes with o; a nil read clears it.
 func WithReadFault(o bolttable.ReadOptions, read func(ctx context.Context, r Read) error) bolttable.ReadOptions {
 	seam.SetReadFault(&o, readFault(read))
 	return o
 }
 
-// readFault is read as the core asks it, nil for a nil read.
 func readFault(read func(ctx context.Context, r Read) error) func(ctx context.Context, r seam.Read) error {
 	if read == nil {
 		return nil

@@ -40,7 +40,7 @@ type ReadTx struct {
 	// open did not admit, or absent for one the file does not hold.
 	refused func(d *tableDef) (absent bool, err error)
 	damage  *logDamage     // the open's, nil outside an open's calls
-	fault   readFault      // the open's read fault, set for app calls only; nil outside tests
+	fault   readFault      // set for app calls only
 	epoch   [16]byte       // the open's; zero in Create's init
 	fp      fingerprintKey // the file's, read once by the open or written by the birth
 }

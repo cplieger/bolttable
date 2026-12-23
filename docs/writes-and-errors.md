@@ -37,7 +37,9 @@ A declared function's failure, an index extractor's error or panic for instance,
 
 `OutageClass` names why a file does not serve, for a recovery page or a log line. `WriteOutcome` classes a write's answer for an app's write helper.
 
-`ErrInvalidFile`, class `damaged`, means the engine cannot use the file's bytes: they failed a check, or the engine panicked on a page it cannot use, so a backup is the way back. `ErrReadFault`, class `unreadable`, means a page of the file could not be read, so its bytes were never judged. An open store stays open, and a retried call may meet the same fault; a reopen (`Live.Reopen` or a restart) runs the page check again and answers `ErrInvalidFile` only if the bytes it then reads fail a check. A write that met a read fault is `OutcomeWriteFault`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`. In a test, `bolttabletest.Faults.Read`, or `bolttabletest.WithReadFault` for a read-only open, fails a chosen read with `ErrReadFault`, so you can check that your code passes the error on and never reads it as a missing row.
+`ErrInvalidFile`, class `damaged`, means the engine cannot use the file's bytes: they failed a check, or the engine panicked on a page it cannot use, so a backup is the way back. `ErrReadFault`, class `unreadable`, means a page of the file could not be read, so its bytes were never judged. An open store stays open, and a retried call may meet the same fault; a reopen (`Live.Reopen` or a restart) runs the page check again and answers `ErrInvalidFile` only if the bytes it then reads fail a check. A write that met a read fault is `OutcomeWriteFault`, and a commit that met one is `ErrCommit` or `ErrCommitUnknown`, class `unwritable`.
+
+In a test, `bolttabletest.Faults.Read`, or `bolttabletest.WithReadFault` for a read-only open, fails a chosen read. Its error matches `ErrReadFault` through `errors.Is`, so you can check that your code passes it on and never reads it as a missing row.
 
 An open whose library read meets a read fault returns no handle. When that read follows an upgrade or a new store's birth that committed, the next open finds the committed file.
 

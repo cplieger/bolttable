@@ -64,8 +64,9 @@ var readFaultHook func()
 type readFault func(ctx context.Context, at seam.Read) error
 
 // engineRead runs read, which makes only engine calls and copies, under
-// guardRead, once r's read fault, asked about at, let it run; app code (a
-// codec, a declared function, a scan's fn) runs outside it.
+// guardRead once r's read fault, asked about at, lets it run; the fault is
+// asked outside the guard, so a panic in it stays the test's own. App
+// code (a codec, a declared function, a scan's fn) runs outside it.
 func engineRead[T any](r *ReadTx, at seam.Read, read func() (T, error)) (T, error) {
 	if r.fault != nil {
 		if err := r.fault(r.ctx, at); err != nil {
@@ -81,26 +82,22 @@ func engineRead[T any](r *ReadTx, at seam.Read, read func() (T, error)) (T, erro
 	})
 }
 
-// readAt names call's read of d's rows to the read fault.
 func (d *tableDef) readAt(call string) seam.Read {
 	return seam.Read{Call: call, Namespace: d.ns.name, Table: d.name}
 }
 
-// readAt names call's read of ix to the read fault.
 func (ix *indexDef) readAt(call string) seam.Read {
 	at := ix.table.readAt(call)
 	at.Index = ix.name
 	return at
 }
 
-// readAt names call's read of c to the read fault.
 func (c *counterDef) readAt(call string) seam.Read {
 	at := c.table.readAt(call)
 	at.Index = c.name
 	return at
 }
 
-// fileRead names call's read of the file's own records to the read fault.
 func fileRead(call string) seam.Read { return seam.Read{Call: call} }
 
 // admitRead admits a read of d by a call that entered r: a declaration
@@ -136,7 +133,7 @@ type storedRow struct {
 	nested bool
 }
 
-// row reads the row at key in d's rows bucket, named at.
+// row reads the row at key in d's rows bucket.
 func (r *ReadTx) row(at seam.Read, d *tableDef, key []byte) (storedRow, error) {
 	return engineRead(r, at, func() (storedRow, error) {
 		rows, err := r.rows(d)

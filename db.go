@@ -158,12 +158,12 @@ type handle struct {
 	resume   func()                                     // restarts library work a failed drain stopped; nil on a read-only open
 	holders  map[*holder]struct{}                       // what is in flight
 	ws       *writeState                                // a writable open's; nil on a read-only open
-	onRead   readFault                                  // the open's bolttabletest read fault, which its app calls' transactions ask; nil outside tests
 	file     *os.File                                   // the data-file descriptor the engine took
 	damage   *logDamage                                 // the change-log damage this open's reads met
 	path     string                                     // the data file's absolute path, which orders writes on two files
 	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
 	data     *dataFile
+	onRead   readFault
 	name     string
 	epoch    [16]byte       // the open's, drawn as it begins
 	fp       fingerprintKey // the file's, read by the open's library read

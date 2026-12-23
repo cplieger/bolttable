@@ -120,7 +120,7 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 // repositioned after its bucket changes and fn may write.
 type cursor struct {
 	r       *ReadTx
-	at      seam.Read // what each step names to the read fault
+	at      seam.Read
 	bucket  func() (*bbolt.Bucket, error)
 	b       *bbolt.Bucket
 	c       *bbolt.Cursor

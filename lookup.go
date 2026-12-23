@@ -134,9 +134,8 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 	return nil, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptMissing}
 }
 
-// entry reads the value stored at key in ix's bucket, copied, named at. A
-// nested bucket at key, which no index holds, answers CorruptIndexEntry
-// naming ix.
+// entry reads the value stored at key in ix's bucket, copied. A nested
+// bucket at key, which no index holds, answers CorruptIndexEntry naming ix.
 func (r *ReadTx) entry(at seam.Read, ix *indexDef, key []byte) (value []byte, found bool, err error) {
 	got, err := engineRead(r, at, func() (storedRow, error) {
 		b, berr := r.entries(ix)

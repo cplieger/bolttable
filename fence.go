@@ -102,8 +102,11 @@ func init() {
 	}
 	seam.SetReadFault = func(o any, read func(ctx context.Context, r seam.Read) error) {
 		if opts, ok := o.(*ReadOptions); ok {
-			f := readFault(read)
-			opts.readFault = &f
+			opts.readFault = nil
+			if read != nil {
+				f := readFault(read)
+				opts.readFault = &f
+			}
 		}
 	}
 }

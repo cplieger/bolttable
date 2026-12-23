@@ -1288,6 +1288,34 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 			n, err := totalErr(t, f.db, f.count)
 			return readAnswer{total: n, err: err}
 		}),
+		arm("TableGeneration", func(t *testing.T, f *fixture) (a readAnswer) {
+			view(t, f.db, func(r *bolttable.ReadTx) {
+				g, err := r.TableGeneration(f.users)
+				a = readAnswer{found: g != bolttable.Generation{}, err: err}
+			})
+			return a
+		}),
+		arm("PendingResets", func(t *testing.T, f *fixture) (a readAnswer) {
+			view(t, f.db, func(r *bolttable.ReadTx) {
+				e, err := r.PendingResets()
+				a = readAnswer{found: e != nil, err: err}
+			})
+			return a
+		}),
+		arm("StampHead", func(t *testing.T, f *fixture) (a readAnswer) {
+			view(t, f.db, func(r *bolttable.ReadTx) {
+				_, ok, err := r.StampHead()
+				a = readAnswer{found: ok, err: err}
+			})
+			return a
+		}),
+		arm("Declarations", func(t *testing.T, f *fixture) (a readAnswer) {
+			view(t, f.db, func(r *bolttable.ReadTx) {
+				d, err := r.Declarations()
+				a = readAnswer{found: d != nil, err: err}
+			})
+			return a
+		}),
 	}
 }
 

@@ -16,8 +16,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// checkFile runs the page checks over the file b through a read-only
-// descriptor, as an open does, and requires the file unchanged after.
 func checkFile(t *testing.T, b []byte) error {
 	t.Helper()
 	path := writeCraft(t, b)
@@ -43,7 +41,6 @@ func readRefused(t *testing.T, err error) {
 	}
 }
 
-// refusedNaming requires err to match ErrInvalidFile and name check.
 func refusedNaming(t *testing.T, err error, check string) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrInvalidFile) {
@@ -107,8 +104,8 @@ func TestWalkChecksPageIdentity(t *testing.T) {
 	}
 }
 
-// smallPages is a valid file of pgid 512-byte pages, a size bbolt opens
-// only when the file holds the 4 KiB it reads for the first meta page.
+// Use 512-byte pages to test both sides of the engine's 4 KiB first-meta
+// read threshold.
 func smallPages(pgid uint64) *craft {
 	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: pgid, ps: 512}
 	c.freelistPage(2, 0)
@@ -116,8 +113,6 @@ func smallPages(pgid uint64) *craft {
 	return c
 }
 
-// overflowPages is a valid file whose root branch reaches a leaf with
-// one overflow page.
 func overflowPages() *craft {
 	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 6}
 	c.freelistPage(2, 0)
@@ -126,8 +121,6 @@ func overflowPages() *craft {
 	return c
 }
 
-// validPages is a small valid file: a freelist listing page 7, a root
-// leaf and a one-page overflow span at 4.
 func validPages() *craft {
 	c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 8}
 	c.freelistPage(2, 0, 7)
@@ -136,8 +129,6 @@ func validPages() *craft {
 	return c
 }
 
-// pageCheckCase is one file the page checks judge: check names the
-// refusal of a file that does not pass.
 type pageCheckCase struct {
 	name   string
 	bytes  func() []byte
@@ -293,7 +284,6 @@ func TestPageReadFailureRefuses(t *testing.T) {
 	}
 }
 
-// rechecksum recomputes a little-endian meta's checksum after an edit.
 func rechecksum(m []byte) {
 	h := fnv.New64a()
 	_, _ = h.Write(m[:56])
@@ -411,7 +401,6 @@ func TestWalkRefusals(t *testing.T) {
 	}
 }
 
-// engineFile builds a bbolt file with fill and answers its bytes.
 func engineFile(t testing.TB, fill func(tx *bbolt.Tx) error) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -434,9 +423,7 @@ func engineFile(t testing.TB, fill func(tx *bbolt.Tx) error) []byte {
 	return b
 }
 
-// manyLevels fills tx with nested buckets, inline and not, overflow
-// values and enough keys for branch pages, then deletes some so the
-// freelist lists pages.
+// Use enough small rows for branch pages and large values for overflow.
 func manyLevels(tx *bbolt.Tx) error {
 	top, err := tx.CreateBucket([]byte("app"))
 	if err != nil {

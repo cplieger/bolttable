@@ -44,8 +44,6 @@ func openPrivateDir(t *testing.T, dir, base string) *bolttable.PrivateDir {
 	return pd
 }
 
-// syncLog records every directory sync until the test ends; fail makes the
-// sync of that directory answer an error.
 type syncLog struct {
 	mu   sync.Mutex
 	dirs []string
@@ -182,8 +180,6 @@ func TestCleanupKeepsRecords(t *testing.T) {
 	t.Run("a writable open", func(t *testing.T) { cleanupKeepsRecords(t, true) })
 }
 
-// cleanupKeepsRecords plants entries in a private directory and runs the
-// clean-up on it, itself or through a writable Open of a store.
 func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	dir := t.TempDir()
 	if viaOpen {
@@ -368,10 +364,8 @@ func TestDataFileLinkedOnce(t *testing.T) {
 	}
 }
 
-// waitForDeadHolder waits until no process holds the engine lock on
-// path. A killed process's lock goes when its file's last
-// reference does, and its mapping holds one until every other reader of
-// its address space (a /proc reader) lets go, which can outlast its exit.
+// Poll for flock release (flock(2)). A /proc reader can keep the child's
+// file mapping and open file description alive after exit.
 func waitForDeadHolder(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.Open(path)
@@ -393,7 +387,6 @@ func waitForDeadHolder(t *testing.T, path string) {
 	})
 }
 
-// staged writes a work/ file of kind holding b and answers its name.
 func staged(t *testing.T, pd *bolttable.PrivateDir, kind, b string) string {
 	t.Helper()
 	name := bolttable.FreshWorkName(kind)
@@ -411,7 +404,7 @@ func TestPublishNeverReplaces(t *testing.T) {
 		dir      func(pd *bolttable.PrivateDir, anchor *os.Root) *os.Root
 		final    func(dir string) string
 		syncPath func(dir string) string
-		named    string // the *FileError's path of the published name
+		named    string
 	}
 	targets := map[string]target{
 		"a new store in the parent": {

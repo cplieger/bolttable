@@ -14,13 +14,13 @@ func FileFingerprint(tx *bbolt.Tx, b []byte) string {
 	return k.of(b)
 }
 
-// FingerprintUnder answers b's keyed fingerprint under key.
 func FingerprintUnder(key [32]byte, b []byte) string {
 	k := fingerprintKey(key)
 	return k.of(b)
 }
 
-// SetPassRowHook calls f for every row the decode pass reads.
+// SetPassRowHook installs f for each row read by the decode pass and
+// returns a function that restores the previous hook.
 func SetPassRowHook(f func()) (restore func()) {
 	was := passRowHook
 	passRowHook = f
@@ -55,8 +55,8 @@ func PassFingerprint(name string) string {
 	return k.of([]byte(name))
 }
 
-// SetDescriptorFormats makes the build know d1 to newest, record newest,
-// and mark d1 superseded when superseded is true.
+// Accept d1 through newest, write newest, and set d1's superseded flag.
+// Each restore call reinstates the same saved settings.
 func SetDescriptorFormats(newest byte, superseded bool) (restore func()) {
 	known, was := knownFormats, newestFormat
 	knownFormats = map[byte]bool{}
@@ -68,8 +68,8 @@ func SetDescriptorFormats(newest byte, superseded bool) (restore func()) {
 	return func() { knownFormats, newestFormat = known, was }
 }
 
-// DescriptorFormatOf answers the format byte the manifest b stored under
-// key records for table.
+// DescriptorFormatOf returns table's format byte from the manifest at
+// key, or zero if the table is absent. It panics on a decoding error.
 func DescriptorFormatOf(key string, b []byte, table string) byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {
@@ -83,8 +83,8 @@ func DescriptorFormatOf(key string, b []byte, table string) byte {
 	return 0
 }
 
-// DescriptorBytesOf answers the descriptor bytes the manifest b stored
-// under key records for table.
+// DescriptorBytesOf returns table's descriptor bytes from the manifest
+// at key, or nil if the table is absent. It panics on a decoding error.
 func DescriptorBytesOf(key string, b []byte, table string) []byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {

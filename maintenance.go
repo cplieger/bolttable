@@ -6,42 +6,37 @@ import (
 	"time"
 )
 
-// maintenance is one of an open's library goroutines, the retired area's
-// deletion or the change log's trim: at most one worker, which runs one
-// transaction after another until nothing is left. Its state is guarded
-// by the handle's mu, which a drain takes as it begins and fails, so a
-// drain and a worker's transaction are ordered.
+// Each maintenance job has at most one worker. db.mu guards scheduling
+// and orders transaction admission against drains.
 type maintenance struct {
 	work     *maintenanceWork
 	run      *maintenanceRun // the latest worker's; nil when none started
-	retryAt  time.Time       // when the next transaction may begin after a failed one
-	end      error           // why the work ended for good, until the next open
-	failed   int             // transactions failed in a row
-	chunks   int             // the deletion's transactions that reached its test fault; the one worker writes it under the writer
-	admitted bool            // the open admitted calls, so a worker may start
-	worker   bool            // a goroutine holds the slot, until its last log line
-	pending  bool            // work is left, or was asked for after the current transaction began
+	retryAt  time.Time
+	end      error // why the work ended for good, until the next open
+	failed   int
+	chunks   int  // attempts at the retired-chunk fault, under the writer
+	admitted bool // the open admitted calls, so a worker may start
+	worker   bool // a goroutine holds the slot, until its last log line
+	pending  bool // work remains or arrived during the current turn
 }
 
 type maintenanceWork struct {
 	tx       func(*DB, *maintenance) turn // one transaction, under the writer
-	stopHook *func(error)                 // a test's hook, which sees why a worker is about to leave
-	label    string                       // its holder's
-	retries  int                          // failed transactions retried in a row before the work ends
-	logs     bool                         // it logs bolttable.retired.retried, .stopped and .deleted
+	stopHook *func(error)
+	label    string
+	retries  int // consecutive retries before stopping
+	logs     bool
 }
 
-// maintenanceRun is one worker's completion.
 type maintenanceRun struct {
-	done chan struct{} // closed when the worker left
-	err  error         // why it left: nil when nothing was left to do
+	done chan struct{}
+	err  error // why it left: nil when nothing was left to do
 }
 
-// turn is how one transaction of a maintenance worker ended.
 type turn struct {
-	err   error  // the transaction's failure
+	err   error
 	seen  func() // a test's hook for the transaction, run once the writer is released
-	rows  int    // the rows it deleted, counted only once it committed
+	rows  int    // attempted removals, counted on success
 	done  bool   // it committed and nothing is left
 	final bool   // err ends the work for good: a simulated crash, or the open's fence
 }
@@ -57,9 +52,8 @@ func (db *DB) startMaintenance(m *maintenance) {
 	db.spawnLocked(m)
 }
 
-// admitMaintenance lets the open's maintenance start, once the open
-// admits calls: the work its open found, and any a Live's OnOpen hook
-// asked for.
+// Delay maintenance until the open admits calls, including work queued
+// by OnOpen hooks.
 func (db *DB) admitMaintenance() {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -69,8 +63,7 @@ func (db *DB) admitMaintenance() {
 	}
 }
 
-// resumeMaintenance restarts the work a drain stopped, once that drain
-// failed and the handle serves again.
+// Reset the drain state first or spawnLocked will refuse to start work.
 func (db *DB) resumeMaintenance() {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -81,8 +74,7 @@ func (db *DB) resumeMaintenance() {
 
 func (db *DB) maintenance() []*maintenance { return []*maintenance{&db.retired, &db.logTrim} }
 
-// spawnLocked starts m's worker when it may run and none does. The caller
-// holds db.mu.
+// The caller holds db.mu to serialize the worker check and start.
 func (db *DB) spawnLocked(m *maintenance) {
 	if !m.admitted || m.worker || !m.pending || m.end != nil || db.draining || db.closed || db.fenced() != nil {
 		return
@@ -92,11 +84,8 @@ func (db *DB) spawnLocked(m *maintenance) {
 	go db.maintain(m, m.run)
 }
 
-// maintain is m's worker. It holds the slot until it leaves at a
-// transaction boundary (the work ended, a drain or close began, or nothing
-// is left), after its last log line, and a drain's holder only while a
-// transaction runs, so its retried, stopped and deleted lines never hold
-// up a drain. A drain's stop and resume keeps retryAt (record sets it).
+// A worker holds its slot through logging. Only its transactions hold
+// up a drain. Stopping for a drain preserves retryAt for the restart.
 func (db *DB) maintain(m *maintenance, run *maintenanceRun) {
 	why := errMaintenanceExit
 	defer func() { db.depart(m, run, why) }()
@@ -123,10 +112,8 @@ func (db *DB) maintain(m *maintenance, run *maintenanceRun) {
 	}
 }
 
-// depart is the worker's last step, deferred so that an abnormal exit,
-// which ends the work for good, takes it too: the slot freed and run
-// completed in one locked step, then a new worker for work asked for
-// since the worker decided to leave.
+// Defer depart so an abnormal exit finishes the run and ends the job.
+// Release the slot under db.mu so a normal exit can hand off new work.
 func (db *DB) depart(m *maintenance, run *maintenanceRun, why error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -138,9 +125,8 @@ func (db *DB) depart(m *maintenance, run *maintenanceRun, why error) {
 	db.spawnLocked(m)
 }
 
-// boundary is the worker's decision between transactions, under db.mu:
-// leave, and why, or go on, with the drain's stop channel and the time the
-// next transaction may begin.
+// Run the stop hook outside db.mu, then recheck under the lock because
+// the drain or pending work may have changed.
 func (db *DB) boundary(m *maintenance) (stop <-chan struct{}, at time.Time, leave bool, why error) {
 	db.mu.Lock()
 	leave, why = db.leavesLocked(m)
@@ -157,10 +143,8 @@ func (db *DB) boundary(m *maintenance) (stop <-chan struct{}, at time.Time, leav
 	return db.stop, m.retryAt, false, nil
 }
 
-// leavesLocked answers whether m's worker leaves at a boundary and why: the
-// work's end (the open's fence among them), nil when nothing is left, even
-// beside a drain or a fence, else *ClosedError for a drain or close. The
-// caller holds db.mu.
+// The caller holds db.mu. A recorded terminal error takes precedence.
+// With no work pending, a drain or fence leaves the result successful.
 func (db *DB) leavesLocked(m *maintenance) (bool, error) {
 	switch f := db.fenced(); {
 	case m.end != nil:
@@ -176,8 +160,6 @@ func (db *DB) leavesLocked(m *maintenance) (bool, error) {
 	return false, nil
 }
 
-// pauseUntil waits until at, answering false when a drain begins or the
-// open is fenced first.
 func (db *DB) pauseUntil(at time.Time, stop <-chan struct{}) bool {
 	wait := time.Until(at)
 	if wait <= 0 {
@@ -194,11 +176,9 @@ func (db *DB) pauseUntil(at time.Time, stop <-chan struct{}) bool {
 	return false
 }
 
-// transact runs one transaction of m under the writer, which the caller
-// took, as a drain's holder: none when a drain or close began or the open
-// was fenced while the worker waited, else the transaction, which takes
-// the pending work it finds. The holder is registered in the same locked
-// step as that check, and leaves once the transaction ended.
+// The caller holds the writer. Register the holder in the same db.mu
+// critical section as the state check so a drain cannot miss a newly
+// starting transaction.
 func (db *DB) transact(m *maintenance) (t turn, began bool) {
 	db.mu.Lock()
 	var c *holder
@@ -220,8 +200,8 @@ func (db *DB) transact(m *maintenance) (t turn, began bool) {
 	return t, true
 }
 
-// record keeps what t left and answers the rows it deleted. It never
-// clears pending: a clear committed since the writer's release set it.
+// Preserve pending because a clear can queue new work after the writer
+// is released.
 func (db *DB) record(m *maintenance, t turn) int {
 	db.mu.Lock()
 	ended := false

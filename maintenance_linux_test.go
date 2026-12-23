@@ -20,11 +20,9 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// errFull is the storage failure the deletion's tests inject.
 var errFull = errors.New("no space left on device")
 
-// clearedStore is a closed store whose next open under the returned
-// contract clears app.t, holding rows rows, into the retired area.
+// Leave the clear for the next open so the test can fault its deletion.
 func clearedStore(t *testing.T, rows int) (string, contract) {
 	t.Helper()
 	cl := clearable()
@@ -33,8 +31,6 @@ func clearedStore(t *testing.T, rows int) (string, contract) {
 	return path, revised(cl, "app.t", "b")
 }
 
-// failingFirst fails the first n transactions of the deletion and
-// records when each began.
 type failingFirst struct {
 	mu sync.Mutex
 	at []time.Time
@@ -57,7 +53,6 @@ func (f *failingFirst) began() []time.Time {
 	return slices.Clone(f.at)
 }
 
-// messages answers how many records of each message rec handled.
 func messages(rec *recorder) map[string]int {
 	n := map[string]int{}
 	for _, r := range rec.all() {
@@ -92,8 +87,8 @@ func TestRetiredDeletionKeepsItsRetryAcrossADrain(t *testing.T) {
 	}
 }
 
-// retryPart is how far into the deletion's one-second retry pause a test
-// begins its drain.
+// Start the drain partway through the pause to detect a restarted retry
+// timer.
 const retryPart = 400 * time.Millisecond
 
 func TestRetiredDeletionLeavesItsPauseAtClose(t *testing.T) {
@@ -255,8 +250,6 @@ func TestRetiredDeletionLeavesTheWriterQueueForADrain(t *testing.T) {
 	}
 }
 
-// blockingLog is a log handler that holds the record named name until
-// release closes.
 type blockingLog struct {
 	*recorder
 	name    string
@@ -280,7 +273,7 @@ func TestRetiredDeletionLogsOutsideItsTransactions(t *testing.T) {
 	for _, c := range []struct {
 		name, line string
 		failures   int
-		want       error // the deletion's answer once the line is released
+		want       error
 	}{
 		{name: "its last line", line: "bolttable.retired.deleted"},
 		{name: "a retry's line", line: "bolttable.retired.retried", failures: 1, want: bolttable.ErrClosed},
@@ -335,8 +328,8 @@ func (g *goexitLog) Handle(ctx context.Context, r slog.Record) error {
 func TestRetiredDeletionGoexitEndsIt(t *testing.T) {
 	for _, c := range []struct {
 		name     string
-		line     string // the log line that exits; empty for the transaction's fault
-		meta     bool   // Faults.AfterMeta of its commit exits instead
+		line     string
+		meta     bool
 		failures int
 	}{
 		{name: "in its transaction"},
@@ -491,11 +484,11 @@ func TestOnOpenClearWaitsForAdmission(t *testing.T) {
 }
 
 func TestRetiredDeletionBoundsBucketRemovals(t *testing.T) {
-	// retired/1/ holds 2,500 empty buckets: with retired/1/ and retired/
-	// themselves, 2,502 removals, at most 1,000 per transaction.
+	// The 1,000-entry transaction bound counts both ancestor buckets,
+	// bringing this fixture to 2,502 removals.
 	for _, c := range []struct {
-		crash int // the transaction a simulated crash stops before its commit; 0 for none
-		left  int // the empty buckets left under retired/1/ once the deletion stopped
+		crash int // pre-commit fault number (zero disables)
+		left  int
 	}{{crash: 2, left: 1500}, {crash: 3, left: 500}, {}} {
 		name := fmt.Sprintf("a crash at transaction %d", c.crash)
 		if c.crash == 0 {
@@ -559,7 +552,6 @@ func TestRetiredDeletionBoundsBucketRemovals(t *testing.T) {
 	}
 }
 
-// retiredChildren counts the buckets under retired/1/ of the closed store.
 func retiredChildren(t *testing.T, path string) (n int) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -575,17 +567,16 @@ func retiredChildren(t *testing.T, path string) (n int) {
 }
 
 func TestRetiredDeletionCountsCommittedRows(t *testing.T) {
-	// The reopen's first deletion transaction fails in its engine commit,
-	// before its meta write, or its hook answers nil when the engine never
-	// committed: either way its keys never left the store.
+	// Both hook outcomes skip the engine commit. The retry can remove the
+	// same keys, so only its committed removals should count.
 	for _, c := range []struct {
 		name string
 		fail error
 	}{{"a failed engine commit", errFull}, {"a commit hook's nil without the engine's commit", nil}} {
 		t.Run(c.name, func(t *testing.T) {
 			path, build := clearedStore(t, 10)
-			// A first open clears the table and its deletion crashes before its
-			// commit, so the closed store holds every retired key.
+			// Commit the clear on first open, then stop deletion.
+			// The reopen then starts with every retired key.
 			db, err := openWith(t, path, build, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: func(st bolttabletest.UpgradeStep) error {
 				if st.Kind == bolttabletest.StepRetiredChunk {
 					return bolttabletest.ErrCrash

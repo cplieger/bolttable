@@ -8,10 +8,6 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// closedCase is one arm of TestErrClosedIdentity: run makes one call on a
-// closed handle and answers its error; store is the Options.Name the
-// *ClosedError must carry and class its Class. A unit that adds a call or
-// a closing path appends its arm from its own test file's init function.
 type closedCase struct {
 	run   func(t *testing.T) error
 	name  string
@@ -19,6 +15,7 @@ type closedCase struct {
 	class bolttable.Class
 }
 
+// Register each closed-handle entry point and close path so the identity test covers it.
 var closedCases []closedCase
 
 func TestErrClosedIdentity(t *testing.T) {

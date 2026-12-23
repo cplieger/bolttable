@@ -11,16 +11,14 @@ import (
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
 
-// subjectRuleCase is one arm of TestSubjectRules: run answers an error
-// for a refused subject and nil for an accepted one. A unit that adds a
-// call checking subjects appends its arm from its own test file's init
-// function.
 type subjectRuleCase struct {
 	run  func(t *testing.T) error
-	want error // nil for a subject the call accepts
+	want error
 	name string
 }
 
+// Register new subject-checking calls from their test files' init
+// functions so TestSubjectRules exercises them.
 var subjectRuleCases []subjectRuleCase
 
 func init() {
@@ -89,8 +87,6 @@ func TestSubjectRules(t *testing.T) {
 	})
 }
 
-// keyCase round-trips random keys of one key codec through Subject, Key
-// and KeyIn on a store of its own.
 type keyCase interface {
 	name() string
 	roundTrip(t *testing.T, rnd *rand.Rand)

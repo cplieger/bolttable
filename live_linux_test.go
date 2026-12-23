@@ -21,12 +21,10 @@ import (
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
-// hookSecret is text a failing hook's error or panic carries, which no
-// answer of the handle may show.
+// hookSecret marks hook failure text that must stay out of closed-call
+// diagnostics.
 const hookSecret = "hook-secret-text"
 
-// liveStore creates a store of the tests' store schema, closes the DB
-// Create answered, and answers its path, schema and users table.
 func liveStore(t *testing.T) (string, *bolttable.Schema, *bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, users := storeTables(t)
@@ -36,7 +34,6 @@ func liveStore(t *testing.T) (string, *bolttable.Schema, *bolttable.Table[uint64
 	return path, s, users
 }
 
-// newLive is NewLive of path under o, closed when the test ends.
 func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options) *bolttable.Live {
 	t.Helper()
 	l, err := bolttable.NewLive(t.Context(), path, s, o)
@@ -44,7 +41,6 @@ func newLive(t *testing.T, path string, s *bolttable.Schema, o bolttable.Options
 	return l
 }
 
-// openLive is a Live over a new store under o, opened.
 func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Table[uint64, row]) {
 	t.Helper()
 	path, s, users := liveStore(t)
@@ -55,7 +51,6 @@ func openLive(t *testing.T, o bolttable.Options) (*bolttable.Live, *bolttable.Ta
 	return l, users
 }
 
-// hookLog records each hook run's cause and epoch.
 type hookLog struct {
 	runs []bolttable.Report
 	mu   sync.Mutex
@@ -208,8 +203,6 @@ func TestOnOpenRegistration(t *testing.T) {
 	}
 }
 
-// TestHookWritesAreAdmitted: an OnOpen hook's write through its db with
-// the hook's context commits before any call of the handle is admitted.
 func TestHookWritesAreAdmitted(t *testing.T) {
 	path, s, users := liveStore(t)
 	l := newLive(t, path, s, storeOptions())
@@ -317,9 +310,6 @@ func TestFailedHookClosesHandle(t *testing.T) {
 	}
 }
 
-// TestHookGoexitClosesHandle: a hook that ends its goroutine through
-// runtime.Goexit leaves the handle closed with Err a *CallbackError of
-// kind open over a *PanicError, the open closed, and a Reopen serves.
 func TestHookGoexitClosesHandle(t *testing.T) {
 	path, s, users := liveStore(t)
 	l := newLive(t, path, s, storeOptions())
@@ -478,8 +468,8 @@ func TestStateChecksUnderSlot(t *testing.T) {
 	})
 }
 
-// childFlocksOnce fails the test unless a child process takes the data
-// file's flock(LOCK_EX|LOCK_NB) on path, which it releases as it exits.
+// Probe with an exclusive, nonblocking flock in a child so a leaked
+// engine lock fails the probe immediately.
 func childFlocksOnce(t *testing.T, path string) {
 	t.Helper()
 	cmd := exec.CommandContext(watchContext(t), os.Args[0])
@@ -490,8 +480,6 @@ func childFlocksOnce(t *testing.T, path string) {
 	}
 }
 
-// waitDraining waits until h's admission is closed for a drain, so a
-// call answers ErrClosed.
 func waitDraining(t *testing.T, h viewer) {
 	t.Helper()
 	ctx := watchContext(t)
@@ -670,8 +658,8 @@ func TestAdmissionStates(t *testing.T) {
 			}
 		})
 	})
-	// errDuring answers Err read inside a Reopen's hook, or in a Close as it
-	// releases the lease, on an open fenced or not, and Err before the call.
+	// Sample Err after the engine closes while the maintenance call still
+	// holds the slot.
 	errDuring := func(t *testing.T, call string, fenced bool) (during, before error) {
 		t.Helper()
 		path, s, users := liveStore(t)
@@ -786,8 +774,6 @@ func TestDBReportNamesItsOpen(t *testing.T) {
 	}
 }
 
-// liveWriteHealthAcrossReopen is TestWriteHealthCommitOrder's Live arm:
-// one value for the Live's life, its order kept across a reopen.
 func liveWriteHealthAcrossReopen(t *testing.T) {
 	path, s, users := liveStore(t)
 	var failing atomic.Bool
@@ -871,8 +857,6 @@ func TestWriteHealthAfterFence(t *testing.T) {
 	})
 }
 
-// liveErrIsTheOpensFence is TestFenceIdentity's Live.Err arm: a fenced
-// Live's Err is its open's *WriteFenceError itself.
 func liveErrIsTheOpensFence(t *testing.T) {
 	path, s, users := liveStore(t)
 	var f metaFault
@@ -893,9 +877,6 @@ func liveErrIsTheOpensFence(t *testing.T) {
 	}
 }
 
-// fencedCloseFailureLive is TestFencedCloseFailure's Live.Reopen arm: a
-// fenced open whose engine close fails stops the Reopen with Err the
-// join, the descriptor closed once, and a following Reopen serves.
 func fencedCloseFailureLive(t *testing.T) {
 	path, s, users := liveStore(t)
 	var f metaFault
@@ -932,8 +913,6 @@ func fencedCloseFailureLive(t *testing.T) {
 	}
 }
 
-// editReport changes every element of every slice r holds, nested ones
-// included.
 func editReport(r bolttable.Report) {
 	for _, entries := range [][]bolttable.JournalEntry{r.PendingResets, r.Upgrade.Cleared} {
 		for i := range entries {

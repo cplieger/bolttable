@@ -61,9 +61,6 @@ func Blobs(o BlobOptions) (Codec[Blob], error) {
 	return blobCodec{revision: o.Revision, desc: desc}, nil
 }
 
-// blobCodec is Blobs' codec. The library tells it from an app codec by
-// this type alone, so an app codec whose bytes parse as a header is never
-// taken for it.
 type blobCodec struct {
 	revision string
 	desc     Descriptor
@@ -75,7 +72,7 @@ func (c blobCodec) Schema() Descriptor { return c.desc }
 
 // Append writes the header, computed from v's payload, then the payload.
 func (blobCodec) Append(dst []byte, v *Blob) ([]byte, error) {
-	if v.Base.Before(opEarliest) || v.Base.After(opLatest) { // the zero time is before opEarliest
+	if v.Base.Before(opEarliest) || v.Base.After(opLatest) {
 		return nil, fmt.Errorf("%w: a blob's Base %v is outside SetOp's range", ErrMisuse, v.Base)
 	}
 	h := BlobHeader{Base: v.Base, Size: uint64(len(v.Data)), SHA256: sha256.Sum256(v.Data)}
@@ -97,12 +94,9 @@ func (blobCodec) Decode(b []byte, v *Blob) error {
 	return nil
 }
 
-// errBlobPayload reports a stored blob whose payload length disagrees
-// with its header's Size: the row's What is CorruptPayload.
+// badValue uses this sentinel to classify a length mismatch as CorruptPayload.
 var errBlobPayload = errors.New("bolttable: blob payload length does not match its header")
 
-// checkLength answers errBlobPayload unless a stored value of n bytes
-// holds exactly h's payload after the header.
 func (h BlobHeader) checkLength(n int) error {
 	if uint64(n-BlobHeaderSize) != h.Size { //nolint:gosec // G115: n is at least BlobHeaderSize once the header parsed
 		return errBlobPayload

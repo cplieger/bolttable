@@ -74,8 +74,8 @@ func (t *Table[K, V]) RaiseSequence(tx *Tx, floor uint64) error {
 	})
 }
 
-// sequenceRows admits a sequence change of d and answers its rows bucket,
-// which holds the table's sequence.
+// Use the rows bucket so sequence mutations update the value that
+// Sequence reads and recreateCleared preserves.
 func (tx *Tx) sequenceRows(d *tableDef) (*bbolt.Bucket, error) {
 	if err := tx.admit(d, false); err != nil {
 		return nil, err
@@ -83,8 +83,6 @@ func (tx *Tx) sequenceRows(d *tableDef) (*bbolt.Bucket, error) {
 	return tableBucket(tx.read.tx, d).Bucket(rowsBucket), nil
 }
 
-// setSequence writes a table's sequence, a pending output of the
-// transaction.
 func (tx *Tx) setSequence(rows *bbolt.Bucket, seq uint64) error {
 	if err := tx.wrote(rowsBucket, rows.SetSequence(seq)); err != nil {
 		return engineFault("set a sequence", err)
@@ -92,8 +90,6 @@ func (tx *Tx) setSequence(rows *bbolt.Bucket, seq uint64) error {
 	return nil
 }
 
-// raiseSequence plans an integer-key write's sequence raise: the key's
-// ID when it is above the table's sequence, 0 for none.
 func (w *rowWrite) raiseSequence() uint64 {
 	if !w.d.intKey() || w.delete || len(w.key) != 8 {
 		return 0
@@ -104,9 +100,8 @@ func (w *rowWrite) raiseSequence() uint64 {
 	return 0
 }
 
-// intKey reports whether d's key codec is exactly the core's Uint64Key,
-// the one codec whose key bytes the library reads as an ID: a type
-// embedding it may lay its bytes out otherwise.
+// Read IDs only from the exact [Uint64Key] codec because an embedding
+// codec can change the key's byte layout.
 func (d *tableDef) intKey() bool {
 	_, ok := d.keyCodec.(Uint64Key)
 	return ok

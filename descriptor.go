@@ -112,7 +112,6 @@ func (p Path) with(kind byte, payload string) Path {
 	return Path{segs: string(append(b, payload...))}
 }
 
-// segments splits p into its segments, each a kind byte and its payload.
 func (p Path) segments() []string {
 	var out []string
 	for s := p.segs; s != ""; {
@@ -147,15 +146,14 @@ func (p Path) String() string {
 	return strings.Join(parts, ".")
 }
 
-// member is one line of a descriptor.
 type member struct {
 	path      Path
 	kind      string // empty for a cycle segment
-	key       string // a map's key kind
-	length    int    // a fixed array's length
-	fixed     bool   // a fixed array, whose length may be 0
+	key       string
+	length    int
+	fixed     bool // a fixed array, whose length may be 0
 	omitEmpty bool
-	omitZero  byte // omitNone, omitPlain or omitIsZero
+	omitZero  byte
 }
 
 const (
@@ -164,10 +162,8 @@ const (
 	omitIsZero
 )
 
-// newDescriptor encodes members in d1: a count, then per member in path
-// order its path, kind, a fixed-array byte and the array's length, key
-// kind and two emission bytes, each count and length an unsigned varint
-// and each string length-delimited.
+// Write members in path order because decodeD1 rejects unsorted d1 records.
+// Keep the layout stable so existing manifests remain readable.
 func newDescriptor(members []member) Descriptor {
 	slices.SortFunc(members, func(a, b member) int { return slices.Compare(a.path.segments(), b.path.segments()) })
 	b := binary.AppendUvarint(nil, uint64(len(members)))
@@ -228,8 +224,7 @@ var (
 	isZeroerType        = reflect.TypeFor[interface{ IsZero() bool }]()
 )
 
-// fixedLeaves are the library's opaque kinds for types encoding/json
-// writes in their own form.
+// Keep these names stable because they are stored in descriptors.
 var fixedLeaves = map[reflect.Type]string{
 	reflect.TypeFor[time.Time]():       "opaque:time",
 	reflect.TypeFor[netip.Addr]():      "opaque:netip.addr",
@@ -239,7 +234,6 @@ var fixedLeaves = map[reflect.Type]string{
 	reflect.TypeFor[json.RawMessage](): "raw",
 }
 
-// walkJSON walks t as encoding/json writes and reads it.
 func walkJSON(t reflect.Type) (*walker, error) {
 	w := &walker{types: map[string]reflect.Type{}}
 	err := w.walk(Path{}, 0, t.String(), t, member{})
@@ -252,14 +246,13 @@ type walker struct {
 	stack   []frame // the composite types being walked, outermost first
 }
 
-// builtMember is a member of the build's value type with its Go type.
 type builtMember struct {
 	typ reflect.Type
 	member
 }
 
-// built answers the walked members with their Go types by path; a cycle
-// segment has none.
+// Cycle markers have no Go type because walk records types only at
+// member paths, before adding cycle segments.
 func (w *walker) built() map[string]builtMember {
 	out := make(map[string]builtMember, len(w.members))
 	for _, m := range w.members {
@@ -273,9 +266,8 @@ type frame struct {
 	depth int
 }
 
-// walk records the member at path, of Go type t, and its descendants.
-// depth is path's segment count and gopath the Go spelling the refusals
-// name; m carries the member's emission policy.
+// Keep depth aligned with the path's segment count so cycle markers
+// point to the correct ancestor.
 func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m member) error {
 	m.path = path
 	w.types[path.segs] = t
@@ -303,8 +295,6 @@ func (w *walker) walk(path Path, depth int, gopath string, t reflect.Type, m mem
 	}
 }
 
-// cycle records a cycle member at path and reports true when t is an
-// ancestor's type on the walk's stack.
 func (w *walker) cycle(path Path, depth int, t reflect.Type) bool {
 	for _, f := range slices.Backward(w.stack) {
 		if f.t == t {
@@ -316,7 +306,6 @@ func (w *walker) cycle(path Path, depth int, t reflect.Type) bool {
 	return false
 }
 
-// walkFields walks each JSON field of the struct type t at path.
 func (w *walker) walkFields(path Path, depth int, gopath string, t reflect.Type) error {
 	fields, bad := jsonFields(t)
 	if bad != nil {
@@ -334,8 +323,8 @@ func (w *walker) walkFields(path Path, depth int, gopath string, t reflect.Type)
 	return nil
 }
 
-// deref strips t's pointers and answers "?" when encoding/json writes the
-// member as null when nil: a pointer, slice, map or interface.
+// Record nullability before stripping pointers so the descriptor keeps
+// the field's nullable kind.
 func deref(t reflect.Type) (elem reflect.Type, null string) {
 	for t.Kind() == reflect.Pointer {
 		null, t = "?", t.Elem()
@@ -355,7 +344,6 @@ const (
 	kindMap    = "map"
 )
 
-// composite reports whether kind, its nullability stripped, has members.
 func composite(kind string) bool {
 	switch strings.TrimPrefix(kind, "?") {
 	case kindObject, kindArray, kindMap:
@@ -364,8 +352,6 @@ func composite(kind string) bool {
 	return false
 }
 
-// describeKind sets m's kind, and a fixed array's length or a map's key
-// kind, and reports whether t has members to walk.
 func describeKind(t reflect.Type, null string, m *member) (bool, error) {
 	kind, leaf, err := leafKind(t)
 	switch {
@@ -394,7 +380,6 @@ func describeKind(t reflect.Type, null string, m *member) (bool, error) {
 	return true, nil
 }
 
-// leafKind answers the kind of a member with no members of its own.
 func leafKind(t reflect.Type) (kind string, leaf bool, err error) {
 	if fixed, ok := fixedLeaves[t]; ok {
 		return fixed, true, nil
@@ -417,8 +402,6 @@ func leafKind(t reflect.Type) (kind string, leaf bool, err error) {
 	return "", false, nil
 }
 
-// ownMarshalling reports whether t, or a pointer to it, writes or reads
-// its own JSON or text form.
 func ownMarshalling(t reflect.Type) bool {
 	p := reflect.PointerTo(t)
 	for _, i := range []reflect.Type{marshalerType, unmarshalerType, textMarshalerType, textUnmarshalerType} {
@@ -429,9 +412,8 @@ func ownMarshalling(t reflect.Type) bool {
 	return false
 }
 
-// describedName answers t's SchemaDescriptor result. It checks the type,
-// then calls the method by name: deadset cannot follow an assertion on a
-// reflected value and keeps every method of the program alive for one.
+// Use a literal method name so the linker limits retention for this
+// lookup to methods named SchemaDescriptor. See [reflect.Value.MethodByName].
 func describedName(t reflect.Type) (string, error) {
 	p := reflect.PointerTo(t)
 	if !p.Implements(describerType) {
@@ -444,9 +426,8 @@ func describedName(t reflect.Type) (string, error) {
 	return name, nil
 }
 
-// scalarKind answers a number, bool or string kind. int and uint are
-// recorded at 64 bits on every platform, so one type gives one descriptor
-// everywhere.
+// Use 64-bit descriptor kinds for int, uint, and uintptr so the stored
+// descriptor stays the same across architectures.
 func scalarKind(t reflect.Type) (string, bool) {
 	switch t.Kind() {
 	case reflect.Bool:
@@ -476,12 +457,10 @@ func isByteSlice(t reflect.Type) bool {
 	return !p.Implements(marshalerType) && !p.Implements(textMarshalerType)
 }
 
-// mapKeyKind answers the kind of a map key as encoding/json writes and
-// reads it. A key of string kind is written as its string and read
-// through UnmarshalText when its pointer has one; a key of another kind is
-// written through MarshalText on the value and read through UnmarshalText
-// on its pointer when it has them, else as an integer. MarshalJSON is
-// never used for a key.
+// String keys write as strings and may use UnmarshalText on read.
+// Require paired text methods on other keys that use custom text so
+// both directions use it. Map keys ignore MarshalJSON.
+// See [encoding/json.Marshal] and [encoding/json.Unmarshal].
 func mapKeyKind(t reflect.Type) (string, error) {
 	if fixed, ok := fixedLeaves[t]; ok {
 		return fixed, nil
@@ -510,7 +489,6 @@ func mapKeyKind(t reflect.Type) (string, error) {
 	}
 }
 
-// jsonField is one member encoding/json resolves for a struct.
 type jsonField struct {
 	typ       reflect.Type
 	name      string
@@ -518,21 +496,17 @@ type jsonField struct {
 	hiddenPtr string // the unexported embedded pointer it is promoted through, if any
 	index     []int
 	tagged    bool
-	quoted    bool // the string option
-	badName   bool // a tag name outside validTagName's rule
+	quoted    bool
+	badName   bool
 	omitEmpty bool
 	omitZero  byte
 }
 
-// fieldRefusal names a field of a struct the walk cannot describe.
 type fieldRefusal struct{ goName, reason string }
 
-// jsonFields resolves t's members by encoding/json's documented rules: tag
-// names, embedded structs promoted breadth first, a name held at one depth
-// by two untagged fields or two tagged ones dropped.
-// It refuses a field whose tag name is outside validTagName's rule, and a
-// member promoted through an embedded pointer to an unexported struct,
-// which encoding/json writes and cannot allocate to read back.
+// Refuse promoted fields that encoding/json can write but cannot read
+// back through a nil unexported embedded pointer.
+// See https://go.dev/issue/21357.
 func jsonFields(t reflect.Type) ([]jsonField, *fieldRefusal) {
 	c := fieldCollector{next: []jsonField{{typ: t}}, visited: map[reflect.Type]bool{}}
 	for len(c.next) > 0 {
@@ -558,11 +532,10 @@ func jsonFields(t reflect.Type) ([]jsonField, *fieldRefusal) {
 	return fields, nil
 }
 
-// fieldCollector holds one breadth-first walk of embedded structs.
 type fieldCollector struct {
-	count, nextCount map[reflect.Type]int // how often each struct of this, and the next, depth is embedded
+	count, nextCount map[reflect.Type]int // struct embeddings at this depth and the next
 	visited          map[reflect.Type]bool
-	badName          string // the first field whose tag name is outside validTagName
+	badName          string
 	fields, next     []jsonField
 }
 
@@ -593,8 +566,6 @@ func (c *fieldCollector) visit(f *jsonField) {
 	}
 }
 
-// fieldOf answers sf's member, or the struct to explore for an untagged
-// embedded struct, and false for a field encoding/json skips.
 func fieldOf(sf *reflect.StructField, index []int) (jsonField, reflect.Type, bool) {
 	if !sf.IsExported() {
 		et := sf.Type
@@ -628,8 +599,6 @@ func fieldOf(sf *reflect.StructField, index []int) (jsonField, reflect.Type, boo
 	}, nil, true
 }
 
-// unexportedPointer answers sf's name when sf is an unexported pointer,
-// which encoding/json cannot allocate, else "".
 func unexportedPointer(sf *reflect.StructField) string {
 	if sf.IsExported() || sf.Type.Kind() != reflect.Pointer {
 		return ""
@@ -660,11 +629,10 @@ func dominantFields(fields []jsonField) []jsonField {
 	return out
 }
 
-// validTagName is encoding/json's documented name rule: Unicode letters,
-// digits and ASCII punctuation except quotation marks, backslash and
-// comma. Go 1.27's encoding/json, built on encoding/json/v2, names a field
-// with any other tag otherwise than its documentation says, so the walk
-// refuses such a tag rather than guess.
+// Go 1.27 accepts some tag names outside the documented set. Refuse
+// them so descriptor names follow the documented rules.
+// https://pkg.go.dev/encoding/json#Marshal
+// https://github.com/golang/go/blob/go1.27.5/src/encoding/json/v2/fields.go#L435-L450
 func validTagName(s string) bool {
 	if s == "" {
 		return false

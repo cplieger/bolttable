@@ -9,8 +9,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// twoTables is a refusal over a namespace's own difference and two
-// tables, one with two findings of one reason.
 var twoTables = []bolttable.Difference{
 	{Namespace: "app", Findings: []bolttable.Finding{
 		{Reason: bolttable.FindingReserved, Declaration: "namespace ID app (held by table app of namespace root)"},

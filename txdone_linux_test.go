@@ -13,15 +13,13 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// txDoneCase is one arm of TestTxUseAfterReturn: a call made on a Tx and
-// the ReadTx of a View, both kept past their function. A unit that adds a
-// call taking a transaction appends its arm from its own test file's init
-// function.
 type txDoneCase struct {
 	call func(f *fixture, tx *bolttable.Tx, r *bolttable.ReadTx) error
 	name string
 }
 
+// Register a case from the test file's init for each new transaction
+// operation that returns an error, so TestTxUseAfterReturn covers it.
 var txDoneCases = []txDoneCase{
 	{name: "Tx.SetOp", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
 		return tx.SetOp(bolttable.Op{Now: time.Now()})
@@ -95,14 +93,8 @@ func TestTxUseAfterReturn(t *testing.T) {
 	}
 }
 
-// TestTxAccessorsKeepTheirValues is TestTxUseAfterReturn's accessor
-// half: the calls with no error result answer after the end what they
-// answered during the transaction.
-// TestTxEndWaitsForCallsInProgress leaks a Tx to a goroutine whose Put
-// is still inside its counter function when fn returns: the call's answer
-// waits for that Put, and a fault it ends in is the call's answer, with
-// nothing committed. Each run of fn waits for its own Put to enter, since
-// a Batch member's failed run is run again alone.
+// Each callback waits for its own Put to enter because Batch can
+// retry a failed member alone.
 func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	var gate struct {
 		entered, release chan struct{}
@@ -188,9 +180,6 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 	}
 }
 
-// TestViewEndWaitsForReadsInProgress leaks a View's ReadTx to a
-// goroutine whose read is inside its engine access when fn returns: View
-// answers only after that read, which answers what the snapshot holds.
 func TestViewEndWaitsForReadsInProgress(t *testing.T) {
 	hit := bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1}
 	for _, c := range []struct {
@@ -276,9 +265,6 @@ func TestViewEndWaitsForReadsInProgress(t *testing.T) {
 	}
 }
 
-// TestTxEndParksUntilTheLastExit holds a call in progress across a
-// transaction's end: the end parks on a channel receive, never spinning,
-// refuses every later call, and returns once the held call exits.
 func TestTxEndParksUntilTheLastExit(t *testing.T) {
 	enter, exit, end := bolttable.NewTxState()
 	if !enter() {
@@ -336,14 +322,10 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	wantReentrant(t, f.db.Update(keptView, func(*bolttable.Tx) error { return nil }), "Update")
 }
 
-// TestLeakedReadTxNeverReadsReleasedMemory reads through a View's ReadTx
-// from another goroutine while commits grow the mapping: each read answers
-// the snapshot's value while the View is held, and the ReadTx answers
-// ErrTxDone once the View returned. A read across the end is
-// TestViewEndWaitsForReadsInProgress's.
+// TestViewEndWaitsForReadsInProgress covers reads in flight when the View callback returns.
 func TestLeakedReadTxNeverReadsReleasedMemory(t *testing.T) {
 	for _, c := range []struct {
-		read func(f *fixture, r *bolttable.ReadTx) (bool, error) // true when the snapshot's value
+		read func(f *fixture, r *bolttable.ReadTx) (bool, error)
 		name string
 	}{
 		{name: "Counter.Total", read: func(f *fixture, r *bolttable.ReadTx) (bool, error) {
@@ -382,7 +364,7 @@ func leakRead(t *testing.T, read func(f *fixture, r *bolttable.ReadTx) (bool, er
 		}
 		t.Fatalf("View = %v before its callback ran", err)
 	}
-	var grown atomic.Bool // stored once the growth writes ended
+	var grown atomic.Bool
 	var reads int
 	var bad error // the reader's, read once it finished
 	first, again, stop, finished := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})

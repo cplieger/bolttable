@@ -31,11 +31,8 @@ const (
 	apiGolden  = "testdata/api.golden"
 )
 
-// packageImports is the module's package table for the packages the module has,
-// each row's Imports cell reduced to the module's own packages, as
-// importrules patterns. Rule 4 allows an edge only where a row names it,
-// and a package with no row fails TestImportGraph, so a new package or edge
-// is added here on purpose.
+// List allowed production imports between packages in this module.
+// Every package needs a row, even one with no such imports.
 var packageImports = map[string][]string{
 	".":                     {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
 	"./ordkey":              nil,
@@ -51,12 +48,8 @@ var packageImports = map[string][]string{
 	"./bolthealth":          {"."},
 }
 
-// coreLinks are the module's packages a program importing just the core may
-// link (rule 1).
 var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"}
 
-// coreModules are the modules besides this one a program importing just the
-// core may link (rule 1).
 var coreModules = []string{engine, "golang.org/x/sys", filesafe, slogx}
 
 // coveredModules are the module path roots no build list of the module may
@@ -65,8 +58,6 @@ var coveredModules = []string{firstParty + "httpwire", firstParty + "httpserver"
 
 func TestImportGraph(t *testing.T) { checkImports(t) }
 
-// checkImports checks the module's import rules on the module that holds the
-// working directory, reporting each violation with t.Errorf.
 func checkImports(t testing.TB) {
 	t.Helper()
 	linux := []string{"GOWORK=off", "GOOS=linux"}
@@ -91,8 +82,6 @@ func checkImports(t testing.TB) {
 	importrules.Check(t, importRules(packages, modules))
 }
 
-// importRules derives the import rules from the tables above, the module's
-// packages and its build list.
 func importRules(packages, modules []string) []importrules.Rule {
 	const (
 		rule1 = "rule 1: the core links only coreLinks' packages, coreModules' modules and no HTTP stack"
@@ -115,8 +104,6 @@ func importRules(packages, modules []string) []importrules.Rule {
 	rules = append(rules,
 		importrules.OnlyFrom(engine+"/...", ".").Production().Because("rule 2: only the core imports the engine"),
 		importrules.OnlyImports("./ordkey").Production().Because("rule 3: ordkey imports only the standard library"),
-		// Rule 6 is added with the internal/describe package: importrules
-		// fails a pattern that names no package.
 		importrules.OnlyImports("./internal/ownedfile").Production().Because("rule 7: ownedfile imports only the standard library"),
 		importrules.OnlyFrom("github.com/cplieger/bolttable/boltwire/...").Production().Because("rule 4: no package imports the adapter module"),
 		importrules.OnlyFrom(firstParty+"health/...", "./bolthealth").Production().Because("rule 8: only bolthealth imports go/health"),
@@ -136,8 +123,6 @@ func importRules(packages, modules []string) []importrules.Rule {
 	return rules
 }
 
-// pattern is a package of the module as an importrules pattern: "." for the
-// core, "./<path>" below it.
 func pattern(importPath string) string {
 	if rel, ok := strings.CutPrefix(importPath, modulePath+"/"); ok {
 		return "./" + rel
@@ -145,7 +130,6 @@ func pattern(importPath string) string {
 	return "."
 }
 
-// tbRecorder is a testing.TB that keeps what Error and Errorf report.
 type tbRecorder struct {
 	testing.TB
 	errs []string
@@ -159,10 +143,8 @@ func (r *tbRecorder) Errorf(format string, args ...any) {
 	r.errs = append(r.errs, fmt.Sprintf(format, args...))
 }
 
-// fixtureModule lays testdata/importgate/cases/<name>'s files, when the case
-// has any, over the base module, beside the fake modules its go.mod replaces,
-// and answers the module's root. Each go.mod.fixture becomes a go.mod, and
-// the case's go.mod.extra is appended to the module's.
+// Apply each case to the passing base module so its changes are isolated.
+// Local replacement modules keep fixture dependencies within the test.
 func fixtureModule(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -208,14 +190,10 @@ func fixtureModule(t *testing.T, name string) string {
 	return root
 }
 
-// TestImportGateFindsViolations runs checkImports in fixture modules under
-// testdata/importgate, one case per rule of 1.1, each a copy of the base
-// module, which keeps every rule, with the case's files laid over it; each
-// case's violations are reported, and nothing else.
 func TestImportGateFindsViolations(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		want []string // a substring of each violation the case reports
+		want []string
 	}{
 		{name: "base"},
 		{"rule1-standard", []string{". reaches net/http (NeverReach"}},
@@ -249,7 +227,6 @@ func TestImportGateFindsViolations(t *testing.T) {
 	}
 }
 
-// goFile is a Go file of package pkg with a blank import of each path.
 func goFile(pkg string, paths ...string) string {
 	var b strings.Builder
 	b.WriteString("package " + pkg + "\n\n")
@@ -272,13 +249,10 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// engineName matches an exported identifier of the engine qualified by the
-// only name a core file may import it under.
+// TestReleaseLaneRules pins the core's engine import name to bbolt so
+// this expression can catch engine types in the public API.
 var engineName = regexp.MustCompile(`\bbbolt\.[A-Z]`)
 
-// TestAPIGolden compares the module's API surface (apiSurface) with
-// apiGolden; UPDATE_GOLDEN=1 rewrites the file from the tree. An API naming
-// an engine type fails either way.
 func TestAPIGolden(t *testing.T) {
 	got := apiSurface(t)
 	for line := range strings.Lines(got) {
@@ -301,9 +275,8 @@ func TestAPIGolden(t *testing.T) {
 	}
 }
 
-// apiSurface is the go doc -all output of every package of the module the
-// host builds. No file with a build constraint exports a name
-// (TestReleaseLaneRules), so it is every build's.
+// TestReleaseLaneRules guards against build-constrained exports, so one
+// host's go doc output can serve as the API golden.
 func apiSurface(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
@@ -332,16 +305,14 @@ func firstDiff(want, got string) string {
 	return ""
 }
 
-// listedPackage is the part of a go list -json record the tests read.
 type listedPackage struct {
 	Error      *struct{ Err string }
 	ImportPath string
 	GoFiles    []string
 }
 
-// goList runs go list -e -json with args, in an environment with env added,
-// and decodes its records, failing on any package error but a build that
-// excludes every file.
+// Retain records for packages with all Go files excluded so the import
+// census still checks their rows.
 func goList(t testing.TB, env []string, args ...string) []listedPackage {
 	t.Helper()
 	out := goCmd(t, env, append([]string{"list", "-e", "-json"}, args...)...)
@@ -359,8 +330,6 @@ func goList(t testing.TB, env []string, args ...string) []listedPackage {
 	return pkgs
 }
 
-// goCmd runs the go command, in an environment with env added, and answers
-// its standard output.
 func goCmd(t testing.TB, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", args...)
@@ -374,5 +343,4 @@ func goCmd(t testing.TB, env []string, args ...string) string {
 	return string(out)
 }
 
-// within reports whether imp is pkg or a package below it.
 func within(imp, pkg string) bool { return imp == pkg || strings.HasPrefix(imp, pkg+"/") }

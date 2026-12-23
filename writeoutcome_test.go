@@ -9,8 +9,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// writeOutcomeCase is one arm of TestWriteOutcomeTable beyond the
-// catalogue's rows. check, when set, asserts what else the answer carries.
 type writeOutcomeCase struct {
 	name  string
 	err   func(*testing.T) error
@@ -18,9 +16,8 @@ type writeOutcomeCase struct {
 	check func(*testing.T, error)
 }
 
-// writeOutcomeCases is the arms beyond the catalogue's rows. A unit that
-// produces an answer appends its arms from its own test file's init
-// function.
+// Register cases beyond the error catalogue in the producing code's
+// test file's init so TestWriteOutcomeTable checks their outcomes.
 var writeOutcomeCases = []writeOutcomeCase{
 	{name: "nil", err: fixed(nil), want: bolttable.OutcomeCommitted},
 	{name: "caller's own", err: fixed(errors.New("app")), want: refused},

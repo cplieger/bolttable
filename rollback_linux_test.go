@@ -9,12 +9,8 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// A rollback sequence runs three builds over one file, the first
-// creating it; rows are written after an open, in that build's encoding,
-// and every table's rows are checked after every open.
-
 type rollbackOpen struct {
-	outcome outcome // nil for the first build, which creates the file
+	outcome outcome // nil for the first build, which createContract opens
 	rows    map[string]map[uint64]string
 	build   contract
 }
@@ -116,8 +112,6 @@ func TestRollbackSequences(t *testing.T) {
 	}
 }
 
-// wantStoredRows requires each table of written to hold exactly its rows,
-// byte-identical.
 func wantStoredRows(t *testing.T, path string, written map[string]map[uint64]string) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {

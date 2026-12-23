@@ -23,7 +23,6 @@ type descInner struct {
 
 type descEmbedded struct{ Promoted int32 }
 
-// descDescribed has its own JSON form and names it.
 type descDescribed struct{ v string }
 
 func (d descDescribed) MarshalJSON() ([]byte, error)  { return json.Marshal(d.v) }
@@ -149,8 +148,8 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Errorf("*[]time.Time: %q", got)
 	}
 
-	// A slice and a zero-length array differ: one holds elements, the other
-	// none, and encoding/json reads [1] into [0]int as an empty array.
+	// A zero-length array discards input elements, so equating its descriptor
+	// with a slice would hide a change in what a round trip keeps.
 	slice, empty := bolttable.JSON[*[]int](bolttable.JSONOptions{}).Schema(), bolttable.JSON[*[0]int](bolttable.JSONOptions{}).Schema()
 	if got := descriptorLines(t, empty); !slices.Equal(got, []string{`(root) ?array len=0`, `[] int64`}) {
 		t.Errorf("*[0]int: %q", got)
@@ -159,7 +158,8 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Errorf("*[]int and *[0]int describe alike: %q", slice)
 	}
 
-	// encoding/json is the oracle for which names a struct's members take.
+	// Derive expected names from the encoder so the test can catch mistakes
+	// in the descriptor's own field resolution.
 	got := descriptorLines(t, bolttable.JSON[dupHolder](bolttable.JSONOptions{}).Schema())
 	enc, err = json.Marshal(dupHolder{})
 	if err != nil {
@@ -192,9 +192,6 @@ type EmbPtr struct{ D int }
 
 type unexportedEmb struct{ E int }
 
-// oracleShape holds encoding/json's resolution cases: a shallower field
-// and a tagged one winning, an embedded pointer, a tagged embedded struct,
-// a struct promoted through an unexported embedded type and a "-" name.
 type oracleShape struct {
 	embInner
 	embDeep
@@ -206,9 +203,8 @@ type oracleShape struct {
 	Dash      int       `json:"-,"` //nolint:staticcheck // SA5008: the "-" name is the case under test
 }
 
-// selfEmbedded embeds a pointer to itself, which a field walk visits once.
-// Its N hides the promoted one, so encoding/json never sets the unexported
-// pointer and reads the type back.
+// Self-embedding exercises the field walk's cycle guard. Keep N at the
+// outer depth so the fixture emits a member even with a nil self-pointer.
 type selfEmbedded struct {
 	*selfEmbedded
 	N int
@@ -219,8 +215,8 @@ func TestJSONDescriptorNamesMatchEncodingJSON(t *testing.T) {
 	testNamesMatch(t, selfEmbedded{})
 }
 
-// testNamesMatch compares the descriptor's top-level members with the
-// ones encoding/json writes for v, whose fields hold no omitted value.
+// testNamesMatch needs a value that emits every described field so the
+// encoded names cover the whole descriptor.
 func testNamesMatch[V any](t *testing.T, v V) {
 	t.Helper()
 	enc, err := json.Marshal(v)
@@ -258,7 +254,6 @@ type withComplex struct {
 	Z complex128 `json:"z"`
 }
 
-// undescribed has its own JSON form and does not name it.
 type undescribed struct{}
 
 func (undescribed) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
@@ -267,7 +262,6 @@ type withMarshaler struct {
 	M undescribed `json:"m"`
 }
 
-// undescribedText has its own text form and does not name it.
 type undescribedText struct{}
 
 func (*undescribedText) UnmarshalText([]byte) error { return nil }
@@ -284,7 +278,6 @@ type withDeepChan struct {
 	} `json:"items"`
 }
 
-// badName names its form outside the descriptor name rules.
 type badName struct{ undescribed }
 
 func (badName) SchemaDescriptor() string { return "Bad Name" }
@@ -299,21 +292,17 @@ type withInterface struct {
 	S fmt.Stringer `json:"s"`
 }
 
-// withBadTag's tag name holds a backslash, which encoding/json documents
-// no name for.
 type withBadTag struct {
 	W int `json:"we\\ird"` //nolint:staticcheck // SA5008: the malformed name is the case under test
 }
 
-// withHiddenPtr promotes Promoted through an embedded pointer to an
-// unexported struct.
 type withHiddenPtr struct {
 	*descEmbedded
 	B int
 }
 
-// hiddenOuter promotes its embedded struct's members on, so a member
-// reaches withDeepHiddenPtr through the unexported pointer two levels up.
+// hiddenOuter adds a second embedding level so the test also checks
+// that the unexported pointer restriction propagates.
 type hiddenOuter struct{ descInner }
 
 type withDeepHiddenPtr struct {
@@ -321,8 +310,8 @@ type withDeepHiddenPtr struct {
 	B int
 }
 
-// textKey is a string key that encoding/json writes as its string and
-// reads through UnmarshalText, which lowers it.
+// textKey changes case on readback so the test can detect loss of the
+// original map key spelling.
 type textKey string
 
 func (k textKey) MarshalText() ([]byte, error) { return []byte(strings.ToUpper(string(k))), nil }
@@ -335,8 +324,6 @@ type withTextKey struct {
 	M map[textKey]int `json:"m"`
 }
 
-// jsonOnlyKey has its own JSON form, which encoding/json never uses for a
-// map key.
 type jsonOnlyKey struct{ v int }
 
 func (k jsonOnlyKey) MarshalJSON() ([]byte, error) { return json.Marshal(k.v) }
@@ -346,8 +333,6 @@ type withJSONOnlyKey struct {
 	M map[jsonOnlyKey]int `json:"m"`
 }
 
-// pointerTextKey has its text form on its pointer only, so encoding/json
-// cannot write it as a map key.
 type pointerTextKey struct{ v string }
 
 func (k *pointerTextKey) MarshalText() ([]byte, error) { return []byte(k.v), nil }
@@ -387,7 +372,6 @@ func TestJSONDescriptorRefuses(t *testing.T) {
 		wantMisuse(t, c.name, c.define(t), `"app.tasks"`, c.path)
 	}
 
-	// encoding/json is the oracle: none of these round-trips through it.
 	var hidden withHiddenPtr
 	if err := json.Unmarshal([]byte(`{"Promoted":1,"B":2}`), &hidden); err == nil {
 		t.Error("encoding/json read a member promoted through a pointer to an unexported struct")
@@ -413,7 +397,6 @@ func TestJSONDescriptorRefuses(t *testing.T) {
 	}
 }
 
-// describedKey is an integer key with its own text form, named.
 type describedKey int
 
 func (k describedKey) MarshalText() ([]byte, error) { return []byte("k" + strconv.Itoa(int(k))), nil }
@@ -463,7 +446,6 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 		t.Errorf("map keys encoding/json writes and reads: %v", err)
 	}
 
-	// encoding/json is the oracle: each key kind reads back what it wrote.
 	in := mapKeys{
 		ByTime:      map[time.Time]int{time.Unix(1, 0).UTC(): 1},
 		ByAddr:      map[netip.Addr]int{netip.MustParseAddr("192.0.2.1"): 2},
@@ -485,7 +467,6 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 	}
 }
 
-// defineJSON declares a table whose values are JSON of V.
 func defineJSON[V any](t *testing.T) error {
 	t.Helper()
 	_, err := bolttable.DefineTable(codecNamespace(t), 1, "tasks", bolttable.Uint64Key{},

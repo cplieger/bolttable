@@ -7,7 +7,6 @@ import (
 	"strconv"
 )
 
-// openHook is an OnOpen function.
 type openHook func(ctx context.Context, db *DB, r Report) error
 
 // OnOpen registers fn to run, in registration order, at every open of the
@@ -31,12 +30,8 @@ func (l *Live) OnOpen(fn func(ctx context.Context, db *DB, r Report) error) erro
 	return nil
 }
 
-// runHooks builds db's report and runs each hook in order under a hook
-// context derived from ctx. A hook's error or panic is a *CallbackError of
-// kind CallbackOpen naming its registration index; the unpublished open,
-// which no call holds, is then closed with no drain, its close's failure
-// joined. A hook that ends its goroutine through runtime.Goexit leaves the
-// handle closed the same way before the goroutine ends.
+// Close the unpublished DB directly. OnOpen requires hooks to limit
+// their use of the DB to the callback.
 func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	if len(l.hooks) == 0 {
 		return nil
@@ -60,10 +55,11 @@ func (l *Live) runHooks(ctx context.Context, db *DB) error {
 	return nil
 }
 
-// runHook runs hook i, answering its *CallbackError.
 func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i int, fail func(error) error) error {
 	name := "hook " + strconv.Itoa(i)
 	returned := false
+	// Goexit skips the return path, so close the DB and record the
+	// failure before the goroutine exits.
 	defer func() {
 		if !returned {
 			l.failed(fail(&CallbackError{Kind: CallbackOpen, Name: name, Err: recoveredPanic(Goexit{})}))
@@ -81,7 +77,6 @@ func (l *Live) runHook(ctx context.Context, fn openHook, db *DB, r *Report, i in
 	return nil
 }
 
-// openReport is db's report for its hooks, built in one read transaction.
 func openReport(db *DB) (Report, error) {
 	tx, err := db.begin(false)
 	if err != nil {

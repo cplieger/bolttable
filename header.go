@@ -12,10 +12,8 @@ const blobFraming = 0x01
 
 var errBlobHeader = errors.New("bolttable: blob header does not parse")
 
-// parseBlobHeader parses the header at the start of a blob row's stored
-// value: the framing number, Base as big-endian int64 Unix nanoseconds,
-// Size as big-endian uint64, then the payload's SHA-256. It reads only the
-// first BlobHeaderSize bytes and keeps none of b.
+// parseBlobHeader accepts a header prefix without reading payload bytes.
+// The result owns the header bytes it needs.
 func parseBlobHeader(b []byte) (BlobHeader, error) {
 	if len(b) < BlobHeaderSize || b[0] != blobFraming {
 		return BlobHeader{}, errBlobHeader
@@ -28,7 +26,6 @@ func parseBlobHeader(b []byte) (BlobHeader, error) {
 	return h, nil
 }
 
-// appendBlobHeader appends h's stored form, BlobHeaderSize bytes.
 func appendBlobHeader(dst []byte, h BlobHeader) []byte {
 	dst = append(dst, blobFraming)
 	dst = binary.BigEndian.AppendUint64(dst, uint64(h.Base.UnixNano()))
@@ -36,13 +33,9 @@ func appendBlobHeader(dst []byte, h BlobHeader) []byte {
 	return append(dst, h.SHA256[:]...)
 }
 
-// payloadReadHook, nil outside tests, sees every library read of a blob
-// row's payload, with the table and the bytes read.
+// payloadReadHook observes full-value decodes on blob tables in tests.
 var payloadReadHook func(table string, n int)
 
-// headerPrefix answers the part of a stored value a header-only read
-// keeps: the whole value for a table whose codec is not Blobs, else at
-// most its first BlobHeaderSize bytes.
 func (d *tableDef) headerPrefix(v []byte) []byte {
 	if d.blobs && len(v) > BlobHeaderSize {
 		return v[:BlobHeaderSize]

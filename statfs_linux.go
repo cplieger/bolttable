@@ -8,9 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// freeSpace is the module's one free-space call: the bytes available to
-// the process on dir's filesystem, statfs Bavail times the block size.
-// Tests replace it.
+// freeSpace is replaceable so tests can observe path-based space checks.
 var freeSpace = func(dir string) (int64, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
@@ -19,8 +17,6 @@ var freeSpace = func(dir string) (int64, error) {
 	return availableBytes(&st), nil
 }
 
-// availableBytes is st's Bavail times its block size, saturated at the
-// largest int64.
 func availableBytes(st *unix.Statfs_t) int64 {
 	if st.Bsize <= 0 || st.Bavail > uint64(math.MaxInt64/st.Bsize) { //nolint:gosec // Bsize is positive here
 		return math.MaxInt64
@@ -28,15 +24,12 @@ func availableBytes(st *unix.Statfs_t) int64 {
 	return int64(st.Bavail) * st.Bsize //nolint:gosec // Bavail is at most MaxInt64/Bsize here
 }
 
-// fstatfs is the free-space call's descriptor form; tests replace it.
+// fstatfs is replaceable so FilesystemAt tests can supply statfs data.
 var fstatfs = unix.Fstatfs
 
 // zfsSuperMagic is ZFS's statfs type, which x/sys/unix does not name.
 const zfsSuperMagic = 0x2fc12fc1
 
-// filesystemTypes maps a statfs type to its name and whether that
-// filesystem enforces POSIX owners and modes.
-// unmappedFilesystem is Filesystem.Type for a type filesystemTypes lacks.
 const unmappedFilesystem = "unknown"
 
 var filesystemTypes = map[uint32]struct {
@@ -56,7 +49,6 @@ var filesystemTypes = map[uint32]struct {
 	unix.FUSE_SUPER_MAGIC:  {"fuse", false},
 }
 
-// readFilesystem is FilesystemAt's fstatfs of the directory d.
 func readFilesystem(d *os.File) (Filesystem, error) {
 	var st unix.Statfs_t
 	if err := fstatfs(int(d.Fd()), &st); err != nil {

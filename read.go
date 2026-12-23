@@ -29,9 +29,7 @@ func Exact(key []byte) Range {
 	return Range{From: append([]byte{}, key...), To: append(bytes.Clone(key), 0)}
 }
 
-// bounds answers the stored keys rg selects as [lo, hi), each nil for no
-// bound and each a copy; escaped writes them as a non-unique index stores
-// its keys, which keeps their order.
+// Escape non-unique index bounds to match stored keys and keep their order.
 func (rg *Range) bounds(escaped bool) (lo, hi []byte) {
 	lo, hi = rg.From, rg.To
 	if len(rg.Prefix) > 0 {
@@ -54,13 +52,9 @@ func (rg *Range) bounds(escaped bool) (lo, hi []byte) {
 	return copied(lo), copied(hi)
 }
 
-// readFaultHook, nil outside tests, runs inside every read's engine
-// access.
 var readFaultHook func()
 
-// engineRead runs read, which makes only engine calls and copies, under
-// guardRead; app code (a codec, a declared function, a scan's fn) runs
-// outside it.
+// See guardRead for the restriction on application code in read.
 func engineRead[T any](read func() (T, error)) (T, error) {
 	return guardRead(func() (T, error) {
 		if readFaultHook != nil {
@@ -70,10 +64,8 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 	})
 }
 
-// admitRead admits a read of d by a call that entered r: a declaration
-// of this open's schema. On a read-only open it answers the refusal of a
-// table the open did not admit, and absent for a declared table the file
-// does not hold, which reads as empty.
+// Enter r.state first so teardown waits for the read. Read-only opens
+// may admit a missing table, so skip access to its bucket on absent.
 func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	switch {
 	case d == nil || d.ns.schema != r.schema:
@@ -84,8 +76,6 @@ func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	return false, nil
 }
 
-// rows answers d's rows bucket, a *CorruptError CorruptMissing naming d
-// when it is missing.
 func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 	if tb := tableBucket(r.tx, d); tb != nil {
 		if b := tb.Bucket(rowsBucket); b != nil {
@@ -95,15 +85,12 @@ func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
 }
 
-// storedRow is a row read by key: its value, copied, found false when no
-// row is stored, nested for a nested bucket at the key.
 type storedRow struct {
 	value  []byte
 	found  bool
 	nested bool
 }
 
-// row reads the row at key in d's rows bucket.
 func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
 	return engineRead(func() (storedRow, error) {
 		rows, err := r.rows(d)
@@ -115,12 +102,10 @@ func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
 	})
 }
 
-// nestedAt reports whether the cursor's entry k, v of rows is a nested
-// bucket, which no table holds.
+// An empty row is valid. A nested bucket is corruption, so confirm
+// that a nil cursor value belongs to a bucket.
 func nestedAt(rows *bbolt.Bucket, k, v []byte) bool { return v == nil && rows.Bucket(k) != nil }
 
-// rowAt answers the row stored at key in rows, copied, by a cursor's exact
-// match; nested reports a nested bucket at key, which no table holds.
 func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
 	k, v := rows.Cursor().Seek(key)
 	if k == nil || !bytes.Equal(k, key) {
@@ -148,7 +133,7 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	}
 	key, err := t.encodeKey(k)
 	if err != nil {
-		return v, false, nil // a key that can hold no row is absent; the key is the caller's input, not stored data
+		return v, false, nil // An unstorable caller key has no stored row to read.
 	}
 	got, err := r.row(d, key)
 	if err != nil || !got.found {
@@ -165,9 +150,8 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	return *pv, true, nil
 }
 
-// rowAt is the package rowAt for d's rows: a Blobs table's row keeps only
-// its header's bytes copied. mapped is the engine's stored value, valid
-// until the transaction's next write.
+// value is a copy of the row or blob header. Use mapped only before the
+// next write or the end of the transaction.
 func (d *tableDef) rowAt(rows *bbolt.Bucket, key []byte) (value, mapped []byte, found, nested bool) {
 	k, v := rows.Cursor().Seek(key)
 	if k == nil || !bytes.Equal(k, key) {

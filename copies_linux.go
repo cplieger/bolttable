@@ -17,7 +17,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// installMark is the install mark's name in the private directory.
 const installMark = "install.mark"
 
 func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
@@ -26,9 +25,8 @@ func (l *Lock) private(fn func(p *privateDir, lg *slog.Logger) error) error {
 	}, fn)
 }
 
-// existing opens no child: each recovery call opens only those it uses,
-// so a call with nothing to do creates nothing, and a refused child
-// blocks no call that does not use it.
+// Open only the private root here so an unused child cannot block
+// recovery.
 func (l *Lock) existing(sole bool, fn func(p *privateDir, lg *slog.Logger) error) error {
 	return l.leased(sole, func(lg *slog.Logger) (*privateDir, error) {
 		root, err := existingRoot(lg, dataDir(l.anchor), privateDirName(filepath.Base(l.path)))
@@ -39,9 +37,8 @@ func (l *Lock) existing(sole bool, fn func(p *privateDir, lg *slog.Logger) error
 	}, fn)
 }
 
-// leased holds the Lock's mutex until every root fn ran over is closed,
-// so Release and an adopting open never meet a root still open. sole
-// refuses an adopted Lock before open runs.
+// Close the roots before unlocking so Release or adoption cannot race
+// with an open root.
 func (l *Lock) leased(sole bool, open func(lg *slog.Logger) (*privateDir, error), fn func(p *privateDir, lg *slog.Logger) error) (err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -106,8 +103,8 @@ func (l *Lock) markInstall(record []byte) error {
 	})
 }
 
-// writeWorkFile writes b to the new owner-only file name in work and
-// syncs it.
+// Sync the mark contents before publishing its name so recovery can read
+// the record after a crash.
 func writeWorkFile(work dirRoot, name string, b []byte, lg *slog.Logger) error {
 	path := work.path(name)
 	f, err := work.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -190,8 +187,7 @@ func (l *Lock) clearWork() error {
 	})
 }
 
-// markStands refuses a writable open while the install mark
-// (Lock.MarkInstall) stands.
+// A standing install mark protects staged work from writable-open cleanup.
 func (p *privateDir) markStands() error {
 	path := p.root.path(installMark)
 	_, err := p.root.Lstat(installMark)
@@ -232,8 +228,6 @@ func (l *Lock) takeCopy(ctx context.Context, generation string) (c Copy, err err
 	return c, err
 }
 
-// publishCopy publishes work/<work> as copies/old-<n>-<generation> at the
-// next number and answers the copy.
 func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy, error) {
 	n, err := nextCopyNumber(p.copies)
 	if err != nil {
@@ -255,11 +249,8 @@ func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy,
 // is about to be published at, after its number is taken.
 var upgradeCopyHook func(name string)
 
-// oldCopy is the copy an open whose plan deletes rows takes before its
-// commit point: the copy routine writes e's live tables into work/, the
-// copy is published as the next copies/old-<n>, and copies/ is pruned to
-// keep. It answers the published copy's path, and ended as copyStore
-// does.
+// Publish the pre-clear recovery copy before pruning, so a failed
+// publication leaves older copies available.
 func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, space func(dir string) (int64, error), lg *slog.Logger) (path string, ended bool, err error) {
 	work, ended, err := copyStore(ctx, e, p.work, "upgrade", space, lg)
 	if err != nil {
@@ -282,8 +273,7 @@ func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, space fu
 	return joinRoot(p.copies.Root, name), false, nil
 }
 
-// nextCopyNumber is 1 plus the highest number among copies' names, 1 when
-// there is none: one sequence across both copy kinds.
+// Both copy kinds share one sequence because pruning compares their numbers.
 func nextCopyNumber(copies dirRoot) (int, error) {
 	names, err := copyNames(copies)
 	if err != nil || len(names) == 0 {
@@ -292,10 +282,8 @@ func nextCopyNumber(copies dirRoot) (int, error) {
 	return names[0].N + 1, nil
 }
 
-// openSource is the copy's read-only open of the live file through the
-// anchor: the data file's checks, its page validation and layout read,
-// then the engine.
-// A Lock carries no Schema, so no planning read runs.
+// Validate the source before starting its engine. A Lock has no Schema
+// for upgrade planning.
 func openSource(ctx context.Context, anchor *os.Root, path string, lg *slog.Logger) (*bbolt.DB, error) {
 	f, _, err := openDataFile(anchor, filepath.Base(path), os.O_RDONLY, lg)
 	if err != nil {
@@ -318,7 +306,6 @@ func (l *Lock) pruneCopies(keep int) error {
 	})
 }
 
-// prune removes every copy of copies below its keep highest numbers.
 func prune(copies dirRoot, keep int) error {
 	names, err := copyNames(copies)
 	if err != nil {
@@ -345,14 +332,13 @@ func prune(copies dirRoot, keep int) error {
 	return nil
 }
 
-// copyName is a name of copies/ that parses as a copy's.
 type copyName struct {
 	name, generation string
 	N                int
 }
 
-// copyNames lists the names of dir that parse exactly as copies', highest
-// number first.
+// Sort highest number first so the first entries determine the next
+// number and the pruning cutoff.
 func copyNames(dir dirRoot) ([]copyName, error) {
 	entries, err := readDir(dir.Root)
 	if err != nil {
@@ -368,9 +354,6 @@ func copyNames(dir dirRoot) ([]copyName, error) {
 	return out, nil
 }
 
-// listCopies reads livePath's copies/ through roots the private directory's
-// checks prove, creating nothing; no private directory or copies/ answers
-// none.
 func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
 	abs, err := storePath(livePath, false)
 	if err != nil {

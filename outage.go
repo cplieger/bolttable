@@ -16,8 +16,6 @@ const (
 	ClassUnreadable     Class = "unreadable"
 )
 
-// outageClasses is every class with the sentinels that mean it, in the
-// order OutageClass tries them.
 var outageClasses = [...]struct {
 	class     Class
 	sentinels []error
@@ -99,7 +97,6 @@ const (
 	OutcomeCorruptRow                // stored bytes do not decode
 )
 
-// writeFaults are the sentinels of OutcomeWriteFault.
 var writeFaults = []error{
 	ErrCommit, ErrCommitUnknown, ErrWriteFenced, ErrFileRefused,
 	ErrSequenceExhausted, ErrUpgrade, ErrReadFault, ErrInternal, ErrCloseFailed,
@@ -125,7 +122,6 @@ func WriteOutcome(err error) Outcome {
 	return OutcomeRefused
 }
 
-// matchesAny reports whether errors.Is finds any of sentinels in err.
 func matchesAny(err error, sentinels []error) bool {
 	for _, s := range sentinels {
 		if errors.Is(err, s) {

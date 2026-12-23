@@ -16,91 +16,73 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// knownFormats are the descriptor formats this build reads, each with its
-// superseded mark: a superseded format's equal answer cannot be trusted,
-// so its tables run the decode pass.
+// True marks formats whose JSON tables skip the equal-path shortcut.
 var knownFormats = map[byte]bool{descriptorD1: false}
 
-// newestFormat is the descriptor format a commit records for every table
-// of a manifest it writes.
 var newestFormat = descriptorD1
 
-// storedTable is a table entry of a stored manifest with its record.
 type storedTable struct {
 	m     *manifest
 	entry *tableEntry
 	rec   *tableRecord
 }
 
-// plan is what the comparison leaves the open's upgrade: each declared
-// namespace's manifest when it differs from the stored one, the tables and
-// namespaces to create at generation, the structures to stage and the
-// stored structures to drop.
 type plan struct {
-	// at is the At of the commit point's clears; zero when it cleared
-	// nothing.
+	// Timestamp shared by the clear journal entries for the write.
 	at time.Time
 
 	manifests     map[string][]byte
 	created       []*tableDef
 	newNamespaces []*Namespace
-	staged        []*stagedTable     // the stored tables whose structures staging builds or sums
-	dropped       []droppedStructure // the stored structures the commit point drops
-	damaged       []DamagedRows      // the rows the decode pass or staging skipped, by table
+	staged        []*stagedTable
+	dropped       []droppedStructure
+	damaged       []DamagedRows
 	cleared       []clearedTable
 	changes       changeLists
-	sealed        int    // how many stored Sealed tables the build does not declare
-	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
-	attempt       uint64 // the attempt the upgrade's library transactions ran under; 0 when it wrote nothing
-	silentOff     bool   // a stored Silent table is declared without it
+	sealed        int
+	generation    uint64 // 0 unless the plan creates or clears a table
+	attempt       uint64 // 0 until an attempt number is assigned
+	silentOff     bool
 }
 
-// empty reports whether the commit point has nothing to write.
 func (p *plan) empty() bool {
 	return len(p.manifests) == 0 && len(p.created) == 0 && len(p.cleared) == 0 && len(p.staged) == 0 && len(p.dropped) == 0
 }
 
-// marks reports whether the commit point logs the one reserved mark: it
-// removes rows or turns a table's Silent off.
+// A clear or removal of Silent requires a reserved change-log mark.
 func (p *plan) marks() bool { return len(p.cleared) > 0 || p.silentOff }
 
-// comparison is one open's run of the rules over the planning read.
 type comparison struct {
 	tx     *bbolt.Tx
 	s      *Schema
 	ns     map[string]*manifest
 	tables map[string]storedTable
-	// decl is the build's declaration of each table ID at the place the
-	// file stores it, or anywhere in the build for an ID the file does not
-	// store.
+	// Exclude declarations in the wrong namespace so they never stand in
+	// for a stored table with the same ID.
 	decl    map[string]*tableDef
-	diffs   map[[2]string]*difference // by namespace and table ID
-	removed map[string]bool           // the stored cascades a tombstone removes, by identity
+	diffs   map[[2]string]*difference
+	removed map[string]bool // the stored cascades a tombstone removes, by identity
 	blocked []blockedStep
-	builds  []*indexDef   // the non-unique indexes staging builds over a kept table's rows
-	counts  []*counterDef // the counters staging sums over a kept table's rows
+	builds  []*indexDef
+	counts  []*counterDef
 	dropped []droppedStructure
 	damaged []DamagedRows
 
-	candidates map[string]*clearCandidate // by table ID
-	differing  [][2]string                // the parent and child of each stored cascade the build lacks or declares otherwise
-	cleared    []clearedTable             // the tables of every closure that clears
-	key        fingerprintKey             // the file's, which keys a member's names
+	candidates map[string]*clearCandidate
+	differing  [][2]string // differing stored cascades, followed both ways for clears
+	cleared    []clearedTable
+	key        fingerprintKey // file key for row-key and member-name fingerprints
 }
 
-// renderer publishes c's findings as its build reads its file.
 func (c *comparison) renderer() *renderer {
 	return &renderer{s: c.s, key: c.key}
 }
 
-// difference is a Difference before publication: its findings.
 type difference struct {
 	at       Difference // its namespace, table and name; no findings
 	findings []finding
 }
 
-// undeclaredSealed counts the stored Sealed tables the build does not
-// declare in their stored namespace.
 func (c *comparison) undeclaredSealed() int {
 	n := 0
 	for id, st := range c.tables {
@@ -111,10 +93,7 @@ func (c *comparison) undeclaredSealed() int {
 	return n
 }
 
-// compare decides the open's plan from the stored manifests and s, in tx,
-// writing nothing: a *ContractError naming every finding, ErrUpgradeBlocked
-// for a step the tag lacks, a *CorruptError for a stored descriptor that
-// does not split, or the plan.
+// Comparison prepares an upgrade plan using only reads of the store.
 func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 	c, created, err := runComparison(tx, s, stored)
 	if err != nil {
@@ -126,9 +105,6 @@ func compare(tx *bbolt.Tx, s *Schema, stored []*manifest) (*plan, error) {
 	return c.plan(created)
 }
 
-// runComparison runs the rules over stored and s, collecting every
-// finding and blocked step, and answers the declared tables the file does
-// not store; its error is a stored descriptor that does not split.
 func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []*tableDef, error) {
 	c := newComparison(tx, s, stored)
 	for _, ns := range s.namespaces {
@@ -156,8 +132,6 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 	return c, created, nil
 }
 
-// newComparison is a comparison of s with stored in tx that has found
-// nothing yet.
 func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 	c := &comparison{
 		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, key: fileKey(tx),
@@ -178,16 +152,11 @@ func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 	return c
 }
 
-// storedAt answers the table the file stores under d's ID in d's
-// namespace; ok is false when it stores none there.
 func (c *comparison) storedAt(d *tableDef) (storedTable, bool) {
 	st, ok := c.tables[d.id]
 	return st, ok && st.m.namespace == d.ns.id
 }
 
-// readGate is a read-only open's admission of each read, decided by its
-// comparison: the tables it refuses or reads as absent, and the indexes
-// and counters a writable open of this build would build first.
 type readGate struct {
 	s        *Schema
 	ce       *ContractError
@@ -198,7 +167,6 @@ type readGate struct {
 	created  []*tableDef
 }
 
-// readGateOf decides a read-only open's readGate in tx.
 func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) {
 	c, created, err := runComparison(tx, s, stored)
 	if err != nil {
@@ -220,12 +188,9 @@ func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) 
 	return g, nil
 }
 
-// table answers a read of d, first match wins: the open's *ContractError
-// for a difference in the table or its namespace (a blocked clear
-// closure's included); ErrUpgradePending for a table a writable open would
-// clear; the ErrUpgradeBlocked refusal of steps this tag lacks, since the
-// rows may be under a codec it cannot decode; else absent for a table the
-// file does not store, which a read-only open never creates.
+// Check contract differences, pending clears and blocked steps in that
+// order before reporting a table absent. A blocked step can leave rows
+// encoded under a codec this build cannot read.
 func (g *readGate) table(d *tableDef) (absent bool, err error) {
 	if g.ce != nil && slices.ContainsFunc(g.ce.Differences, func(df Difference) bool {
 		return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
@@ -241,9 +206,7 @@ func (g *readGate) table(d *tableDef) (absent bool, err error) {
 	return slices.Contains(g.created, d), nil
 }
 
-// index answers ErrUpgradePending for a read through ix when the file
-// holds none of its entries, or another revision's, until a writable open
-// of this build builds it.
+// A pending index build can leave entries from a different revision.
 func (g *readGate) index(ix *indexDef) error {
 	if g.building[ix] {
 		return fmt.Errorf("%w: index %q of table %q: the file holds none of its entries until a writable open of this build builds it", ErrUpgradePending, ix.name, ix.table.id)
@@ -251,9 +214,7 @@ func (g *readGate) index(ix *indexDef) error {
 	return nil
 }
 
-// counter answers ErrUpgradePending for a read of c's total when the file
-// holds none, or another revision's, until a writable open of this build
-// sums it.
+// A pending counter sum can leave a total from a different revision.
 func (g *readGate) counter(c *counterDef) error {
 	if g.counting[c] {
 		return fmt.Errorf("%w: counter %q of table %q: the file holds no total of this revision until a writable open of this build sums it", ErrUpgradePending, c.name, c.table.id)
@@ -261,9 +222,6 @@ func (g *readGate) counter(c *counterDef) error {
 	return nil
 }
 
-// compareNamespace finds a declared namespace's own differences: its ID
-// held by a stored table, and an unknown section of its stored manifest
-// scoped to the namespace.
 func (c *comparison) compareNamespace(ns *Namespace) {
 	if holder, ok := c.tables[ns.id]; ok {
 		c.findNamespace(ns, FindingReserved, literal("namespace ID "+ns.id+" (held by table "), tablePiece(holder.m.namespace, ns.id),
@@ -276,8 +234,6 @@ func (c *comparison) compareNamespace(ns *Namespace) {
 	}
 }
 
-// newTable checks a declared table the file does not store against the
-// prefix map and its stored namespace's unknown sections.
 func (c *comparison) newTable(d *tableDef) {
 	for _, st := range c.tables {
 		if st.entry.prefix == d.prefix {
@@ -289,8 +245,6 @@ func (c *comparison) newTable(d *tableDef) {
 	}
 }
 
-// compareTable compares a declared table with its namespace's stored
-// entry.
 func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	e := st.entry
 	if e.prefix != d.prefix {
@@ -312,11 +266,8 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	return nil
 }
 
-// structures compares d's indexes and counters with the stored ones. A
-// non-unique index or a counter that differs is built or rebuilt by
-// staging; a stored one the build no longer declares, and a unique index
-// its tombstone removes, is dropped at the commit point; any other unique
-// index that differs is a constraint.
+// Compare both sides so an obsolete stored constraint is seen even
+// when no declared structure occupies its bucket.
 func (c *comparison) structures(d *tableDef, st storedTable) {
 	built := d.derived()
 	for _, id := range st.entry.derived {
@@ -327,10 +278,8 @@ func (c *comparison) structures(d *tableDef, st storedTable) {
 	}
 }
 
-// storedStructure takes a stored structure of d that differs from the
-// build: a unique index no tombstone removes is a constraint, and any
-// other is dropped unless the build declares a structure at its storage,
-// which the declared side replaces or refuses.
+// After checking the stored constraint, leave a shared bucket to the
+// declared side to replace or refuse.
 func (c *comparison) storedStructure(d *tableDef, id derivedID, built []derivedID) {
 	switch {
 	case slices.Contains(built, id):
@@ -400,10 +349,6 @@ func cascadeKey(ns string, id []byte) string {
 	return string(append(appendString(nil, ns), id...))
 }
 
-// declaredCascades checks each declared cascade: one a reservation of its
-// parent's namespace names is a reserved constraint, and one stored does
-// not hold is recorded at the commit point. Into a stored child clearable
-// on both sides, either is a clear trigger on the child alone.
 func (c *comparison) declaredCascades(stored map[string]bool) {
 	for _, d := range c.s.tables {
 		for _, cs := range d.cascades {
@@ -412,7 +357,8 @@ func (c *comparison) declaredCascades(stored map[string]bool) {
 	}
 }
 
-// declaredCascade is declaredCascades' check of d's cascade cs.
+// For a new or reserved cascade, start the clear at its stored child
+// when that child is clearable on both sides.
 func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[string]bool) {
 	if m := c.ns[d.ns.id]; m != nil && holds(m.cascadeReservations, cascadeReservation(cs)) {
 		decl := d.cascadePiece(cs)
@@ -427,10 +373,8 @@ func (c *comparison) declaredCascade(d *tableDef, cs *cascadeDef, stored map[str
 	}
 }
 
-// storedCascadeDiffers takes the cascade id of namespace ns that the build
-// does not declare at its place: a constraint at each end the build
-// declares, and a differing edge for the clear closures. A parent Removal
-// that applies drops both, removing the cascade at the commit point.
+// A matching parent tombstone withdraws the cascade and excludes its
+// edge from the bidirectional links used to compute clear closures.
 func (c *comparison) storedCascadeDiffers(ns string, id []byte) {
 	name, parent, revision := cascadeFields(id)
 	_, child := cascadeEnds(id)
@@ -447,8 +391,6 @@ func (c *comparison) storedCascadeDiffers(ns string, id []byte) {
 	}
 }
 
-// constraint is a constraint difference at d: a clear trigger on a table
-// clearable on both sides, else the finding r.
 func (c *comparison) constraint(d *tableDef, r FindingReason, decl ...piece) {
 	st, ok := c.storedAt(d)
 	if ok && st.m.clearable && d.ns.clearable {
@@ -461,33 +403,25 @@ func (c *comparison) constraint(d *tableDef, r FindingReason, decl ...piece) {
 	}
 }
 
-// clearableBoth reports whether the file stores d in its namespace and
-// that namespace is clearable in both the stored and the declared kind.
 func (c *comparison) clearableBoth(d *tableDef) bool {
 	st, ok := c.storedAt(d)
 	return ok && st.m.clearable && d.ns.clearable
 }
 
-// removes reports whether d carries a tombstone of kind, name and
-// revision.
 func removes(d *tableDef, kind RemovalKind, name, revision string) bool {
 	return slices.Contains(d.removals, Removal{Kind: kind, Name: name, Revision: revision})
 }
 
-// holds reports whether records holds rec.
 func holds(records [][]byte, rec []byte) bool {
 	return slices.ContainsFunc(records, func(r []byte) bool { return bytes.Equal(r, rec) })
 }
 
-// features refuses each unknown section of m with an entry scoped to d.
 func (c *comparison) features(d *tableDef, m *manifest) {
 	for _, name := range unknownSections(m, d.id) {
 		c.find(d, FindingFeature, literal("section "), sectionPiece(name))
 	}
 }
 
-// unknownSections answers the name of each of m's unknown sections that
-// holds an entry scoped to scope.
 func unknownSections(m *manifest, scope string) []string {
 	var out []string
 	for _, s := range m.others {
@@ -499,8 +433,8 @@ func unknownSections(m *manifest, scope string) []string {
 	return out
 }
 
-// compareCodecs compares the codecs, then the descriptor format, kinds and
-// members, stopping at the first that differs.
+// Check codec identity first so descriptor comparison runs only under
+// matching codecs.
 func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	e := st.entry
 	var codecs []finding
@@ -534,9 +468,6 @@ func (c *comparison) compareCodecs(d *tableDef, st storedTable) error {
 	return nil
 }
 
-// trigger is a clear trigger: a candidate when the namespace is clearable
-// in both kinds, else the kept column's findings, with the side that keeps
-// it when only one does.
 func (c *comparison) trigger(d *tableDef, m *manifest, fs ...finding) {
 	for _, f := range fs {
 		if m.clearable && d.ns.clearable {
@@ -550,9 +481,6 @@ func (c *comparison) trigger(d *tableDef, m *manifest, fs ...finding) {
 	}
 }
 
-// keptSide finds clear-blocked at d, stored in the manifest m, naming the
-// side that keeps its namespace, when only one side does. Stored as kept
-// names the release to pass through first.
 func (c *comparison) keptSide(d *tableDef, m *manifest) {
 	switch {
 	case !m.clearable && d.ns.clearable:
@@ -562,9 +490,7 @@ func (c *comparison) keptSide(d *tableDef, m *manifest) {
 	}
 }
 
-// reservedMembers refuses over member reservations: a declared member
-// at or below a path the file reserves under the build's value codec
-// revision refuses, names folded as encoding/json folds them.
+// A case-only rename must still match a reservation (foldName).
 func (c *comparison) reservedMembers(d *tableDef, e *tableEntry) {
 	members, _ := decodeD1([]byte(d.desc.bytes))
 	for _, dr := range storedDrops(e) {
@@ -594,10 +520,8 @@ func joinSegments(segs []string) string {
 	return string(b)
 }
 
-// kindDifferences answers a member-kind finding of d for every member
-// both descriptors carry whose kind differs, an emission change counted
-// when the omitted value can decode to something other than what was
-// written.
+// An omission rule can change the decoded value even when the member
+// kind stays the same.
 func kindDifferences(d *tableDef, stored, built []member) []finding {
 	var out []finding
 	for _, a := range stored {
@@ -618,8 +542,8 @@ func kindDifferences(d *tableDef, stored, built []member) []finding {
 	return out
 }
 
-// decodeD1 reads d1's encoding (newDescriptor's), every path strictly
-// ascending; ok is false for bytes that do not split.
+// Require strictly ascending paths so a stored descriptor cannot have
+// duplicate or out-of-order members.
 func decodeD1(b []byte) ([]member, bool) {
 	r := byteReader{b: b}
 	n := r.count()
@@ -637,15 +561,13 @@ func decodeD1(b []byte) ([]member, bool) {
 			return nil, false
 		}
 		if s := m.path.segments(); len(s) > 0 && s[len(s)-1][0] == segCycle && m != (member{path: m.path}) {
-			return nil, false // a cycle marker carries no member fields
+			return nil, false // D1 cycle markers require zero-valued member fields.
 		}
 		out = append(out, m)
 	}
 	return out, r.end()
 }
 
-// validDescriptorPath reports whether segs split into a descriptor's
-// segments: a name, an element, a map value or, last, a cycle level.
 func validDescriptorPath(segs []byte) bool {
 	r := byteReader{b: segs}
 	cycled := false
@@ -686,8 +608,6 @@ func (c *comparison) findNamespace(ns *Namespace, r FindingReason, decl ...piece
 	c.add(Difference{Namespace: ns.id}, newFinding(r, decl...))
 }
 
-// add records f on the difference whose namespace and table are at's,
-// made from at when it is the first.
 func (c *comparison) add(at Difference, f finding) {
 	key := [2]string{at.Namespace, at.Table}
 	td := c.diffs[key]
@@ -698,8 +618,6 @@ func (c *comparison) add(at Difference, f finding) {
 	td.findings = appendFinding(td.findings, f)
 }
 
-// refusal answers the *ContractError over every finding, else the
-// ErrUpgradeBlocked refusal of every step the tag lacks, else nil.
 func (c *comparison) refusal() error {
 	if ce := c.contractError(); ce != nil {
 		return ce
@@ -710,8 +628,6 @@ func (c *comparison) refusal() error {
 	return nil
 }
 
-// contractError is the *ContractError over every finding, nil when there
-// is none.
 func (c *comparison) contractError() *ContractError {
 	if len(c.diffs) > 0 {
 		ce := &ContractError{}
@@ -729,13 +645,6 @@ func (c *comparison) contractError() *ContractError {
 	return nil
 }
 
-// plan builds each declared namespace's manifest, after refusing a table
-// staging would read whose rows bucket is missing: the build's tables at
-// their stored generations, or the raised one for created, each stored
-// reservation kept beside the build's, and every unknown table and
-// section carried as stored. A manifest that differs from the stored one
-// only by the format of descriptors this build reads as stored is not
-// written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
 	if err := c.sourcesMissing(); err != nil {
 		return nil, err
@@ -780,8 +689,6 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 	return p, nil
 }
 
-// sourcesMissing answers the *CorruptError CorruptMissing of the first
-// table staging would read whose rows bucket is missing.
 func (c *comparison) sourcesMissing() error {
 	for _, t := range stagedTables(c.builds, c.counts) {
 		if tableBucket(c.tx, t.d).Bucket(rowsBucket) == nil {
@@ -791,8 +698,6 @@ func (c *comparison) sourcesMissing() error {
 	return nil
 }
 
-// silentOff reports whether the build declares a stored Silent table
-// without Silent.
 func (c *comparison) silentOff() bool {
 	return slices.ContainsFunc(c.s.tables, func(d *tableDef) bool {
 		st, ok := c.storedAt(d)
@@ -800,9 +705,6 @@ func (c *comparison) silentOff() bool {
 	})
 }
 
-// carryRules answers the comparison's carryRules: its removed cascades,
-// its cleared tables and the cascade reservations their declared
-// cascades redeclare.
 func (c *comparison) carryRules() carryRules {
 	rules := carryRules{removed: c.removed, cleared: map[string]*tableDef{}, redeclared: map[string]bool{}}
 	for _, ct := range c.cleared {
@@ -818,21 +720,16 @@ func (c *comparison) carryRules() carryRules {
 	return rules
 }
 
-// carryRules is what a plan's manifests leave out of the stored ones: the
-// stored cascades a tombstone removes and the cascade reservations a
-// clear's recorded cascade redeclares, by bytes, and the cleared tables
-// by ID.
+// Use identity bytes for removed cascades and reservation bytes for
+// redeclared cascades.
 type carryRules struct {
 	removed    map[string]bool
 	redeclared map[string]bool
 	cleared    map[string]*tableDef
 }
 
-// carry adds what stored holds and m does not declare: its unknown
-// sections, its unknown tables' entries and records, the cascades between
-// them except those removed and those with a cleared endpoint, and its
-// reservations, a cleared table's by clearedEntry's rule. The comparison
-// has refused every other stored cascade the build does not declare.
+// Preserve undeclared data. Comparison rejects a differing stored cascade
+// touching a declared table unless it is removed or an endpoint clears.
 func (m *manifest) carry(stored *manifest, rules carryRules) {
 	m.others = stored.others
 	kept := slices.DeleteFunc(slices.Clone(stored.cascades), func(id []byte) bool {
@@ -861,9 +758,8 @@ func (m *manifest) carry(stored *manifest, rules carryRules) {
 	slices.SortFunc(m.records, func(a, b tableRecord) int { return strings.Compare(a.id, b.id) })
 }
 
-// withStoredFormats answers m with each table whose descriptor bytes
-// equal its stored ones, in a format this build reads and does not mark
-// superseded, at that stored format.
+// Reuse a known, non-superseded stored format when descriptor bytes
+// match, so a format bump alone does not force a manifest rewrite.
 func (m *manifest) withStoredFormats(stored *manifest) *manifest {
 	k := *m
 	k.tables = slices.Clone(m.tables)
@@ -881,7 +777,6 @@ func (m *manifest) withStoredFormats(stored *manifest) *manifest {
 	return &k
 }
 
-// unionRecords answers the sorted union of two sorted record lists.
 func unionRecords(a, b [][]byte) [][]byte {
 	out := slices.Concat(a, b)
 	slices.SortFunc(out, bytes.Compare)
@@ -892,11 +787,8 @@ func unionRecords(a, b [][]byte) [][]byte {
 // each commit point that commits.
 var commitPointStatsHook func(bbolt.TxStats)
 
-// commitPoint applies p in one library write transaction, which ctx stops
-// before its commit, and runs read in it after p's writes; a plan that
-// changes nothing writes nothing, and ctx ended by then still stops the
-// open before its admission. It answers the drift flags the transaction
-// wrote once it committed.
+// Read the upgrade state after applying the plan, in the same
+// transaction, so a read error aborts the writes.
 func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt.Tx) error) ([]driftFlag, error) {
 	if p.empty() {
 		return nil, ctx.Err()
@@ -923,9 +815,7 @@ func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt
 	return committed.flagged, nil
 }
 
-// write is the commit point's transaction after its attempt number. Each
-// bucket it moves is moved before any write into it or its descendants
-// (moveBucket).
+// Move buckets before writing into them or their descendants (moveBucket).
 func (p *plan) write(ph *physical) error {
 	tx := ph.tx
 	lib := tx.Bucket(libraryBucket)
@@ -971,8 +861,6 @@ func (p *plan) write(ph *physical) error {
 	return nil
 }
 
-// writeContract writes the raised generation and each changed manifest of
-// p into lib.
 func (p *plan) writeContract(lib *bbolt.Bucket) error {
 	if p.generation != 0 {
 		if err := lib.Put(generationKeyName, binary.BigEndian.AppendUint64(nil, p.generation)); err != nil {

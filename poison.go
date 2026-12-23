@@ -31,9 +31,6 @@ func (r refusal) Error() string { return r.err.Error() }
 
 func refused(err error) error { return refusal{err: err} }
 
-// mutate runs one mutation: a nil or ended transaction answers ErrTxDone,
-// a poisoned one its fault, a clean refusal comes back unwrapped, and any
-// other error poisons the transaction.
 func (tx *Tx) mutate(do func() error) error {
 	if tx == nil || !tx.read.state.enter() {
 		return ErrTxDone
@@ -57,9 +54,6 @@ func (tx *Tx) mutate(do func() error) error {
 	return err
 }
 
-// answer is a write function's answer once it returned fnErr: fnErr as is
-// unless the transaction is poisoned; then the fault when fnErr is nil,
-// fnErr when it already matches the fault, else both joined.
 func (tx *Tx) answer(fnErr error) error {
 	switch {
 	case tx.fault == nil:

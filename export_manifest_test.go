@@ -1,7 +1,6 @@
 package bolttable
 
-// EncodeManifest answers the manifest s stores for namespace id, each
-// table at the generation generations names (zero when absent).
+// Omitted entries in generations encode as generation zero.
 func EncodeManifest(s *Schema, id string, generations map[string]uint64) []byte {
 	for _, ns := range s.namespaces {
 		if ns.id == id {
@@ -12,8 +11,7 @@ func EncodeManifest(s *Schema, id string, generations map[string]uint64) []byte 
 	panic("no namespace " + id)
 }
 
-// ReencodeManifest decodes a stored manifest under key and encodes what it
-// read.
+// ReencodeManifest requires the stored namespace ID to match key.
 func ReencodeManifest(key string, b []byte) ([]byte, error) {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {
@@ -23,8 +21,7 @@ func ReencodeManifest(key string, b []byte) ([]byte, error) {
 	return out, nil
 }
 
-// CheckLayout is the check every open makes of the layout value it read.
 var CheckLayout = checkLayout
 
-// ServedLayout is the layout this build serves.
+// ServedLayout is a snapshot of the layout before test overrides.
 var ServedLayout = servedLayout

@@ -6,8 +6,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// dropRow is the value type of the Dropped declaration cases: its JSON
-// members are "Hold", "meta" (an object holding "keep"), "tags" and "n".
 type dropRow struct {
 	Hold string   `json:"Hold"`
 	Meta dropMeta `json:"meta"`
@@ -19,11 +17,9 @@ type dropMeta struct {
 	Keep int `json:"keep"`
 }
 
-// dropRevision is the value codec revision JSON reports for dropRow's
-// declarations, JSONOptions.Revision "r".
+// dropRevision includes the JSON suffix so these drops match the codec.
 const dropRevision = "r+j1"
 
-// defineDropped declares app.tasks with dropRow values and drops.
 func defineDropped(t *testing.T, drops ...bolttable.Dropped) error {
 	t.Helper()
 	v := bolttable.JSON[dropRow](bolttable.JSONOptions{Revision: "r", Dropped: drops})
@@ -31,8 +27,6 @@ func defineDropped(t *testing.T, drops ...bolttable.Dropped) error {
 	return err
 }
 
-// The arms over a removal the build also declares, and a RemoveIndex
-// naming a stored non-unique index, need declared and stored indexes.
 func TestRemoveMisuse(t *testing.T) {
 	var nilTable *bolttable.Table[uint64, row]
 	wantMisuse(t, "Remove on a nil table", nilTable.Remove(bolttable.Removal{Kind: bolttable.RemoveIndex, Name: "u", Revision: "a"}), `"u"`)

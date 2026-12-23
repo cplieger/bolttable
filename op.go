@@ -65,7 +65,6 @@ func (tx *Tx) Op() (Op, bool) { return tx.op, tx.opBound }
 
 type labelKey struct{}
 
-// maxLabel is the longest label kept, in bytes.
 const maxLabel = 64
 
 // WithLabel returns ctx labelled with the operation's name for the
@@ -83,7 +82,6 @@ func WithLabel(ctx context.Context, label string) context.Context {
 	return context.WithValue(ctx, labelKey{}, label)
 }
 
-// labelOf answers ctx's label, empty when it has none.
 func labelOf(ctx context.Context) string {
 	l, _ := ctx.Value(labelKey{}).(string)
 	return l

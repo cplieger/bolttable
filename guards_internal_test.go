@@ -9,8 +9,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// TestHandOffGivesTheDeliveryOnce: the commit step's prepared delivery
-// goes to one owner, so a second hand-off answers none.
 func TestHandOffGivesTheDeliveryOnce(t *testing.T) {
 	d := &delivery{}
 	p := &physical{out: d}
@@ -25,10 +23,8 @@ func TestHandOffGivesTheDeliveryOnce(t *testing.T) {
 	}
 }
 
-// TestGuardsAnswerPanicNil runs each recover guard over a call that panics
-// with nil under GODEBUG=panicnil=1, where recover answers nil as it does
-// for no panic: each must answer its failure or pass the panic on, never
-// answer its zero result.
+// Use GODEBUG=panicnil=1 to exercise a panic that recover reports as nil.
+// See https://pkg.go.dev/builtin#panic.
 func TestGuardsAnswerPanicNil(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
 	tb := &tableDef{ns: &Namespace{name: "ns"}, name: "t"}

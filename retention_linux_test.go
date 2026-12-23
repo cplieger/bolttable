@@ -15,8 +15,6 @@ import (
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
-// openRetention opens path under s with the tests' store options and
-// retention, closed when the test ends.
 func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int) *bolttable.DB {
 	t.Helper()
 	o := storeOptions()
@@ -26,8 +24,6 @@ func openRetention(t *testing.T, path string, s *bolttable.Schema, retention int
 	return db
 }
 
-// commitRange puts keys from to through into users, one Update each, so
-// each stores the next revision.
 func commitRange(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], from, through uint64) {
 	t.Helper()
 	for k := from; k <= through; k++ {
@@ -37,14 +33,13 @@ func commitRange(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, 
 	}
 }
 
-// growLog makes db's log hold revisions 1 to head: an Update of key 1
-// stores revision 1, then one hand edit writes entries 2 to head, each an
-// app commit with no subject, and the head record (head, 0).
 func growLog(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], head uint64) {
 	t.Helper()
 	commitRange(t, db, users, 1, 1)
 	handEdit(t, db, func(tx *bolttable.Tx) error {
 		for r := uint64(2); r <= head; r++ {
+			// Use an empty app commit (encodeEntry) so Since can read
+			// these revisions without corresponding row writes.
 			if err := bolttable.PutLogEntry(tx, r, []byte{0, 0, 0}); err != nil {
 				return err
 			}
@@ -53,15 +48,11 @@ func growLog(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row]
 	})
 }
 
-// trimTx is one transaction of an open's trim as the trim hook saw it.
 type trimTx struct {
 	id            int
 	from, through uint64
 }
 
-// trimRecorder records the open's trim transactions until the test ends.
-// When block is set, the hook signals first after the trim's first
-// transaction and waits for release.
 type trimRecorder struct {
 	mu      sync.Mutex
 	txs     []trimTx
@@ -98,21 +89,17 @@ func recordTrim(t *testing.T, block bool) *trimRecorder {
 
 func (tr *trimRecorder) unblock() { tr.once.Do(func() { close(tr.release) }) }
 
-// seen answers the trim transactions recorded so far.
 func (tr *trimRecorder) seen() []trimTx {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	return slices.Clone(tr.txs)
 }
 
-// waitFirst waits for the trim's first transaction.
 func (tr *trimRecorder) waitFirst(t *testing.T) {
 	t.Helper()
 	await(t, tr.first, "the open's trim's first transaction")
 }
 
-// waitTrim waits for db's open's trim to stop and requires that it
-// finished.
 func waitTrim(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); err != nil {
@@ -225,9 +212,8 @@ func TestRetentionTrimsOnePerCommit(t *testing.T) {
 
 		tr := recordTrim(t, true)
 		defer tr.unblock()
-		// The trim leaves while the fencing commit still holds the writer;
-		// only the app commit's latch waits (armed by its own unknown
-		// outcome), so the trim never waits on itself.
+		// Only the app commit arms this wait so the trim cannot wait for itself.
+		// The wait checks that the trim exits while the commit holds the writer.
 		var during error
 		var unknown, latching atomic.Bool
 		restoreWorkerHook(t, bolttable.SetLatchHook(func(step int) {
@@ -434,8 +420,8 @@ func TestRetentionTrimCommitHookNilWithoutTheEngineFails(t *testing.T) {
 		t.Errorf("the open's fence after the trim = %v, want none: a known failure fences nothing", err)
 	}
 	wantPage(t, "Since(1) after the failed trim", since(t, db, 1, 10), []uint64{2, 3, 4, 5, 6}, false)
-	// A stamp-only commit on the same open, which logs nothing, so the
-	// reopen still trims.
+	// Use a stamp-only commit to exercise the writer while leaving the
+	// excess log entries for the reopen to trim.
 	now := time.Now().Add(time.Hour).Truncate(time.Millisecond)
 	stamped := make(chan error, 1)
 	go func() {
@@ -465,10 +451,8 @@ func TestRetentionTrimCommitHookNilWithoutTheEngineFails(t *testing.T) {
 	}
 }
 
-// TestRetentionTrimCutAfterAFailedCommitFencesTheOpen ends the trim's
-// goroutine in the meta check after its engine commit failed: the
-// outcome is unknown, so the open is fenced before the writer is
-// released, and the next Update answers the fence at once.
+// End the trim worker during the metadata check. It must fence before
+// releasing the writer so another write cannot begin on that handle.
 func TestRetentionTrimCutAfterAFailedCommitFencesTheOpen(t *testing.T) {
 	path, s, users := liveStore(t)
 	db := openRetention(t, path, s, 5)
@@ -495,8 +479,8 @@ func TestRetentionTrimCutAfterAFailedCommitFencesTheOpen(t *testing.T) {
 	if !exited.Load() || !errors.Is(err, bolttable.ErrMaintenanceExit) {
 		t.Fatalf("the trim ended with %v (exited %v), want its goroutine ended in the meta check", err, exited.Load())
 	}
-	// An open's write health starts empty, and the trim may have run before
-	// Open returned.
+	// The new handle starts with zero failures. Check the total because
+	// the trim may fail before Open returns.
 	if r := db.WriteHealth().Record(); !r.Failing || !errors.Is(r.LastErr, bolttable.ErrCommitUnknown) || r.Failures != 1 {
 		t.Errorf("the write health = %+v, want one failure recorded, of an unknown commit", r)
 	}

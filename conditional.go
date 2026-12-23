@@ -2,14 +2,12 @@ package bolttable
 
 import "fmt"
 
-// condition is the existence decision a write makes at its stored-row
-// read.
 type condition int
 
 const (
-	condNone     condition = iota // Put: an upsert
-	condInsert                    // Insert: no row may be stored
-	condExisting                  // UpdateExisting: a row must be stored
+	condNone condition = iota
+	condInsert
+	condExisting
 )
 
 // Insert writes v at k, which must hold no row yet, with every derived
@@ -31,8 +29,8 @@ func (t *Table[K, V]) UpdateExisting(tx *Tx, k K, v *V) error {
 	return tx.mutate(func() error { return t.put(tx, k, v, condExisting) })
 }
 
-// decide is the conditional write's answer once the stored row is read,
-// before the old row decodes, so damage never reads as absence.
+// Check existence before decoding so Insert refuses a damaged row as
+// already present.
 func (w *rowWrite) decide() error {
 	switch {
 	case w.cond == condInsert && w.found:

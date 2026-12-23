@@ -50,15 +50,13 @@ func (db *DB) Err() error {
 	return nil
 }
 
-// fence is a fenced open's state: its error, and the completion channel
-// of the delivery a refused writer waits for before it answers.
 type fence struct {
 	err       *WriteFenceError
 	delivered <-chan struct{}
 }
 
-// refuse answers the fence once its delivery has finished, or ctx.Err()
-// when ctx ends first.
+// An already completed delivery wins before the cancellation check.
+// Otherwise wait for either delivery or context cancellation.
 func (f *fence) refuse(ctx context.Context) error {
 	select {
 	case <-f.delivered:
@@ -73,11 +71,6 @@ func (f *fence) refuse(ctx context.Context) error {
 	}
 }
 
-// writeState is what every physical commit of a writable open reads and
-// records: the test faults, the attempt ordinal (written under the
-// writer), the fence and the write health. abandoned is set once an
-// engine rollback panicked or ended its goroutine, after which the
-// engine's close would wait forever on its own writer lock.
 type writeState struct {
 	fence     atomic.Pointer[fence]
 	fenced    chan struct{} // closed when the first fence is published
@@ -87,8 +80,6 @@ type writeState struct {
 	abandoned atomic.Bool
 }
 
-// newWriteState is an open's write state recording into h, whose fence
-// becomes the open's.
 func newWriteState(f seam.Faults, h *WriteHealth) *writeState {
 	ws := &writeState{faults: f, health: h, fenced: make(chan struct{})}
 	h.fence.Store(&ws.fence)
@@ -103,8 +94,6 @@ func init() {
 	}
 }
 
-// fenced answers h's fence, nil on an open never fenced or a read-only
-// open.
 func (h *handle) fenced() *fence {
 	if h.ws == nil {
 		return nil
@@ -122,7 +111,6 @@ func (ws *writeState) attempt(runs []*Tx, library bool) seam.Commit {
 	return c
 }
 
-// runLabels are the operation labels of runs' calls, in join order.
 func runLabels(runs []*Tx) []string {
 	labels := make([]string, 0, len(runs))
 	for _, t := range runs {
@@ -135,13 +123,9 @@ func runLabels(runs []*Tx) []string {
 // unknown commit's gap delivery appended) and 3 (the fence published).
 var latchHook func(step int)
 
-// latch publishes the open's fence under the writer, with delivered the
-// channel a refused writer waits for, and makes the forming group due. An
-// open latches once: every writer checks the fence under the writer
-// before it begins, and a commit step publishes one fence. dropped, when
-// set, is the code of a commit's own cause that a rollback incident's
-// took the place of. The log line and the test hook come last, so one
-// that ends the goroutine leaves the latch done.
+// Hold the writer lock from the fence check through latch to avoid
+// closing fenced twice. Make the forming group due before logging or
+// running the hook, which can exit the goroutine.
 func (db *DB) latch(cause error, labels []string, delivered <-chan struct{}, dropped string) {
 	db.ws.fence.Store(&fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: delivered})
 	close(db.ws.fenced)
@@ -159,11 +143,7 @@ func (db *DB) latch(cause error, labels []string, delivered <-chan struct{}, dro
 	}
 }
 
-// rollbackPanicked abandons the engine after p's rollback panicked or
-// ended its goroutine, under the writer, and fences the open, since the
-// engine's state is unknown: at once outside the commit step; inside it
-// the incident waits for the step's placement (DB.publish), which first
-// prepares the barrier a refused writer waits for.
+// DB.publish owns placement of the fence during a commit.
 func (db *DB) rollbackPanicked(p *physical, pe *PanicError) {
 	db.ws.abandon()
 	if p.inStep {
@@ -173,9 +153,6 @@ func (db *DB) rollbackPanicked(p *physical, pe *PanicError) {
 	db.latch(pe, nil, db.writer.tail, "")
 }
 
-// closeAnswer is a closing open's answer once its engine is closed: the
-// fence alone after a complete close, joined with closeErr after a failed
-// one, closeErr on an open never fenced.
 func (h *handle) closeAnswer(closeErr error) error {
 	f := h.fenced()
 	switch {

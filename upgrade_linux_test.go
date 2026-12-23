@@ -25,7 +25,6 @@ import (
 	berrors "go.etcd.io/bbolt/errors"
 )
 
-// manyRows is n rows keyed 1 to n, each {"n":k}.
 func manyRows(n int) map[uint64]string {
 	rows := make(map[uint64]string, n)
 	for k := 1; k <= n; k++ {
@@ -34,7 +33,6 @@ func manyRows(n int) map[uint64]string {
 	return rows
 }
 
-// openWith sets o.Name to app; the DB closes when the test ends.
 func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolttable.DB, error) {
 	t.Helper()
 	o.Name = "app"
@@ -45,8 +43,6 @@ func openWith(t *testing.T, path string, c contract, o bolttable.Options) (*bolt
 	return db, err
 }
 
-// retiredFault returns o with Faults.Upgrade running f at each
-// transaction of the retired area's deletion.
 func retiredFault(o bolttable.Options, f func() error) bolttable.Options {
 	return bolttabletest.WithFaults(o, bolttabletest.Faults{Upgrade: func(step bolttabletest.UpgradeStep) error {
 		if step.Kind == bolttabletest.StepRetiredChunk {
@@ -56,8 +52,6 @@ func retiredFault(o bolttable.Options, f func() error) bolttable.Options {
 	}})
 }
 
-// retiredKeys counts the keys stored anywhere under the closed store's
-// retired area, and reports whether the area holds any bucket.
 func retiredKeys(t *testing.T, path string) (keys int, buckets bool) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -81,8 +75,6 @@ func retiredKeys(t *testing.T, path string) (keys int, buckets bool) {
 	return keys, buckets
 }
 
-// tableKeys counts the keys stored anywhere under table id of namespace ns
-// in the closed store.
 func tableKeys(t *testing.T, path, ns, id string) (keys int) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -101,8 +93,6 @@ func tableKeys(t *testing.T, path, ns, id string) (keys int) {
 	return keys
 }
 
-// libraryKeys answers whether the closed store's library bucket holds
-// each of names, as a key or a bucket.
 func libraryKeys(t *testing.T, path string, names ...string) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
@@ -116,8 +106,6 @@ func libraryKeys(t *testing.T, path string, names ...string) map[string]bool {
 	return out
 }
 
-// copyNumbers lists the numbers of the copies the opens of path took,
-// newest first.
 func copyNumbers(t *testing.T, path string) []int {
 	t.Helper()
 	copies, err := bolttable.Copies(path, nil)
@@ -134,8 +122,6 @@ func copyNumbers(t *testing.T, path string) []int {
 	return out
 }
 
-// clearWith opens path under cl's app.t revised to rev, with Reset keep,
-// after writing rows into app.t, and answers the open's report.
 func clearWith(t *testing.T, path string, cl contract, rev string, keep int) bolttable.UpgradeReport {
 	t.Helper()
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`, 2: `{"n":2}`})
@@ -262,9 +248,6 @@ func TestCopyOnlyWhenRowsLeave(t *testing.T) {
 	})
 }
 
-// freeAnswering answers Faults whose Free records each directory it is
-// asked for in asked and answers first, then each of more in turn, the
-// last from then on.
 func freeAnswering(asked *[]string, first int64, more ...int64) bolttabletest.Faults {
 	answers := append([]int64{first}, more...)
 	calls := 0
@@ -580,7 +563,7 @@ func TestCommitPointScalesWithBuckets(t *testing.T) {
 		name          string
 		stored, build contract
 		upgrade       outcome
-		populated     bool // the stored index holds one entry per row, which the commit point retires
+		populated     bool // grow the index with the row count to expose per-entry work
 	}{
 		{name: "clearing", stored: clearable(), build: revised(clearable(), "app.t", "b"), upgrade: clearsOne("app.t", bolttable.ClearCodec)},
 		{
@@ -626,9 +609,8 @@ func TestCommitPointScalesWithBuckets(t *testing.T) {
 	}
 }
 
-// retiredTxs records the retired area's deletion transactions, closes
-// first, when set, after the first one, and, when release is set, holds
-// the goroutine there until release is closed.
+// retiredTxs can pause the worker after its first recorded transaction
+// so tests can inject a fault before it starts the next transaction.
 type retiredTxs struct {
 	release chan struct{}
 	first   chan struct{}
@@ -792,8 +774,9 @@ func TestRetiredDeletionInChunks(t *testing.T) {
 		path := createContract(t, cl)
 		putRows(t, path, "app", "app.t", manyRows(20_000))
 		full := retiredFault(bolttable.Options{Logger: slog.New(slog.DiscardHandler)}, func() error { return errors.New("no space left on device") })
-		// The bubble's clock moves only while every goroutine in it is
-		// durably blocked, so Close's own work takes none of it.
+		// The synctest clock advances only when all goroutines in the bubble
+		// are durably blocked, so it can detect waiting out the retry timer.
+		// See https://pkg.go.dev/testing/synctest.
 		synctest.Test(t, func(t *testing.T) {
 			db, err := openWith(t, path, build, full)
 			if err != nil {
@@ -950,16 +933,12 @@ func TestRetiredDeletionResumesOnQuietOpen(t *testing.T) {
 	}
 }
 
-// threeTables is storedPair in a clearable namespace with app.v at
-// prefix 3, Silent when silent.
 func threeTables(silent bool) contract {
 	c := clearable()
 	c.tables = append(c.tables, ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})
 	return c.with("app.v", func(d *ctable) { d.o.Silent = silent })
 }
 
-// marksOver opens path under c and answers the log revisions retained
-// after it, each one's entry, and the head and lastmark it left.
 func marksOver(t *testing.T, path string, c contract) (retained []uint64, head, lastMark uint64, entries map[uint64][]byte) {
 	t.Helper()
 	db, _ := openUnder(t, path, c)
@@ -1070,12 +1049,8 @@ func TestLibraryStepsRecordOneMark(t *testing.T) {
 	})
 }
 
-// TestNoReadAfterTheCommitPoint: the open reads its report's state in the
-// commit point's own transaction, so a planning-style library read that
-// fails once that transaction has begun cannot fail an open whose upgrade
-// committed: the open serves, its report names the clear's entry, and the
-// next open is quiet. The hook is restored only after the store's close has
-// joined its workers.
+// Fault late planning reads to catch a report failure after commit.
+// Restore the hook after closeDB joins the maintenance workers.
 func TestNoReadAfterTheCommitPoint(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
@@ -1250,9 +1225,8 @@ func TestUpgradeReportKeepsADeclaredTombstone(t *testing.T) {
 func TestRetiredDeletionBoundsBytesBeforeEachKey(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
-	// Two 600 KiB rows pass the 1 MiB bound together, and the 1.5 MiB row
-	// is past it alone: each is deleted in a transaction of its own, and
-	// the emptied buckets, charged to the bound, in one more.
+	// Two 600 KiB rows force separate chunks. The oversized row must
+	// also be removed, leaving empty buckets for the zero-key chunk.
 	big, larger := string(make([]byte, 600<<10)), string(make([]byte, 3<<19))
 	putRows(t, path, "app", "app.t", map[uint64]string{1: big, 2: big, 3: larger})
 	rec := &retiredTxs{}
@@ -1328,11 +1302,9 @@ func TestRetiredDeletionRetriesThreeTimes(t *testing.T) {
 	}
 }
 
-// failDrain runs a Close of db whose drain fails, inside the caller's
-// synctest bubble, and answers the holders its *DrainError named: a View
-// holds the handle while Close begins, the deletion parked in its retry
-// pause sees the drain and leaves, then Close's context ends and the View
-// leaves, so the handle serves again.
+// Call inside a synctest bubble. Let the worker observe the drain
+// before canceling Close, and hold the View until Close returns so
+// cancellation fails the drain.
 func failDrain(t *testing.T, db *bolttable.DB) []bolttable.Holder {
 	t.Helper()
 	synctest.Wait()

@@ -27,8 +27,6 @@ func init() {
 	childActions["page-zero-unreadable"] = pageZeroUnreadableChild
 }
 
-// faultAt makes the guarded engine body named site meet a memory fault
-// until restore is called or the test ends.
 func faultAt(t *testing.T, site string) (restore func()) {
 	t.Helper()
 	restore = bolttable.SetFaultHook(func(s string) {
@@ -47,8 +45,7 @@ func faulted(t *testing.T, err error) {
 	}
 }
 
-// faultSchema is the tests' store schema with its tables app.users and
-// the clearable cache.pages; widened adds app.extra, an upgrade.
+// Widen the schema to force an upgrade when opening the standard fixture.
 func faultSchema(t *testing.T, widened bool) (*bolttable.Schema, *bolttable.Table[uint64, row], *bolttable.Table[string, row]) {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -219,8 +216,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 	})
 }
 
-// readBeginFaultChild opens path and meets a memory fault in a View's
-// begin, outside any guard.
+// Fault View during begin to exercise a read before its guard is active.
 func readBeginFaultChild(path string) error {
 	s, err := newStoreSchema()
 	if err != nil {
@@ -238,8 +234,8 @@ func readBeginFaultChild(path string) error {
 	return fmt.Errorf("a View whose begin met a memory fault answered %v", err)
 }
 
-// writeBeginFaultChild meets a memory fault in the begin of a copy's
-// destination write, which runs inside the copy walk's guard.
+// Fault the copy's destination begin to check that it remains fatal
+// even inside the copy walk's guard.
 func writeBeginFaultChild(path string) error {
 	l, err := bolttable.TryLockPath(path, nil)
 	if err != nil {
@@ -254,8 +250,6 @@ func writeBeginFaultChild(path string) error {
 	return fmt.Errorf("a TakeCopy whose destination begin met a memory fault answered %v", err)
 }
 
-// faultInjected starts the line a begin-fault child writes to stderr
-// before its injected fault, followed by the faulting address.
 const faultInjected = "fault injected at "
 
 // injectFault reads a page no access may read after naming its address on
@@ -306,8 +300,8 @@ func TestBeginFaultEndsTheProcess(t *testing.T) {
 	})
 }
 
-// pageZeroUnreadableChild opens path read-only with page zero of the
-// engine's mapping made unreadable once the library read is done.
+// Protect the engine's mapped page zero after the library read to
+// catch later mapped reads during OpenReadOnly.
 func pageZeroUnreadableChild(path string) error {
 	var e *bbolt.DB
 	protected := false

@@ -9,18 +9,14 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// ownerBuild is one build of a schema with app.owners, an optional child
-// table app.kids (JSON values, or Blobs when blobs is set) and an optional
-// cascade owns from app.owners into it.
 type ownerBuild struct {
 	removals []bolttable.Removal
-	owner    byte   // 0 none, 'r' Owner, 'k' OwnerKey
-	revision string // the cascade's; empty declares no cascade
+	owner    byte
+	revision string
 	child    bool
 	blobs    bool
 }
 
-// schema declares b, answering the child table when it holds blobs.
 func (b ownerBuild) schema(t *testing.T) (*bolttable.Schema, *bolttable.Table[[]byte, bolttable.Blob]) {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -92,9 +88,6 @@ func (b ownerBuild) create(t *testing.T) string {
 	return path
 }
 
-// refusesOn requires the open of path under b to answer a *ContractError
-// with a constraint finding for cascade owns at each of tables, in any
-// order, the directory byte-identical.
 func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -181,19 +174,14 @@ func TestBlobReferenceSurvivesRescan(t *testing.T) {
 	})
 }
 
-// itemRef is a durable row that names an item by its natural key.
 type itemRef struct {
 	Item string `json:"item"`
 }
 
-// itemPrefix and itemOwns key an item's blob by the item's own key.
 func itemPrefix(k string) []byte { return []byte(k) }
 
 var itemOwns = bolttable.CascadeOptions[string, string, bolttable.Blob]{Revision: "a", OwnerKey: func(k string) (string, bool, error) { return k, true, nil }}
 
-// testBlobRescanKeepsReference clears a clearable namespace's items and
-// their OwnerKey blobs, rescans them in reversed order, and requires a
-// durable namespace's reference to resolve to the same item and blob.
 func testBlobRescanKeepsReference(t *testing.T) {
 	s := mustSchema(t, "app")
 	scan := mustNamespace(t, s, "scan", bolttable.NamespaceOptions{ID: "scan", Clearable: true})
@@ -225,8 +213,8 @@ func testBlobRescanKeepsReference(t *testing.T) {
 			if err := bind(tx, blobBase); err != nil {
 				return err
 			}
-			// An item holds its place in this scan; its blob holds its own
-			// content, the same in every scan.
+			// Vary item positions across scans while keeping payload content stable
+			// by key so the test can distinguish key identity from scan order.
 			for at, p := range order {
 				if err := items.Put(tx, p, &row{N: at}); err != nil {
 					return err
@@ -253,7 +241,7 @@ func testBlobRescanKeepsReference(t *testing.T) {
 		if err := bind(tx, blobBase); err != nil {
 			return err
 		}
-		// The items alone: their blobs go through the cascade.
+		// Clear only items so missing blobs demonstrate that the cascade ran.
 		if err := tx.Clear(items); err != nil {
 			return err
 		}
@@ -284,7 +272,6 @@ func testBlobRescanKeepsReference(t *testing.T) {
 		if err != nil || !found || ref.Item != "docs/a.txt" {
 			t.Fatalf("the durable reference = %+v, %v, %v, want docs/a.txt kept through the clear", ref, found, err)
 		}
-		// docs/a.txt was first and is now last: the key still finds it.
 		it, found, err := items.Get(r, ref.Item)
 		if err != nil || !found || it.N != 2 {
 			t.Errorf("the referenced item = %+v, %v, %v, want docs/a.txt at its new place 2", it, found, err)

@@ -7,21 +7,11 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The descriptor-format tests run a test-only format table: d2, the
-// newest format, which the build records, beside d1, which a case marks
-// superseded or not.
-
-// A restore may run twice, early and at cleanup: it sets the same table.
-
-// withFormats switches the build to a table holding d1 and d2, d2 the
-// newest, d1 superseded when superseded is true, until the test ends.
 func withFormats(t *testing.T, superseded bool) {
 	t.Helper()
 	t.Cleanup(bolttable.SetDescriptorFormats(2, superseded))
 }
 
-// storedFormat answers the descriptor format byte the file records for
-// table id of namespace ns.
 func storedFormat(t *testing.T, path, ns, id string) byte {
 	t.Helper()
 	return bolttable.DescriptorFormatOf(ns, manifestOnFile(t, path, ns), id)
@@ -54,18 +44,16 @@ func TestBlindSpotRollback(t *testing.T) {
 	r7 := valued(base, jsonValue[holdRow]())
 	path := createContract(t, r7)
 	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"hold":"h","n":1}`, 2: `{"n":2}`})
-	// The d1 walk R7's library ran is blind to hold: its record describes
-	// n alone, the descriptor R6 declares.
+	// Use a descriptor that omits hold while leaving the stored row intact
+	// so descriptor equality alone would miss the extra field.
 	blind := manifestOnFile(t, createContract(t, base), "app")
 	rewriteManifest(t, path, "app", func(b []byte) []byte {
 		return bolttable.SetDescriptorBytes("app", b, "app.t", bolttable.DescriptorBytesOf("app", blind, "app.t"))
 	})
-	// R6 on a d1-only library compares equal and writes nothing.
 	opensUnchanged(t, path, base)
 	restore := bolttable.SetDescriptorFormats(2, true)
 	t.Cleanup(restore)
-	// The stored record lacks hold, so its finding prints the name's
-	// fingerprint.
+	// The build has no hold declaration, so the finding renders its fingerprint.
 	refusedUnchanged(t, path, base, func(t *testing.T, err error) {
 		t.Helper()
 		wantContractErr(t, err, diff("app", "app.t", notKept(fileFingerprint(t, path, []byte("hold")), fileFingerprint(t, path, rowKey(1)))))
@@ -78,8 +66,6 @@ func TestBlindSpotRollback(t *testing.T) {
 			}
 		})
 	})
-	// Once R6's library has rewritten the manifest, every table it records
-	// is in d2, which a d1-only library refuses.
 	t.Run("a d2 record on a d1-only library", func(t *testing.T) {
 		path := createContract(t, base)
 		putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
@@ -145,7 +131,6 @@ func TestLibraryUpdateAloneChangesNoDescriptor(t *testing.T) {
 	if f := storedFormat(t, path, "app", "app.v"); f != 2 {
 		t.Errorf("the created table is recorded in d%d, want d2", f)
 	}
-	// The manifest's rewrite records every descriptor in the newest format.
 	if f := storedFormat(t, path, "app", "app.t"); f != 2 {
 		t.Errorf("the rewritten manifest records the stored table in d%d, want d2", f)
 	}

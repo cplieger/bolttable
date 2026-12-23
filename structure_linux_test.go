@@ -7,8 +7,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// user is the write tests' row: each field may be omitted from its JSON,
-// and Secret is never stored.
 type user struct {
 	Meta   map[string]string `json:"meta,omitempty"`
 	Email  string            `json:"email,omitempty"`
@@ -17,12 +15,6 @@ type user struct {
 	Tags   []string          `json:"tags,omitempty"`
 }
 
-// fixture is a store with table app.users keyed by Uint64Key, a unique
-// index by_email (key the email, projection the name), a non-unique index
-// by_tag (one entry per tag), the counters count (one per row) and tags
-// (a row's tag count), and table app.notes keyed by BytesKey, a user's
-// key then a name, with its counter count and a prefix cascade from
-// app.users.
 type fixture struct {
 	db      *bolttable.DB
 	users   *bolttable.Table[uint64, user]
@@ -58,8 +50,6 @@ func usersTable(t *testing.T, ns *bolttable.Namespace) *bolttable.Table[uint64, 
 	return tb
 }
 
-// createWith creates a store of schema app whose namespace app the define
-// function fills, under o, and closes it when the test ends.
 func createWith(t *testing.T, o bolttable.Options, define func(ns *bolttable.Namespace)) (*bolttable.DB, string) {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -79,8 +69,6 @@ func fixtureWith(t *testing.T, o bolttable.Options) *fixture {
 	return f
 }
 
-// declareFixture declares the fixture's tables, indexes, counters and
-// cascade in ns, setting f's fields.
 func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
 	t.Helper()
 	f.users = usersTable(t, ns)
@@ -97,7 +85,6 @@ func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
 	mustCascade(t, err)
 }
 
-// view runs fn in a View of db, failing the test on View's error.
 func view(t *testing.T, db *bolttable.DB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
 	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
@@ -108,8 +95,6 @@ func view(t *testing.T, db *bolttable.DB, fn func(r *bolttable.ReadTx)) {
 	}
 }
 
-// wantClean fails the test unless db's indexes and counters hold exactly
-// what its rows produce.
 func wantClean(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -119,17 +104,15 @@ func wantClean(t *testing.T, db *bolttable.DB) {
 	})
 }
 
-// writePath is one arm of TestEveryWritePathKeepsStructureClean: run
-// makes one kind of write on a seeded fixture. A unit that adds a write
-// path appends its arm from its own test file's init function.
 type writePath struct {
 	run  func(t *testing.T, f *fixture)
 	name string
 }
 
+// Register new write paths from their test files' init functions so the
+// structure check exercises them.
 var writePaths []writePath
 
-// seedRows are the rows every write path starts from.
 var seedRows = map[uint64]user{
 	1: {Email: "a@x", Name: "a", Tags: []string{"t1", "t2"}},
 	2: {Email: "b@x", Name: "b", Tags: []string{"t2"}},

@@ -139,13 +139,11 @@ func (l *Lock) PruneCopies(keep int) error {
 	return l.pruneCopies(max(keep, 1))
 }
 
-// maxMarkRecord is the largest install mark record.
+// Readers and writers share this on-disk install mark size limit.
 const maxMarkRecord = 4 << 10
 
-// errMarkTooLarge is an install mark over maxMarkRecord bytes.
 var errMarkTooLarge = errors.New("the record is over 4 KiB")
 
-// isKind reports whether kind is 1 to 16 bytes of a-z.
 func isKind(kind string) bool { return isLower(kind, 16) }
 
 // isWorkName matches the names freshWorkName draws, so Install takes
@@ -155,7 +153,6 @@ func isWorkName(base string) bool {
 	return ok && isKind(kind) && len(n) == 16 && isHex(n)
 }
 
-// isLower reports whether s is 1 to n bytes of a-z.
 func isLower(s string, n int) bool {
 	if s == "" || len(s) > n {
 		return false
@@ -168,8 +165,6 @@ func isLower(s string, n int) bool {
 	return true
 }
 
-// isGeneration reports whether g is 32 lowercase hex digits, a hyphen
-// and 1 to 8 bytes of a-z.
 func isGeneration(g string) bool {
 	id, part, ok := strings.Cut(g, "-")
 	return ok && len(id) == 32 && isHex(id) && isLower(part, 8)
@@ -184,8 +179,7 @@ func isHex(s string) bool {
 	return true
 }
 
-// parseCopyName parses name exactly as old-<n> or old-<n>-<generation>,
-// n a decimal from 1 with no leading zero.
+// Strict parsing keeps unrelated names out of copy numbering and pruning.
 func parseCopyName(name string) (n int, generation string, ok bool) {
 	rest, ok := strings.CutPrefix(name, "old-")
 	if !ok {

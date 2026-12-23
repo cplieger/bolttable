@@ -47,11 +47,8 @@ func rewriteLayout(lock any, offset int) (err error) {
 	return writeLayout(e, f, uint32(layout))
 }
 
-// writeLayout writes the layout record in one write transaction of e, which
-// runs on f, then closes e; after a rollback that panicked or ended the
-// goroutine it releases f instead, since the engine's close would wait
-// forever on the writer lock the rollback left held. A failed commit is
-// placed as an open's is.
+// If rollback panics or ends the goroutine, release the descriptor
+// directly because engine close may block on the writer lock.
 func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 	abandoned := false
 	defer func() {
@@ -98,6 +95,7 @@ func writeLayout(e *bbolt.DB, f *os.File, layout uint32) (err error) {
 		return nil
 	}
 	rollback()
+	// Classify the failed commit with the same check as handle.commit.
 	if !metaBefore(e, attempted) {
 		return fmt.Errorf("%w: the layout record's commit: %w", ErrCommitUnknown, cerr)
 	}

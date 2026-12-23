@@ -54,7 +54,6 @@ func init() {
 	})
 }
 
-// failedLive is a Live whose open failed by how, and the cause Open answered.
 func failedLive(t *testing.T, how string) (*bolttable.Live, *bolttable.Table[uint64, row], error) {
 	t.Helper()
 	path := newStore(t)
@@ -81,8 +80,6 @@ func failedLive(t *testing.T, how string) (*bolttable.Live, *bolttable.Table[uin
 	return l, users, err
 }
 
-// failedLiveCall makes one call of kind call on a Live whose open failed by
-// how, checking that Err answers the open's cause and the call no text of it.
 func failedLiveCall(t *testing.T, how, call string) error {
 	t.Helper()
 	l, users, cause := failedLive(t, how)
@@ -124,9 +121,8 @@ func onOpenDiagnostics(t *testing.T) ([]error, []string) {
 	return answers, nil
 }
 
-// liveEntryPoints is TestEveryEntryPointChecksMarkers' arm over a pinned
-// DB and the Live's forwarders, inside a Live's View while a writer's
-// commit is held.
+// Hold the writer's commit so nested writes would wait if their marker
+// check were bypassed.
 func liveEntryPoints(t *testing.T, cases []entryPointCase) {
 	l, users := openLive(t, storeOptions())
 	pinned, release, err := l.Pin(t.Context())
@@ -176,9 +172,6 @@ func liveEntryPoints(t *testing.T, cases []entryPointCase) {
 	}
 }
 
-// liveWaitingCalls is TestWaitingCallsFromInsideAreReentrant's Live arm:
-// Close, Open and Reopen with a write's, a read's, a delivery's and a
-// hook's context of the same handle answer ErrReentrant.
 func liveWaitingCalls(t *testing.T) {
 	var l *bolttable.Live
 	var got events

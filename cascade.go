@@ -36,8 +36,7 @@ const (
 	ownerKey
 )
 
-// cascadeDef is a cascade's declaration, shared by every open of its
-// schema.
+// Keep per-open state off cascadeDef because opens of the same schema share it.
 type cascadeDef struct {
 	parent, child *tableDef
 	via           *indexDef // the child index a via cascade reads; nil for a prefix cascade
@@ -62,9 +61,8 @@ func (cs *cascadeDef) ownerKind() byte {
 	return ownerNone
 }
 
-// identity is the cascade's stored identity: its name, parent and child
-// table IDs, backing index (the child table ID, index name and revision;
-// empty for a prefix cascade), owner kind and revision.
+// The manifest stores this layout. Keep it readable by cascadeEnds and
+// cascadeFields so existing cascade identities still resolve.
 func (cs *cascadeDef) identity() []byte {
 	var backing []byte
 	if cs.via != nil {
@@ -167,9 +165,8 @@ func (s *Schema) cascadeNamed(ns *Namespace, name string) bool {
 	return false
 }
 
-// cascadeRefusals are the seal's refusals of the schema's cascades: one
-// from a clearable namespace's table into a durable one's, whose clear
-// would delete kept rows, and every cascade on a cycle.
+// Reject cascades from clearable tables into durable tables because
+// clearing the parent would reach rows that must be kept.
 func (s *Schema) cascadeRefusals() []string {
 	var out []string
 	for _, d := range s.tables {
@@ -186,7 +183,6 @@ func (s *Schema) cascadeRefusals() []string {
 	return out
 }
 
-// reaches reports whether a delete in from can cascade to a row of to.
 func reaches(from, to *tableDef) bool {
 	seen := map[*tableDef]bool{}
 	queue := []*tableDef{from}
@@ -207,10 +203,8 @@ func reaches(from, to *tableDef) bool {
 	return false
 }
 
-// requireWalked answers a *CorruptError CorruptMissing for a bucket cs's
-// walk reads that the child's table bucket tb lacks, tb included. It
-// checks no other bucket: a read-only open's walk reads none, and a
-// child's other structure may be one a writable open builds first.
+// Check only buckets the walk reads so it can run in a read-only open
+// while unrelated child structures are pending a writable open.
 func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
 	d := cs.child
 	switch {
@@ -222,9 +216,8 @@ func (cs *cascadeDef) requireWalked(tb *bbolt.Bucket) error {
 	return nil
 }
 
-// deleteChildren is children for a delete of the parent. It first
-// requires every bucket the child records, since deleting a child it finds
-// can write buckets the walk does not read.
+// Require all child buckets because deleting a child can write buckets
+// the walk never reads.
 func (cs *cascadeDef) deleteChildren(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	if err := cs.child.requireBuckets(tableBucket(tx, cs.child)); err != nil {
 		return nil, err
@@ -232,21 +225,15 @@ func (cs *cascadeDef) deleteChildren(tx *bbolt.Tx, fp func([]byte) string, paren
 	return cs.children(tx, fp, parent, pk, seen)
 }
 
-// childHit is one child row a cascade's walk reaches: its encoded key and
-// stored bytes, copied, with its canonical key and a fresh decode.
+// A childHit owns its encoded key and value bytes so the delete plan can
+// keep using them when writes begin.
 type childHit struct {
 	k, v       any
 	key, value []byte
 }
 
-// children is the first level of cs's walk from the parent row at the
-// encoded key parent, whose canonical key is pk: every child row a delete
-// of the parent reaches, read and decoded afresh before any write. seen
-// reports and records each planned row, so a row reached twice is deleted
-// once. A child that does not decode answers its *CorruptError, and so
-// does a via entry that does not split, names no stored row or names one
-// whose entries lack it, naming the via index, so a stale entry never
-// deletes another parent's child.
+// Share seen across a delete plan so overlapping cascades include each
+// child only once.
 func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []byte, pk any, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	tb := tableBucket(tx, d)
@@ -263,9 +250,6 @@ func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []by
 	return cs.viaChildren(tb, p, fp, seen)
 }
 
-// prefixOf runs cs's prefix function over the parent's canonical key pk
-// under a recover; a panic answers a *CallbackError of kind prefix keyed
-// by the parent row's fingerprint fp.
 func (cs *cascadeDef) prefixOf(pk any, fp func() string) ([]byte, error) {
 	var p []byte
 	if pe := catch(func() { p = cs.prefix(pk) }); pe != nil {
@@ -274,7 +258,6 @@ func (cs *cascadeDef) prefixOf(pk any, fp func() string) ([]byte, error) {
 	return p, nil
 }
 
-// prefixChildren reads every row of d's rows bucket whose key starts with p.
 func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) string, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	var hits []childHit
 	c := rows.Cursor()
@@ -294,11 +277,9 @@ func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) 
 	return hits, nil
 }
 
-// viaChildren reads every row whose via entry's index key starts with p,
-// keeping a row only when its own entries hold that entry. Every entry is
-// judged, a row's second entry included, before seen may skip the row:
-// otherwise a stale entry after a valid one would commit the delete and
-// stay behind naming the deleted row.
+// Match each entry against the row's derived keys so a stale entry
+// cannot select the wrong child. Check before deduplication so a
+// stale duplicate cannot survive the deletion.
 func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) string, seen func(d *tableDef, key []byte) bool) ([]childHit, error) {
 	d := cs.child
 	rows := tb.Bucket(rowsBucket)
@@ -331,8 +312,6 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 	return hits, nil
 }
 
-// viaRow reads the child row a via entry names and the entries its value
-// derives for the via index.
 func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) string) (childHit, []Entry, error) {
 	d := cs.child
 	stored, _, ok, nested := d.rowAt(rows, rowKey)
@@ -350,8 +329,6 @@ func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) 
 	return h, entries, err
 }
 
-// hit reads one child row of d: its key parsed and what its derived
-// structures read decoded afresh, each refusal its *CorruptError.
 func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, error) {
 	corrupt := func(what CorruptWhat) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(key), What: what}
@@ -396,9 +373,8 @@ func init() {
 	}
 }
 
-// ownerOf calls the cascade's owner function for a child row and answers
-// the parent key it names, encoded; nil when it answers ok false, and
-// declared false when the cascade has no owner function.
+// On success, declared distinguishes a missing owner callback from one
+// that returned ok false.
 func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error) {
 	if cs.owner == nil && cs.ownerKey == nil {
 		return nil, false, nil
@@ -424,9 +400,8 @@ func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error
 	return parent, true, nil
 }
 
-// childKeys answers the encoded keys of the children the walk's first
-// level reaches from the encoded parent key in r, admitted as a read of
-// the child table and of the index the walk goes through.
+// Use the index read gate so a pending index cannot serve the walk even
+// when a bucket already exists at its name.
 func (cs *cascadeDef) childKeys(r *ReadTx, parent []byte) ([][]byte, error) {
 	absent, err := r.admitRead(cs.child, "CascadeChildren")
 	if err == nil && !absent && cs.via != nil {

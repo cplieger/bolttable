@@ -30,8 +30,6 @@ func init() {
 	)
 }
 
-// storeSchema is the open tests' schema: a durable namespace app with a
-// table users and a clearable namespace cache with a table pages.
 func storeSchema(t testing.TB) *bolttable.Schema {
 	t.Helper()
 	s, err := newStoreSchema()
@@ -46,7 +44,6 @@ func newStoreSchema() (*bolttable.Schema, error) {
 	return s, err
 }
 
-// newStoreTables is newStoreSchema with its table app.users.
 func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) {
 	s, err := bolttable.NewSchema("app")
 	if err != nil {
@@ -68,7 +65,6 @@ func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) 
 	return s, users, err
 }
 
-// storeOptions is a valid Options for the open tests.
 func storeOptions() bolttable.Options { return bolttable.Options{Name: "app"} }
 
 // closeContext is a context ended at the watchdog whose parent outlives
@@ -104,7 +100,6 @@ func wantStore[S store](t testing.TB, s S, err error) S {
 	return s
 }
 
-// closeIfOpen takes an open's store where the test needs a refusal.
 func closeIfOpen[S store](t testing.TB, s S) {
 	t.Helper()
 	var none S

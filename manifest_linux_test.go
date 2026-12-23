@@ -46,8 +46,6 @@ func init() {
 	})
 }
 
-// readOnlyRefused requires OpenReadOnly of the file b to answer
-// ErrInvalidFile naming check, with the file unchanged.
 func readOnlyRefused(t *testing.T, b []byte, check string) {
 	t.Helper()
 	path := writeCraft(t, b)
@@ -63,7 +61,6 @@ func readOnlyRefused(t *testing.T, b []byte, check string) {
 	}
 }
 
-// createAtLayout creates a store while the build serves layout.
 func createAtLayout(t *testing.T, layout uint32) string {
 	t.Helper()
 	restore := bolttable.SetServedLayout(layout)
@@ -71,8 +68,6 @@ func createAtLayout(t *testing.T, layout uint32) string {
 	return newStore(t)
 }
 
-// opensAt runs Open and OpenReadOnly of path while the build serves layout
-// and requires each answer to match want, the directory unchanged.
 func opensAt(t *testing.T, path string, layout uint32, check func(t *testing.T, err error)) {
 	t.Helper()
 	restore := bolttable.SetServedLayout(layout)
@@ -115,8 +110,6 @@ func layoutEarlierArm(t *testing.T) {
 	if got := storedLayout(t, path); got != served {
 		t.Errorf("the layout record holds %d, want %d", got, served)
 	}
-	// A file of layout 2, as the earlier development tags wrote, through
-	// this build as it is.
 	path = createAtLayout(t, 2)
 	opensAt(t, path, served, func(t *testing.T, err error) {
 		if !errors.Is(err, bolttable.ErrFormat) {
@@ -298,8 +291,6 @@ func TestUnknownNamespaceKept(t *testing.T) {
 	}
 }
 
-// namespaceBytes lists every key and value of namespace ns's bucket, at
-// any depth, and its manifest.
 func namespaceBytes(t *testing.T, path, ns string) []string {
 	t.Helper()
 	var out []string

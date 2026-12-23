@@ -319,7 +319,6 @@ func init() {
 	)
 }
 
-// seeded is a fixture holding seedRows.
 func seeded(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -329,7 +328,6 @@ func seeded(t *testing.T) *fixture {
 	return f
 }
 
-// closedFixture is a fixture whose DB is closed.
 func closedFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -337,17 +335,14 @@ func closedFixture(t *testing.T) *fixture {
 	return f
 }
 
-// fixtureSchema is a fresh schema declaring what newFixture declares.
 func fixtureSchema(t *testing.T) *bolttable.Schema { return fixtureSchemaInto(t, &fixture{}).schema }
 
-// schemaFixture is a fresh fixture schema with its declarations, no file.
 type schemaFixture struct {
 	*fixture
 	schema *bolttable.Schema
 }
 
-// fixtureSchemaInto declares newFixture's declarations in a fresh schema,
-// setting f's fields.
+// Share declareFixture with newFixture so this schema can reopen its store.
 func fixtureSchemaInto(t *testing.T, f *fixture) schemaFixture {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -355,7 +350,6 @@ func fixtureSchemaInto(t *testing.T, f *fixture) schemaFixture {
 	return schemaFixture{fixture: f, schema: s}
 }
 
-// undecodable is the *CorruptError of users' row k, which does not decode.
 func undecodable(t *testing.T, f *fixture, k uint64) bolttable.CorruptError {
 	t.Helper()
 	return bolttable.CorruptError{
@@ -364,9 +358,8 @@ func undecodable(t *testing.T, f *fixture, k uint64) bolttable.CorruptError {
 	}
 }
 
-// nestedEmptyRow answers a store whose table empties, under emptyCodec,
-// holds a nested bucket at key 1. emptyCodec decodes any bytes, so only the
-// nested-bucket check can refuse the key.
+// nestedEmptyRow uses a codec that accepts any bytes, so decoding alone
+// would miss the nested bucket.
 func nestedEmptyRow(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, user]) {
 	t.Helper()
 	var tb *bolttable.Table[uint64, user]
@@ -379,7 +372,6 @@ func nestedEmptyRow(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, user]
 	return db, tb
 }
 
-// nestedEmptyCorrupt is the *CorruptError of nestedEmptyRow's key 1.
 func nestedEmptyCorrupt(t *testing.T, db *bolttable.DB) bolttable.CorruptError {
 	t.Helper()
 	return bolttable.CorruptError{
@@ -397,7 +389,6 @@ func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error)
 	return v, found, err
 }
 
-// scanUsers answers the keys a Scan of users over rg visited.
 func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) ([]uint64, error) {
 	t.Helper()
 	var keys []uint64
@@ -449,7 +440,6 @@ func totalErr(t *testing.T, db *bolttable.DB, c *bolttable.Counter[uint64, user]
 	return n, err
 }
 
-// plantRawEntry writes value at the stored key in ix's bucket.
 func plantRawEntry(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], key, value []byte) {
 	t.Helper()
 	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutIndexEntry(tx, ix, key, value) }); err != nil {
@@ -457,7 +447,6 @@ func plantRawEntry(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], 
 	}
 }
 
-// removeBucket deletes the bucket name from users' table bucket.
 func removeBucket(t *testing.T, f *fixture, name string) {
 	t.Helper()
 	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.DeleteTableBucket(tx, f.users, name) }); err != nil {
@@ -465,8 +454,6 @@ func removeBucket(t *testing.T, f *fixture, name string) {
 	}
 }
 
-// missingRead is one read of TestReadOfMissingRecordedBucketIsCorrupt: the
-// bucket it removes and the read, which names index ("" for the table).
 type missingRead struct {
 	bucket func(f *fixture) string
 	read   func(t *testing.T, f *fixture) error
@@ -559,8 +546,6 @@ func TestUnstorableKeysReadAsAbsent(t *testing.T) {
 	}
 }
 
-// bytesFixture is a table keyed by BytesKey with a unique index by_name
-// whose key is the row's Name.
 func bytesFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], *bolttable.Index[[]byte, user]) {
 	t.Helper()
 	var tb *bolttable.Table[[]byte, user]
@@ -577,7 +562,6 @@ func bytesFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], 
 	return db, tb, ix
 }
 
-// rangeKeys are TestScanRanges' stored keys, in byte order.
 var rangeKeys = [][]byte{
 	[]byte("a"), []byte("ab"), []byte("abc"), []byte("b"), []byte("ba"), []byte("c"),
 	{0xff},
@@ -637,8 +621,8 @@ func TestScanRanges(t *testing.T) {
 	}
 }
 
-// selected is the keys of sorted a Range selects, in order, from its doc:
-// keys that start with Prefix, at or above From, below To.
+// Compute expected keys directly from the Range contract so a bug in
+// production bound calculation cannot change the expected result.
 func selected(sorted [][]byte, rg bolttable.Range) [][]byte {
 	var out [][]byte
 	for _, k := range sorted {
@@ -716,7 +700,6 @@ func TestScanResumesExactly(t *testing.T) {
 	}
 }
 
-// resume is Range's resume rule after the key last visited.
 func resume(rg bolttable.Range, last []byte) bolttable.Range {
 	if rg.Reverse {
 		rg.To = bytes.Clone(last)
@@ -878,8 +861,6 @@ func TestScanInWriteSeesItsWrites(t *testing.T) {
 	}
 }
 
-// scanWriting scans users inside one Update, calling write at each row,
-// and answers the keys visited.
 func scanWriting(t *testing.T, f *fixture, reverse bool, write func(tx *bolttable.Tx, k uint64) error) []uint64 {
 	t.Helper()
 	var got []uint64
@@ -1231,9 +1212,6 @@ func TestReadsRefuseAnotherSchemasDeclarations(t *testing.T) {
 	}
 }
 
-// readFaultArms are TestReadErrorsNeverBecomeAbsence's injected read
-// failures inside each read's engine access: an engine panic, which
-// answers ErrInvalidFile, and a memory fault, which answers ErrReadFault.
 func readFaultArms() []readAbsenceCase {
 	var arms []readAbsenceCase
 	for _, fault := range []struct {

@@ -39,9 +39,8 @@ func (l *Live) Pin(ctx context.Context) (*DB, func(), error) {
 	}, nil
 }
 
-// pinState is one pin: its holder in the open's registry, which leaves
-// once the pin is released and its last call has returned. It holds no
-// reference to its pinned DB, so the DB's cleanup can run.
+// Keep pinState free of references to the pinned DB so the DB's cleanup
+// can run.
 type pinState struct {
 	h        *handle
 	holder   *holder
@@ -51,7 +50,6 @@ type pinState struct {
 	released bool
 }
 
-// enter counts a call of the pin; false once it is released.
 func (p *pinState) enter() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -83,7 +81,6 @@ func (p *pinState) release() {
 	}
 }
 
-// isReleased reports whether p, a pinned DB's pin or nil, is released.
 func (p *pinState) isReleased() bool {
 	if p == nil {
 		return false
@@ -93,8 +90,6 @@ func (p *pinState) isReleased() bool {
 	return p.released
 }
 
-// leaked is a dropped pinned DB's cleanup: an unreleased pin is logged
-// with its label and age, and released.
 func (p *pinState) leaked() {
 	p.mu.Lock()
 	released := p.released

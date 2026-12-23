@@ -70,14 +70,12 @@ func (t *Table[K, V]) key(s Subject, fp func([]byte) string) (K, error) {
 	return kk, nil
 }
 
-// subject is the subject of the row at the stored key.
 func (d *tableDef) subject(key []byte) Subject {
 	return append(append(make(Subject, 0, 1+len(key)), d.prefix), key...)
 }
 
-// undecodable is the CorruptRowValue error of the row at key, whose value
-// the core codec, or its owner's own decode (Table.Corrupt), refuses; fp is
-// the key's fingerprint.
+// Keep Subject for repair via Table.Key. The supplied fingerprint may
+// be empty when no file applies.
 func (d *tableDef) undecodable(key []byte, fp string) *CorruptError {
 	return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp, Subject: d.subject(key), What: CorruptRowValue}
 }

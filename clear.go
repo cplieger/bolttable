@@ -6,12 +6,10 @@ import (
 	"slices"
 )
 
-// clearOrder orders a candidate's findings, then compareFindings; the
-// first finding gives the journal reason.
+// This order sets which finding supplies the journal reason when several
+// findings trigger a clear.
 var clearOrder = []FindingReason{FindingCodec, FindingDescriptorFormat, FindingMemberKind, FindingConstraint, FindingReserved, FindingDescriptor}
 
-// clearReasons maps a trigger's finding reason to its journal reason; a
-// reserved constraint is a constraint trigger.
 var clearReasons = map[FindingReason]ClearReason{
 	FindingCodec: ClearCodec, FindingDescriptorFormat: ClearDescriptorFormat, FindingMemberKind: ClearMemberKind,
 	FindingConstraint: ClearConstraint, FindingReserved: ClearConstraint, FindingDescriptor: ClearDescriptor,
@@ -21,20 +19,15 @@ var clearReasons = map[FindingReason]ClearReason{
 // member holding one blocks its closure.
 var blockingReasons = []FindingReason{FindingFeature, FindingReserved, FindingCallback, FindingClearBlocked}
 
-// clearCandidate is a declared table clearable on both sides with its
-// clear triggers' findings.
 type clearCandidate struct {
 	d        *tableDef
 	findings []finding
 }
 
-// reason is the candidate's journal reason.
 func (cc *clearCandidate) reason() ClearReason {
 	return clearReasons[cc.findings[0].reason]
 }
 
-// clearedTable is a table the commit point clears, with its journal
-// entry's reason, cause and findings.
 type clearedTable struct {
 	d        *tableDef
 	reason   ClearReason
@@ -42,8 +35,8 @@ type clearedTable struct {
 	findings []finding
 }
 
-// clearTrigger records f as a clear trigger of d, which is stored and
-// clearable on both sides.
+// Callers must confirm the table is stored and clearable in both the
+// file and the declaration before recording a trigger.
 func (c *comparison) clearTrigger(d *tableDef, f finding) {
 	cc := c.candidates[d.id]
 	if cc == nil {
@@ -56,14 +49,12 @@ func (c *comparison) clearTrigger(d *tableDef, f finding) {
 	})
 }
 
-// closures computes each candidate's clear closure, merges those that
-// share a table, and either clears a merged closure whole or, when a
-// member blocks, gives each of its candidates its triggers as findings
-// and one clear-blocked finding per block. Every block is decided before
-// any refusal adds its findings.
+// Merge overlapping closures so a shared table cannot be cleared as
+// part of one closure while another is refused. Decide every block
+// before a refusal adds its findings.
 func (c *comparison) closures() {
 	ids := slices.Sorted(maps.Keys(c.candidates))
-	var merged [][]string // each merged closure's members, the candidates first in ID order
+	var merged [][]string
 	for _, id := range ids {
 		cl := c.closure(id)
 		i := slices.IndexFunc(merged, func(m []string) bool {
@@ -96,8 +87,6 @@ func (c *comparison) closures() {
 	slices.SortFunc(c.cleared, func(a, b clearedTable) int { return cmp.Compare(a.d.id, b.d.id) })
 }
 
-// closure answers the members of candidate id's clear closure, id first:
-// stored and declared tables by ID, each declared as decl resolves it.
 func (c *comparison) closure(id string) []string {
 	members := []string{id}
 	for i := 0; i < len(members); i++ {
@@ -110,10 +99,8 @@ func (c *comparison) closure(id string) []string {
 	return members
 }
 
-// links answers the tables a clear of table m brings into its closure:
-// its declared and stored cascades' children, both ends of each differing
-// stored cascade it is an end of, and the tables sharing a ClearGroup
-// with it.
+// Keep stored links in the closure so changing a cascade or ClearGroup
+// cannot bypass the file's existing relationships when clearing.
 func (c *comparison) links(m string) []string {
 	out := c.declaredChildren(m)
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
@@ -147,7 +134,6 @@ func (c *comparison) declaredChildren(m string) []string {
 	return out
 }
 
-// groupMates answers the tables, m included, sharing a ClearGroup with m.
 func (c *comparison) groupMates(m string) []string {
 	var out []string
 	groups := c.groupsOf(m)
@@ -159,8 +145,6 @@ func (c *comparison) groupMates(m string) []string {
 	return out
 }
 
-// cascadeEnds answers the parent and child table IDs of the stored
-// cascade identity id.
 func cascadeEnds(id []byte) (parent, child string) {
 	r := byteReader{b: id}
 	r.str()
@@ -176,7 +160,6 @@ func cascadeFields(id []byte) (name, parent, revision string) {
 	return name, parent, r.str()
 }
 
-// tableIDs answers every stored and declared table ID, sorted.
 func (c *comparison) tableIDs() []string {
 	ids := slices.Collect(maps.Keys(c.tables))
 	for id := range c.decl {
@@ -188,8 +171,6 @@ func (c *comparison) tableIDs() []string {
 	return ids
 }
 
-// groupsOf answers the ClearGroup names table id is stored with and
-// declared with.
 func (c *comparison) groupsOf(id string) []string {
 	var out []string
 	if st, ok := c.tables[id]; ok && st.entry.clearGroup != "" {
@@ -201,9 +182,6 @@ func (c *comparison) groupsOf(id string) []string {
 	return out
 }
 
-// blocks answers why closure member id blocks its closure, or "" when it
-// does not: a kept side, a table the build does not declare, or a
-// finding a clear does not resolve on the table or its namespace.
 func (c *comparison) blocks(id string) string {
 	st, stored := c.tables[id]
 	d := c.decl[id]
@@ -227,8 +205,6 @@ func (c *comparison) blocks(id string) string {
 	return ""
 }
 
-// refuseClosure gives each candidate among members its triggers as
-// kept-table findings and every block.
 func (c *comparison) refuseClosure(members []string, blocks []finding) {
 	for _, id := range members {
 		cc := c.candidates[id]
@@ -241,12 +217,9 @@ func (c *comparison) refuseClosure(members []string, blocks []finding) {
 	}
 }
 
-// clearClosure records every stored member of members as cleared, a
-// member that is no candidate caused by the first candidate, in ID order,
-// whose closure holds it, and drops what the
-// clear resolves on them: a sealed finding, a step the tag lacks, a
-// structure to stage or drop and the decode pass's damaged rows, since the
-// whole table bucket goes.
+// Replacing the whole bucket makes work on its old contents obsolete.
+// For a table without a trigger, pick the lowest candidate ID that
+// reaches it so the journal cause stays deterministic.
 func (c *comparison) clearClosure(members []string) {
 	cause := c.causes(slices.DeleteFunc(slices.Sorted(slices.Values(members)), func(id string) bool { return c.candidates[id] == nil }))
 	for _, id := range members {
@@ -275,8 +248,6 @@ func (c *comparison) clearClosure(members []string) {
 	}
 }
 
-// causes maps each table the closures of starts reach to the first of
-// starts whose closure holds it.
 func (c *comparison) causes(starts []string) map[string]string {
 	out := map[string]string{}
 	for _, id := range starts {
@@ -289,9 +260,6 @@ func (c *comparison) causes(starts []string) map[string]string {
 	return out
 }
 
-// reachedBy is the journal reason of a member that is no candidate:
-// ClearCascade when a cascade from another member reaches it, else
-// ClearGrouped.
 func (c *comparison) reachedBy(id string, members []string) ClearReason {
 	for _, m := range members {
 		if slices.Contains(c.declaredChildren(m), id) {
@@ -308,11 +276,9 @@ func (c *comparison) reachedBy(id string, members []string) ClearReason {
 	return ClearGrouped
 }
 
-// clearedEntry rewrites the build's entry e of a cleared table from
-// stored, its stored entry: it keeps every stored
-// reservation except a constraint reservation the build redeclares and a
-// member reservation of a value revision other than the build's, beside
-// the build's own.
+// Preserve stored reservations across a clear. Drop a unique-index
+// reservation if the build redeclares that exact index, and a member
+// reservation if it belongs to a different value revision.
 func clearedEntry(e, stored *tableEntry, d *tableDef) {
 	kept := make([][]byte, 0, len(stored.reservations))
 	for _, rec := range stored.reservations {
@@ -337,8 +303,6 @@ func clearedEntry(e, stored *tableEntry, d *tableDef) {
 	e.reservations = unionRecords(e.reservations, kept)
 }
 
-// cascadeReservation is the namespace-scoped reservation record that
-// names cs.
 func cascadeReservation(cs *cascadeDef) []byte {
 	return appendString(removalRecord(RemoveCascade, cs.name, cs.revision), cs.parent.id)
 }

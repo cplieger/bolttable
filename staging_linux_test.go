@@ -27,11 +27,6 @@ import (
 // stagedRows is app.t's rows in the upgrade fixture: three staging chunks.
 const stagedRows = 25_000
 
-// upgradeFixture is the upgrade tests' schema: namespace app, clearable,
-// with app.t (prefix 1) and app.u (prefix 2), each row-valued under JSON
-// revision a. Its build adds app.t's non-unique index by_n, one entry per
-// row naming its N, and moves app.u to revision b, so its open stages the
-// index and clears app.u, and every step kind of the upgrade runs.
 type upgradeFixture struct {
 	s    *bolttable.Schema
 	ns   *bolttable.Namespace
@@ -39,19 +34,17 @@ type upgradeFixture struct {
 	byN  *bolttable.Index[uint64, row]
 }
 
-// newUpgradeFixture declares the fixture as stored, or as its build when
-// built is set.
 func newUpgradeFixture(built bool) (*upgradeFixture, error) {
 	return newUpgradeFixtureWith(built, rowEntries)
 }
 
-// newUpgradeFixtureWith is newUpgradeFixture with by_n's function entries.
+// Pair an index build with a table clear so interruptions can exercise
+// both staging and the pre-clear copy.
 func newUpgradeFixtureWith(built bool, entries func(uint64, *row) ([]bolttable.Entry, error)) (*upgradeFixture, error) {
 	return declareUpgradeFixture(built, built, entries)
 }
 
-// indexOnlyFixture is the fixture's build with app.u kept at revision a:
-// its open stages the index and clears nothing, so it takes no copy.
+// Keep app.u's revision to exercise staging without a pre-clear copy.
 func indexOnlyFixture(t *testing.T) *upgradeFixture {
 	t.Helper()
 	f, err := declareUpgradeFixture(true, false, rowEntries)
@@ -98,8 +91,6 @@ func mustUpgradeFixture(t *testing.T, built bool) *upgradeFixture {
 	return f
 }
 
-// upgradeFile creates the fixture's stored file with stagedRows rows in
-// app.t and ten in app.u, and answers its path.
 func upgradeFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -110,8 +101,6 @@ func upgradeFile(t *testing.T) string {
 	return path
 }
 
-// openBuilt opens path under the fixture's build with f's faults; the DB
-// closes when the test ends.
 func openBuilt(t *testing.T, path string, f bolttabletest.Faults) (*bolttable.DB, error) {
 	t.Helper()
 	s := mustUpgradeFixture(t, true).s
@@ -122,9 +111,8 @@ func openBuilt(t *testing.T, path string, f bolttabletest.Faults) (*bolttable.DB
 	return db, err
 }
 
-// finish opens path under the fixture's build with no fault, waits for
-// its retired area's deletion and closes it, so the file holds the
-// upgrade's result with nothing retired.
+// Wait for retired deletion before closing so shutdown cannot leave
+// cleanup unfinished.
 func finish(t *testing.T, path string) {
 	t.Helper()
 	db, err := openBuilt(t, path, bolttabletest.Faults{})
@@ -143,9 +131,8 @@ func finish(t *testing.T, path string) {
 	}
 }
 
-// liveTree reads the closed store at path: every key and bucket sequence
-// of each namespace bucket by its path, and the stored manifests and
-// generation record: what an upgrade changes and what a reader reads.
+// Compare the live buckets, manifests and generation independently of
+// staging and retired work.
 func liveTree(t *testing.T, path string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -176,8 +163,6 @@ func liveTree(t *testing.T, path string) map[string]string {
 	return out
 }
 
-// sameLive fails the test when the file at path no longer holds want's
-// live tree, naming the first paths that differ.
 func sameLive(t *testing.T, path, what string, want map[string]string) {
 	t.Helper()
 	got := liveTree(t, path)
@@ -198,9 +183,7 @@ func sameLive(t *testing.T, path, what string, want map[string]string) {
 	t.Errorf("%s: the live tables differ at %d paths, first %v", what, len(diffs), diffs[:min(len(diffs), 5)])
 }
 
-// upgradedTree is the live tree an uninterrupted open of the fixture's
-// build leaves. That open stages the index and clears app.u under one
-// attempt, the file's first.
+// Use an uninterrupted open as the baseline for recovery comparisons.
 func upgradedTree(t *testing.T) map[string]string {
 	t.Helper()
 	path := upgradeFile(t)
@@ -224,11 +207,8 @@ func upgradedTree(t *testing.T) map[string]string {
 	return liveTree(t, path)
 }
 
-// errStepFault is the step failure the tests' faults answer.
 var errStepFault = errors.New("no space left on device")
 
-// at answers f at the step of kind and ordinal n (any ordinal when n is 0),
-// nil at every other.
 func at(kind bolttabletest.UpgradeStepKind, n int, f error) func(bolttabletest.UpgradeStep) error {
 	return func(s bolttabletest.UpgradeStep) error {
 		if s.Kind == kind && (n == 0 || s.N == n) {
@@ -238,9 +218,7 @@ func at(kind bolttabletest.UpgradeStepKind, n int, f error) func(bolttabletest.U
 	}
 }
 
-// crashedAttempt leaves path as an open crashed after its first staging
-// chunk leaves it: attempt and one chunk's staging, the live tables as
-// stored.
+// Stop at chunk two so retirement tests start with committed staging.
 func crashedAttempt(t *testing.T, path string) {
 	t.Helper()
 	db, err := openBuilt(t, path, bolttabletest.Faults{Upgrade: at(bolttabletest.StepChunk, 2, bolttabletest.ErrCrash)})
@@ -253,9 +231,8 @@ func crashedAttempt(t *testing.T, path string) {
 	}
 }
 
-// openRefused fails the test at once when the open admitted db, since a
-// raw read of the file waits on an admitted engine, and reports err unless
-// ok.
+// Fail immediately if the open admits a DB because raw reads would
+// block on its file lock.
 func openRefused(t *testing.T, db *bolttable.DB, err error, ok bool, want string) {
 	t.Helper()
 	if db != nil {
@@ -266,8 +243,6 @@ func openRefused(t *testing.T, db *bolttable.DB, err error, ok bool, want string
 	}
 }
 
-// retiredStaged counts the entries under each retired/<attempt>/staging of
-// the closed store, by attempt.
 func retiredStaged(t *testing.T, path string) map[uint64]int {
 	t.Helper()
 	out := map[uint64]int{}
@@ -296,8 +271,6 @@ func retiredStaged(t *testing.T, path string) map[uint64]int {
 	return out
 }
 
-// retiredIndex answers the keys of retired/<attempt>/staging/app/app.t/i:by_n
-// in the closed store, in order.
 func retiredIndex(t *testing.T, path string, attempt uint64) []string {
 	t.Helper()
 	var keys []string
@@ -320,8 +293,6 @@ func retiredIndex(t *testing.T, path string, attempt uint64) []string {
 	return keys
 }
 
-// retiredAttempts reads the closed store's retired area: the names of the
-// buckets under each retired/<attempt>/, by attempt.
 func retiredAttempts(t *testing.T, path string) map[uint64][]string {
 	t.Helper()
 	out := map[uint64][]string{}
@@ -342,9 +313,6 @@ func retiredAttempts(t *testing.T, path string) map[uint64][]string {
 	return out
 }
 
-// stepCases are the steps of the fixture's open at which an interruption
-// lands: each with the preparation it needs and whether the upgrade has
-// finished once it lands.
 var stepCases = []struct {
 	name     string
 	kind     bolttabletest.UpgradeStepKind
@@ -540,8 +508,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 			if n := later.Load(); n != 0 {
 				t.Errorf("the cancelled open asked %d later steps, want none: each library transaction checks the context before its write", n)
 			}
-			// The commits that run take ordinals in turn: the cancelled step's
-			// takes none, and the attempt's retirement takes the last.
+			// Retirement still takes an ordinal after cancellation.
 			if wantN := map[bolttabletest.UpgradeStepKind][]uint64{bolttabletest.StepChunk: {1, 2, 3}, bolttabletest.StepCommit: {1, 2, 3, 4}}[c.kind]; !slices.Equal(ordinals, wantN) {
 				t.Errorf("the commits BeforeMeta saw were numbered %v, want %v: a cancelled commit takes no number", ordinals, wantN)
 			}
@@ -616,13 +583,12 @@ func TestInterruptedUpgrade(t *testing.T) {
 		finish(t, path)
 		sameLive(t, path, "after the next open", want)
 	})
-	// A hook that ends the open's context and answers its error fails the
-	// operation it runs in: only the open's own two checks answer a
-	// cancellation.
+	// End the context and return its error from the hook to test that the
+	// error's source determines whether it is wrapped in ErrUpgrade.
 	for _, c := range []struct {
 		name string
 		kind bolttabletest.UpgradeStepKind
-		in   string // "commit": the engine's commit answers it; "step": the step's fault does
+		in   string
 	}{
 		{name: "a chunk's commit failure as the context ends", kind: bolttabletest.StepChunk, in: "commit"},
 		{name: "a chunk's fault as the context ends", kind: bolttabletest.StepChunk, in: "step"},
@@ -662,9 +628,8 @@ func TestInterruptedUpgrade(t *testing.T) {
 			sameLive(t, path, "after the next open", want)
 		})
 	}
-	// A step's fault is the operation's failure whatever it wraps: only
-	// ErrCrash itself stops the open as a kill would, and only staging's
-	// own refusal answers a *ContractError alone.
+	// A wrapped crash sentinel and a hook's ContractError are ordinary
+	// step failures, so the failed attempt still goes through retirement.
 	for _, c := range []struct {
 		name  string
 		fault error
@@ -773,13 +738,13 @@ func TestInterruptedUpgrade(t *testing.T) {
 		finish(t, path)
 		sameLive(t, path, "after the next open", want)
 	})
-	// The copy's own context checks, between its engine's commits and at
-	// its pending file's commit, own its cancellation; a hook's error is a
-	// failure even when the context ended too.
+	// Cancel from the first copy commit hook. Returning ctx.Err() fails
+	// the copy. Returning nil leaves cancellation to the check before the
+	// next copy transaction or at pending-file commit.
 	for _, c := range []struct {
 		name   string
-		answer bool // the copy's first commit answers the context's error
-		rows   int  // app.u's rows: 900,000 take the copy past one engine commit
+		answer bool
+		rows   int // app.u's rows: 900,000 take the copy past one engine commit
 	}{
 		{name: "a cancellation inside the copy", rows: 900_000},
 		{name: "a copy failure as the context ends", answer: true, rows: 900_000},
@@ -979,7 +944,7 @@ func TestInterruptedUpgrade(t *testing.T) {
 		kind     bolttabletest.UpgradeStepKind
 		n        int
 		earlier  bool
-		done     bool // the faulted commit is the commit point, so the plan is applied
+		done     bool // the fault follows plan publication
 		closeErr error
 	}{
 		{name: "an earlier attempt's retirement", kind: bolttabletest.StepRetireAttempt, earlier: true},
@@ -1081,8 +1046,6 @@ func TestInterruptedUpgrade(t *testing.T) {
 	})
 }
 
-// killStepEnv names the step, kind:ordinal, at which the upgrade-killed
-// child exits.
 const killStepEnv = "BOLTTABLE_TEST_KILL_STEP"
 
 func init() {
@@ -1170,7 +1133,6 @@ func TestStagingNeverWritesLiveBuckets(t *testing.T) {
 	}
 }
 
-// stagedKeys counts the keys under the closed store's staging bucket.
 func stagedKeys(t *testing.T, path string) (n int) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -1197,7 +1159,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	type work struct {
 		s            *bolttable.Schema
 		tasks, notes *bolttable.Table[uint64, row]
-		byN          *bolttable.Index[uint64, row] // the added index, whose function names each row's key twice
+		byN          *bolttable.Index[uint64, row]
 	}
 	declare := func(t *testing.T, built bool) work {
 		t.Helper()
@@ -1212,6 +1174,7 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 			var err error
 			w.byN, err = bolttable.DefineIndex(w.tasks, "by_n", bolttable.IndexOptions{Revision: "i1"}, func(_ uint64, v *row) ([]bolttable.Entry, error) {
 				k := []byte(strconv.Itoa(v.N % 1000))
+				// Return duplicates to exercise per-row deduplication.
 				return []bolttable.Entry{{Key: k}, {Key: k}}, nil
 			})
 			if err != nil {
@@ -1224,8 +1187,8 @@ func TestAddIndexToPopulatedNamespace(t *testing.T) {
 	stored := declare(t, false)
 	db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
 	closeAtEnd(t, wantStore(t, db, err))
-	// Notes go through the store, so the stored index of work.notes holds
-	// their entries; each sits under a task's key, the cascade's prefix.
+	// Key the notes by parent task for the prefix cascade. Use Update so
+	// the existing note index has entries to compare after the upgrade.
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		for k := uint64(1); k <= 100; k++ {
 			if err := stored.notes.Put(tx, k, &row{N: int(k)}); err != nil {
@@ -1306,9 +1269,8 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Put([]byte{1, 2, 3}, []byte(`{"meta":{"x":5}}`))
 	})
-	// The build changes app.t's descriptor, so the decode pass runs over the
-	// rows the open stages: rows 2 and 3 are its damage, and staging also
-	// meets the key that does not parse.
+	// Change the descriptor so both passes report the bad values.
+	// Staging also parses keys, so it counts the malformed key as damage.
 	s, tables := valued(base, jsonValue[metaX]()).declare(t)
 	tb := tables["app.t"].(*bolttable.Table[uint64, metaX])
 	ix, err := bolttable.DefineIndex(tb, "by_x", bolttable.IndexOptions{Revision: "i1"}, func(_ uint64, v *metaX) ([]bolttable.Entry, error) {
@@ -1339,11 +1301,7 @@ func TestStagingSkipsDamagedRows(t *testing.T) {
 	})
 }
 
-// TestStagingFlagsCountersOverDamagedRows: a counter staged over a table
-// holding a damaged row is published flagged over the readable rows' sum,
-// and its open logs one drift.flagged line, code upgrade_damaged, after the
-// commit; rebuilt once the row is gone, it loses the flag. A failed commit
-// emits no drift warning; a counter staged over clean rows is never flagged.
+// Fail the commit point after it writes the drift flag to catch early logs.
 func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 	for _, c := range []struct {
 		name            string
@@ -1429,10 +1387,8 @@ func TestStagingFlagsCountersOverDamagedRows(t *testing.T) {
 	}
 }
 
-// TestQuietOpenDeletesARetiredAttempt: an open under the stored
-// declarations after an interrupted upgrade changes no contract and
-// reports attempt zero; it retires the earlier attempt's staging and
-// deletes the retired area once it admits.
+// TestQuietOpenDeletesARetiredAttempt uses the stored schema to isolate
+// recovery from a new upgrade.
 func TestQuietOpenDeletesARetiredAttempt(t *testing.T) {
 	path := upgradeFile(t)
 	crashedAttempt(t, path)
@@ -1529,8 +1485,6 @@ func TestNoAdmissionDuringUpgrade(t *testing.T) {
 
 func TestStagingRefusesAFailingIndexFunction(t *testing.T) {
 	failed := errors.New("the index function failed")
-	// The build adds by_n, failing with fail on one row when fail is set, and
-	// a new child table of app.t with a cascade from it.
 	declare := func(t *testing.T, fail error) *upgradeFixture {
 		t.Helper()
 		f, err := newUpgradeFixtureWith(true, func(k uint64, v *row) ([]bolttable.Entry, error) {
@@ -1729,10 +1683,8 @@ func TestStagingChunksByBytes(t *testing.T) {
 	db, err := bolttable.Create(t.Context(), path, stored.s, storeOptions(), nil)
 	closeDB(t, wantStore(t, db, err))
 	putRows(t, path, "app", "app.t", manyRows(3))
-	// Row 1's projection is 9 MiB, past a chunk's 8 MiB alone, and rows 2
-	// and 3 carry 5 MiB each, which two rows together pass: every row
-	// stages in a chunk of its own, and the chunk of the larger row ends
-	// at it, so row 2's function runs once.
+	// The 9 MiB row ends its chunk before row 2's callback runs. The two
+	// 5 MiB rows also exceed the byte cap together.
 	big, larger := bytes.Repeat([]byte{'p'}, 5<<20), bytes.Repeat([]byte{'p'}, 9<<20)
 	var row2 atomic.Int32
 	f, err := newUpgradeFixtureWith(true, func(k uint64, v *row) ([]bolttable.Entry, error) {
@@ -1819,17 +1771,11 @@ func TestStagingRefusesAMissingRowsBucket(t *testing.T) {
 	})
 }
 
-// rebuildSide declares app.t's non-unique index by_m and counter rows on
-// a contract, keeping their handles for the test's reads.
 type rebuildSide struct {
 	ix    *bolttable.Index[uint64, row]
 	count *bolttable.Counter[uint64, row]
 }
 
-// declaring answers c with by_m under ixRev, a row's entry its N times
-// mul, and rows under countRev, a row's weight its N times mul, on app.t;
-// an empty revision declares neither of its kind. weight, when set,
-// replaces the counter's function.
 func (s *rebuildSide) declaring(c contract, ixRev, countRev string, mul int, weight func(uint64, *row) (int64, error)) contract {
 	if weight == nil {
 		weight = func(_ uint64, v *row) (int64, error) { return int64(v.N * mul), nil }
@@ -1852,9 +1798,8 @@ func (s *rebuildSide) declaring(c contract, ixRev, countRev string, mul int, wei
 	})
 }
 
-// openKeepingRetired opens path under c with the retired area's deletion
-// stopped at its first transaction, runs fn in a View, and closes the DB,
-// so the closed file holds the commit point's retired area as it left it.
+// Stop retired deletion before its first commit so the test can inspect
+// the retired buckets after close.
 func openKeepingRetired(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
 	db, err := openWith(t, path, c, bolttabletest.WithFaults(bolttable.Options{}, bolttabletest.Faults{Upgrade: at(bolttabletest.StepRetiredChunk, 1, bolttabletest.ErrCrash)}))
@@ -1866,8 +1811,6 @@ func openKeepingRetired(t *testing.T, path string, c contract, fn func(r *boltta
 	closeDB(t, db)
 }
 
-// tableBuckets lists the buckets of table id in namespace app, and the
-// keys of its counters bucket c, in the closed store.
 func tableBuckets(t *testing.T, path, id string) (buckets, counters []string) {
 	t.Helper()
 	readEngine(t, path, func(tx *bbolt.Tx) error {
@@ -1891,8 +1834,6 @@ func tableBuckets(t *testing.T, path, id string) (buckets, counters []string) {
 	return buckets, counters
 }
 
-// retiredUnder lists the bucket names and keys under
-// retired/<attempt>/app/<id>/<name> in the closed store, nil when absent.
 func retiredUnder(t *testing.T, path string, attempt uint64, id, name string) []string {
 	t.Helper()
 	var keys []string
@@ -1928,11 +1869,8 @@ func indexKeys(t *testing.T, r *bolttable.ReadTx, ix *bolttable.Index[uint64, ro
 	return keys
 }
 
-// TestRebuildReplacesStoredStructures: an index and a counter declared
-// under new revisions are rebuilt from every chunk's rows; the stored
-// index bucket retires under the attempt and the stored total and drift
-// flag are replaced. A failed chunk before leaves nothing a later open
-// counts.
+// TestRebuildReplacesStoredStructures leaves a committed chunk in a failed
+// attempt to check that the next build starts its totals from scratch.
 func TestRebuildReplacesStoredStructures(t *testing.T) {
 	var stored, built rebuildSide
 	path := createContract(t, stored.declaring(storedPair(), "i1", "c1", 1, nil))
@@ -1979,11 +1917,6 @@ func TestRebuildReplacesStoredStructures(t *testing.T) {
 	}
 }
 
-// TestDroppedStructuresLeaveTheFile: a non-unique index and a counter
-// the build no longer declares and a unique index its tombstone removes
-// leave the live table under one attempt the commit point takes; a kept
-// counter keeps its records, and a table left with no counter loses its
-// counters bucket.
 func TestDroppedStructuresLeaveTheFile(t *testing.T) {
 	removal := []bolttable.Removal{{Kind: bolttable.RemoveIndex, Name: "by_n", Revision: "u1"}}
 	for _, c := range []struct {
@@ -2061,9 +1994,6 @@ func TestDroppedStructuresLeaveTheFile(t *testing.T) {
 	}
 }
 
-// TestUniqueIndexReplacedUnderItsName: a non-unique index declared under
-// the name of a unique index its tombstone removes is built from the rows
-// and published at the shared bucket, the unique entries retired.
 func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
 	var ix *bolttable.Index[uint64, row]
 	path := createContract(t, storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
@@ -2100,11 +2030,6 @@ func TestUniqueIndexReplacedUnderItsName(t *testing.T) {
 	}
 }
 
-// TestRecordsOnlyCommitTakesAnAttempt: a commit point that moves no
-// bucket, the drop of a counter or of an index whose bucket the file
-// lacks, still takes the file's next attempt number, which the open's
-// report names and the attempts record holds, and retires nothing, so no
-// retired-area deletion runs.
 func TestRecordsOnlyCommitTakesAnAttempt(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -2147,11 +2072,8 @@ func TestRecordsOnlyCommitTakesAnAttempt(t *testing.T) {
 	}
 }
 
-// TestCounterOnlyAttemptKilledReopens: an upgrade that sums only a
-// counter stages no bucket, so an injected stop (ErrCrash) after its first
-// chunk leaves attempt alone, the next open's retirement deletes it before
-// its own first chunk, and a later open finishes the upgrade; an index-only upgrade's
-// commit point leaves no staging bucket.
+// TestCounterOnlyAttemptKilledReopens stops the reopen at its first
+// chunk to verify that retirement already cleared the attempt record.
 func TestCounterOnlyAttemptKilledReopens(t *testing.T) {
 	t.Run("a counter", func(t *testing.T) {
 		var side rebuildSide
@@ -2197,10 +2119,6 @@ func TestCounterOnlyAttemptKilledReopens(t *testing.T) {
 	})
 }
 
-// TestStagingRefusesAFailingCounter: a counter's weight that fails on a
-// row, and a total that leaves int64, each refuse the open with a
-// *ContractError naming the counter, its Unwrap the *CallbackError, the
-// live tables as stored and the attempt retired.
 func TestStagingRefusesAFailingCounter(t *testing.T) {
 	errWeight := errors.New("weight failed")
 	for _, c := range []struct {
@@ -2246,10 +2164,6 @@ func TestStagingRefusesAFailingCounter(t *testing.T) {
 	}
 }
 
-// TestClearedTableTakesNoStructureWork: on a table the open clears, the
-// clear's empty buckets replace every structure, so no declared function
-// runs over its rows, and its stored structures retire inside its whole
-// table bucket.
 func TestClearedTableTakesNoStructureWork(t *testing.T) {
 	never := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		if _, err := bolttable.DefineIndex(tables["app.t"], "by_m", bolttable.IndexOptions{Revision: "i2"}, func(uint64, *row) ([]bolttable.Entry, error) {
@@ -2336,9 +2250,6 @@ func TestStagingCountsEachRowOnce(t *testing.T) {
 	closeDB(t, db)
 }
 
-// TestCounterSumLeavesInt64BetweenChunks: the total is range-checked once,
-// after the last chunk, so a sum that leaves int64 in one chunk and comes
-// back in a later one publishes.
 func TestCounterSumLeavesInt64BetweenChunks(t *testing.T) {
 	var side rebuildSide
 	path := createContract(t, storedPair())

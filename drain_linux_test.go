@@ -13,8 +13,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// wantDrainError answers err's *DrainError of op, failing the test unless
-// err is one matching context.DeadlineExceeded.
 func wantDrainError(t *testing.T, err error, op string) *bolttable.DrainError {
 	t.Helper()
 	de, ok := errors.AsType[*bolttable.DrainError](err)
@@ -24,7 +22,6 @@ func wantDrainError(t *testing.T, err error, op string) *bolttable.DrainError {
 	return de
 }
 
-// holderOf answers de's holder of kind, failing the test when it names none.
 func holderOf(t *testing.T, de *bolttable.DrainError, kind bolttable.HolderKind) bolttable.Holder {
 	t.Helper()
 	for _, h := range de.Holders {
@@ -132,8 +129,8 @@ func TestDrainNamesHolders(t *testing.T) {
 	})
 }
 
-// drainNamesMaintenance is TestDrainNamesHolders' arm over a Reopen whose
-// hook blocks: a Close behind it names a maintenance holder.
+// Block Reopen in its hook so Close must wait on a live maintenance
+// holder.
 func drainNamesMaintenance(t *testing.T) {
 	path, s, _ := liveStore(t)
 	l := newLive(t, path, s, storeOptions())

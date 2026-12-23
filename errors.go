@@ -189,11 +189,13 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 // CorruptError reports stored damage or a derived structure that
 // contradicts its rows. It matches ErrCorrupt and omits codec errors.
 // Locations use declared names, LibraryRecord constants or "[*]".
-// In errors returned by the library, only Subject can hold stored bytes.
+// In a CorruptError constructed by the library, only Subject can hold
+// stored bytes.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
-	Namespace string        // namespace name; "bolttable" for the library's own records
+	// CorruptRecord and a missing manifest bucket use "bolttable".
+	Namespace string        // declared name, or "[*]" if unknown
 	Table     string        // table name; empty for a namespace or library record
 	Record    LibraryRecord // the library record for CorruptRecord; empty otherwise and for the library bucket itself
 	Index     string        // the index, counter or grouped counter; empty for a row
@@ -210,14 +212,12 @@ func (e *CorruptError) Error() string {
 // Is reports whether target is ErrCorrupt.
 func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
 
-// unnamed stands for a stored identity in a diagnostic (error text, an
-// exported error or Finding field, a log line) where the build declares
-// nothing it matches at that place.
+// unnamed stands in for a stored identity with no matching declaration,
+// so diagnostics can omit the stored name.
 const unnamed = "[*]"
 
-// manifestFault is the CorruptManifest error of the stored namespace nsID
-// and, unless tableID is empty, its table tableID, each named as s
-// declares it there.
+// Resolve stored IDs through the schema so diagnostics use declared
+// names and omit unrecognized stored identities.
 func (s *Schema) manifestFault(nsID, tableID string) *CorruptError {
 	ce := &CorruptError{Namespace: unnamed, What: CorruptManifest}
 	if ns := s.namespaceOf(nsID); ns != nil {
@@ -232,8 +232,6 @@ func (s *Schema) manifestFault(nsID, tableID string) *CorruptError {
 	return ce
 }
 
-// namespaceOf answers the namespace s declares under id, nil for none or
-// a nil s.
 func (s *Schema) namespaceOf(id string) *Namespace {
 	if s == nil {
 		return nil
@@ -245,8 +243,6 @@ func (s *Schema) namespaceOf(id string) *Namespace {
 	return s.namespaces[i]
 }
 
-// tableOf answers the table s declares under id in namespace ns, nil for
-// none or a nil s.
 func (s *Schema) tableOf(ns, id string) *tableDef {
 	if s == nil {
 		return nil
@@ -370,18 +366,16 @@ func (e *PanicError) Error() string {
 	return "panic at " + site
 }
 
-// recoveredPanic is the *PanicError of v, recovered by the deferred
-// function that calls it. Trace starts past recoveredPanic and the
-// deferred function, and slogx.Frames drops every frame of package
-// runtime, so its first line is the function that panicked.
+// Skip this helper and its deferred caller. slogx.Frames filters runtime
+// frames so the trace starts at the interrupted code.
+// https://pkg.go.dev/github.com/cplieger/go/slogx@v1.2.0-dev.6#Frames
 func recoveredPanic(v any) *PanicError {
 	return &PanicError{Value: v, Trace: slogx.Frames(3)}
 }
 
-// catch runs f and answers the panic that ended it, or nil when f
-// returned. It tells the two apart by f's return, not by recover, which
-// answers nil for panic(nil) under GODEBUG=panicnil=1. A runtime.Goexit in
-// f still ends the goroutine, so a caller handles one in its own defer.
+// Track normal return because recover can yield nil for panic(nil)
+// under GODEBUG=panicnil=1. Handle runtime.Goexit in the caller's
+// defer because catch cannot return from it.
 func catch(f func()) (pe *PanicError) {
 	returned := false
 	defer func() {
@@ -418,7 +412,6 @@ func (e *ConflictError) Error() string {
 // Is reports whether target is ErrConflict.
 func (*ConflictError) Is(target error) bool { return target == ErrConflict }
 
-// qualified joins the non-empty names with dots.
 func qualified(names ...string) string {
 	parts := make([]string, 0, len(names))
 	for _, n := range names {
@@ -429,8 +422,6 @@ func qualified(names ...string) string {
 	return strings.Join(parts, ".")
 }
 
-// location formats " (name, key fp)" for a message, leaving out what is
-// empty.
 func location(name, key string) string {
 	var parts []string
 	if name != "" {
@@ -442,7 +433,6 @@ func location(name, key string) string {
 	return parenthesized(parts)
 }
 
-// parenthesized formats " (a, b)" for a message, or "" for no parts.
 func parenthesized(parts []string) string {
 	if len(parts) == 0 {
 		return ""

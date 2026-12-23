@@ -16,7 +16,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// A write a test runs through one of the DB's writers.
 type write func(ctx context.Context, db *bolttable.DB, fn func(*bolttable.Tx) error) error
 
 func viaUpdate(ctx context.Context, db *bolttable.DB, fn func(*bolttable.Tx) error) error {
@@ -32,12 +31,10 @@ var writers = []struct {
 	w    write
 }{{"Update", viaUpdate}, {"Batch", viaBatch}}
 
-// put writes key through tx as one engine write.
 func put(tx *bolttable.Tx, key string) error {
 	return bolttable.TxPut(tx, []byte(key), []byte("v"))
 }
 
-// stored reports whether key is in the store.
 func stored(t *testing.T, db *bolttable.DB, key string) bool {
 	t.Helper()
 	var ok bool
@@ -50,7 +47,6 @@ func stored(t *testing.T, db *bolttable.DB, key string) bool {
 	return ok
 }
 
-// servedID answers the engine transaction ID a read of db serves.
 func servedID(t *testing.T, db *bolttable.DB) int {
 	t.Helper()
 	var id int
@@ -63,15 +59,14 @@ func servedID(t *testing.T, db *bolttable.DB) int {
 	return id
 }
 
-// goBatch runs a Batch call on its own goroutine and answers its channel.
 func goBatch(ctx context.Context, db *bolttable.DB, fn func(*bolttable.Tx) error) <-chan error {
 	ch := make(chan error, 1)
 	go func() { ch <- db.Batch(ctx, fn) }()
 	return ch
 }
 
-// joinInOrder starts each fn as a Batch call once the one before it has
-// joined the forming group, and answers their channels in join order.
+// Wait for each enrollment before starting the next goroutine so
+// scheduler order cannot change Batch join order.
 func joinInOrder(t *testing.T, db *bolttable.DB, ctxs []context.Context, fns ...func(*bolttable.Tx) error) []<-chan error {
 	t.Helper()
 	var out []<-chan error
@@ -90,9 +85,8 @@ func joinInOrder(t *testing.T, db *bolttable.DB, ctxs []context.Context, fns ...
 	return out
 }
 
-// holdWriter starts a write through w that holds the writer until release
-// is called, and returns once it holds it. A cleanup releases it before
-// db's own, so a failing test never leaves the writer parked.
+// Register the store's cleanup before holdWriter so LIFO cleanup
+// releases the writer before Close waits for it.
 func holdWriter(t *testing.T, db *bolttable.DB, w write) (release func()) {
 	t.Helper()
 	held, stop, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -190,8 +184,8 @@ func TestBatchContextDoneBeforeCommitRollsBackOnlyItsCall(t *testing.T) {
 }
 
 func TestBatchCallLeavesItsGroupWhenItsContextEnds(t *testing.T) {
-	// The group runs when it holds three calls or after an hour, so the
-	// member's answer cannot come from its group running.
+	// Keep the group from running until cancellation so the test observes
+	// the member leaving a forming group.
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 	db := openStore(t, newStore(t))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -240,8 +234,9 @@ func TestBatchGroupBounds(t *testing.T) {
 			t.Errorf("transaction IDs %v, want one", ids)
 		}
 	})
-	// The bubbles' clocks move only while every goroutine in them is
-	// durably blocked, so a call's enrollment never outlasts a delay.
+	// The synctest clock advances only when all bubble goroutines are
+	// durably blocked, so runnable enrollment consumes none of the delay.
+	// See https://pkg.go.dev/testing/synctest.
 	t.Run("fewer calls run after the delay", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(3, 100*time.Millisecond))
 		synctest.Test(t, func(t *testing.T) {
@@ -309,7 +304,7 @@ func TestBatchGroupBounds(t *testing.T) {
 				return put(tx, "k")
 			}
 			a := goBatch(t.Context(), db, fn)
-			time.Sleep(delay) // the second call meets the group's timer
+			time.Sleep(delay) // Give the timer and second enrollment a chance to race.
 			b := goBatch(t.Context(), db, fn)
 			if err := errors.Join(await(t, a, "the first call"), await(t, b, "the second call")); err != nil {
 				t.Fatal(err)
@@ -322,8 +317,6 @@ func TestBatchGroupBounds(t *testing.T) {
 	})
 }
 
-// runGroup runs n Batch calls at once, each writing its own key, and
-// answers the engine transaction ID each ran in.
 func runGroup(t *testing.T, db *bolttable.DB, n int) []int {
 	t.Helper()
 	ids := make([]int, n)
@@ -345,13 +338,13 @@ func runGroup(t *testing.T, db *bolttable.DB, n int) []int {
 	return ids
 }
 
-// syncSeam is the sync-counting seam: the engine Commit calls, how many
-// returned nil, and how many grew the data file. Under the options
-// TestEngineOptionsAreDurable pins (NoSync, NoGrowSync and NoFreelistSync
-// false), bbolt v1.5.1 syncs a fixed number of times per Commit: the data
-// and freelist pages and the meta page through fdatasync (bolt_linux.go:9,
-// called from tx.go:568 and tx.go:615), and the new length once per
-// growth (db.go:1248). So Commit calls and growths count the syncs.
+// Count commit returns, successful returns and file growth separately.
+// Use returns and growth as sync proxies when every commit succeeds.
+// The test assumes bbolt v1.5.1 syncs data and meta once each per
+// successful commit and adds one sync per growth under the options
+// pinned by TestEngineOptionsAreDurable.
+// See https://github.com/etcd-io/bbolt/blob/v1.5.1/tx.go and
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go.
 type syncSeam struct {
 	mu                         sync.Mutex
 	commits, returned, growths int
@@ -363,7 +356,6 @@ func (s *syncSeam) counts() (commits, returned, growths int) {
 	return s.commits, s.returned, s.growths
 }
 
-// countSyncs installs the seam over path's data file until the test ends.
 func countSyncs(t *testing.T, path string) *syncSeam {
 	t.Helper()
 	s := &syncSeam{}
@@ -402,8 +394,8 @@ func TestBatchGroupSharesOneTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// bbolt grows the file in 16 MiB steps, so only a value past the
-	// file's length is sure to grow it.
+	// Size the growth case's payload to the whole file so free pages
+	// cannot absorb it.
 	for _, c := range []struct {
 		name   string
 		value  int
@@ -555,7 +547,6 @@ func TestPanicInUpdateRollsBack(t *testing.T) {
 	}
 }
 
-// callerName answers the name of the function that calls it.
 func callerName() string {
 	pc, _, _, _ := runtime.Caller(1)
 	return runtime.FuncForPC(pc).Name()
@@ -687,8 +678,6 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 	})
 }
 
-// wantWriterFree fails the test unless the next Update commits at once
-// and no call is left in flight.
 func wantWriterFree(t *testing.T, db *bolttable.DB) {
 	t.Helper()
 	if err := db.Update(watchContext(t), func(tx *bolttable.Tx) error { return put(tx, "next") }); err != nil {
@@ -776,7 +765,7 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 	putX := func(tx *bolttable.Tx) error { return put(tx, "x") }
 	for _, c := range []struct {
 		name string
-		arm  func(t *testing.T) // installs the case's fault; nil for none
+		arm  func(t *testing.T)
 		fn   func(cancel context.CancelFunc) func(*bolttable.Tx) error
 		want error
 	}{
@@ -821,7 +810,7 @@ func TestWriteHookGoexitLeavesNoEngineWriterHeld(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		set      func(observed *atomic.Bool) (restore func())
-		observer bool // the ID observer ends the goroutine, so fn never runs
+		observer bool
 		abandons bool
 	}{
 		{

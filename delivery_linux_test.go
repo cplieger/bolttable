@@ -14,12 +14,8 @@ import (
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
-// deliveryKey is the context key whose value each delivery log entry
-// records from its callback's context.
 type deliveryKey struct{}
 
-// deliveries records each change OnCommit received and each AfterCommit
-// call registered through after, in the order they ran.
 type deliveries struct {
 	mu      sync.Mutex
 	events  []string
@@ -49,8 +45,6 @@ func (d *deliveries) log() ([]string, []bolttable.Change) {
 	return slices.Clone(d.events), slices.Clone(d.changes)
 }
 
-// wantMark fails the test unless c is a reserved mark at rev carrying
-// epoch and no subjects or marks.
 func wantMark(t *testing.T, c bolttable.Change, rev uint64, epoch [16]byte) {
 	t.Helper()
 	if c.Reserved == nil || c.Reserved.Kind != bolttable.ReservedMark || c.Reserved.Through != 0 || c.Rev != rev {
@@ -139,10 +133,8 @@ func TestOpenTimeMarksAreNotDelivered(t *testing.T) {
 	}
 }
 
-// unknownClear opens a Live over txClearContract whose next commit, an
-// Update that calls Tx.Clear and writes a row, answers ErrCommitUnknown.
-// It answers the Live, the schema, a copy of the file taken before that
-// commit, the head before it, the Live's epoch and what OnCommit received.
+// Save the precommit image so the same unknown outcome can be checked
+// against a file where the commit was lost.
 func unknownClear(t *testing.T) (l *bolttable.Live, s *bolttable.Schema, image string, head0 uint64, epoch [16]byte, got []bolttable.Change) {
 	t.Helper()
 	h := &clearHooks{}
@@ -238,8 +230,6 @@ func TestUnknownClearIsAGap(t *testing.T) {
 	})
 }
 
-// testClearMarkEpoch is TestChangeCarriesOpenEpoch's Tx.Clear arm: an
-// admitted Tx.Clear's mark carries Live.Epoch.
 func testClearMarkEpoch(t *testing.T) {
 	h := &clearHooks{}
 	c := txClearContract(h)

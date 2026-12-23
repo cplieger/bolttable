@@ -25,23 +25,17 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// gen is one install's generation: its ID and the part it copies.
 const gen = "0123456789abcdef0123456789abcdef-app"
 
-// usersRows is the users table's rows bucket of the tests' store schema.
 func usersRows(tx *bbolt.Tx) *bbolt.Bucket {
 	return tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r"))
 }
 
-// rawPut writes key and value into the closed store at path's users rows
-// bucket through the engine.
 func rawPut(t *testing.T, path, key, value string) {
 	t.Helper()
 	writeEngine(t, path, func(tx *bbolt.Tx) error { return usersRows(tx).Put([]byte(key), []byte(value)) })
 }
 
-// readsKey requires the store at path, opened read-only, to hold key with
-// value in its users rows.
 func readsKey(t *testing.T, path, key, value string) {
 	t.Helper()
 	db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
@@ -76,7 +70,6 @@ func workOf(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".bolttable", "work")
 }
 
-// plant writes name in dir at 0600 with its own name as its bytes.
 func plant(t *testing.T, dir, name string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -317,7 +310,7 @@ func TestRecoveryCallsUseOnlyTheChildrenTheyNeed(t *testing.T) {
 	for _, child := range []struct {
 		name  string
 		spoil func(t *testing.T, dir string)
-		mode  fs.FileMode // the child's mode after the call; 0 for absent
+		mode  fs.FileMode
 	}{
 		{"missing", func(t *testing.T, dir string) {
 			if err := os.Remove(dir); err != nil {
@@ -474,8 +467,6 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	})
 }
 
-// stageStore puts a closed, synced store holding key at a fresh WorkFile
-// name of l and answers that name.
 func stageStore(t *testing.T, l *bolttable.Lock, key string) string {
 	t.Helper()
 	name, err := l.WorkFile("restore")
@@ -486,7 +477,7 @@ func stageStore(t *testing.T, l *bolttable.Lock, key string) string {
 	return name
 }
 
-// stageAt writes a synced, closed store holding key at the new name.
+// Sync and close the staged store to meet Install's file precondition.
 func stageAt(t *testing.T, name, key string) {
 	t.Helper()
 	src := newStore(t)
@@ -626,9 +617,8 @@ func TestLockInstall(t *testing.T) {
 	})
 }
 
-// The Install arm of TestReplaceSyncsBothDirectories: the parent and
-// work/ are synced after the rename; a failed parent sync answers FileSync
-// with the new file standing; a failed work/ sync is logged.
+// TestReplaceSyncsBothDirectoriesInstall uses the disappearance of the
+// staged name to check that both directory syncs follow the rename.
 func TestReplaceSyncsBothDirectoriesInstall(t *testing.T) {
 	t.Run("both directories synced after the rename", func(t *testing.T) {
 		path := newStore(t)
@@ -1006,7 +996,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 			commit func(int) error
 			is     []error
 			panics []any
-			errno  error // the *SpaceError's Err; nil for none
+			errno  error
 		}{
 			{"an error", func(int) error { return failed }, []error{failed}, []any{"engine rollback"}, nil},
 			{"a panic", func(int) error { panic("copy commit") }, nil, []any{"copy commit", "engine rollback"}, nil},
@@ -1077,8 +1067,7 @@ func TestTakeCopyGeneration(t *testing.T) {
 	}
 }
 
-// holdLockChecked takes path's Lock and fails the test when its release at
-// the test's end fails.
+// Check Release to catch lock cleanup failures after a copy aborts.
 func holdLockChecked(t *testing.T, path string) *bolttable.Lock {
 	t.Helper()
 	l, err := bolttable.TryLockPath(path, nil)
@@ -1093,8 +1082,6 @@ func holdLockChecked(t *testing.T, path string) *bolttable.Lock {
 	return l
 }
 
-// retakeCopy fails the test unless a copy under l succeeds after a failed
-// or ended one.
 func retakeCopy(t *testing.T, l *bolttable.Lock) {
 	t.Helper()
 	if _, err := l.TakeCopy(t.Context(), gen); err != nil {
@@ -1102,8 +1089,6 @@ func retakeCopy(t *testing.T, l *bolttable.Lock) {
 	}
 }
 
-// endingContext is a context whose Done closes at end; Err then answers
-// context.Canceled, or panics with the context when panics is set.
 type endingContext struct {
 	context.Context
 	done   chan struct{}
@@ -1128,7 +1113,7 @@ func TestTakeCopyEndsWithItsContext(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		panics bool
-		rows   uint64 // of 1 MiB each: 20 take the copy past one commit, so its walk begins a second transaction; 1 ends it in its pending file's commit
+		rows   uint64 // 1 MiB rows. 20 force a walk commit, 1 hits PendingFile.Commit.
 	}{
 		{"an Err that answers context.Canceled, in the walk", false, 20},
 		{"an Err that panics, in the walk", true, 20},

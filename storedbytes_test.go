@@ -11,32 +11,28 @@ import (
 	"testing"
 )
 
-// storedBytesCase is one arm of TestErrorsCarryNoStoredBytes: run drives a
-// producer over stored bytes, a key, a stored name or a cause holding its
-// marker, logging through logger, and answers the error the caller would
-// get (nil for none). A unit that adds a producer appends its arm from
-// its own test file's init function.
 type storedBytesCase struct {
 	name string
 	run  func(t *testing.T, marker string, logger *slog.Logger) error
 }
 
+// Register new producers from their test files' init functions. Use the
+// supplied logger and return the errors seen by the caller.
 var storedBytesCases []storedBytesCase
 
-// causeFields are the named cause fields that may hold stored bytes.
+// These fields can carry caller-owned causes or a repair subject.
+// The test checks rendered errors and logs independently.
 var causeFields = map[string]bool{
 	"CallbackError.Err": true, "PanicError.Value": true, "CorruptError.Subject": true,
 }
 
-// The markers each arm runs with: one outside the declaration ID rules,
-// and tokenMarker, which passes them, so an arm that plants a name shows
-// the bound is the declaration, never the ID grammar.
+// tokenMarker passes the ID grammar so redaction tests distinguish a
+// valid stored ID from a declaration of that ID.
 const (
 	marker      = "Mk7markerQ9"
 	tokenMarker = "tok_mk7markerq9"
 )
 
-// markerForms is m raw, in hex and in base64.
 func markerForms(m string) []string {
 	b := []byte(m)
 	return []string{
@@ -75,8 +71,6 @@ func TestErrorsCarryNoStoredBytes(t *testing.T) {
 	}
 }
 
-// exportedTexts answers every string reached through the exported fields
-// of each error in err's chain, outside the named cause fields.
 func exportedTexts(err error) []string {
 	var out []string
 	seen := map[error]bool{}
@@ -112,9 +106,6 @@ func exportedTexts(err error) []string {
 	return out
 }
 
-// stringsIn appends every string v holds, through pointers, interfaces,
-// slices, arrays, maps and exported struct fields, each after its field
-// path, to out.
 func stringsIn(v reflect.Value, at string, out []string) []string {
 	switch v.Kind() {
 	case reflect.String:

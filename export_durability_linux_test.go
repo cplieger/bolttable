@@ -2,9 +2,9 @@ package bolttable
 
 import "os"
 
-// SetMetaWriteHook runs f in each meta page write of the durable-meta
-// step, with the page's offset and the bytes it writes; f's error replaces
-// the write.
+// SetMetaWriteHook calls f with the page offset and bytes before each
+// durable-meta write. If f returns an error, that write is skipped.
+// Call restore to remove the hook.
 func SetMetaWriteHook(f func(off int64, b []byte) error) (restore func()) {
 	prev := metaWriteAt
 	metaWriteAt = func(file *os.File, b []byte, off int64) (int, error) {
@@ -16,8 +16,8 @@ func SetMetaWriteHook(f func(off int64, b []byte) error) (restore func()) {
 	return func() { metaWriteAt = prev }
 }
 
-// SetDataSyncHook runs f in the durable-meta step's sync of the data file;
-// f's error replaces the sync.
+// SetDataSyncHook calls f before the durable-meta data sync until
+// restore is called. An error skips the sync and is returned.
 func SetDataSyncHook(f func() error) (restore func()) {
 	prev := metaSync
 	metaSync = func(fd int) error {

@@ -30,22 +30,19 @@ type IndexOptions struct {
 // Index is a declared index of a table whose keys are K and values V.
 type Index[K, V any] struct{ def *indexDef }
 
-// indexDef is an index's declaration, shared by every open of its schema.
+// Opens of the same schema share indexDef, so keep per-open state elsewhere.
 type indexDef struct {
 	table    *tableDef
-	fn       func(k, v any) ([]Entry, error) // the declared function over K and *V
+	fn       func(k, v any) ([]Entry, error)
 	name     string
 	revision string
-	bucket   []byte // i:<name> in the table's bucket
+	bucket   []byte
 	unique   bool
 	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
 }
 
-// qualified is the index's name in library-built text.
 func (ix *indexDef) qualified() string { return qualified(ix.table.ns.name, ix.table.name, ix.name) }
 
-// bucketNames answers the buckets d's table bucket holds: its rows, each
-// index's, and its counters bucket when it declares a counter.
 func (d *tableDef) bucketNames() [][]byte {
 	names := make([][]byte, 0, 2+len(d.indexes))
 	names = append(names, rowsBucket)
@@ -58,8 +55,6 @@ func (d *tableDef) bucketNames() [][]byte {
 	return names
 }
 
-// requireBuckets answers a *CorruptError CorruptMissing naming the first
-// bucket d records that its table bucket tb lacks, tb included.
 func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
 	if tb == nil || tb.Bucket(rowsBucket) == nil {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
@@ -83,7 +78,6 @@ func (ix *indexDef) kind() byte {
 	return 'i'
 }
 
-// id is the index's identity in its table's manifest entry.
 func (ix *indexDef) id() derivedID {
 	return derivedID{kind: ix.kind(), name: ix.name, revision: ix.revision}
 }
@@ -105,9 +99,8 @@ func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 	})
 }
 
-// defineIndex declares an index whose function fn takes the canonical key
-// and what the table's derived structures read: the decoded *V, or a
-// Blobs table's BlobHeader when onHeader is set.
+// fn must accept the canonical K and a decoded *V for writes and rebuilds.
+// With onHeader set, the second argument must be a BlobHeader.
 func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader, nilFn bool, fn func(k, v any) ([]Entry, error)) (*Index[K, V], error) {
 	d := t.table()
 	if d == nil {
@@ -139,14 +132,10 @@ func (d *tableDef) checkIndex(name, revision string, nilFn bool) string {
 	return persistedRevision(revision, "IndexOptions")
 }
 
-// errTwoProjections is the canonical entry path's refusal of one index
-// key with two projections from one row.
 var errTwoProjections = errors.New("bolttable: one row gives an index key two projections")
 
-// canonicalEntries is the canonical entry path for a row whose encoded key
-// is rowKey: each entry copied, sorted by key and deduplicated. A key with
-// two projections, or an empty key on a unique index, answers a
-// *CallbackError; a stored key over the engine's limit ErrTooLarge.
+// Sort by key and projection so identical entries collapse before
+// checking for conflicting projections under one key.
 func (ix *indexDef) canonicalEntries(raw []Entry, rowKey []byte, fp func() string) ([]Entry, error) {
 	out := make([]Entry, len(raw))
 	for i, e := range raw {
@@ -187,8 +176,7 @@ func (ix *indexDef) storedKey(key, rowKey []byte) []byte {
 	return append(append(b, 0, 1), rowKey...)
 }
 
-// escapeKey appends key with each 0x00 written 0x00 0xFF. It keeps
-// prefixes: escapeKey(p) starts escapeKey(k) exactly when p starts k.
+// Keep escaped prefix matches equivalent to raw prefix matches for non-unique scans.
 func escapeKey(dst, key []byte) []byte {
 	for _, c := range key {
 		dst = append(dst, c)
@@ -199,8 +187,7 @@ func escapeKey(dst, key []byte) []byte {
 	return dst
 }
 
-// splitNonUnique answers a non-unique entry's stored key as its index key
-// and row key, each a copy; ok is false for a key that does not split.
+// splitNonUnique returns independent copies of both decoded keys.
 func splitNonUnique(stored []byte) (indexKey, rowKey []byte, ok bool) {
 	indexKey = []byte{}
 	for i := 0; i < len(stored); i++ {
@@ -224,9 +211,7 @@ func splitNonUnique(stored []byte) (indexKey, rowKey []byte, ok bool) {
 	return nil, nil, false
 }
 
-// storedValue is an entry's value: a unique index stores the row key,
-// framed by its uvarint length, then the projection; a non-unique one the
-// projection.
+// Keep unique value framing in sync with uniqueSplit so stored entries decode.
 func (ix *indexDef) storedValue(projection, rowKey []byte) []byte {
 	if !ix.unique {
 		return projection
@@ -235,16 +220,12 @@ func (ix *indexDef) storedValue(projection, rowKey []byte) []byte {
 	return append(append(b, rowKey...), projection...)
 }
 
-// uniqueRowKey answers the row key a unique entry's stored value names;
-// ok is false for a value that does not split.
 func uniqueRowKey(v []byte) (rowKey []byte, ok bool) {
 	rowKey, _, ok = uniqueSplit(v)
 	return rowKey, ok
 }
 
-// uniqueSplit answers a unique entry's stored value as the row key it
-// names and its projection, each a subslice of v; ok is false for a value
-// that does not split.
+// uniqueSplit returns slices backed by v.
 func uniqueSplit(v []byte) (rowKey, projection []byte, ok bool) {
 	r := byteReader{b: v}
 	n := r.count()

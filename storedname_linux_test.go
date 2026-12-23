@@ -15,8 +15,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// The stored-name arms of TestErrorsCarryNoStoredBytes: each plants a
-// stored name holding the marker where a declaration's name goes.
 func init() {
 	for _, a := range storedNameArms {
 		storedBytesCases = append(storedBytesCases, storedBytesCase{"the stored name in " + a.name, a.run})
@@ -28,9 +26,8 @@ func init() {
 // keeps its shape.
 const plantedLen = 24
 
-// planted is the i-th name an arm plants for marker m after prefix, and
-// the placeholder ID the stored build declares where it goes. The two
-// sort alike among the names the arms declare, so the stored order holds.
+// A planted name must sort where its placeholder did so rewriting
+// preserves the stored record order.
 func planted(m, prefix string, i int) (name, holder string) {
 	tag := strconv.Itoa(i)
 	name, holder = prefix+"/\n"+m+tag, prefix+"aplant"+tag
@@ -40,8 +37,6 @@ func planted(m, prefix string, i int) (name, holder string) {
 	return name + strings.Repeat("z", plantedLen-len(name)), holder + strings.Repeat("z", plantedLen-len(holder))
 }
 
-// plantNames rewrites path with every placeholder of pairs ({placeholder,
-// name}) replaced by its name in each bucket name, key and value.
 func plantNames(t *testing.T, path string, pairs ...[2]string) {
 	t.Helper()
 	swap := func(b []byte) []byte {
@@ -75,7 +70,7 @@ func plantNames(t *testing.T, path string, pairs ...[2]string) {
 	})
 }
 
-// bucketTree is a bucket's contents, copied out of its transaction.
+// bucketTree owns its bytes so it can rebuild a bucket after deletion.
 type bucketTree struct {
 	kids map[string]bucketTree
 	kvs  [][2][]byte
@@ -116,9 +111,6 @@ func (tr bucketTree) put(b *bbolt.Bucket, swap func([]byte) []byte) error {
 	return nil
 }
 
-// openBoth opens path under c writable and read-only, logging through
-// logger, reads row 1 of each table of c in the read-only open, and
-// answers the writable open's answer and every answer joined.
 func openBoth(t *testing.T, path string, c contract, logger *slog.Logger) (writable, all error) {
 	t.Helper()
 	return openEach(t, path, c, openLoggers{writable: logger, readOnly: logger})
@@ -150,7 +142,6 @@ func openEach(t *testing.T, path string, c contract, logs openLoggers) (writable
 	return err, errors.Join(err, rerr, reads)
 }
 
-// wantCorruptAt requires err to be a CorruptManifest naming ns and table.
 func wantCorruptAt(t *testing.T, err error, ns, table string) {
 	t.Helper()
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
@@ -159,8 +150,6 @@ func wantCorruptAt(t *testing.T, err error, ns, table string) {
 	}
 }
 
-// wantRefused requires err to be a contract refusal: a *ContractError or
-// an ErrUpgradeBlocked.
 func wantRefused(t *testing.T, err error) {
 	t.Helper()
 	if _, ok := errors.AsType[*bolttable.ContractError](err); !ok && !errors.Is(err, bolttable.ErrUpgradeBlocked) {
@@ -168,14 +157,11 @@ func wantRefused(t *testing.T, err error) {
 	}
 }
 
-// teeRecorder answers a recorder and a logger writing to it and to logger.
 func teeRecorder(logger *slog.Logger) (*recorder, *slog.Logger) {
 	rec, _ := newRecorder()
 	return rec, slog.New(slog.NewMultiHandler(logger.Handler(), rec))
 }
 
-// wantPendingLines requires rec to hold exactly the
-// bolttable.reset.pending lines want ({table_id, code}), in any order.
 func wantPendingLines(t *testing.T, rec *recorder, want ...[2]string) {
 	t.Helper()
 	var got [][2]string
@@ -210,8 +196,6 @@ func opensLogPending(t *testing.T, path string, c contract, logger *slog.Logger,
 	return errors.Join(errs...)
 }
 
-// storedNamesFile creates a store under stored with placeholder held
-// where the arm plants, then plants name there; it answers the path.
 func storedNamesFile(t *testing.T, stored contract, pairs ...[2]string) string {
 	t.Helper()
 	path := createContract(t, stored)
@@ -219,8 +203,8 @@ func storedNamesFile(t *testing.T, stored contract, pairs ...[2]string) string {
 	return path
 }
 
-// plantedRowTok and plantedRowPath are row with one more member, under
-// the placeholder JSON name of the token and the path run.
+// Keep the P field tags equal to planted's placeholders so plantNames
+// can rewrite the stored member names.
 type (
 	plantedRowTok struct {
 		P string `json:"tok_plant0zzzzzzzzzzzzzz"`
@@ -401,8 +385,8 @@ var storedNameArms = []storedBytesCase{
 			declareIndex(t, tables["app.t"], holder, "a", true)
 		})
 		path := storedNamesFile(t, stored, [2]string{holder, name})
-		// The token run declares the planted name as a namespace, another
-		// role, which must not name the stored index.
+		// In the tokenMarker case, declare the planted ID as a namespace
+		// to check that a different role leaves the index name redacted.
 		build := storedPair()
 		if m == tokenMarker {
 			build.namespaces = append(slices.Clone(build.namespaces), cns{id: name})
@@ -443,8 +427,6 @@ var storedNameArms = []storedBytesCase{
 		key := finding(bolttable.FindingCodec, "key codec [*] (revision [*])")
 		err, both := openBoth(t, path, storedPair(), logger)
 		wantContractErr(t, err, diff("app", "app.t", key), diff("app", "app.u", key))
-		// A build that declares the kept namespace clearable is told to
-		// pass through a release first.
 		err, promoted := openBoth(t, path, storedPair().kind("app", true), logger)
 		wantContractErr(t, err, diff("app", "app.t", storedAsKept(), key), diff("app", "app.u", storedAsKept(), key))
 		return errors.Join(both, promoted)
@@ -462,8 +444,8 @@ var storedNameArms = []storedBytesCase{
 		name, holder := planted(m, "", 0)
 		stored := grouped(grouped(clearable(), "app.t", holder), "app.u", holder)
 		path := storedNamesFile(t, stored, [2]string{holder, name})
-		// The first open clears both tables; every open after it logs
-		// the journal's pending entries again.
+		// Repeat the open to check redaction when pending entries are read back
+		// from the journal.
 		return opensLogPending(t, path, revised(clearable(), "app.t", "b"), logger, 2,
 			[2]string{"app.t", string(bolttable.ClearCodec)}, [2]string{"app.u", string(bolttable.ClearGrouped)})
 	}},

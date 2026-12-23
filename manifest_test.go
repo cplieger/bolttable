@@ -14,9 +14,8 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// The helpers below build manifest bytes by the stored encoding's rules
-// (minimal unsigned varints, length-delimited strings), as the tests'
-// independent account of the encoding.
+// Build fixture bytes independently so the encoder cannot supply its
+// own expected output.
 
 func uv(n int) []byte { return binary.AppendUvarint(nil, uint64(n)) }
 
@@ -29,23 +28,16 @@ func lds(s string) []byte { return ld([]byte(s)) }
 
 func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
-// entry is one scoped entry: its scope and body.
 func entry(scope string, body []byte) []byte { return cat(lds(scope), ld(body)) }
 
-// section is a feature section of the given scoped entries.
 func section(name string, entries ...[]byte) []byte {
 	return cat(lds(name), ld(append(uv(len(entries)), bytes.Join(entries, nil)...)))
 }
 
-// opaqueDescriptor is the d1 bytes of OpaqueDescriptor(name): one member,
-// the root, of kind opaque:<name>, not a fixed array, with no length, key
-// or emission policy.
 func opaqueDescriptor(name string) []byte {
 	return cat(uv(1), lds(""), lds("opaque:"+name), []byte{0}, uv(0), lds(""), []byte{0, 0})
 }
 
-// tableEntry is a core table entry with no derived structure or
-// reservation and an opaque value descriptor.
 func tableEntry(id string, prefix byte, valueRevision, group, layout string) []byte {
 	return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(valueRevision),
 		lds(group), uv(0), uv(0), []byte{1}, ld(opaqueDescriptor(layout)))
@@ -53,8 +45,6 @@ func tableEntry(id string, prefix byte, valueRevision, group, layout string) []b
 
 func namespaceEntry(kind byte) []byte { return []byte{kind, 0, 0} }
 
-// manifestBytes is a manifest of the given sections, then the trailing
-// records item4.
 func manifestBytes(id string, sections [][]byte, item4 []byte) (all []byte, digest [32]byte) {
 	head := cat([]byte("btm2\x01"), lds(id), uv(len(sections)), bytes.Join(sections, nil))
 	return cat(head, item4), sha256.Sum256(head)
@@ -64,10 +54,8 @@ func record(id, name string, silent, sealed byte, generation uint64) []byte {
 	return cat(lds(id), []byte{silent, sealed}, binary.BigEndian.AppendUint64(nil, generation), lds(name))
 }
 
-// manifestSchema declares one clearable namespace of three tables, in the
-// order given: pages removes a unique index, a cascade and an expiry, and
-// keys, a JSON table, drops one member under its value codec revision and
-// one under another revision, which records nothing.
+// Give one drop the effective codec revision and the other a different
+// revision so the fixture distinguishes which drop becomes a reservation.
 func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -102,8 +90,6 @@ func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	for _, i := range order {
 		tables[i]()
 	}
-	// pages also holds a unique index, a counter and the cascade into
-	// feeds, beside its reservations.
 	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
 	if _, err := bolttable.DefineIndex(pages, "by_x", bolttable.IndexOptions{Unique: true, Revision: "u1"}, entries); err != nil {
 		t.Fatal(err)
@@ -116,20 +102,15 @@ func manifestSchema(t *testing.T, order []int) *bolttable.Schema {
 	return s
 }
 
-// keyRow is manifestSchema's keys value type.
 type keyRow struct {
 	Name string `json:"name"`
 }
 
-// keyRowDescriptor is keyRow's d1 bytes: the root object, then "name", a
-// string.
 func keyRowDescriptor() []byte {
 	return cat(uv(2), lds(""), lds("object"), []byte{0}, uv(0), lds(""), []byte{0, 0},
 		ld(cat(uv(5), []byte("nname"))), lds("string"), []byte{0}, uv(0), lds(""), []byte{0, 0})
 }
 
-// removalRecord is a removal's reservation record, with a cascade's parent
-// table ID when parent is not empty.
 func removalRecord(kind byte, name, revision, parent string) []byte {
 	b := cat([]byte{'t', kind}, lds(name), lds(revision))
 	if parent != "" {
@@ -138,14 +119,10 @@ func removalRecord(kind byte, name, revision, parent string) []byte {
 	return ld(b)
 }
 
-// dropRecord is a drop's reservation record: its path as typed segments,
-// then its revision.
 func dropRecord(segs []byte, revision string) []byte {
 	return ld(cat([]byte{'m'}, ld(segs), lds(revision)))
 }
 
-// opaqueRow is an app value codec of revision revision whose descriptor
-// is opaque, layout dev.app.v.
 type opaqueRow struct{ appValue }
 
 func (opaqueRow) Schema() bolttable.Descriptor {
@@ -163,7 +140,6 @@ func defineOpaque(t *testing.T, ns *bolttable.Namespace, prefix byte, name, id s
 	return tb
 }
 
-// wantManifest is manifestSchema's manifest, built by the helpers above.
 func wantManifest(generations ...uint64) ([]byte, [32]byte) {
 	g := func(i int) uint64 {
 		if i < len(generations) {
@@ -233,7 +209,6 @@ func TestManifestEncodingIsCanonical(t *testing.T) {
 	}
 }
 
-// threeNamespaces declares three namespaces, in reverse when reversed.
 func threeNamespaces(t *testing.T, reversed bool) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -248,10 +223,8 @@ func threeNamespaces(t *testing.T, reversed bool) *bolttable.Schema {
 	return s
 }
 
-// declarationsAgreeArms are TestDeclarationsAgree's arms over a file the
-// schema s created, each given s's own declarations. A unit that adds a
-// reader of a file's digests appends its arm from its own test file's init
-// function.
+// Platform-specific digest readers register here so TestDeclarationsAgree
+// runs with the readers available in the test build.
 var declarationsAgreeArms []func(t *testing.T, s *bolttable.Schema, want []bolttable.DeclarationDigest)
 
 func TestDeclarationsAgree(t *testing.T) {
@@ -362,8 +335,6 @@ func TestDigestIgnoresNonIdentityFields(t *testing.T) {
 	}
 }
 
-// storedManifest is a namespace app.n manifest of the given sections with
-// one table record per table entry id given.
 func storedManifest(sections [][]byte, tables ...string) []byte {
 	item4 := cat(lds("n"), uv(len(tables)))
 	for _, id := range tables {
@@ -472,9 +443,6 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 	}
 }
 
-// reservedManifest is an app.n manifest of one table, app.n.t, whose
-// namespace-scoped entry and table entry hold the reservation records
-// given, as stored.
 func reservedManifest(namespace, table [][]byte) []byte {
 	ns := cat([]byte{0}, uv(0), uv(len(namespace)), bytes.Join(namespace, nil))
 	tb := cat(lds("app.n.t"), ld([]byte{1}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(""), lds(""),
@@ -496,7 +464,6 @@ func TestUnknownManifestHeaderIsFormat(t *testing.T) {
 	}
 }
 
-// zeroDescriptor is an app value codec whose Schema answers nothing.
 type zeroDescriptor struct{ appValue }
 
 func (zeroDescriptor) Schema() bolttable.Descriptor { return bolttable.Descriptor{} }
@@ -505,8 +472,6 @@ func TestDefineTableRefusesZeroDescriptor(t *testing.T) {
 	wantMisuse(t, "a zero Descriptor", defineValue(t, zeroDescriptor{appValue{format: "dev.app.row"}}), `"app.tasks"`, "zero Descriptor")
 }
 
-// indexIdentity is one derived structure of a core table entry: its kind
-// byte, then its table ID, name and revision.
 func indexIdentity(kind byte, table, name, revision string) []byte {
 	return ld(cat([]byte{kind}, lds(table), lds(name), lds(revision)))
 }
@@ -549,17 +514,12 @@ func TestCodecIdentityIsRecorded(t *testing.T) {
 	}
 }
 
-// pagesManifest is the manifest of namespace app.c holding the one table
-// entry for app.c.pages.
 func pagesManifest(table []byte) []byte {
 	core := section("core", entry("", namespaceEntry(1)), entry("app.c.pages", table))
 	b, _ := manifestBytes("app.c", [][]byte{core}, cat(lds("cache"), uv(1), record("app.c.pages", "pages", 0, 0, 0)))
 	return b
 }
 
-// cascadeIdentity is one cascade's identity bytes: its name, parent and
-// child table IDs, backing index (empty for a prefix cascade), owner kind
-// byte and revision. A namespace-scoped entry holds each length-delimited.
 func cascadeIdentity(name, parent, child string, backing []byte, owner byte, revision string) []byte {
 	return cat(lds(name), lds(parent), lds(child), ld(backing), []byte{owner}, lds(revision))
 }

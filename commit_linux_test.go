@@ -58,8 +58,7 @@ func init() {
 // faultSink keeps memoryFault's load from being optimized away.
 var faultSink byte
 
-// memoryFault reads a page mapped with no access, which faults; under
-// debug.SetPanicOnFault the fault is a panic carrying the address.
+// PROT_NONE supplies a real memory fault for the commit guard to classify.
 func memoryFault() {
 	b, err := syscall.Mmap(-1, 0, os.Getpagesize(), syscall.PROT_NONE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 	if err != nil {
@@ -69,8 +68,6 @@ func memoryFault() {
 	faultSink = b[0]
 }
 
-// faultedCommit answers an Update whose engine Commit call faults before
-// it reaches the engine.
 func faultedCommit(t *testing.T) error {
 	db := openStore(t, newStore(t))
 	t.Cleanup(bolttable.SetCommitHook(func(func() error) error {
@@ -80,10 +77,7 @@ func faultedCommit(t *testing.T) error {
 	return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
 }
 
-// commitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE at
-// the data file's size and SIGXFSZ ignored, a commit that grows the file
-// must fail as known, naming no path, and once the limit is lifted the
-// next must commit.
+// Run in a child so the file-size limit and ignored SIGXFSZ stay local.
 func commitPastFileSizeLimit(path string) error {
 	ctx := context.Background()
 	s, err := newStoreSchema()
@@ -212,11 +206,10 @@ func TestMetaCheckClassifies(t *testing.T) {
 	t.Run("a lost mapping", testLostMapping)
 }
 
-// testLostMapping is TestMetaCheckClassifies' lost-mapping arm. It rests
-// on two bbolt v1.5.1 facts a change of the pin re-checks: beginTx
-// answers ErrInvalidMapping when db.data is nil (db.go), and a remap
-// happens only before tx.write (tx.go), so a failed remap leaves the meta
-// check's read unable to begin.
+// Model bbolt v1.5.1's remap failure before tx.write and the resulting
+// ErrInvalidMapping from beginTx when the mapping is gone.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/tx.go
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func testLostMapping(t *testing.T) {
 	var seen changes
 	o := storeOptions()
@@ -332,10 +325,6 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 	})
 }
 
-// TestCommitHookNilWithoutTheEngineFails pins the commit step's guard on
-// a test hook that answers nil without calling the engine's Commit: a
-// known failure, so nothing is stored, delivered or fenced. The birth, the
-// layout rewrite, the trim and the upgrade have their own cases.
 func TestCommitHookNilWithoutTheEngineFails(t *testing.T) {
 	for _, mode := range []string{"Update", "Batch"} {
 		t.Run(mode, func(t *testing.T) {
@@ -387,8 +376,7 @@ func TestCommitHookNilWithoutTheEngineFails(t *testing.T) {
 	}
 }
 
-// breakRootPage clears the page-type flags of the root page the newer
-// meta names, which the engine's cursor panics on.
+// Keep the newer meta page readable so the test reaches the root with invalid page-type flags.
 func breakRootPage(t *testing.T, path string) {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -415,7 +403,7 @@ func breakRootPage(t *testing.T, path string) {
 }
 
 type exitArm struct {
-	armed, failing atomic.Bool // failing: the test's write failed and its meta check comes next
+	armed, failing atomic.Bool
 	fired          atomic.Int32
 }
 
@@ -424,8 +412,8 @@ func (x *exitArm) exit() {
 	runtime.Goexit()
 }
 
-// exitingError is a commit hook's failure whose chain, once read, ends
-// the reading goroutine, as reading a cause does.
+// Exit from Unwrap to exercise failure while the commit cause is being
+// projected.
 type exitingError struct {
 	x    *exitArm
 	once sync.Once
@@ -438,11 +426,6 @@ func (e *exitingError) Unwrap() error {
 	return nil
 }
 
-// TestCommitStepExitKeepsItsOutcome ends the committing goroutine at each
-// call of the commit step that can end it once the engine's Commit ran.
-// Each fn runs once; a commit the engine made delivers once and never runs
-// again; an unknown one answers ErrCommitUnknown, fences the open and
-// delivers its gap; an interrupted one answers ErrCommit and fences.
 func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 	errFailed := errors.New("the commit failed")
 	const (
@@ -453,8 +436,8 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		outcome  int
-		exits    int32  // the exit calls the arm makes; 0 for one
-		line     string // the log line that ends the goroutine
+		exits    int32 // expected exit calls, with zero defaulting to one
+		line     string
 		dropped  string // the one fence.cause_dropped code the arm logs; empty for none checked
 		faults   func(x *exitArm) bolttabletest.Faults
 		hooks    func(t *testing.T, x *exitArm)
@@ -538,8 +521,8 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			exitAtLatch(3)(t, x)
 		}},
 		{name: "the dropped fence cause line", outcome: unknown, line: "bolttable.fence.cause_dropped", abandons: true, hooks: func(t *testing.T, x *exitArm) {
-			// A failed commit whose rollback panics and whose meta check
-			// cannot read the file: unknown, its fence the rollback's.
+			// Fail the meta read so the dropped-cause log is reached with both an
+			// unknown commit and a rollback incident.
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
 				_ = rollback()
@@ -556,9 +539,8 @@ func TestCommitStepExitKeepsItsOutcome(t *testing.T) {
 			}))
 		}},
 		{name: "latch step 3 after a rollback incident", outcome: unknown, dropped: "commit_unknown", abandons: true, hooks: func(t *testing.T, x *exitArm) {
-			// The failed commit's rollback panics and its meta check cannot
-			// read the file: one fence, the incident's, drops the unknown
-			// commit's cause before the hook ends the goroutine.
+			// Exit at the latch hook after the incident's fence and dropped-cause
+			// log, so the test checks that neither is repeated during cleanup.
 			failCommit(t, x, errFailed)
 			t.Cleanup(bolttable.SetRollbackHook(func(rollback func() error) error {
 				_ = rollback()
@@ -753,8 +735,8 @@ func exitAtLatch(step int) func(t *testing.T, x *exitArm) {
 	}
 }
 
-// failCommit fails the engine's Commit of the test's write with err,
-// before it writes anything, and marks the meta check that follows.
+// Fail before calling engine Commit. Set failing so later hooks can
+// target this attempt's rollback or meta check.
 func failCommit(t *testing.T, x *exitArm, err error) {
 	t.Helper()
 	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
@@ -774,8 +756,8 @@ func TestDetachedDeliveryHoldsClose(t *testing.T) {
 		}
 		return false
 	}}))
-	// An earlier commit's AfterCommit holds the chain, so the exited
-	// commit's delivery waits before it runs, held only by its hand-off.
+	// Hold the earlier delivery so Close must account for the exited
+	// commit's detached delivery while it is still waiting.
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	defer releaseOnce()
@@ -814,10 +796,7 @@ func TestDetachedDeliveryHoldsClose(t *testing.T) {
 	}
 }
 
-// TestRollbackHookThatSkipsTheEngineStillRollsBack: a test's rollback
-// hook that returns without calling the engine's Rollback leaves no engine
-// writer lock held, after a transaction with no write and after a failed
-// fn.
+// Restore the hook before probing whether the fallback released the engine writer lock.
 func TestRollbackHookThatSkipsTheEngineStillRollsBack(t *testing.T) {
 	errApp := errors.New("app")
 	for _, c := range []struct {
@@ -848,8 +827,6 @@ func TestRollbackHookThatSkipsTheEngineStillRollsBack(t *testing.T) {
 	}
 }
 
-// TestRollbackHookCallsTheEngineOnce: a rollback hook that calls the
-// engine's Rollback twice gets the first call's answer again.
 func TestRollbackHookCallsTheEngineOnce(t *testing.T) {
 	db := openStore(t, newStore(t))
 	second := errors.New("not called")
@@ -866,8 +843,6 @@ func TestRollbackHookCallsTheEngineOnce(t *testing.T) {
 	}
 }
 
-// valueExitContext ends the goroutine at its first Value lookup once its
-// arm is set.
 type valueExitContext struct {
 	context.Context //nolint:containedctx // the context it wraps
 	x               *exitArm
@@ -880,11 +855,8 @@ func (c valueExitContext) Value(key any) any {
 	return c.Context.Value(key)
 }
 
-// TestCommitStepReadsNoCallerContext arms a caller context to end the
-// goroutine at its next Value lookup once the engine committed: the
-// commit step and the delivery read the run's context and label from
-// when the run began, so the call answers, its row stored and delivered
-// once.
+// TestCommitStepReadsNoCallerContext arms Value only after the engine
+// commits, isolating lookups in commit completion and delivery.
 func TestCommitStepReadsNoCallerContext(t *testing.T) {
 	for _, mode := range []string{"Update", "Batch"} {
 		t.Run(mode, func(t *testing.T) {
@@ -928,9 +900,6 @@ func TestCommitStepReadsNoCallerContext(t *testing.T) {
 	}
 }
 
-// TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers: a Batch group with
-// no write whose rollback ends the runner's goroutine answers each member
-// ErrCommit and runs none of them again.
 func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
 	db := openStore(t, newStore(t))
@@ -960,11 +929,9 @@ func TestNoWriteGroupWhoseRollbackEndsAnswersItsMembers(t *testing.T) {
 	closeAbandoned(t, db)
 }
 
-// TestRollbackIncidentFenceWaitsForTheGap fails an app commit's engine
-// Commit, panics its rollback and fails the meta check's read, so the
-// commit is unknown. A writer that arrives during the meta check is not
-// refused then, nor while the gap's delivery runs, only once it finished,
-// and the fence's cause is the rollback's panic, the first incident.
+// TestRollbackIncidentFenceWaitsForTheGap starts the second writer in
+// the meta probe to catch a refusal before the gap is ready. Holding the
+// gap callback also catches a refusal before delivery finishes.
 func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered, leave := make(chan struct{}), make(chan struct{})
@@ -1030,10 +997,9 @@ func TestRollbackIncidentFenceWaitsForTheGap(t *testing.T) {
 	})
 }
 
-// TestCommitExitAfterAStampedClearSettles ends the goroutine in the commit
-// hook after the engine committed a stamped Tx.Clear: the commit is
-// settled as on its return, so the next write at the same Now stamps above
-// it, and the retired area's deletion runs to its end.
+// TestCommitExitAfterAStampedClearSettles reuses the same Now so the next
+// stamp can advance only if cleanup settles the committed stamp. The exit
+// must also leave retired-bucket deletion scheduled.
 func TestCommitExitAfterAStampedClearSettles(t *testing.T) {
 	var armed atomic.Bool
 	restoreWorkerHook(t, bolttable.SetCommitHook(func(commit func() error) error {

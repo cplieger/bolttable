@@ -61,8 +61,6 @@ func init() {
 	}})
 }
 
-// genOf is the Generation of table half half in the open whose epoch is
-// epoch.
 func genOf(epoch [16]byte, half uint64) bolttable.Generation {
 	var g bolttable.Generation
 	copy(g[:16], epoch[:])
@@ -70,7 +68,6 @@ func genOf(epoch [16]byte, half uint64) bolttable.Generation {
 	return g
 }
 
-// journalBytes lists every key and value the reset journal stores.
 func journalBytes(t *testing.T, path string) []string {
 	t.Helper()
 	var out []string
@@ -87,8 +84,6 @@ func journalBytes(t *testing.T, path string) []string {
 	return out
 }
 
-// ack runs AckClear of each entry in one Update of db and answers the
-// Update's error.
 func ack(t *testing.T, db *bolttable.DB, entries ...bolttable.JournalEntry) error {
 	t.Helper()
 	return db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -101,8 +96,6 @@ func ack(t *testing.T, db *bolttable.DB, entries ...bolttable.JournalEntry) erro
 	})
 }
 
-// clearedTwice is a clearable file whose app.t was cleared twice by two
-// value codec changes, its entries pending, and the contract of the last.
 func clearedTwice(t *testing.T) (string, contract) {
 	t.Helper()
 	cl := clearable()
@@ -171,9 +164,6 @@ func TestJournalEntryPerClearedTable(t *testing.T) {
 	})
 }
 
-// wantClosureEntries requires entries to be TestJournalEntryPerClearedTable's
-// closure, app.t cleared for reason, app.c and app.u through it, each at
-// epoch's table generation 2, sorted by table ID.
 func wantClosureEntries(t *testing.T, entries []bolttable.JournalEntry, epoch [16]byte, reason bolttable.ClearReason) {
 	t.Helper()
 	if len(entries) != 3 {
@@ -239,8 +229,8 @@ func TestJournalSurvivesCrash(t *testing.T) {
 	}
 }
 
-// The hook report is read after the commit point, so the upgrade stays
-// committed when it fails.
+// Live reads PendingResets for its hook after the upgrade commits, so
+// a damaged entry can fail the open while leaving the clear committed.
 func TestDamagedJournalLeavesTheUpgradeCommitted(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, cl)
@@ -435,8 +425,6 @@ func TestPendingResetsReported(t *testing.T) {
 	}
 }
 
-// putJournalEntry writes a pending entry of table id of namespace ns at
-// table generation 1, its reason reason and its At the epoch.
 func putJournalEntry(t *testing.T, path, ns, id, reason string) {
 	t.Helper()
 	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
@@ -450,8 +438,6 @@ func putJournalEntry(t *testing.T, path, ns, id, reason string) {
 	})
 }
 
-// The reset.pending line names a table and reason only as the build and
-// this package declare them.
 func TestPendingLogNamesOnlyDeclared(t *testing.T) {
 	path := createContract(t, clearable())
 	putJournalEntry(t, path, "app", "app.t", "later")
@@ -496,10 +482,8 @@ func TestJournalKeepsFindings(t *testing.T) {
 	}
 }
 
-// journalValue encodes a journal entry's value in the layout an earlier
-// tag wrote: the reason, the cause, the finding count and each finding's
-// reason, printed declaration, key count and keys, then At's Unix
-// nanoseconds.
+// Encode the legacy layout here so the fixture is independent of the
+// current encoder.
 func journalValue(reason, cause string, keys []string, at time.Time) []byte {
 	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
 	b := str(str(nil, reason), cause)

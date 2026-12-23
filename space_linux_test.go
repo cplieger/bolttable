@@ -27,8 +27,8 @@ func init() {
 	}
 }
 
-// holdCommit starts a write of f's row 1 whose engine commit waits until
-// release is called; release then waits for the write's answer.
+// Hold the engine commit so tests can sample space while a write is active.
+// The returned function releases the commit and waits for the update.
 func holdCommit(t *testing.T, f *fixture) (release func()) {
 	t.Helper()
 	held, released := make(chan struct{}), make(chan struct{})
@@ -54,7 +54,6 @@ func holdCommit(t *testing.T, f *fixture) (release func()) {
 	}
 }
 
-// fillUsers puts users first to first+n-1 in one Update, each about 1 KiB.
 func fillUsers(t *testing.T, f *fixture, first, n uint64) {
 	t.Helper()
 	name := strings.Repeat("x", 1<<10)
@@ -70,7 +69,6 @@ func fillUsers(t *testing.T, f *fixture, first, n uint64) {
 	}
 }
 
-// deleteUsers deletes every second user from first to first+n-1 in tx.
 func deleteUsers(tx *bolttable.Tx, f *fixture, first, n uint64) error {
 	for k := first; k < first+n; k += 2 {
 		if _, err := f.users.Delete(tx, k); err != nil {
@@ -80,7 +78,6 @@ func deleteUsers(tx *bolttable.Tx, f *fixture, first, n uint64) error {
 	return nil
 }
 
-// viewSpace answers r.Space() of a View of db, with r's high-water mark.
 func viewSpace(t *testing.T, db *bolttable.DB) (sp bolttable.Space, mark int64) {
 	t.Helper()
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -93,7 +90,6 @@ func viewSpace(t *testing.T, db *bolttable.DB) (sp bolttable.Space, mark int64) 
 	return sp, mark
 }
 
-// viewer is a handle a read runs on: a DB, a ReadDB or a Live.
 type viewer interface {
 	View(ctx context.Context, fn func(*bolttable.ReadTx) error) error
 }
@@ -402,8 +398,6 @@ func TestSpaceInsideWriteNeverWaits(t *testing.T) {
 	})
 }
 
-// openFixtureReadOnly opens path, a fixture's store, read-only under the
-// fixture's schema, and closes it when the test ends.
 func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -413,7 +407,6 @@ func openFixtureReadOnly(t *testing.T, path string) *bolttable.ReadDB {
 	return rdb
 }
 
-// readView runs fn in a View of rdb, failing the test on View's error.
 func readView(t *testing.T, rdb *bolttable.ReadDB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
 	if err := rdb.View(t.Context(), func(r *bolttable.ReadTx) error {

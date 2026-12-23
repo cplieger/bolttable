@@ -36,7 +36,7 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	case !def.unique:
 		return hit, false, fmt.Errorf("%w: Lookup on non-unique index %s", ErrMisuse, def.qualified())
 	case absent || len(key) == 0 || len(key) > bbolt.MaxKeySize:
-		return hit, false, nil // a key that can hold no entry is absent; the key is the caller's input, not stored data
+		return hit, false, nil // Treat unstorable caller keys as misses.
 	}
 	v, found, err := r.entry(def, key)
 	if err != nil || !found {
@@ -67,7 +67,7 @@ func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err err
 	return rowOf[K, V](r, def, hit)
 }
 
-// rowOf is Row's read of hit's entry and row in def, admitted.
+// The caller must enter r.state and admit def before reading storage.
 func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool, err error) {
 	d := def.table
 	rowKey := d.appendKey(hit.RowKey)
@@ -112,8 +112,6 @@ func (ix *Index[K, V]) index() *indexDef {
 	return ix.def
 }
 
-// admitIndex is admitRead for a read of ix, which a read-only open
-// refuses while a writable open of this build would build ix.
 func (r *ReadTx) admitIndex(ix *indexDef, what string) (absent bool, err error) {
 	var d *tableDef
 	if ix != nil {
@@ -126,8 +124,6 @@ func (r *ReadTx) admitIndex(ix *indexDef, what string) (absent bool, err error) 
 	return absent, err
 }
 
-// entries answers ix's bucket, a *CorruptError CorruptMissing naming ix
-// when it or its table's bucket is missing.
 func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 	if tb := tableBucket(r.tx, ix.table); tb != nil {
 		if b := tb.Bucket(ix.bucket); b != nil {
@@ -137,8 +133,7 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 	return nil, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptMissing}
 }
 
-// entry reads the value stored at key in ix's bucket, copied. A nested
-// bucket at key, which no index holds, answers CorruptIndexEntry naming ix.
+// rowAt supplies an owned value. A nested bucket violates the index format.
 func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err error) {
 	got, err := engineRead(func() (storedRow, error) {
 		b, berr := r.entries(ix)
@@ -154,9 +149,6 @@ func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err 
 	return got.value, got.found, err
 }
 
-// hitOf is the hit of the entry stored at key with value, or the
-// *CorruptError of an entry that does not split or whose row key does not
-// parse.
 func hitOf[K any](r *ReadTx, ix *indexDef, key, value []byte) (IndexHit[K], error) {
 	var hit IndexHit[K]
 	d := ix.table

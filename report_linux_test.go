@@ -10,8 +10,8 @@ func init() {
 	sealedStoredArms["undeclared in Report"] = undeclaredSealedArm
 }
 
-// undeclaredSealedArm: an undeclared Sealed table counts whether or not it
-// holds a row, and a declared one never does.
+// Leave one undeclared Sealed table empty to catch a count that
+// includes only populated undeclared tables.
 func undeclaredSealedArm(t *testing.T) {
 	stored := contract{
 		namespaces: []cns{{id: "app"}},

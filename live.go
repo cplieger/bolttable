@@ -11,26 +11,25 @@ import (
 // holds it, never a *DB, so a reopen serves all of them.
 // Its methods are safe for concurrent use.
 type Live struct {
-	err    error // why the handle has no open: a failed open, close or hook
+	err    error
 	schema *Schema
 	lock   *Lock
 	health *WriteHealth
-	slot   chan struct{} // the maintenance slot Open, Reopen and Close share
-	holder *holder       // the call holding the slot
-	open   *DB           // the current open; nil while there is none
-	// drained is the open a Reopen or Close closed, which Err reads
-	// until that call ends.
+	slot   chan struct{} // serializes Open, Reopen and Close
+	holder *holder
+	open   *DB
+	// After a successful engine close, keep its fence visible to Err
+	// until Live records the maintenance outcome.
 	drained *DB
 	hooks   []openHook
 	path    string
-	abs     string // path made absolute at NewLive, the file the lease covers
+	abs     string // absolute path shared by the lease and every open
 	opts    Options
 	mu      sync.Mutex
-	// admitting is set while the current open admits calls, cleared for
-	// a drain and while there is no open.
+	// Forwarded calls that pass this gate still need DB admission.
 	admitting bool
 	opened    bool // an Open has run, so OnOpen is refused
-	final     bool // Close has run
+	final     bool
 	ownLock   bool // the handle took its lease, so its Close releases it
 }
 
@@ -41,8 +40,6 @@ type openAs struct {
 	cause OpenCause
 }
 
-// health is the write health an open serving as records into: its
-// Live's, else a new one.
 func (as openAs) health() *WriteHealth {
 	if as.live != nil {
 		return as.live.health
@@ -50,19 +47,18 @@ func (as openAs) health() *WriteHealth {
 	return &WriteHealth{}
 }
 
-// slotWaitHook, nil outside tests, is called as an Open, Reopen or Close
-// starts waiting for the maintenance slot.
+// The hook sees "open", "reopen" or "close" before the slot select,
+// even when the slot is free.
 var slotWaitHook func(op string)
 
-// closeLeaseHook, nil outside tests, is called as a Close, its open
-// closed, releases the lease.
+// Close calls the hook after any engine close attempt and before
+// unadopting the lease or setting final.
 var closeLeaseHook func()
 
 // liveOpenHook, nil outside tests, sees each open a Live admits before its
 // maintenance may start.
 var liveOpenHook func(*Live, *DB)
 
-// errNeverOpened is Err's answer on a handle never opened.
 var errNeverOpened = errors.New("bolttable: the handle was never opened")
 
 // NewLive takes the exclusive lease on path for the handle's life: o.Lock
@@ -300,12 +296,10 @@ func (l *Live) Batch(ctx context.Context, fn func(*Tx) error) error {
 	return db.Batch(ctx, fn)
 }
 
-// owns reports whether m is a marker of one of the handle's opens.
 func (l *Live) owns(m *marker) bool { return m.open != nil && m.open.live == l }
 
-// current resolves the open a call reaches: the current open while it
-// admits calls, else the handle's *ClosedError, whose class is the
-// closing failure's.
+// Copy the recognized outage class to keep the stored failure out
+// of forwarded errors.
 func (l *Live) current() (*DB, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -319,11 +313,8 @@ func (l *Live) current() (*DB, error) {
 	return nil, e
 }
 
-// takeSlot takes the maintenance slot within ctx and answers its release.
-// On expiry Open answers ctx's error, Reopen and Close a *DrainError
-// naming the slot's holder; a final handle, never maintained again,
-// answers a release of nothing instead, so the caller answers its final
-// state.
+// A final handle can bypass the slot after cancellation so the caller
+// reports the final state.
 func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	me := newHolder(ctx, HolderMaintenance)
 	if slotWaitHook != nil {
@@ -357,8 +348,7 @@ func (l *Live) takeSlot(ctx context.Context, op string) (func(), error) {
 	}, nil
 }
 
-// drain closes admission to db and waits for its holders within ctx; on
-// expiry admission reopens and the *DrainError is answered.
+// Close Live admission before draining the DB so new calls fail fast.
 func (l *Live) drain(ctx context.Context, db *DB, op string) error {
 	l.mu.Lock()
 	l.admitting = false
@@ -372,9 +362,8 @@ func (l *Live) drain(ctx context.Context, db *DB, op string) error {
 	return nil
 }
 
-// closeOpen closes the drained open db: ok when its engine closed, the
-// answer then nil or its fence alone; otherwise the handle is left closed
-// with Err the answer, which wraps ErrCloseFailed.
+// Keep engine-close success separate from the fence so Reopen can
+// replace a fenced DB.
 func (l *Live) closeOpen(db *DB) (ok bool, answer error) {
 	closeErr := db.closeEngineOnce()
 	answer = db.closeAnswer(closeErr)
@@ -390,8 +379,8 @@ func (l *Live) closeOpen(db *DB) (ok bool, answer error) {
 	return true, answer
 }
 
-// openAndAdmit opens the path with cause, runs the hooks and admits
-// calls; a failure leaves the handle closed with Err the answer.
+// Finish the hooks before publishing the open so callers cannot reach
+// a DB whose opening hook may still fail.
 func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 	db, err := openStore(ctx, l.abs, l.schema, &l.opts, nil, openAs{live: l, cause: cause})
 	if err == nil {
@@ -411,7 +400,6 @@ func (l *Live) openAndAdmit(ctx context.Context, cause OpenCause) error {
 	return nil
 }
 
-// failed leaves the handle closed with Err set to err.
 func (l *Live) failed(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -419,8 +407,8 @@ func (l *Live) failed(err error) {
 	l.health.fence.Store(nil)
 }
 
-// closeEngineOnce marks the open closed and closes its engine by the one
-// close rule, answering the engine close's error.
+// The caller must ensure a single engine close. Set closed first
+// so admission refuses calls during cleanup.
 func (db *DB) closeEngineOnce() error {
 	db.mu.Lock()
 	db.closed = true

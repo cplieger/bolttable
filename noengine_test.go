@@ -7,9 +7,8 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// noEngineErrorCase is one arm of TestNoEngineErrorInAnyChain: run drives
-// a path to an engine error and answers the caller's error. A unit that
-// adds such a path appends its arm from its own test file's init function.
+// run must return the caller-visible failure after reaching an engine
+// error, or the chain check can pass without exercising error conversion.
 type noEngineErrorCase struct {
 	name string
 	run  func(t *testing.T) error

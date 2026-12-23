@@ -92,8 +92,7 @@ func TestRewriteLayoutStoresServedPlusOffset(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// published writes b as a new file at path and makes its name durable,
-	// as RewriteLayout's caller must.
+	// Make the copied file's name durable as required by RewriteLayout.
 	published := func(t *testing.T, path string, b []byte) {
 		t.Helper()
 		if err := os.WriteFile(path, b, 0o600); err != nil {
@@ -532,9 +531,8 @@ func TestRewriteLayoutRollbackGoexitReleasesTheFile(t *testing.T) {
 	closeDB(t, openStore(t, path))
 }
 
-// TestRewriteLayoutCloseExitReleasesTheFile ends the goroutine in a test's
-// engine close hook, which runs after the real close: the file and the
-// lease are free for the next rewrite.
+// Exit from the close hook after engine cleanup to test that
+// rewriteLayout lets the caller reuse the same lease.
 func TestRewriteLayoutCloseExitReleasesTheFile(t *testing.T) {
 	path := newStore(t)
 	lock := holdLockChecked(t, path)

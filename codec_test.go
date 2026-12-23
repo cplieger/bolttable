@@ -15,7 +15,6 @@ import (
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
 
-// appKey is an app key codec whose format and revision a case picks.
 type appKey struct{ format, revision string }
 
 func (c appKey) Format() string                      { return c.format }
@@ -23,7 +22,6 @@ func (c appKey) Revision() string                    { return c.revision }
 func (appKey) AppendKey(dst []byte, k uint64) []byte { return binary.BigEndian.AppendUint64(dst, k) }
 func (appKey) ParseKey(b []byte) (uint64, error)     { return binary.BigEndian.Uint64(b), nil }
 
-// appValue is an app value codec whose format and revision a case picks.
 type appValue struct{ format, revision string }
 
 func (c appValue) Format() string                          { return c.format }
@@ -38,7 +36,6 @@ func uint64Ordered(o bolttable.OrderedKeyOptions) bolttable.KeyCodec[uint64] {
 	return bolttable.OrderedKey(o, ordkey.AppendUint64, func(r *ordkey.Reader) (uint64, error) { return r.ReadUint64() })
 }
 
-// codecNamespace is a fresh namespace for one DefineTable case.
 func codecNamespace(t *testing.T) *bolttable.Namespace {
 	t.Helper()
 	return mustNamespace(t, mustSchema(t, "app"), "work", bolttable.NamespaceOptions{ID: "app.work"})
@@ -60,7 +57,7 @@ var (
 	badFormats   = []string{"", "Upper", strings.Repeat("a", 129), "a b", "a+b", "bolttable.x", "bolttable."}
 	badRevisions = []string{"a+b", "a b", "é", strings.Repeat("r", 65), "a/b"}
 	goodRevision = strings.Repeat("Az09._-", 10)[:64]
-	// pasteRevision finds the fresh revision a refusal carries.
+	// Capture the suggestion to check that index refusals give distinct, usable revisions.
 	pasteRevision = regexp.MustCompile(`Revision: "([A-Za-z0-9._-]{1,64})"`)
 )
 
@@ -180,8 +177,6 @@ func TestDefineTableAcceptsCompositeRevisions(t *testing.T) {
 	}
 }
 
-// The embedders below are app codecs that inherit a library codec's
-// methods, the unexported ones included, and override one exported method.
 type embedsUint64 struct{ bolttable.Uint64Key }
 
 func (embedsUint64) ParseKey(b []byte) (uint64, error) { return binary.BigEndian.Uint64(b), nil }
@@ -207,8 +202,6 @@ type ownJSON struct{ embedsJSON }
 func (ownJSON) Format() string   { return "dev.app.json" }
 func (ownJSON) Revision() string { return "1" }
 
-// inheritedRevisionJSON keeps JSON's composite revision, which an app
-// codec may not report.
 type inheritedRevisionJSON struct{ embedsJSON }
 
 func (inheritedRevisionJSON) Format() string { return "dev.app.json" }

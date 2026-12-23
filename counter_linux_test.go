@@ -87,7 +87,6 @@ func defineCounter[K, V any](t *testing.T, tb *bolttable.Table[K, V], name strin
 	return c
 }
 
-// total answers c's Total in a View of db.
 func total[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V]) int64 {
 	t.Helper()
 	var n int64
@@ -106,7 +105,6 @@ func wantTotal[K, V any](t *testing.T, what string, db *bolttable.DB, c *bolttab
 	}
 }
 
-// weighted is a row whose weight is W.
 type weighted struct {
 	W int64 `json:"w"`
 }
@@ -219,10 +217,6 @@ type comment struct {
 	W    int64  `json:"w"`
 }
 
-// blog is a store of users, their posts (keyed by the user's key and a
-// number, a prefix cascade from users) and comments (index cascades from
-// posts through by_post and from users through by_user), each with a
-// counter.
 type blog struct {
 	db       *bolttable.DB
 	users    *bolttable.Table[uint64, user]
@@ -455,9 +449,9 @@ func TestCascadeDamageFoundBeforeAnyWrite(t *testing.T) {
 	})
 }
 
-// TestCascadeDeleteNeedsEveryChildBucket: a delete's walk refuses before
-// any write when the child lacks a bucket it records that the walk itself
-// does not read, since the delete writes it.
+// TestCascadeDeleteNeedsEveryChildBucket removes an index the cascade
+// skips during traversal but needs for deletion, so it can catch a write
+// before the missing bucket is detected.
 func TestCascadeDeleteNeedsEveryChildBucket(t *testing.T) {
 	c := storedPair().declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		declareCascade(t, tables["app.t"], tables["app.u"], "owns", "c1")
@@ -518,9 +512,8 @@ func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 			}
 		})
 	}
-	// Comment 14 has a valid via entry and a stale one under the deleted
-	// post's prefix. The post's own key sorts before any longer key it
-	// starts, so each arm puts the valid entry on one side of the stale one.
+	// Both keys fall under the deleted post's prefix. Swap their roles
+	// to check both orders of the valid and stale entries.
 	p := postKey(1, 2)
 	longer := append(bytes.Clone(p), 5)
 	for _, c := range []struct {
@@ -552,7 +545,6 @@ func TestCascadeStaleHitPreservesOtherParentsChild(t *testing.T) {
 	}
 }
 
-// boomCodec is emptyCodec whose Decode panics over the stored bytes "boom".
 type boomCodec struct{ emptyCodec }
 
 func (boomCodec) Decode(b []byte, v *user) error {
@@ -562,9 +554,6 @@ func (boomCodec) Decode(b []byte, v *user) error {
 	return emptyCodec{}.Decode(b, v)
 }
 
-// TestFlaggedTotalReraisesACodecPanic sums a flagged counter over a row
-// whose decode panics: the panic reaches Total's caller as the app's, never
-// as damage to the file.
 func TestFlaggedTotalReraisesACodecPanic(t *testing.T) {
 	var tb *bolttable.Table[uint64, user]
 	var c *bolttable.Counter[uint64, user]
@@ -655,10 +644,6 @@ func putThroughCounter(t *testing.T, fn func(uint64, *user) (int64, error)) (fp 
 
 func panickingWeight(uint64, *user) (int64, error) { panic("weight panic") }
 
-// deleteThroughPrefix deletes user 7 inside Update through a cascade
-// "items" whose prefix function panics, declared by prefix or, with via,
-// through an index of items, and answers user 7's fingerprint with the
-// Delete's error.
 func deleteThroughPrefix(t *testing.T, via bool) (fp string, err error) {
 	t.Helper()
 	var users *bolttable.Table[uint64, user]
@@ -723,7 +708,6 @@ func (f *failures) note(s string) {
 	f.text = append(f.text, s)
 }
 
-// recordFailures runs fn against a failures on its own goroutine.
 func recordFailures(t *testing.T, fn func(tb testing.TB)) []string {
 	t.Helper()
 	f := &failures{TB: t}

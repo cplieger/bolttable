@@ -53,8 +53,8 @@ type Difference struct {
 // contract of a kept table. errors.Is(err, ErrNewerBuild) holds; class
 // newer. It is not a write fence (*WriteFenceError).
 type ContractError struct {
-	cause       *CallbackError // the first callback finding's error; nil otherwise
-	Differences []Difference   // sorted by namespace ID, then table ID, so a namespace's own comes first
+	cause       *CallbackError
+	Differences []Difference // sorted by namespace ID, then table ID, so a namespace's own comes first
 }
 
 // Error names each table by its ID, and each namespace's own difference
@@ -96,8 +96,8 @@ func (e *ContractError) Unwrap() error {
 	return e.cause
 }
 
-// clone copies e deeply, so one caller's edit reaches no other caller's
-// copy.
+// Clone the differences and their nested slices so editing a read
+// refusal cannot change later refusals.
 func (e *ContractError) clone() *ContractError {
 	c := *e
 	c.Differences = slices.Clone(e.Differences)

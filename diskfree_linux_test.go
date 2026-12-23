@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// freeFault is a Faults.Free that answers n, or err when it is set, and
-// records the directories it was asked with.
 type freeFault struct {
 	err  error
 	dirs []string

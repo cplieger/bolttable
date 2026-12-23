@@ -45,8 +45,6 @@ func init() {
 	}
 }
 
-// workEntries answers the names in the private directory's work/ beside
-// path.
 func workEntries(t *testing.T, path string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(filepath.Dir(path), ".x.db.bolttable", "work"))
@@ -60,7 +58,6 @@ func workEntries(t *testing.T, path string) []string {
 	return names
 }
 
-// wantNoDataFile fails when path exists.
 func wantNoDataFile(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -68,7 +65,6 @@ func wantNoDataFile(t *testing.T, path string) {
 	}
 }
 
-// wantBirthRecords opens path and requires the schema's declarations.
 func wantBirthRecords(t *testing.T, path string) {
 	t.Helper()
 	s := storeSchema(t)
@@ -288,7 +284,6 @@ func TestCreateInit(t *testing.T) {
 	})
 }
 
-// storeTables is storeSchema with its table app.users.
 func storeTables(t testing.TB) (*bolttable.Schema, *bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, users, err := newStoreTables()
@@ -298,12 +293,10 @@ func storeTables(t testing.TB) (*bolttable.Schema, *bolttable.Table[uint64, row]
 	return s, users
 }
 
-// writeInitRow is a Create init that writes users' row 1.
 func writeInitRow(users *bolttable.Table[uint64, row]) func(*bolttable.Tx) error {
 	return func(tx *bolttable.Tx) error { return users.Put(tx, 1, &row{N: 41}) }
 }
 
-// wantInitRow opens path and requires the row writeInitRow wrote.
 func wantInitRow(t *testing.T, path string) {
 	t.Helper()
 	s, users := storeTables(t)
@@ -430,8 +423,7 @@ func TestNewStoreNameIsDurable(t *testing.T) {
 	})
 }
 
-// wantPanicked requires err to match every error in is and to hold the
-// *bolttable.PanicError values panics, in tree order.
+// List expected panic values in error-tree traversal order.
 func wantPanicked(t *testing.T, call string, err error, is []error, panics []any) {
 	t.Helper()
 	var got []any

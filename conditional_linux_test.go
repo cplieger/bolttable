@@ -28,7 +28,6 @@ func init() {
 	)
 }
 
-// storedUser answers the row stored at k in f's users table, decoded.
 func storedUser(t *testing.T, f *fixture, k uint64) (user, bool) {
 	t.Helper()
 	b, ok := storedRow(t, f.db, f.users, u64(k))
@@ -100,7 +99,6 @@ func TestUpdateExistingPresentAndAbsent(t *testing.T) {
 	wantClean(t, f.db)
 }
 
-// conditionalRefusal is one clean refusal of a conditional write.
 type conditionalRefusal struct {
 	call     func(f *fixture, tx *bolttable.Tx) error
 	sentinel error

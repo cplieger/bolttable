@@ -41,7 +41,6 @@ func DefineCounterOnHeader[K any](t *Table[K, Blob], name string, o CounterOptio
 	})
 }
 
-// needBlobs answers ErrMisuse naming call unless d's value codec is Blobs'.
 func needBlobs(d *tableDef, call, name string) error {
 	switch {
 	case d == nil:
@@ -75,7 +74,7 @@ func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, foun
 	}
 	key, err := t.encodeKey(k)
 	if err != nil {
-		return h, false, nil // a key that can hold no row is absent; the key is the caller's input, not stored data
+		return h, false, nil // An invalid input key cannot name a stored row.
 	}
 	got, err := engineRead(func() (visit, error) {
 		rows, rerr := r.rows(d)
@@ -95,14 +94,12 @@ func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, foun
 	return h, err == nil, err
 }
 
-// headerVisit is a cursor's entry k, v of rows with only the header's
-// bytes of v copied, and the stored length beside them.
+// Keep the original value length so header-only reads can validate Size
+// without copying the payload.
 func headerVisit(rows *bbolt.Bucket, k, v []byte) visit {
 	return visit{key: bytes.Clone(k), value: bytes.Clone(v[:min(len(v), BlobHeaderSize)]), size: len(v), nested: nestedAt(rows, k, v), ok: true}
 }
 
-// header parses a header-only visit of d's rows and checks the stored
-// length against Size.
 func (s *visit) header(d *tableDef, r *ReadTx) (BlobHeader, error) {
 	if s.nested {
 		return BlobHeader{}, d.undecodable(s.key, r.fingerprint(s.key))
@@ -145,7 +142,6 @@ func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range, //nolint:goc
 	return scanHeaders(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, header: true, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
 }
 
-// scanHeaders is ScanBlobHeaders' walk of d's rows through c.
 func scanHeaders[K any](c *cursor, d *tableDef, fn func(k K, h BlobHeader) (bool, error)) error {
 	r := c.r
 	for n := 0; ; n++ {
@@ -200,10 +196,8 @@ func DecodeRemovedBlob[K any](t *Table[K, Blob], r Removed) (K, BlobHeader, erro
 	return kk, h, nil
 }
 
-// headerOnlyRefusals are the seal's refusals of declarations that run in
-// the write pipeline and read a Blobs row's payload: a plain index or
-// counter of a Blobs table, and a cascade into one naming its owner by
-// Owner.
+// Reject payload readers at the seal so blob writes can maintain
+// derived structures from headers alone.
 func (s *Schema) headerOnlyRefusals() []string {
 	var out []string
 	for _, d := range s.tables {
@@ -217,8 +211,6 @@ func (s *Schema) headerOnlyRefusals() []string {
 	return out
 }
 
-// valueReaders are headerOnlyRefusals' refusals of a Blobs table d's
-// plain indexes and counters.
 func (d *tableDef) valueReaders() []string {
 	if !d.blobs {
 		return nil
@@ -237,9 +229,8 @@ func (d *tableDef) valueReaders() []string {
 	return out
 }
 
-// rowValue answers the value a read returning d's row at key hands the
-// caller, given derived, what the row's derived structures read: derived
-// itself, or a Blobs row's stored bytes decoded with their length check.
+// A blob's derived structures use a header, so a full row read must
+// decode the stored value separately.
 func (d *tableDef) rowValue(derived any, stored, key []byte, r *ReadTx) (any, error) {
 	if !d.blobs {
 		return derived, nil
@@ -251,10 +242,8 @@ func (d *tableDef) rowValue(derived any, stored, key []byte, r *ReadTx) (any, er
 	return v, nil
 }
 
-// readDerived answers what d's derived structures read from a stored value b:
-// a Blobs table's parsed header, which keeps none of b, or else the value
-// decoded from b when copied reports b is the caller's copy, else from a
-// copy of it.
+// Clone borrowed input before calling a value codec, which may retain it.
+// The blob path relies on parseBlobHeader for an owned header.
 func (d *tableDef) readDerived(b []byte, copied bool) (any, error) {
 	if d.blobs {
 		return parseBlobHeader(b)
@@ -265,9 +254,6 @@ func (d *tableDef) readDerived(b []byte, copied bool) (any, error) {
 	return d.decode(b)
 }
 
-// badValue is the *CorruptError of a stored value of d that err refuses:
-// What CorruptPayload for a blob whose payload length disagrees with its
-// header, else CorruptRowValue.
 func (d *tableDef) badValue(key []byte, fp string, err error) *CorruptError {
 	ce := d.undecodable(key, fp)
 	if errors.Is(err, errBlobPayload) {

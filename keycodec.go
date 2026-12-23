@@ -96,7 +96,6 @@ func (TimeKey) AppendKey(dst []byte, k time.Time) []byte { return ordkey.AppendT
 // ParseKey decodes b, refusing any other layout.
 func (TimeKey) ParseKey(b []byte) (time.Time, error) { return parseOne(b, (*ordkey.Reader).ReadTime) }
 
-// parseOne reads exactly one component of b.
 func parseOne[K any](b []byte, read func(*ordkey.Reader) (K, error)) (K, error) {
 	r := ordkey.NewReader(b)
 	k, err := read(r)
@@ -135,8 +134,6 @@ func OrderedKey[K any](o OrderedKeyOptions,
 	return orderedKey[K]{format: o.Format, revision: o.Revision, appendKey: appendKey, parseKey: parseKey}
 }
 
-// orderedKey is OrderedKey's codec; revision is the app's part of its
-// revision.
 type orderedKey[K any] struct {
 	appendKey func(dst []byte, k K) []byte
 	parseKey  func(r *ordkey.Reader) (K, error)

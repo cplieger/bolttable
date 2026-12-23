@@ -8,29 +8,20 @@ import (
 // keeps: Options.Retention, or 10,000 when it was 0.
 func (db *DB) Retention() int { return int(db.keep) } //nolint:gosec // G115: keep is a non-negative int's value
 
-// logTrimChunkKeys bounds each transaction of an open's trim, as the
-// retired area's deletion is bounded and for the same reason: it runs
-// beside the app's calls, so a writer queued behind it waits at most one
-// short transaction.
+// Cap keys per trim transaction so application writes can acquire
+// the writer between chunks.
 const logTrimChunkKeys = 1000
 
-// logTrimTxHook, set only by tests, sees each transaction of an open's
-// trim after it released the writer: its engine transaction ID and the
-// first and last revisions it deleted.
+// logTrimTxHook observes committed, nonempty chunks. See turn.seen.
 var logTrimTxHook func(id int, from, through uint64)
 
-// logTrimStopHook, set only by tests, sees why the trim's worker is about
-// to leave, before it decides under the handle's lock.
+// logTrimStopHook receives DB.boundary's provisional stop reason.
 var logTrimStopHook func(err error)
 
-// logTrimWork is an open's trim of the change log after a retention cut.
-// It logs nothing and is not retried: a trim that ends leaves a
-// contiguous log from a higher first key, which every read answers from,
-// and the next open finishes it.
+// A failed trim can wait for the next open because ReadTx.Since
+// checks the requested position against the surviving log.
 var logTrimWork = maintenanceWork{tx: (*DB).logTrimTx, stopHook: &logTrimStopHook, label: "change log's trim"}
 
-// logTrimDue answers whether tx's log holds an entry at or below
-// head − keep, which an open's trim deletes.
 func logTrimDue(tx *bbolt.Tx, keep uint64) (bool, error) {
 	h, err := readHead(tx)
 	if err != nil || h.rev <= keep {
@@ -44,17 +35,15 @@ func logTrimDue(tx *bbolt.Tx, keep uint64) (bool, error) {
 	return ok && first <= h.rev-keep, nil
 }
 
-// logTrimTx is one transaction of the trim as it ran.
 type logTrimTx struct {
 	id            int
 	keys          int
 	from, through uint64
 }
 
-// logTrimTx is one library write transaction of the trim, which finds its
-// keys inside itself: from the first stored key up through the head it
-// reads less the retention, lowest first, so a crash between transactions
-// leaves the log contiguous.
+// Find the keys inside the write transaction and delete the oldest first
+// so concurrent writes cannot stale the selection and a crash between
+// commits leaves a contiguous log.
 func (db *DB) logTrimTx(*maintenance) (t turn) {
 	p, err := db.beginWrite()
 	if err != nil {
@@ -79,9 +68,8 @@ func (db *DB) logTrimTx(*maintenance) (t turn) {
 	return t
 }
 
-// trim deletes up to logTrimChunkKeys entries of tx's log at or below
-// head − keep. The cursor seeks the first key again after each deletion,
-// since bbolt's Cursor.Delete leaves Next skipping the following key.
+// Restart at the first key after each deletion because
+// [bbolt.Cursor.Delete] can make Next skip the following key.
 func (c *logTrimTx) trim(tx *bbolt.Tx, keep uint64) error {
 	h, err := readHead(tx)
 	if err != nil || h.rev <= keep {

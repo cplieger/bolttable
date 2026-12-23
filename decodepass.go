@@ -12,7 +12,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// passRowHook, when set, is called for every row the decode pass reads.
 var passRowHook func()
 
 // maxFindingKeys bounds the row fingerprints a decode-pass finding names.
@@ -24,10 +23,8 @@ const (
 	passLossy   = "lossy"
 )
 
-// decodePass runs the round trip over every row of d, whose stored
-// descriptor's members are stored, in key order: a finding refuses the
-// open, or is the clear on a table clearable on both sides. Damaged rows
-// are skipped; a missing rows bucket answers its *CorruptError.
+// Report malformed rows separately so damage alone cannot trigger a
+// descriptor refusal or clear.
 func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) error {
 	var rows *bbolt.Bucket
 	if tb := tableBucket(c.tx, d); tb != nil {
@@ -55,7 +52,6 @@ func (c *comparison) decodePass(d *tableDef, st storedTable, stored []member) er
 	return nil
 }
 
-// storedDrops answers the member reservations e records.
 func storedDrops(e *tableEntry) []Dropped {
 	var out []Dropped
 	for _, rec := range e.reservations {
@@ -67,21 +63,18 @@ func storedDrops(e *tableEntry) []Dropped {
 	return out
 }
 
-// passTable is what the round trip reads of one table.
 type passTable struct {
-	types         map[string]builtMember // the build's members by path
+	types         map[string]builtMember
 	decode        func([]byte) (any, error)
 	encode        func(any) ([]byte, error)
-	fp            func([]byte) string // fingerprints a row key
+	fp            func([]byte) string
 	stored, built descTree
-	ns, table     string // the table's namespace and table IDs
+	ns, table     string
 	exempt        []Path // the stored paths a discard is authorised at or below
 }
 
-// rows runs the round trip over every row of rows in key order and
-// answers a finding per declaration, each with the fingerprints of its
-// first rows, and the rows it skipped as damaged: their count and the
-// fingerprints of the first.
+// Iterate in key order so each capped fingerprint list keeps the first
+// affected keys.
 func (p *passTable) rows(rows *bbolt.Bucket) (found []finding, damaged DamagedRows) {
 	cur := rows.Cursor()
 	for key, v := cur.First(); key != nil; key, v = cur.Next() {
@@ -109,7 +102,6 @@ func (p *passTable) rows(rows *bbolt.Bucket) (found []finding, damaged DamagedRo
 	return found, damaged
 }
 
-// appendKey appends fp to keys while they hold fewer than maxFindingKeys.
 func appendKey(keys []string, fp string) []string {
 	if len(keys) < maxFindingKeys {
 		keys = append(keys, fp)
@@ -125,9 +117,8 @@ func newPassTable(stored []member, built map[string]builtMember) *passTable {
 	return &passTable{types: built, stored: newDescTree(stored), built: newDescTree(members)}
 }
 
-// descTree is a descriptor's members by path.
 type descTree struct {
-	kinds  map[string]string // each member's kind
+	kinds  map[string]string
 	cycles map[string]string // a member whose type recurses, to the ancestor holding its members
 }
 
@@ -147,9 +138,6 @@ func newDescTree(members []member) descTree {
 	return t
 }
 
-// child answers the path below at that an object member name, or an
-// element when elem is true, takes in t, and the segment kind it took;
-// ok is false when t describes nothing there.
 func (t descTree) child(at string, inTree bool, name string, elem bool) (path string, seg byte, ok bool) {
 	if !inTree {
 		return "", 0, false
@@ -172,10 +160,6 @@ func (t descTree) child(at string, inTree bool, name string, elem bool) (path st
 	return p.segs, seg, ok
 }
 
-// bind answers the path below at that the keyed segment seg takes in t,
-// and for a name segment the name t declares there whose fingerprint
-// under fp seg holds; ok is false when t describes nothing there or
-// describes another kind.
 func (t descTree) bind(at string, inTree bool, seg string, fp func([]byte) string) (path, name string, ok bool) {
 	if !inTree {
 		return "", "", false
@@ -201,8 +185,7 @@ func (t descTree) bind(at string, inTree bool, seg string, fp func([]byte) strin
 	return p.segs, name, ok
 }
 
-// declaredName answers the one member name t declares directly below at
-// whose fingerprint under fp is want; two such names bind neither.
+// Reject multiple matching declared children because the binding is ambiguous.
 func (t descTree) declaredName(at, want string, fp func([]byte) string) (name string, ok bool) {
 	for path := range t.kinds {
 		rest, below := strings.CutPrefix(path, at)
@@ -236,8 +219,8 @@ func (p *passTable) root() passPos {
 	return passPos{inStored: s, inBuilt: b}
 }
 
-// step answers the position of at's member name, or of its element when
-// elem is true; a member of a stored map is its map value.
+// Use a map-value segment when the stored descriptor identifies a map
+// so the finding path omits the entry key.
 func (p *passTable) step(at passPos, name string, elem bool) passPos {
 	var n passPos
 	var seg byte
@@ -254,12 +237,10 @@ func (p *passTable) step(at passPos, name string, elem bool) passPos {
 	return n
 }
 
-// exempted reports whether a discard is authorised at or below at.
 func (p *passTable) exempted(at passPos) bool {
 	return slices.ContainsFunc(p.exempt, func(e Path) bool { return strings.HasPrefix(at.path.segs, e.segs) })
 }
 
-// builtKind answers the build's kind at at, nullability stripped, or "".
 func (p *passTable) builtKind(at passPos) string {
 	if !at.inBuilt {
 		return ""
@@ -267,9 +248,8 @@ func (p *passTable) builtKind(at passPos) string {
 	return strings.TrimPrefix(p.built.kinds[at.built], "?")
 }
 
-// roundTripRow decodes row b through the table's codec and encodes it
-// again, answering each finding's member, or damaged for bytes that are
-// not one JSON value.
+// roundTripRow treats malformed JSON as damage and codec failures as
+// compatibility findings.
 func roundTripRow(p *passTable, b []byte) (findings []piece, damaged bool) {
 	if !json.Valid(b) {
 		return nil, true
@@ -283,14 +263,13 @@ func roundTripRow(p *passTable, b []byte) (findings []piece, damaged bool) {
 	}
 	out, err := p.encode(v)
 	if err != nil {
-		r.report(root, passLossy) // a row this build cannot write back
+		r.report(root, passLossy)
 		return r.found, false
 	}
 	r.keep(root, stored, parseJSON(out))
 	return r.found, false
 }
 
-// roundTrip collects one row's findings.
 type roundTrip struct {
 	p     *passTable
 	found []piece
@@ -303,8 +282,6 @@ func (r *roundTrip) report(at passPos, kind string) {
 	}
 }
 
-// keep reports each member s holds at or below at that re, its
-// re-encoding, does not hold at the same path with an equal value.
 func (r *roundTrip) keep(at passPos, s, re jsonNode) {
 	p := r.p
 	switch {
@@ -330,8 +307,8 @@ func (r *roundTrip) keep(at passPos, s, re jsonNode) {
 	}
 }
 
-// keepMembers is keep over two objects: each stored member matches the
-// re-encoding's member of its name and occurrence.
+// Match repeated object members by occurrence so a surviving value cannot
+// hide the loss of another occurrence.
 func (r *roundTrip) keepMembers(at passPos, s, re jsonNode) {
 	byName, seen := re.byName(), map[string]int{}
 	for _, m := range s.members {
@@ -347,9 +324,8 @@ func (r *roundTrip) keepMembers(at passPos, s, re jsonNode) {
 	}
 }
 
-// lossy reports each deepest member at or below at, of value v, that the
-// decode refuses alone in the document wrap builds around it; at itself
-// when none is.
+// Keep the probe on the left of || so an earlier failure cannot skip it.
+// Report the enclosing path when no isolated probe fails.
 func (r *roundTrip) lossy(at passPos, v jsonNode, wrap func([]byte) []byte) {
 	reported := false
 	if composite(r.p.builtKind(at)) {
@@ -374,8 +350,6 @@ func (r *roundTrip) lossy(at passPos, v jsonNode, wrap func([]byte) []byte) {
 	}
 }
 
-// lossyIn descends to at when the decode refuses v alone, and reports
-// whether it did.
 func (r *roundTrip) lossyIn(at passPos, v jsonNode, wrap func([]byte) []byte) bool {
 	if _, err := r.p.decode(wrap(v.appendTo(nil))); err == nil {
 		return false
@@ -384,9 +358,8 @@ func (r *roundTrip) lossyIn(at passPos, v jsonNode, wrap func([]byte) []byte) bo
 	return true
 }
 
-// omitted reports whether the build's emission policy omits the member
-// at at holding v: v decodes to the omitted value and is not a null on a
-// non-nullable member.
+// Treat null on a non-nullable member as data so a decoded zero cannot
+// make its loss look like an omission.
 func (p *passTable) omitted(at passPos, v jsonNode) bool {
 	m, ok := p.types[at.built]
 	if !at.inBuilt || !ok || m.typ == nil || !m.omitEmpty && m.omitZero == omitNone {
@@ -404,7 +377,7 @@ func (p *passTable) omitted(at passPos, v jsonNode) bool {
 	return m.omitEmpty && emptyValue(val.Elem()) || m.omitZero != omitNone && zeroValue(val.Elem(), m.omitZero)
 }
 
-// emptyValue is encoding/json's omitempty test.
+// Match the omitempty rule in [encoding/json.Marshal].
 func emptyValue(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
@@ -418,8 +391,7 @@ func emptyValue(v reflect.Value) bool {
 	}
 }
 
-// zeroValue is encoding/json's omitzero test, through the type's IsZero
-// method under omitIsZero; v is addressable.
+// Keep v addressable for pointer-receiver IsZero under the omitzero rule.
 func zeroValue(v reflect.Value, mode byte) bool {
 	if mode != omitIsZero {
 		return v.IsZero()
@@ -434,9 +406,8 @@ func zeroValue(v reflect.Value, mode byte) bool {
 	return isZero.Call(nil)[0].Bool()
 }
 
-// sameLeaf reports whether s and re decode to equal values of the opaque
-// leaf's Go type at at, by its Equal method, else reflect.DeepEqual; a
-// null is never equal to a value.
+// Reject a null before decoding so it cannot compare equal to a zero
+// value of the opaque Go type.
 func (p *passTable) sameLeaf(at passPos, s, re jsonNode) bool {
 	t := p.types[at.built].typ
 	if t == nil || s.kind == 'n' || re.kind == 'n' {
@@ -457,10 +428,10 @@ func (p *passTable) sameLeaf(at passPos, s, re jsonNode) bool {
 	return reflect.DeepEqual(a.Elem().Interface(), b.Elem().Interface())
 }
 
-// jsonNode is one JSON value, its object members kept in order with
-// every repeated name.
+// Preserve object order and duplicate names so loss of a repeated member
+// remains visible to the round-trip checks.
 type jsonNode struct {
-	text    string // a string's unescaped text, a number's literal
+	text    string
 	members []jsonMember
 	elems   []jsonNode
 	kind    byte // '{', '[', '"', '0' for a number, 't', 'f' or 'n'
@@ -471,7 +442,7 @@ type jsonMember struct {
 	value jsonNode
 }
 
-// parseJSON reads b, which json.Valid accepts.
+// parseJSON requires valid JSON because the token reader ignores errors.
 func parseJSON(b []byte) jsonNode {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -495,7 +466,7 @@ func readNode(dec *json.Decoder) jsonNode {
 			s, _ := name.(string)
 			n.members = append(n.members, jsonMember{name: s, value: readNode(dec)})
 		}
-		_, _ = dec.Token() // the closing delimiter
+		_, _ = dec.Token()
 		return n
 	case string:
 		return jsonNode{kind: '"', text: t}
@@ -548,7 +519,6 @@ func appendJSONString(b []byte, s string) []byte {
 	return append(b, q...)
 }
 
-// byName answers the positions of an object's members by name, in order.
 func (n *jsonNode) byName() map[string][]int {
 	out := make(map[string][]int, len(n.members))
 	for i, m := range n.members {
@@ -557,8 +527,8 @@ func (n *jsonNode) byName() map[string][]int {
 	return out
 }
 
-// equal compares two JSON values: strings by their text, numbers as
-// decimals, objects by name and occurrence, arrays by position.
+// Compare object members by name and occurrence so reordering distinct
+// names preserves equality and repeated names still count.
 func (n *jsonNode) equal(o jsonNode) bool {
 	if n.kind != o.kind || len(n.members) != len(o.members) || len(n.elems) != len(o.elems) {
 		return false
@@ -587,16 +557,15 @@ func (n *jsonNode) equal(o jsonNode) bool {
 	return true
 }
 
-// sameNumber reports whether two JSON number literals are one decimal
-// value: 1.0 equals 1 and 1e2 equals 100.
+// Compare decimal values exactly so floating-point rounding cannot hide
+// a changed value.
 func sameNumber(a, b string) bool {
 	an, ad, ae := decimal(a)
 	bn, bd, be := decimal(b)
 	return an == bn && ad == bd && ae.Cmp(be) == 0
 }
 
-// decimal answers a JSON number literal as its sign, its significant
-// digits and the power of ten scaling them; zero is "0" scaled by 1.
+// Use one sign and exponent for zero so -0 and 0e10 compare equal.
 func decimal(num string) (neg bool, digits string, exp *big.Int) {
 	neg = strings.HasPrefix(num, "-")
 	mantissa, e, _ := strings.Cut(strings.ToLower(strings.TrimPrefix(num, "-")), "e")

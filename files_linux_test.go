@@ -33,10 +33,8 @@ func init() {
 	}
 }
 
-// foreign is what a child process writes at a name bolttable publishes.
 const foreign = "a file another actor created"
 
-// tryLock holds path's lease until the test ends.
 func tryLock(t *testing.T, path string) {
 	t.Helper()
 	l, err := bolttable.TryLockPath(path, nil)
@@ -50,9 +48,6 @@ func tryLock(t *testing.T, path string) {
 	})
 }
 
-// fileErr requires err to be a *FileError with check naming path, a path
-// relative to the data file's directory, "" for the data file and that
-// directory.
 func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) {
 	t.Helper()
 	var fe *bolttable.FileError
@@ -96,8 +91,9 @@ func TestLeaseExcludesEveryOpener(t *testing.T) {
 		if _, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("TryLockPath err = %v, want ErrLocked", err)
 		}
-		// The child holds the lease outside the bubble, whose clock moves
-		// only while LockPath waits between its tries.
+		// Start the lease holder outside the bubble so cmd.Wait cannot
+		// stall virtual time before the lease deadline.
+		// See https://pkg.go.dev/testing/synctest.
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 			defer cancel()
@@ -310,8 +306,6 @@ var lockForms = []struct {
 	{"LockPath", func(ctx context.Context, p string) (*bolttable.Lock, error) { return bolttable.LockPath(ctx, p, nil) }},
 }
 
-// misuseTouchingNothing requires LockPath and TryLockPath of path to answer
-// ErrMisuse and leave dir as it was.
 func misuseTouchingNothing(t *testing.T, dir, path string) {
 	t.Helper()
 	before := snapshot(t, dir)
@@ -333,8 +327,6 @@ func misuseTouchingNothing(t *testing.T, dir, path string) {
 	sameTree(t, dir, before)
 }
 
-// readOnlyMisuse requires OpenReadOnly of path to answer ErrMisuse and leave
-// dir as it was.
 func readOnlyMisuse(t *testing.T, dir, path string) {
 	t.Helper()
 	before := snapshot(t, dir)

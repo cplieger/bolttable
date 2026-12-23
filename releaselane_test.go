@@ -17,14 +17,9 @@ import (
 	"testing"
 )
 
-// TestReleaseLaneRules checks the release lane rules that are no import rules,
-// over every non-test file of each package directory whatever its build
-// constraint: a core file names the engine bbolt only, so TestAPIGolden's deny
-// line catches every engine type; a file with a build constraint exports
-// nothing, so the host build's API is every target's; and x/sys/unix is
-// imported only in files with the linux build constraint. The violations case
-// lays a module breaking each rule beside files, a nested module and skipped
-// directories, which it accepts.
+// TestAPIGolden looks for bbolt-qualified names in the host API.
+// Keep that qualifier in the root package and exports out of
+// build-constrained files.
 func TestReleaseLaneRules(t *testing.T) {
 	t.Run("module", func(t *testing.T) {
 		for _, v := range releaseLaneViolations(t, moduleFiles(t)) {
@@ -110,8 +105,6 @@ func TestReleaseLaneRules(t *testing.T) {
 	})
 }
 
-// releaseLaneViolations lists, sorted, what in files breaks the rename ban,
-// the export rule or the linux-only rule for x/sys/unix.
 func releaseLaneViolations(t *testing.T, files []sourceFile) []string {
 	t.Helper()
 	var out []string
@@ -138,15 +131,12 @@ func releaseLaneViolations(t *testing.T, files []sourceFile) []string {
 	return out
 }
 
-// sourceFile is a non-test Go file of the module.
 type sourceFile struct {
-	path string // slash-separated, relative to the module root
-	dir  string // the package's path inside the module, "" for the core
+	path string // module-relative, with slashes for path.Base
+	dir  string // empty for the root package's bbolt import check
 	ast  *ast.File
 }
 
-// moduleFiles parses every non-test Go file of the module's packages,
-// whatever its build constraints.
 func moduleFiles(t *testing.T) []sourceFile {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -157,8 +147,8 @@ func moduleFiles(t *testing.T) []sourceFile {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			// The go command builds no package in these, and a directory
-			// with its own go.mod is another module.
+			// Keep fixtures, vendored code and nested modules out of the checks.
+			// See go help packages for these directory name exclusions.
 			if name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 				return filepath.SkipDir
 			}
@@ -185,13 +175,10 @@ func moduleFiles(t *testing.T) []sourceFile {
 	return files
 }
 
-// anyBuild is a build for no system and no architecture, which selects a
-// file whatever its name unless the name carries a system or architecture
-// suffix.
+// Use a GOOS and GOARCH with no matching suffixes so constrained can
+// detect filename constraints independently of the host.
 var anyBuild = build.Context{GOOS: "none", GOARCH: "none", Compiler: "gc"}
 
-// constrained reports whether f has a build constraint: a build line, or a
-// file name suffix naming a system or an architecture.
 func constrained(t *testing.T, f sourceFile) bool {
 	t.Helper()
 	if len(buildLines(f.ast)) > 0 {
@@ -200,7 +187,6 @@ func constrained(t *testing.T, f sourceFile) bool {
 	return !matchFile(t, anyBuild, f)
 }
 
-// buildLines answers f's build constraint lines.
 func buildLines(f *ast.File) []string {
 	var lines []string
 	for _, g := range f.Comments {
@@ -226,14 +212,10 @@ func matchFile(t *testing.T, ctx build.Context, f sourceFile) bool {
 	return selected
 }
 
-// linuxOnly reports whether f carries the linux build constraint: a _linux
-// or _linux_<arch> name, or a build line that holds only where linux does
-// (linux, or linux and other terms).
 func linuxOnly(t *testing.T, f sourceFile) bool {
 	t.Helper()
-	// The go command matches a name's GOOS suffix against GOARCH too, so a
-	// name is linux's when a linux build selects it and the same build for
-	// no system does not, on no architecture or the one the name ends in.
+	// [build.Context.MatchFile] can match _linux against GOARCH, so
+	// try "none" for _linux and the final suffix for _linux_<arch>.
 	base := strings.TrimSuffix(path.Base(f.path), ".go")
 	for _, arch := range []string{"none", base[strings.LastIndex(base, "_")+1:]} {
 		if nameMatches(t, "linux", arch, f) && !nameMatches(t, "none", arch, f) {
@@ -252,8 +234,8 @@ func linuxOnly(t *testing.T, f sourceFile) bool {
 	return false
 }
 
-// nameMatches reports whether a goos and goarch build selects f by its name
-// alone.
+// Feed MatchFile only a package clause to isolate filename constraints
+// from the file's build lines.
 func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
 	t.Helper()
 	ctx := build.Context{
@@ -263,8 +245,6 @@ func nameMatches(t *testing.T, goos, goarch string, f sourceFile) bool {
 	return matchFile(t, ctx, f)
 }
 
-// requiresLinux reports whether expr is the linux tag or a conjunction with
-// it as one of its terms.
 func requiresLinux(expr constraint.Expr) bool {
 	switch e := expr.(type) {
 	case *constraint.TagExpr:
@@ -275,7 +255,6 @@ func requiresLinux(expr constraint.Expr) bool {
 	return false
 }
 
-// exportedNames lists the exported names f declares, methods included.
 func exportedNames(f *ast.File) []string {
 	var names []string
 	for _, d := range f.Decls {

@@ -6,7 +6,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// FreeSpaceOf answers the free-space call's answer for dir.
 func FreeSpaceOf(dir string) (int64, error) { return freeSpace(dir) }
 
 // CountFreeSpace counts the free-space calls until restore is called,
@@ -28,7 +27,7 @@ func CountFreeSpace() (asked func() []string, restore func()) {
 	}, func() { freeSpace = prev }
 }
 
-// SetFstatfs makes FilesystemAt's descriptor call answer f.
+// Keep tests using this process-wide hook serial and restore after use.
 func SetFstatfs(f func(fd int, st *unix.Statfs_t) error) (restore func()) {
 	prev := fstatfs
 	fstatfs = f

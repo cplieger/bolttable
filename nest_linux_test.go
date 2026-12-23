@@ -13,8 +13,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// wantReentrant fails unless err matches ErrReentrant with a message
-// naming the refused call.
 func wantReentrant(t *testing.T, err error, call string) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), call) {
@@ -133,8 +131,6 @@ func TestNestedTxRefused(t *testing.T) {
 	}
 }
 
-// pathOrdered answers two fixtures, the first's path sorting before the
-// second's.
 func pathOrdered(t *testing.T) (first, second *fixture) {
 	t.Helper()
 	a, b := newFixture(t), newFixture(t)
@@ -144,8 +140,6 @@ func pathOrdered(t *testing.T) (first, second *fixture) {
 	return a, b
 }
 
-// wantCrossFile fails unless err matches ErrReentrant with a message naming
-// the refused call and the cross-file case.
 func wantCrossFile(t *testing.T, err error, call, text string) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrReentrant) || !strings.Contains(err.Error(), call) || !strings.Contains(err.Error(), text) {
@@ -218,8 +212,6 @@ func TestCrossFileNestingRefused(t *testing.T) {
 	put := func(f *fixture) func(*bolttable.Tx) error {
 		return func(tx *bolttable.Tx) error { return f.users.Put(tx, 90, &user{Name: "inner"}) }
 	}
-	// refusedInRead makes a View, an Update and a Batch on B from ctx, which
-	// holds a read of A.
 	refusedInRead := func(t *testing.T, ctx context.Context) {
 		t.Helper()
 		wantCrossFile(t, b.db.View(ctx, viewNothing), "View", inRead)
@@ -275,8 +267,8 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		wg.Wait()
 	})
 	t.Run("the opposite-order wait", func(t *testing.T) {
-		// H holds B's writer until G answers and then reads A, so a G that
-		// waited for B's writer inside its read of A would never answer.
+		// The outer read must return before B releases its writer, so waiting
+		// for B inside that read would hang the test.
 		held, answered := make(chan struct{}), make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -382,17 +374,11 @@ func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 	}
 }
 
-// waitingArms are TestWaitingCallsFromInsideAreReentrant's arms over the
-// waiting calls of other handles, appended from their test files.
 var waitingArms = map[string]func(*testing.T){}
 
-// leaseArms are TestLeaseWaitOnOwnPath's arms: each makes the lease calls
-// try with ctx, a context of a store holding path's lease, and fails
-// unless every one answers ErrLocked at once.
+// Each arm must assert its own single-attempt ErrLocked result.
 var leaseArms []func(t *testing.T, ctx context.Context, path string)
 
-// waitingCallsFromDelivery is TestWaitingCallsFromInsideAreReentrant's
-// arm over the contexts OnCommit and AfterCommit receive.
 func waitingCallsFromDelivery(t *testing.T) {
 	var db *bolttable.DB
 	var got events
@@ -417,8 +403,6 @@ func waitingCallsFromDelivery(t *testing.T) {
 	}
 }
 
-// aliasPath answers a path to the same store through a symlink to its
-// parent directory.
 func aliasPath(t *testing.T, path string) string {
 	t.Helper()
 	alias := filepath.Join(t.TempDir(), "alias")
@@ -490,8 +474,6 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 	}
 }
 
-// leaseContexts are TestLeaseWaitOnOwnPath's arms over other marked
-// contexts: each runs try with such a context.
 var leaseContexts = map[string]func(t *testing.T, try func(*testing.T, context.Context)){}
 
 func TestBatchMemberRefusesWriteOnAnotherFile(t *testing.T) {

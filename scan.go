@@ -32,11 +32,8 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 	return scanRows(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
 }
 
-// scanContextRows is how many rows or entries a scan visits between two
-// reads of its transaction's context.
 const scanContextRows = 256
 
-// scanRows is Scan's walk of d's rows through c.
 func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error {
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
@@ -90,7 +87,6 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 	return scanEntries(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, bucket: func() (*bbolt.Bucket, error) { return r.entries(def) }}, def, fn)
 }
 
-// scanEntries is Index.Scan's walk of def's entries through c.
 func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error {
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
@@ -113,10 +109,8 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 	}
 }
 
-// cursor walks one bucket's stored keys in [lo, hi), each step under
-// engineRead. In a write transaction it seeks again before each step from
-// the last key it visited, because bbolt v1.5.1's Cursor must be
-// repositioned after its bucket changes and fn may write.
+// Reposition before each step in a write transaction because callbacks
+// can change the bucket and invalidate a [bbolt.Cursor] in v1.5.1.
 type cursor struct {
 	r       *ReadTx
 	bucket  func() (*bbolt.Bucket, error)
@@ -125,19 +119,17 @@ type cursor struct {
 	lo, hi  []byte
 	last    []byte // nil before the first step: a stored key is never empty
 	reverse bool
-	header  bool // copy only a Blobs row's header, with the stored length
+	header  bool
 }
 
 // visit is one stored entry, copied; ok is false past the range's end.
 type visit struct {
 	key, value []byte
-	size       int // the stored value's length, set by a header-only cursor
+	size       int // full value length for validating a copied blob header
 	nested     bool
 	ok         bool
 }
 
-// contextEnded answers the transaction's context error before the
-// first step and after every scanContextRows steps, nil otherwise.
 func (s *cursor) contextEnded(n int) error {
 	if n%scanContextRows != 0 {
 		return nil
@@ -172,8 +164,8 @@ func (s *cursor) next() (visit, error) {
 	})
 }
 
-// seek places the cursor at the first key to visit: the range's first
-// before any step, else the next one past the last key visited.
+// Resume strictly past the last visited key even if a callback deleted
+// that key.
 func (s *cursor) seek() (key, value []byte) {
 	switch {
 	case s.last == nil && s.reverse:
@@ -188,8 +180,6 @@ func (s *cursor) seek() (key, value []byte) {
 	return s.c.Seek(append(bytes.Clone(s.last), 0))
 }
 
-// below places the cursor at the last key under bound, the last key of
-// all for a nil bound.
 func (s *cursor) below(bound []byte) (key, value []byte) {
 	if bound == nil {
 		return s.c.Last()

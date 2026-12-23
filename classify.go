@@ -8,15 +8,11 @@ import (
 	"sync"
 )
 
-// modulePath is the module whose linked version a refusal names.
 const modulePath = "github.com/cplieger/bolttable/v2"
 
 // readBuildInfo is the build-info read, a seam for tests.
 var readBuildInfo = debug.ReadBuildInfo
 
-// linkedVersion names the bolttable the build links, read once: "bolttable
-// <version>", or "this build of bolttable" when bolttable is the main
-// module, a directory replaces it or the build has no info.
 var linkedVersion = sync.OnceValue(linkedVersionOf)
 
 func linkedVersionOf() string {
@@ -27,7 +23,7 @@ func linkedVersionOf() string {
 	}
 	i := slices.IndexFunc(info.Deps, func(d *debug.Module) bool { return d.Path == modulePath })
 	if i < 0 {
-		return unknown // the main module is never in Deps
+		return unknown // Main is separate from Deps (https://pkg.go.dev/runtime/debug#BuildInfo).
 	}
 	m := info.Deps[i]
 	if m.Replace != nil {
@@ -39,12 +35,8 @@ func linkedVersionOf() string {
 	return "bolttable " + m.Version
 }
 
-// stepUniqueBuild is the step the dev tag lacks: a unique index built
-// over stored rows.
 const stepUniqueBuild = "the unique-index build"
 
-// blockedStep is a step a declared table's plan needs that this tag
-// lacks, with the structure that needs it.
 type blockedStep struct {
 	table, step string
 	what        piece
@@ -54,8 +46,6 @@ func (c *comparison) block(d *tableDef, step string, what *piece) {
 	c.blocked = append(c.blocked, blockedStep{table: d.id, step: step, what: *what})
 }
 
-// blockedError is the ErrUpgradeBlocked refusal naming the linked version
-// and each step with its table and structure.
 func (s *Schema) blockedError(steps []blockedStep) error {
 	parts := make([]string, 0, len(steps))
 	for i := range steps {
@@ -65,8 +55,6 @@ func (s *Schema) blockedError(steps []blockedStep) error {
 	return fmt.Errorf("%w: %s lacks a step this open needs: %s", ErrUpgradeBlocked, linkedVersion(), strings.Join(parts, "; "))
 }
 
-// removalsOf answers the name and revision of each of d's Removals of
-// kind.
 func (d *tableDef) removalsOf(kind RemovalKind) [][2]string {
 	var out [][2]string
 	for _, r := range d.removals {

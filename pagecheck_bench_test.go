@@ -12,8 +12,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// walkFile writes a store of about size bytes of live pages: the library
-// bucket and a namespace of four tables, each row valueSize bytes.
 func walkFile(b *testing.B, size, valueSize int) string {
 	b.Helper()
 	path := filepath.Join(b.TempDir(), "x.db")

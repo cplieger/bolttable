@@ -24,7 +24,6 @@ func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	return db.update(ctx, fn, false)
 }
 
-// admitWrite admits a write named call, registering its holder.
 func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (*holder, error) {
 	if fn == nil {
 		return nil, fmt.Errorf("%w: a write of a nil function", ErrMisuse)
@@ -52,12 +51,11 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	return c, nil
 }
 
-// writer is an open's writer lock, its forming Batch group and the open's
-// logger. No code takes the group mutex and then the writer: the runner
-// takes the group mutex only while it holds the writer.
+// When both locks are needed, take the writer before groupMu. Reversing
+// the order can deadlock a group runner holding the writer.
 type writer struct {
-	lock    chan struct{}   // capacity one: a cancellable mutex held across each physical commit
-	tail    <-chan struct{} // closed once the chain's last delivery has finished; written under the writer
+	lock    chan struct{}   // A channel lets a queued writer cancel its wait.
+	tail    <-chan struct{} // Closed after the last delivery's callbacks. Set under the writer.
 	forming *group
 	logger  *slog.Logger
 	last    lastStamp
@@ -70,7 +68,6 @@ func newWriter(l *slog.Logger) writer {
 	return writer{lock: make(chan struct{}, 1), tail: done, logger: l}
 }
 
-// acquire waits for the writer until ctx ends.
 func (w *writer) acquire(ctx context.Context) error {
 	select {
 	case w.lock <- struct{}{}:
@@ -80,8 +77,6 @@ func (w *writer) acquire(ctx context.Context) error {
 	}
 }
 
-// acquireUntil waits for the writer until stop or fenced closes,
-// answering whether it took it.
 func (w *writer) acquireUntil(stop, fenced <-chan struct{}) bool {
 	select {
 	case w.lock <- struct{}{}:
@@ -94,13 +89,9 @@ func (w *writer) acquireUntil(stop, fenced <-chan struct{}) bool {
 
 func (w *writer) release() { <-w.lock }
 
-// update runs fn in one write transaction in the caller's goroutine: an
-// Update, or a Batch member's solo run, whose Tx context carries the
-// batch flag. Its clean-ups are deferred, so a panic or Goexit in fn, in a
-// rollback or in the commit step runs them in this order: the transaction
-// rolled back and a rollback's panic joined into the answer, the writer
-// released, then the delivery the commit step prepared and the call did
-// not take run on a library goroutine.
+// Keep rollback before writer release and delivery after release.
+// Separate defers preserve that order even if rollback ends the
+// goroutine, so pending callbacks can still run.
 func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err error) {
 	err = db.writer.acquire(ctx)
 	if err != nil {
@@ -154,10 +145,8 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	return err
 }
 
-// runUpdate runs fn in a Tx over p, ends the Tx, then runs its finish
-// step and the commit fault, so a call a leaked goroutine still had in
-// progress has finished, its fault and subjects part of the run; a run
-// that succeeded joins p's runs.
+// End the Tx before finishing the run so in-flight calls can record
+// their faults and change subjects before the commit decision.
 func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
 	t := db.newRun(ctx, p, batch)
 	defer t.read.end()
@@ -172,9 +161,8 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 	return err
 }
 
-// finishRun is a run's finish step, then Faults.Commit asked with the
-// call's ctx: its error fails the run as ErrCommit, a storage failure of
-// the open's write health.
+// Inject failure after the run's writes so tests can cover rollback
+// and write health without entering the engine commit.
 func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 	if err := t.finish(db.hooks.before); err != nil {
 		return err
@@ -193,9 +181,8 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 	return nil
 }
 
-// newRun is a run's Tx over p for the call whose context is ctx. The
-// run's delivery context and label are read from ctx here, before fn
-// runs, so the commit step and the delivery never call into ctx.
+// Build the delivery context and cache the label before fn so the
+// commit step can use them without calling methods on the caller's ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
 	t.read.epoch, t.read.fp = db.epoch, db.fp

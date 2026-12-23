@@ -18,9 +18,8 @@ var (
 	retiredBucket   = []byte(LibraryRetired)
 )
 
-// nextAttempt takes the next attempt number from the attempts record of
-// lib, which checkLibrary found absent or 8 bytes wide, and writes it
-// back.
+// nextAttempt relies on checkLibrary to reject a non-eight-byte attempt
+// record before Uint64 decodes it.
 func nextAttempt(lib *bbolt.Bucket) (uint64, error) {
 	var last uint64
 	if b := lib.Get(attemptsKeyName); b != nil {
@@ -35,8 +34,6 @@ func nextAttempt(lib *bbolt.Bucket) (uint64, error) {
 	return last + 1, nil
 }
 
-// retiredParent answers retired/<attempt>/ under lib, then each bucket of
-// path below it, creating each level it lacks.
 func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bucket, error) {
 	names := make([][]byte, 0, 2+len(path))
 	names = append(names, retiredBucket, binary.BigEndian.AppendUint64(nil, attempt))
@@ -54,9 +51,8 @@ func retiredParent(lib *bbolt.Bucket, attempt uint64, path ...string) (*bbolt.Bu
 	return b, nil
 }
 
-// takeAttempt gives p the next attempt number of lib when staging took
-// none: an open's commit point and a Tx.Clear take it before their first
-// write, so every move of the transaction shares one attempt.
+// Assign the attempt before any bucket moves. Reuse the staging number
+// so every move in the transaction shares one retired area.
 func (p *plan) takeAttempt(lib *bbolt.Bucket) (err error) {
 	if p.attempt == 0 {
 		p.attempt, err = nextAttempt(lib)
@@ -64,10 +60,9 @@ func (p *plan) takeAttempt(lib *bbolt.Bucket) (err error) {
 	return err
 }
 
-// moveBucket moves from's child bucket name, whole, under to. bbolt drops
-// every write this transaction made inside the moved bucket before the
-// move (TestMoveBucketDropsEarlierWrites), so a caller writes into it
-// only afterwards, through to.
+// Move first, then write through the destination. bbolt can discard
+// writes to that bucket made before the move in the same transaction
+// (TestMoveBucketDropsEarlierWrites).
 func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 	if err := from.MoveBucket(name, to); err != nil {
 		return engineFault(fmt.Sprintf("move bucket %q", name), err)
@@ -75,9 +70,6 @@ func moveBucket(from, to *bbolt.Bucket, name []byte) error {
 	return nil
 }
 
-// moveCleared moves each cleared table's whole bucket into
-// retired/<attempt>/<namespace ID>/ under its table ID, and answers each
-// moved rows bucket's sequence by table ID.
 func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
@@ -101,9 +93,8 @@ func (p *plan) moveCleared(tx *bbolt.Tx) (map[string]uint64, error) {
 	return seqs, nil
 }
 
-// recreateCleared gives each cleared table its empty buckets, its rows
-// bucket keeping the sequence it had, so no ID the table held is issued
-// again.
+// Preserve the rows sequence so NextID cannot repeat a committed
+// allocation after a clear.
 func (p *plan) recreateCleared(tx *bbolt.Tx, seqs map[string]uint64) error {
 	for _, ct := range p.cleared {
 		nsb := tx.Bucket([]byte(ct.d.ns.id))
@@ -131,20 +122,17 @@ const (
 	retiredRetryWait  = time.Second
 )
 
-// retiredTxHook, set only by tests, sees the keys each transaction of the
-// deletion deleted, after it released the writer.
+// retiredTxHook can report removals from a chunk that did not commit.
+// See turn.seen.
 var retiredTxHook func(keys int)
 
-// retiredStopHook, set only by tests, sees why the deletion's worker is
-// about to leave, before it decides under the handle's lock.
+// retiredStopHook receives DB.boundary's provisional stop reason.
 var retiredStopHook func(err error)
 
-// retiredWork is the retired area's deletion.
 var retiredWork = maintenanceWork{tx: (*DB).retiredTx, stopHook: &retiredStopHook, label: "retired area's deletion", retries: retiredRetries, logs: true}
 
-// retiredTx is one library write transaction of the deletion, which finds
-// its keys inside itself, never from an earlier read. A simulated crash at
-// its test fault ends the deletion.
+// Find keys in the write transaction because a separate read could
+// leave the deletion working from stale keys.
 func (db *DB) retiredTx(m *maintenance) (t turn) {
 	p, err := db.beginWrite()
 	if err != nil {
@@ -179,21 +167,18 @@ func (db *DB) retiredTx(m *maintenance) (t turn) {
 	return t
 }
 
-// retiredChunk counts one transaction's removals against its bounds:
-// entries and their bytes, every key and emptied bucket among them; keys,
-// the data keys among them.
+// Empty buckets count against the deletion budget, while only data
+// keys count toward the reported deletion total.
 type retiredChunk struct{ entries, bytes, keys int }
 
-// fits reports whether the transaction can remove one more entry of n
-// bytes within its bounds; its first entry always fits.
+// Always admit the first entry so an oversized entry cannot stall
+// cleanup.
 func (c *retiredChunk) fits(n int) bool {
 	return c.entries == 0 || c.entries < retiredChunkKeys && c.bytes+n <= retiredChunkBytes
 }
 
 func (c *retiredChunk) took(n int) { c.entries, c.bytes = c.entries+1, c.bytes+n }
 
-// retire deletes retired/ under lib as far as the chunk's bounds allow,
-// answering whether it is gone.
 func (c *retiredChunk) retire(lib *bbolt.Bucket) (bool, error) {
 	r := lib.Bucket(retiredBucket)
 	if r == nil {
@@ -212,11 +197,9 @@ func (c *retiredChunk) retire(lib *bbolt.Bucket) (bool, error) {
 	return true, nil
 }
 
-// empty deletes b's keys with a cursor and each child bucket once the walk
-// has emptied it, deepest first, since bbolt's DeleteBucket walks every
-// page of a non-empty subtree in one transaction; it answers whether b is
-// empty. The cursor seeks the first key again after each deletion, since
-// bbolt's Cursor.Delete leaves Next skipping the following key.
+// Empty child buckets first because [bbolt.Bucket.DeleteBucket] walks a
+// nonempty subtree in one transaction. Restart at the first key after
+// [bbolt.Cursor.Delete] because Next can skip the following key.
 func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 	cur := b.Cursor()
 	for k, v := cur.First(); k != nil; k, v = cur.First() {

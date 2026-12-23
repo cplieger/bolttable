@@ -60,13 +60,12 @@ func (rg *Range) bounds(escaped bool) (lo, hi []byte) {
 // of every read engineRead runs.
 var readFaultHook func()
 
-// readFault is an open's bolttabletest read fault, nil outside tests.
 type readFault func(ctx context.Context, at seam.Read) error
 
-// engineRead runs read, which makes only engine calls and copies, under
-// guardRead once r's read fault, asked about at, lets it run; the fault is
-// asked outside the guard, so a panic in it stays the test's own. App
-// code (a codec, a declared function, a scan's fn) runs outside it.
+// engineRead runs read under guardRead once r's read fault, asked about
+// at outside the guard so a panic in it stays the test's own, lets it
+// run. App code (a codec, a declared function, a scan's fn) runs outside
+// read.
 func engineRead[T any](r *ReadTx, at seam.Read, read func() (T, error)) (T, error) {
 	if r.fault != nil {
 		if err := r.fault(r.ctx, at); err != nil {

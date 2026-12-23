@@ -1304,8 +1304,8 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 		}),
 		arm("StampHead", func(t *testing.T, f *fixture) (a readAnswer) {
 			view(t, f.db, func(r *bolttable.ReadTx) {
-				_, ok, err := r.StampHead()
-				a = readAnswer{found: ok, err: err}
+				h, ok, err := r.StampHead()
+				a = readAnswer{found: ok || !h.IsZero(), err: err}
 			})
 			return a
 		}),

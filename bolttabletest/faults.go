@@ -68,19 +68,19 @@ type Faults struct {
 	Read func(ctx context.Context, r Read) error
 }
 
-// Read describes one engine access of a read to Faults.Read. A read that
-// answers before it reaches the engine, such as one of a key no row can
-// have, asks nothing. Index.Row asks for its entry, then for its row when
-// the entry stands and names it; a Scan, Index.Scan or ScanBlobHeaders
-// asks at each step, the one that finds the end included unless fn
-// stopped it; Counter.Total asks once, then at each step of the row sum
-// it runs while the counter's drift flag is set. Any other read asks
-// once.
+// Read describes one engine access of a read to Faults.Read. A Get,
+// Sequence, Index.Lookup, GetBlobHeader, Rev, Since, TableGeneration,
+// PendingResets, StampHead or Declarations that reaches the engine asks
+// once; Index.Row asks for its entry, then for its row when the entry
+// stands and names it; a Scan, Index.Scan or ScanBlobHeaders asks at each
+// step it reaches, the one that finds the end included; Counter.Total
+// asks once, then at each step of the row sum it runs while the
+// counter's drift flag is set.
 type Read struct {
 	Call      string // the method, its type first: "Table.Get", "Index.Row", "Counter.Total", "ReadTx.Since", "GetBlobHeader"
 	Namespace string // the table's namespace as declared; "" for ReadTx.Rev, Since, PendingResets, StampHead and Declarations
 	Table     string // the table as declared; "" where Namespace is
-	Index     string // the index or counter the call reads through, as declared; "" for a Table or ReadTx call
+	Index     string // the index or counter as declared; "" for any other read
 }
 
 // Commit describes one physical commit attempt to Faults.BeforeMeta and

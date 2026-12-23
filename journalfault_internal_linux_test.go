@@ -13,10 +13,7 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// TestClearedEntriesNamesAnEntryThatDoesNotSplit reads back a clear plan's
-// journal entry: a readable value answers its entry, and a value that does
-// not split answers no entries and an error naming the reset journal and
-// the entry key's fingerprint under the file's key.
+// The first read catches a reader that skips the stored value.
 func TestClearedEntriesNamesAnEntryThatDoesNotSplit(t *testing.T) {
 	e, err := bbolt.Open(filepath.Join(t.TempDir(), "f.db"), 0o600, &bbolt.Options{Timeout: time.Second})
 	if err != nil {
@@ -27,7 +24,7 @@ func TestClearedEntriesNamesAnEntryThatDoesNotSplit(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	fpKey := []byte("0123456789abcdef0123456789abcdef")
+	fpKey := []byte(strings.Repeat("test-key", 4))
 	p := &plan{cleared: []clearedTable{{d: &tableDef{id: "app.t", ns: &Namespace{id: "app"}}}}, generation: 7}
 	key := journalKey("app", "app.t", 7)
 	if err := e.Update(func(tx *bbolt.Tx) error {

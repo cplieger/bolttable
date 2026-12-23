@@ -134,8 +134,8 @@ func checkID(id string) string {
 	switch {
 	case !validID(id):
 		return "an ID " + idChars
-	case id == "bolttable" || strings.HasPrefix(id, libraryPrefix):
-		return "the ID bolttable and every ID starting \"bolttable.\" are the library's"
+	case id == libraryName || strings.HasPrefix(id, libraryPrefix):
+		return fmt.Sprintf("the ID %s and every ID starting %q are the library's", libraryName, libraryPrefix)
 	}
 	return ""
 }

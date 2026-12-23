@@ -7,11 +7,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// TestMalformedLibraryRecordsRefused stores each fixed-width library
-// record at a width it never has, and each upgrade record in a shape this
-// library never writes: a writable and a read-only open answer a
-// *CorruptError CorruptRecord naming the damaged record, the file
-// byte-identical.
 func TestMalformedLibraryRecordsRefused(t *testing.T) {
 	put := func(key, value string) func(tx *bbolt.Tx) error {
 		return func(tx *bbolt.Tx) error { return tx.Bucket(bolttable.LibraryBucket).Put([]byte(key), []byte(value)) }
@@ -54,7 +49,7 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 		{"fpkey", put("fpkey", "short"), bolttable.LibraryFingerprintKey},
 		{"generation", put("generation", "\x00\x01"), bolttable.LibraryGeneration},
 		{"attempts", put("attempts", "\x00\x00\x00\x00\x00\x00\x00\x00\x01"), bolttable.LibraryAttempts},
-		{"attempt", put("attempt", "\x01"), bolttable.LibraryAttempt},
+		{"attempt", all(put("attempts", one), put("attempt", "\x01")), bolttable.LibraryAttempt},
 		{"staging without attempt", bucket("staging"), bolttable.LibraryStaging},
 		{"attempt a bucket", bucket("attempt"), bolttable.LibraryAttempt},
 		{"staging a record", all(put("attempts", one), put("attempt", one), put("staging", "x")), bolttable.LibraryStaging},
@@ -76,13 +71,13 @@ func TestMalformedLibraryRecordsRefused(t *testing.T) {
 			writeEngine(t, path, c.plant)
 			refusedUnchanged(t, path, storedPair(), func(t *testing.T, err error) {
 				t.Helper()
-				if !isCorruptRecord(err, c.record) {
+				if corruptRecord(err, c.record) == nil {
 					t.Errorf("Open = %v, want the CorruptRecord of %s", err, c.record)
 				}
 			})
 			ro, err := bolttable.OpenReadOnly(t.Context(), path, storedPair().schema(t), bolttable.ReadOptions{})
 			closeIfOpen(t, ro)
-			if !isCorruptRecord(err, c.record) {
+			if corruptRecord(err, c.record) == nil {
 				t.Errorf("OpenReadOnly = %v, want the CorruptRecord of %s", err, c.record)
 			}
 		})

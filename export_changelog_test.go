@@ -22,7 +22,7 @@ func LogRevisions(r *ReadTx) (head, lastMark uint64, revs []uint64, err error) {
 
 // HeadRecord answers r's stored head record, copied.
 func HeadRecord(r *ReadTx) ([]byte, error) {
-	return slices.Clone(r.tx.Bucket(libraryBucket).Get(headKeyName)), nil
+	return slices.Clone(r.tx.Bucket(libraryBucket).Get([]byte("head"))), nil
 }
 
 // LogEntry answers the stored log entry at rev, copied; nil when absent.

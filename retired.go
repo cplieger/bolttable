@@ -14,8 +14,8 @@ import (
 // issued, and the retired area that holds moved-out buckets until the
 // background deletion removes them.
 var (
-	attemptsKeyName = []byte("attempts")
-	retiredBucket   = []byte("retired")
+	attemptsKeyName = []byte(LibraryAttempts)
+	retiredBucket   = []byte(LibraryRetired)
 )
 
 // nextAttempt takes the next attempt number from the attempts record of

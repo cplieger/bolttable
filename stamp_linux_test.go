@@ -207,7 +207,7 @@ func TestStampHeadBoundsCommittedStamps(t *testing.T) {
 
 func wantCorruptRecord(t *testing.T, err error) {
 	t.Helper()
-	if !isCorruptRecord(err, bolttable.LibraryStamp) {
+	if corruptRecord(err, bolttable.LibraryStamp) == nil {
 		t.Errorf("StampHead = %v, want the stamp record's CorruptRecord", err)
 	}
 }

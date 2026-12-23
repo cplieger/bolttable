@@ -25,6 +25,14 @@ type layoutMarkerArm struct {
 
 var layoutMarkerArms []layoutMarkerArm
 
+func corruptRecord(err error, rec bolttable.LibraryRecord) *bolttable.CorruptError {
+	ce, ok := errors.AsType[*bolttable.CorruptError](err)
+	if !ok || ce == nil || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" || ce.Table != "" || ce.Record != rec {
+		return nil
+	}
+	return ce
+}
+
 func TestLayoutMarker(t *testing.T) {
 	for _, a := range layoutMarkerArms {
 		t.Run(a.name, a.run)
@@ -58,9 +66,7 @@ func TestLayoutMarker(t *testing.T) {
 		}
 	}
 	for _, v := range [][]byte{{}, {0, 0, 3}, {0, 0, 0, 0, 3}} {
-		err := bolttable.CheckLayout(v, true)
-		ce, ok := errors.AsType[*bolttable.CorruptError](err)
-		if !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" || ce.Record != bolttable.LibraryLayout {
+		if err := bolttable.CheckLayout(v, true); corruptRecord(err, bolttable.LibraryLayout) == nil {
 			t.Errorf("a layout of %d bytes: %v, want the layout's CorruptRecord", len(v), err)
 		}
 	}

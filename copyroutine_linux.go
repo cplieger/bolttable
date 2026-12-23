@@ -35,7 +35,7 @@ var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
 // The library bucket's keys of an upgrade or a clear in progress, which
 // no copy holds.
-var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
+var leftOut = [][]byte{stagingBucket, retiredBucket, attemptKeyName}
 
 // copyStore copies src through a read transaction into a fresh
 // work/copy-<n>, which it answers, once work's free space is checked; op

@@ -15,7 +15,7 @@ import (
 type Uint64Key struct{}
 
 // Format answers the layout's name.
-func (Uint64Key) Format() string { return "bolttable.uint64" }
+func (Uint64Key) Format() string { return libraryPrefix + "uint64" }
 
 // Revision answers "1".
 func (Uint64Key) Revision() string { return "1" }
@@ -36,7 +36,7 @@ func (Uint64Key) ParseKey(b []byte) (uint64, error) {
 type BytesKey struct{}
 
 // Format answers the layout's name.
-func (BytesKey) Format() string { return "bolttable.bytes" }
+func (BytesKey) Format() string { return libraryPrefix + "bytes" }
 
 // Revision answers "1".
 func (BytesKey) Revision() string { return "1" }
@@ -52,7 +52,7 @@ func (BytesKey) ParseKey(b []byte) ([]byte, error) { return b, nil }
 type StringKey struct{}
 
 // Format answers the layout's name.
-func (StringKey) Format() string { return "bolttable.string" }
+func (StringKey) Format() string { return libraryPrefix + "string" }
 
 // Revision answers "1".
 func (StringKey) Revision() string { return "1" }
@@ -68,7 +68,7 @@ func (StringKey) ParseKey(b []byte) (string, error) { return parseOne(b, (*ordke
 type Int64Key struct{}
 
 // Format answers the layout's name.
-func (Int64Key) Format() string { return "bolttable.int64" }
+func (Int64Key) Format() string { return libraryPrefix + "int64" }
 
 // Revision answers "1".
 func (Int64Key) Revision() string { return "1" }
@@ -85,7 +85,7 @@ func (Int64Key) ParseKey(b []byte) (int64, error) { return parseOne(b, (*ordkey.
 type TimeKey struct{}
 
 // Format answers the layout's name.
-func (TimeKey) Format() string { return "bolttable.time" }
+func (TimeKey) Format() string { return libraryPrefix + "time" }
 
 // Revision answers "1".
 func (TimeKey) Revision() string { return "1" }

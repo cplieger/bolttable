@@ -79,11 +79,9 @@ func TestJournalNamesAsTheReadingBuildDeclares(t *testing.T) {
 	}
 }
 
-// wantJournalFault requires err to be the *CorruptError of the reset-journal
-// entry whose key's fingerprint is fp.
 func wantJournalFault(t *testing.T, err error, fp string) {
 	t.Helper()
-	if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || !isCorruptRecord(err, bolttable.LibraryJournal) || ce.Key != fp {
+	if ce := corruptRecord(err, bolttable.LibraryJournal); ce == nil || ce.Key != fp {
 		t.Errorf("%v, want the CorruptRecord of the journal entry with key %s", err, fp)
 	}
 }

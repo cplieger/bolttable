@@ -54,7 +54,7 @@ func init() {
 			_, err := r.PendingResets()
 			return err
 		})
-		if !isCorruptRecord(err, bolttable.LibraryJournal) {
+		if corruptRecord(err, bolttable.LibraryJournal) == nil {
 			t.Fatalf("PendingResets = %v, want the journal entry's CorruptRecord", err)
 		}
 		return err

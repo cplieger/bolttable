@@ -177,8 +177,9 @@ func sameSegment(a, b string, fold bool) bool {
 	return foldName(a[1:]) == foldName(b[1:])
 }
 
-// Match encoding/json's fold.go so a case alias cannot bypass the
+// Match encoding/json's name folding so a case alias cannot bypass the
 // check for a dropped member still declared by the codec.
+// https://github.com/golang/go/blob/go1.27.5/src/encoding/json/fold.go
 func foldName(s string) string {
 	var b strings.Builder
 	for _, r := range s {

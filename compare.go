@@ -16,7 +16,8 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// True marks formats whose JSON tables skip the equal-path shortcut.
+// Mark a format superseded when equal descriptor paths can hide stored
+// members. Its JSON tables need the decode pass to detect loss.
 var knownFormats = map[byte]bool{descriptorD1: false}
 
 var newestFormat = descriptorD1
@@ -189,8 +190,8 @@ func readGateOf(tx *bbolt.Tx, s *Schema, stored []*manifest) (*readGate, error) 
 }
 
 // Check contract differences, pending clears and blocked steps in that
-// order before reporting a table absent. A blocked step can leave rows
-// encoded under a codec this build cannot read.
+// order before reporting a table absent. Matching codecs alone cannot
+// establish readability. See declaredStructure for the unique-index check.
 func (g *readGate) table(d *tableDef) (absent bool, err error) {
 	if g.ce != nil && slices.ContainsFunc(g.ce.Differences, func(df Difference) bool {
 		return df.Namespace == d.ns.id && (df.Table == "" || df.Table == d.id)
@@ -790,6 +791,8 @@ var commitPointStatsHook func(bbolt.TxStats)
 // Read the upgrade state after applying the plan, in the same
 // transaction, so a read error aborts the writes.
 func commitPoint(ctx context.Context, u *upgrading, p *plan, read func(tx *bbolt.Tx) error) ([]driftFlag, error) {
+	// Check cancellation even for an empty plan because success lets the
+	// open proceed to admission.
 	if p.empty() {
 		return nil, ctx.Err()
 	}

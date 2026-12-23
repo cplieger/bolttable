@@ -62,7 +62,8 @@ func fuzzFile(ps uint32, root, freelist, pgid uint64, flags, count uint16, overf
 
 // Preload only a stored freelist. In bbolt v1.5.1, rebuilding an absent
 // freelist uses a goroutine outside this test's panic guard
-// (db.go, loadFreelist and freepages).
+// (DB.loadFreelist and DB.freepages).
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -80,7 +81,8 @@ func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 		return
 	}
 	defer func() { _ = db.Close() }()
-	// Tx.ForEach hands a record at the root a nil bucket (v1.5.1 tx.go).
+	// bbolt v1.5.1's Tx.ForEach hands a record at the root a nil bucket.
+	// https://github.com/etcd-io/bbolt/blob/v1.5.1/tx.go
 	var walk func(b *bbolt.Bucket) error
 	walk = func(b *bbolt.Bucket) error {
 		if b == nil {

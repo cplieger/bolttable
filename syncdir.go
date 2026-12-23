@@ -17,8 +17,9 @@ var syncDir = func(dir dirRoot, l *slog.Logger) error {
 	return syncAnswer(dir.rel, res.Durable, err)
 }
 
-// Require Durable because filesafe can return a nil error for an
-// unsupported sync (v1.3.0-dev.16, syncdir_windows.go).
+// Require Durable because filesafe v1.3.0-dev.16 can return a nil error
+// for an unsupported sync.
+// https://github.com/cplieger/go/blob/filesafe/v1.3.0-dev.16/filesafe/syncdir_windows.go
 func syncAnswer(rel string, durable bool, err error) error {
 	if err == nil && !durable {
 		err = errNotDurable

@@ -37,7 +37,7 @@ type turn struct {
 	err   error
 	seen  func() // a test's hook for the transaction, run once the writer is released
 	rows  int    // attempted removals, counted on success
-	done  bool   // it committed and nothing is left
+	done  bool   // no work is left after a successful turn, a no-write one included
 	final bool   // err ends the work for good: a simulated crash, or the open's fence
 }
 
@@ -63,7 +63,6 @@ func (db *DB) admitMaintenance() {
 	}
 }
 
-// Reset the drain state first or spawnLocked will refuse to start work.
 func (db *DB) resumeMaintenance() {
 	db.mu.Lock()
 	defer db.mu.Unlock()

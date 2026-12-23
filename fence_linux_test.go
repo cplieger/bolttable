@@ -1010,9 +1010,10 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	wantNoStrandedPage(t, path)
 }
 
-// growPanics is an engine logger that panics where bbolt v1.5.1's Commit
-// reports a failed grow (tx.go, Commit): after the commit took pages from
-// the free list and before its own rollback reloads that list.
+// growPanics is an engine logger that panics where bbolt v1.5.1's
+// Tx.Commit reports a failed grow: after the commit took pages from the
+// free list and before its own rollback reloads that list.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/tx.go
 type growPanics struct{ bbolt.Logger }
 
 func (l growPanics) Errorf(format string, v ...any) {

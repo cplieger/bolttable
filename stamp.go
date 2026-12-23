@@ -18,8 +18,9 @@ type lastStamp struct {
 	ok bool
 }
 
-// A present value of the wrong length reads as absent for allocation.
-// well lets Open warn and StampHead report corruption.
+// A nested bucket counts as absence because bbolt v1.5.1's Bucket.Get
+// returns nil for it.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/bucket.go
 func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 	v := lib.Get(stampKeyName)
 	switch {

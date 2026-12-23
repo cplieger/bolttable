@@ -229,8 +229,7 @@ func (h *handle) leave(c *holder) {
 	}
 }
 
-// view runs fn in a read transaction whose reads ask fault. fault is an
-// argument so that Report, which passes nil, shares View's admission.
+// The fault argument lets Report share View's admission.
 func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState, fault readFault) error {
 	if fn == nil {
 		return fmt.Errorf("%w: View of a nil function", ErrMisuse)

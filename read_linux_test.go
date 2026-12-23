@@ -1322,14 +1322,13 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 	}
 }
 
-// stamped is the seeded fixture with one stamp issued.
 func stamped(t *testing.T) *fixture {
 	t.Helper()
 	f := seeded(t)
 	stampOnce(t, f.db, stampBase)
 	view(t, f.db, func(r *bolttable.ReadTx) {
-		if _, ok, err := r.StampHead(); err != nil || !ok {
-			t.Fatalf("StampHead = %v, %v; want the stamp", ok, err)
+		if h, ok, err := r.StampHead(); err != nil || !ok || !h.Equal(stampMS(stampBase)) {
+			t.Fatalf("StampHead = %v, %v, %v; want the stamp", h, ok, err)
 		}
 	})
 	return f

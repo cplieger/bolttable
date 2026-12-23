@@ -735,7 +735,8 @@ type Copy struct {
     Copy is one copy the library keeps of a store file.
 
 type CorruptError struct {
-	Namespace string        // namespace name, "bolttable" for CorruptRecord
+	// CorruptRecord and a missing manifest bucket use "bolttable".
+	Namespace string        // declared name, or "[*]" if unknown
 	Table     string        // table name; empty for a namespace or library record
 	Record    LibraryRecord // the library record for CorruptRecord; empty otherwise and for the library bucket itself
 	Index     string        // the index, counter or grouped counter; empty for a row

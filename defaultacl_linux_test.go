@@ -70,7 +70,6 @@ func effective(entries []aclEntry, tag uint16, id uint32) uint16 {
 	return entries[i].perm & mask
 }
 
-// granted answers the rights entries give anyone but the owner.
 func granted(entries []aclEntry) uint16 {
 	var g uint16
 	for _, e := range entries {
@@ -94,13 +93,10 @@ func accessACL(t *testing.T, path string) []aclEntry {
 	return decodeACL(t, filepath.Base(path), b[:n])
 }
 
-// aclFixture is the other user and group a test's default ACLs grant.
 type aclFixture struct{ user, group uint32 }
 
-// grantAll gives dir a default ACL granting everything to the fixture's
-// user and group, the owning group and everyone, then creates a file and
-// a folder there to prove the grants are inherited: a filesystem can keep
-// the attribute without applying it.
+// A filesystem can keep a default ACL without applying it, so grantAll
+// proves the one it sets with a control create.
 func (a aclFixture) grantAll(t *testing.T, dir string) {
 	t.Helper()
 	acl := encodeACL(
@@ -240,8 +236,8 @@ func storeUnderDefaultACL(t *testing.T, before func(t *testing.T, a aclFixture, 
 		t.Fatal(err)
 	}
 	upgradeCopy := db.UpgradeReport().Copy
-	closeDB(t, db)
 	wantCopy(t, upgradeCopy, copies, regexp.MustCompile(`^old-[0-9]+$`))
+	closeDB(t, db)
 	l := holdLock(t, path, logger)
 	taken := takeCopy(t, l, gen)
 	wantCopy(t, taken.Path, copies, regexp.MustCompile(`^old-[0-9]+-`+regexp.QuoteMeta(gen)+`$`))

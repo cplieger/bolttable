@@ -11,7 +11,7 @@ func LogRevisions(r *ReadTx) (head, lastMark uint64, revs []uint64, err error) {
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	if lb := r.tx.Bucket(libraryBucket).Bucket(logBucket); lb != nil {
+	if lb := r.tx.Bucket(libraryBucket).Bucket([]byte("log")); lb != nil {
 		_ = lb.ForEach(func(k, _ []byte) error {
 			revs = append(revs, binary.BigEndian.Uint64(k))
 			return nil
@@ -27,7 +27,7 @@ func HeadRecord(r *ReadTx) ([]byte, error) {
 
 // LogEntry answers the stored log entry at rev, copied; nil when absent.
 func LogEntry(r *ReadTx, rev uint64) []byte {
-	lb := r.tx.Bucket(libraryBucket).Bucket(logBucket)
+	lb := r.tx.Bucket(libraryBucket).Bucket([]byte("log"))
 	if lb == nil {
 		return nil
 	}

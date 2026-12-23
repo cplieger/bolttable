@@ -484,23 +484,23 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 				if tx.Err() != nil {
 					t.Errorf("Err = %v after a read fault, want nil", tx.Err())
 				}
-				return f.blobs.Put(tx, []byte("k2"), &bolttable.Blob{Base: blobBase, Data: []byte("p")})
+				return f.blobs.Put(tx, []byte("k2"), &bolttable.Blob{Base: blobBase, Data: []byte("q")})
 			}); err != nil {
 				t.Fatalf("Update = %v, want its write to commit", err)
 			}
 			rf.failing(nil)
 			view(t, f.db, func(r *bolttable.ReadTx) {
+				second := seenHeader{key: "k2", h: bolttable.BlobHeader{Base: blobBase, Size: 1, SHA256: sha256.Sum256([]byte("q"))}}
 				if c.found {
-					phase(t, r, "k2", false, 1, true, []seenHeader{{key: "k2", h: header}})
+					phase(t, r, "k2", false, 1, true, []seenHeader{second})
 				} else {
-					phase(t, r, "", false, 3, false, append(stored, seenHeader{key: "k2", h: header}))
+					phase(t, r, "", false, 3, false, append(stored, second))
 				}
 			})
 		})
 	}
 }
 
-// seenHeader is a blob header a read answered, with its row's key.
 type seenHeader struct {
 	key string
 	h   bolttable.BlobHeader

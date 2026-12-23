@@ -93,9 +93,7 @@ func (p ResetPolicy) keep() int { return max(p.Keep, 1) }
 type ReadOptions struct {
 	Logger *slog.Logger
 
-	// readFault is bolttabletest's read fault, set only through
-	// internal/seam; a pointer keeps ReadOptions comparable.
-	readFault *readFault
+	readFault *readFault // a pointer keeps ReadOptions comparable
 }
 
 // accepted validates o and answers the copy the open keeps: invalid

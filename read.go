@@ -63,8 +63,7 @@ var readFaultHook func()
 type readFault func(ctx context.Context, at seam.Read) error
 
 // The read fault is asked outside guardRead, so a panic in it stays the
-// test's own. App code (a codec, a declared function, a scan's fn) runs
-// outside read.
+// test's own.
 func engineRead[T any](r *ReadTx, at seam.Read, read func() (T, error)) (T, error) {
 	if r.fault != nil {
 		if err := r.fault(r.ctx, at); err != nil {

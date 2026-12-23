@@ -1252,9 +1252,9 @@ func readFaultArms() []readAbsenceCase {
 }
 
 func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase {
-	arm := func(name string, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
+	armOn := func(name string, open func(t *testing.T) *fixture, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
 		return readAbsenceCase{name: fault + " under " + name, run: func(t *testing.T) readAnswer {
-			f := seeded(t)
+			f := open(t)
 			t.Cleanup(bolttable.SetEngineReadFault(inject))
 			got := read(t, f)
 			if !errors.Is(got.err, want) {
@@ -1262,6 +1262,9 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 			}
 			return got
 		}}
+	}
+	arm := func(name string, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
+		return armOn(name, seeded, read)
 	}
 	return []readAbsenceCase{
 		arm("Get", func(t *testing.T, f *fixture) readAnswer {
@@ -1295,14 +1298,14 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 			})
 			return a
 		}),
-		arm("PendingResets", func(t *testing.T, f *fixture) (a readAnswer) {
+		armOn("PendingResets", withPending, func(t *testing.T, f *fixture) (a readAnswer) {
 			view(t, f.db, func(r *bolttable.ReadTx) {
 				e, err := r.PendingResets()
 				a = readAnswer{found: e != nil, err: err}
 			})
 			return a
 		}),
-		arm("StampHead", func(t *testing.T, f *fixture) (a readAnswer) {
+		armOn("StampHead", stamped, func(t *testing.T, f *fixture) (a readAnswer) {
 			view(t, f.db, func(r *bolttable.ReadTx) {
 				h, ok, err := r.StampHead()
 				a = readAnswer{found: ok || !h.IsZero(), err: err}
@@ -1317,6 +1320,31 @@ func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase 
 			return a
 		}),
 	}
+}
+
+// stamped is the seeded fixture with one stamp issued.
+func stamped(t *testing.T) *fixture {
+	t.Helper()
+	f := seeded(t)
+	stampOnce(t, f.db, stampBase)
+	view(t, f.db, func(r *bolttable.ReadTx) {
+		if _, ok, err := r.StampHead(); err != nil || !ok {
+			t.Fatalf("StampHead = %v, %v; want the stamp", ok, err)
+		}
+	})
+	return f
+}
+
+// withPending is a fixture of a file whose pending resets PendingResets
+// lists; only its db and path are set.
+func withPending(t *testing.T) *fixture {
+	t.Helper()
+	path, last := clearedTwice(t)
+	db, _ := openUnder(t, path, last)
+	if len(pendingOf(t, db)) == 0 {
+		t.Fatal("no pending reset to read")
+	}
+	return &fixture{db: db, path: path}
 }
 
 func TestComponentPrefixRange(t *testing.T) {

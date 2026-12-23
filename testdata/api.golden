@@ -2476,14 +2476,14 @@ type Faults struct {
 	// the filesystem.
 	Free func(dir string) (int64, error)
 
-	// Read is asked before each engine access of a read that a View,
-	// Update or Batch call makes, with its transaction's context; calls in
-	// parallel may ask it concurrently, and a Batch rerun asks again. A
-	// non-nil error fails that read as a page the engine could not read:
-	// it answers its zero result and an error errors.Is matches to both
-	// ErrReadFault and the hook's error, poisons no transaction and leaves
-	// the open open. DB.Report, Create's init, the report a Live's OnOpen
-	// hooks get and the library's own reads never ask it.
+	// Read is asked before each engine access of a read a View, Update or
+	// Batch call makes, an OnOpen hook's included, with the transaction's
+	// context; parallel calls may ask it concurrently, and a Batch rerun
+	// asks again. A non-nil error fails that read as a page the engine
+	// could not read: it answers its zero result, a scan after the visits
+	// it made, and an error errors.Is matches to ErrReadFault and to the
+	// hook's error. It poisons no transaction and fences no open. DB.Report,
+	// Create's init, the Report OnOpen hooks get and library reads never ask.
 	Read func(ctx context.Context, r Read) error
 }
     Faults fail chosen commits and reads, for tests of an app's fault handling.

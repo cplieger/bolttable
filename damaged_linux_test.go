@@ -86,8 +86,7 @@ func init() {
 		corruptProducerCase{name: "a Put whose counter total write meets a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			s := newPoisonStore(t)
 			err := update(t, s.db, func(tx *bolttable.Tx) error {
-				// The Put's fourth bucket write is weight's total: after
-				// the row, its by_email entry and the sequence raise.
+				// The total follows the row, index, and sequence writes.
 				defer bolttable.SetBucketWriteFault(4, bolterrors.ErrIncompatibleValue)()
 				return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
 			})
@@ -118,7 +117,6 @@ func deleteDamaged[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table
 	return deleted, err
 }
 
-// flagged reports whether c's drift flag is set in a View of db.
 func flagged[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V]) bool {
 	t.Helper()
 	var set bool
@@ -126,7 +124,6 @@ func flagged[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V
 	return set
 }
 
-// storedTotal answers the total stored for c, whatever its flag.
 func storedTotal[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V]) int64 {
 	t.Helper()
 	var n int64
@@ -147,7 +144,6 @@ func wantIndexesClean(t *testing.T, db *bolttable.DB) {
 	})
 }
 
-// driftLines answers the bolttable.drift.flagged records rec holds.
 func driftLines(rec *recorder) []slog.Record {
 	var out []slog.Record
 	for _, r := range rec.all() {
@@ -158,7 +154,6 @@ func driftLines(rec *recorder) []slog.Record {
 	return out
 }
 
-// seedUsers writes rows 1 to 3 of the fixture and notes 1x, 1y and 2z.
 func seedUsers(t *testing.T, f *fixture) {
 	t.Helper()
 	if err := update(t, f.db, func(tx *bolttable.Tx) error {
@@ -284,8 +279,6 @@ func TestDeleteDamagedRemovesANestedBucket(t *testing.T) {
 	}
 }
 
-// counterOf answers notes' counter count, which the fixture keeps no
-// field for.
 func counterOf(t *testing.T, notes *bolttable.Table[[]byte, user]) *bolttable.Counter[[]byte, user] {
 	t.Helper()
 	c := bolttable.CounterNamed(notes, "count")
@@ -327,10 +320,6 @@ func TestDeleteDamagedRolledBackLogsNothing(t *testing.T) {
 	}
 }
 
-// TestDriftLineAndStampCommitTogether runs an Update that stamps and
-// flags the table's counters: a commit keeps the stamp record and logs
-// one drift.flagged line, and a rollback or a failed commit does neither
-// and leaves the next stamp above the last committed one.
 func TestDriftLineAndStampCommitTogether(t *testing.T) {
 	rec, l := newRecorder()
 	o := storeOptions()
@@ -390,7 +379,6 @@ func TestDriftLineAndStampCommitTogether(t *testing.T) {
 	}
 }
 
-// item is the drift tests' row: W is its weight.
 type item struct {
 	W int64 `json:"w"`
 }
@@ -572,8 +560,6 @@ func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
 	wantIndexesClean(t, f.db)
 }
 
-// deleteErr answers the error of a plain Delete of key k in its own
-// Update.
 func deleteErr(t *testing.T, f *fixture, k uint64) error {
 	t.Helper()
 	return update(t, f.db, func(tx *bolttable.Tx) error {
@@ -682,9 +668,6 @@ func TestDeleteDamagedRefusals(t *testing.T) {
 	}
 }
 
-// unparsableStore creates the fixture's store, seeded, with row 1 of
-// app.users moved to a 7-byte key and a note under it, closed; it answers
-// the path and the schema with the fixture's handles.
 func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
 	t.Helper()
 	f := &fixture{}
@@ -895,8 +878,6 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	sameTree(t, dir, before)
 }
 
-// emptiesSchema declares the table app.empties under emptyCodec, with
-// the counter rows.
 func emptiesSchema(t *testing.T) *bolttable.Schema {
 	t.Helper()
 	s, _, _ := declareEmpties(t)
@@ -912,7 +893,6 @@ func declareEmpties(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, u
 	return s, tb, c
 }
 
-// emptiesStore creates a store of emptiesSchema at path.
 func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Table[uint64, user], c *bolttable.Counter[uint64, user]) {
 	t.Helper()
 	s, tb, c := declareEmpties(t)
@@ -922,7 +902,6 @@ func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Ta
 	return db, path, tb, c
 }
 
-// emptiesUndecodable is the *CorruptError of app.empties' row k.
 func emptiesUndecodable(t *testing.T, db *bolttable.DB, k uint64) bolttable.CorruptError {
 	t.Helper()
 	return bolttable.CorruptError{

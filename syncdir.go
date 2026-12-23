@@ -9,20 +9,16 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// errNotDurable is a directory sync filesafe answered with no error and
-// Durable false: it confirmed nothing, so it fails as a sync.
 var errNotDurable = errors.New("the directory sync confirmed nothing")
 
-// syncDir makes dir's entries durable, the module's one directory sync
-// and the package's sync test seam. A failure is a *FileError with
-// FileSync.
+// syncDir is replaceable so tests can inject directory sync failures.
 var syncDir = func(dir dirRoot, l *slog.Logger) error {
 	res, err := filesafe.SyncDirInRoot(dir.Root, ".", filesafe.WithLogger(l))
 	return syncAnswer(dir.rel, res.Durable, err)
 }
 
-// syncAnswer is the verdict on filesafe's answer for the directory at
-// rel, relative to the data file's directory.
+// Require Durable because filesafe can return a nil error for an
+// unsupported sync (v1.3.0-dev.16, syncdir_windows.go).
 func syncAnswer(rel string, durable bool, err error) error {
 	if err == nil && !durable {
 		err = errNotDurable
@@ -33,14 +29,15 @@ func syncAnswer(rel string, durable bool, err error) error {
 	return nil
 }
 
-// skipPublicationSyncs is the crash suite's red control, set only through
-// internal/seam.
+// skipPublicationSyncs lets crash tests simulate publication without
+// a directory sync.
 var skipPublicationSyncs atomic.Bool
 
 func init() { seam.SetPublishFault = skipPublicationSyncs.Store }
 
-// publicationSync syncs dir's own entries for a publication: a new name
-// or a replaced name. The red control skips it.
+// Sync after link or rename because file sync alone can leave the name
+// vulnerable to power loss (fsync(2)).
+// skipPublicationSyncs exercises that case.
 func publicationSync(dir dirRoot, l *slog.Logger) error {
 	if skipPublicationSyncs.Load() {
 		return nil

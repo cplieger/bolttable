@@ -1,7 +1,5 @@
 package bolttable
 
-// AddSection answers the manifest b stored under key with a feature
-// section name added, holding one entry per scope.
 func AddSection(key string, b []byte, name string, scopes ...string) []byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {
@@ -16,8 +14,7 @@ func AddSection(key string, b []byte, name string, scopes ...string) []byte {
 	return out
 }
 
-// SetDescriptorFormat answers the manifest b stored under key with table's
-// descriptor format byte set to format.
+// Keep the descriptor bytes fixed to isolate rejection of an unknown format.
 func SetDescriptorFormat(key string, b []byte, table string, format byte) []byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {
@@ -32,8 +29,7 @@ func SetDescriptorFormat(key string, b []byte, table string, format byte) []byte
 	return out
 }
 
-// SetDescriptorBytes answers the manifest b stored under key with table's
-// descriptor bytes replaced by desc.
+// SetDescriptorBytes plants raw descriptor bytes without decoding them.
 func SetDescriptorBytes(key string, b []byte, table string, desc []byte) []byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {
@@ -48,9 +44,6 @@ func SetDescriptorBytes(key string, b []byte, table string, desc []byte) []byte 
 	return out
 }
 
-// AddCascadeVariant answers the manifest b stored under key with a copy
-// of its first cascade added under owner kind owner and, when backed is
-// set, backed by the child's index by_n at revision a.
 func AddCascadeVariant(key string, b []byte, owner byte, backed bool) []byte {
 	m, err := decodeManifest(nil, key, b)
 	if err != nil {

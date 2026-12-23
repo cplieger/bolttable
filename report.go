@@ -122,16 +122,15 @@ func (c *comparison) changes(p *plan, rules carryRules) changeLists {
 	return ch
 }
 
-// kept answers d's stored table when the open keeps it: stored at d's
-// place and not cleared. A created or cleared table's structures and
-// reservations come with it, so no list names them.
+// Skip separate structure and reservation entries for created or cleared
+// tables because the table-level report already covers those changes.
 func (c *comparison) kept(d *tableDef, rules carryRules) (storedTable, bool) {
 	st, ok := c.storedAt(d)
 	return st, ok && rules.cleared[d.id] == nil
 }
 
-// staged counts a structure as rebuilt where the file stores one at its
-// storage, both index kinds sharing i:<name>.
+// Classify staged rebuilds from stored declarations.
+// See tableDef.storesAt for the storage identity rule.
 func (c *comparison) staged(t *stagedTable, ch *changeLists) {
 	st, _ := c.storedAt(t.d)
 	for _, id := range t.ids() {
@@ -197,7 +196,6 @@ func (c *comparison) removedCascade(ns string, id []byte, rules carryRules) (str
 	return d.qualified() + " " + c.s.render(&piece{kind: pieceCascade, ns: ns, table: string(id), name: name, revision: revision}), true
 }
 
-// reserved prints p as a reservation.
 func (s *Schema) reserved(p *piece) string {
 	r := renderer{s: s}
 	return r.render(p, FindingReserved)
@@ -220,15 +218,13 @@ func (c *comparison) recorded(ns *Namespace, written *manifest, rules carryRules
 	return out
 }
 
-// sameDeclaration compares e and o but for their structures and
-// reservations.
+// Compare the table-level fields here because structures and reservations
+// are reported separately.
 func (e *tableEntry) sameDeclaration(o *tableEntry) bool {
 	return e.keyFormat == o.keyFormat && e.keyRevision == o.keyRevision && e.valueFormat == o.valueFormat && e.valueRevision == o.valueRevision &&
 		e.clearGroup == o.clearGroup && e.descFormat == o.descFormat && e.prefix == o.prefix && bytes.Equal(e.desc, o.desc)
 }
 
-// reservationsAdded names each reservation d's removals and drops record
-// that st does not hold.
 func (c *comparison) reservationsAdded(d *tableDef, st storedTable) []string {
 	var out []string
 	for _, r := range d.removals {
@@ -279,8 +275,6 @@ func (db *DB) Report(ctx context.Context) (Report, error) {
 	return r, err
 }
 
-// buildReport builds the open's report in tx; a damaged journal entry
-// answers PendingResets' *CorruptError.
 func (db *DB) buildReport(tx *ReadTx) (Report, error) {
 	pending, err := tx.PendingResets()
 	if err != nil {

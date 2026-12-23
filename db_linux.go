@@ -16,8 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// opening is one open's state while its file steps run: what it holds,
-// released in reverse order when a step fails.
 type opening struct {
 	ctx     context.Context
 	schema  *Schema
@@ -28,26 +26,25 @@ type opening struct {
 	engine  *bbolt.DB
 	ef      *os.File // the descriptor the engine took
 	ws      *writeState
-	plan    *plan          // the planning read's
-	cleared []JournalEntry // the entries its commit point wrote
-	pending [][2]string    // the pending resets it logs, by table and reason
-	reach   []PathReach    // Report.Reach's entries
-	live    *Live          // the Live the open serves, whose lease it runs under
+	plan    *plan
+	cleared []JournalEntry
+	pending [][2]string // the pending resets it logs, by table and reason
+	reach   []PathReach
+	live    *Live // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string
-	copy    string // the path of the copy the open took, if any
+	copy    string
 	opts    Options
-	last    lastStamp      // the stamp record the planning step read
-	fp      fingerprintKey // the file's, which the planning step read
-	pgSize  int            // the engine's page size
+	last    lastStamp
+	fp      fingerprintKey
+	pgSize  int
 	owned   bool
-	retired bool // retired/ holds something after the upgrade
-	logTrim bool // the change log's trim is due after the upgrade
+	retired bool // a retired bucket remains for deferred deletion
+	logTrim bool
 }
 
-// openStore runs the open's file steps, with the new store's steps for
-// Create, then the planning read, for Open and Create alike. The open's
-// epoch is drawn as it begins.
+// Finish creating or validating the file before planning against its
+// stored schema.
 func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth, as openAs) (db *DB, err error) {
 	var epoch [16]byte
 	_, _ = rand.Read(epoch[:])
@@ -98,8 +95,7 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	return op.newDB(as, epoch), nil
 }
 
-// newDB is the DB of the open op completed, serving as, its retired
-// deletion and log trim pending until the open admits calls.
+// Record pending work for admission by admitMaintenance.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
@@ -131,9 +127,8 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	return db
 }
 
-// unwind closes what a failed open holds, in reverse order: the engine,
-// which closes the descriptor it took, or the descriptor; then the lease,
-// deferred so an exit in the engine's close still gives it back.
+// Defer lease release until after engine or descriptor cleanup so it
+// still runs if the engine close exits its goroutine.
 func (op *opening) unwind() {
 	defer op.releaseLease()
 	switch {
@@ -180,9 +175,7 @@ func (op *opening) noteReach(kind string, reach *filesafe.Reach) {
 	}
 }
 
-// privateDir creates or proves the private directory, work/ and copies/,
-// opens each as a root, and refuses the open while the install
-// mark stands.
+// Check markStands before create or existing can clean the work directory.
 func (op *opening) privateDir() error {
 	p, err := openPrivateDir(op.lock.anchor, op.base, op.logger)
 	if err != nil {
@@ -196,9 +189,8 @@ func (op *opening) privateDir() error {
 	return step(op.ctx, "private-dir")
 }
 
-// existing opens and locks an existing data file, validates its pages
-// and reads its layout, cleans the private directory, syncs the parent,
-// makes the meta pages durable and opens the engine.
+// Validate the locked file before cleanup or rewriting. Make its meta
+// pages durable before handing the descriptor to the engine.
 func (op *opening) existing() error {
 	f, reach, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
 	if err != nil {
@@ -247,11 +239,9 @@ var (
 	metaSync    = unix.Fdatasync
 )
 
-// durableMeta is the durable-meta step: it writes both meta pages back
-// through f with the bytes validation read and syncs f, so the meta the
-// engine will choose is on disk before it reuses a page an older meta
-// references, whatever a failed writeback left in the page cache. A
-// failure is a *FileError with FileData whose Err matches ErrCommit.
+// Rewrite both meta pages before syncing, even if one failed validation.
+// After failed writeback the cache can be newer than disk, and the engine
+// may reuse pages still referenced by the older on-disk meta.
 func durableMeta(f *os.File, pages *checkedPages) error {
 	for _, m := range pages.metas {
 		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
@@ -265,13 +255,12 @@ func durableMeta(f *os.File, pages *checkedPages) error {
 	return nil
 }
 
-// metaNotDurable is the durable-meta step's refusal of the open.
 func metaNotDurable(err error) error {
 	return &FileError{Check: FileData, step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, free(err))}
 }
 
 func (op *opening) startEngine(f *os.File, pageSize int) error {
-	op.file = nil // startEngine owns f on every exit
+	op.file = nil // transfer descriptor cleanup out of unwind
 	e, err := startEngine(f, false, op.logger)
 	if err != nil {
 		return err
@@ -280,8 +269,8 @@ func (op *opening) startEngine(f *os.File, pageSize int) error {
 	return step(op.ctx, "engine")
 }
 
-// create checks that no data file exists, cleans the private directory
-// under the lease alone, and builds the store in work/ to link it whole.
+// Clean the private directory under the lease before building the
+// unpublished file, while there is no data-file lock to hold.
 func (op *opening) create(b *birth) error {
 	if f, _, err := openDataFile(op.lock.anchor, op.base, os.O_RDONLY, op.logger); err == nil {
 		closeDescriptor(f)
@@ -310,10 +299,8 @@ func (op *opening) create(b *birth) error {
 	return err
 }
 
-// build creates, locks and initialises the work/ file name, runs the birth,
-// links the file to the data path and unlinks the work/ name; linked
-// reports whether the link was attempted, after which the work/ name is
-// left for the next writable open's clean-up.
+// Report any link attempt so the caller leaves any remaining work name
+// for the next writable open if publication may have occurred.
 func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	work := op.priv.work.path(name)
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -355,9 +342,8 @@ func (op *opening) build(b *birth, name string) (linked bool, err error) {
 	return true, step(op.ctx, "unlink")
 }
 
-// birth runs the birth transaction, before any writer exists. A panic or
-// a Goexit in its rollback abandons the engine (writeState.abandon), which
-// unwind then releases.
+// If rollback panics or exits its goroutine, mark the engine abandoned
+// so unwind releases its descriptor directly.
 func (op *opening) birth(b *birth) (err error) {
 	tx, err := beginEngine(op.engine, true)
 	if err != nil {
@@ -382,9 +368,8 @@ func (op *opening) birth(b *birth) (err error) {
 	return nil
 }
 
-// planningRead is the open's planning step: the library bucket, the stamp
-// record, every manifest and the comparison in one read transaction, then
-// the upgrade's steps.
+// Read the manifests and comparison inputs in one snapshot. Release
+// the read transaction before starting upgrade writes.
 func (op *opening) planningRead() error {
 	var p *plan
 	stampWell, earlier := true, false
@@ -429,11 +414,8 @@ func (op *opening) planningRead() error {
 	return nil
 }
 
-// upgrade runs the upgrade's steps after the plan: an earlier attempt
-// retired, staging, the copy and the commit point, each failure classed
-// by its own outcome. A failure after staging wrote attempt
-// retires this attempt at once, unless u halted, which leaves it for the
-// next open.
+// Retire the earlier attempt before reusing staging buckets. The next
+// open can retire work left after a halt or engine abandonment.
 func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 	if earlier {
 		moved, err := u.retire()
@@ -451,8 +433,8 @@ func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 	return err
 }
 
-// apply stages p's structures, takes the copy a clear needs and runs the
-// commit point.
+// Take the clear's copy before the commit point so it captures the old
+// store.
 func (op *opening) apply(u *upgrading, p *plan) error {
 	if err := p.stage(op.ctx, u); err != nil {
 		return err
@@ -477,11 +459,8 @@ func (op *opening) apply(u *upgrading, p *plan) error {
 	return err
 }
 
-// readState reads in tx the open's UpgradeReport entries of p's clears,
-// the pending resets it logs, and whether the retired area's deletion and
-// the log trim are due. An upgrading open reads them in its commit point's
-// transaction, before the commit; one whose plan changes nothing, with p
-// nil, in its planning read.
+// Read report and maintenance state in the planning snapshot or, for
+// an upgrade, inside the transaction that changes that state.
 func (op *opening) readState(tx *bbolt.Tx, p *plan) (err error) {
 	op.pending = pendingResets(tx, op.schema)
 	if p != nil {
@@ -494,9 +473,8 @@ func (op *opening) readState(tx *bbolt.Tx, p *plan) (err error) {
 	return err
 }
 
-// readLibrary runs read in one read transaction of e. read calls no app
-// code, the logger included, so its guards never class an app's panic as
-// the file's.
+// Keep application calls, including logging, outside read. A panic
+// inside the guarded callback is classified as a file error.
 func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 	tx, err := beginEngine(e, false)
 	if err != nil {
@@ -509,8 +487,8 @@ func readLibrary(e *bbolt.DB, read func(tx *bbolt.Tx) error) error {
 	return err
 }
 
-// validate is the page validation and layout read through the locked
-// descriptor f, before anything is removed or rewritten.
+// Check pages and layout through the locked descriptor so validation
+// applies to the file already opened by the caller.
 func validate(f *os.File) (*checkedPages, error) {
 	if descriptorHook != nil {
 		descriptorHook("validated", f)
@@ -523,6 +501,7 @@ func validate(f *os.File) (*checkedPages, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Pass the lookup's presence bit through so an empty value is checked.
 	return c, checkLayout(layout, ok)
 }
 
@@ -534,9 +513,7 @@ func checkFile(f *os.File) (*checkedPages, error) {
 	return checkPages(f, fi.Size())
 }
 
-// openReadOnly applies the path rules, opens the anchor, then opens the
-// data file and validates its pages and layout with a read-only
-// descriptor under the shared engine lock.
+// Pass the descriptor locked by checkReadOnly straight to startEngine.
 func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
 	abs, err := storePath(path, false)
 	if err != nil {
@@ -564,9 +541,8 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	return serveReadOnly(ctx, e, &dataFile{f: f, path: abs, pageSize: pages.pageSize()}, s, logger)
 }
 
-// serveReadOnly reads the library of e, the read-only engine on data's
-// file, and answers the ReadDB it serves; on every other way out, a log
-// handler's panic included, it closes e.
+// Defer engine close until a ReadDB owns it so a failing check or a
+// panic in the log handler still releases the engine.
 func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
 	defer func() {
 		if db == nil {
@@ -604,8 +580,8 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, 
 	return r, nil
 }
 
-// checkReadOnly takes the shared engine lock on f and validates its pages
-// and layout.
+// Hold the shared lock during validation to exclude engine writers
+// while checking pages and layout.
 func checkReadOnly(ctx context.Context, f *os.File) (*checkedPages, error) {
 	if err := lockData(f, "", false); err != nil {
 		return nil, err

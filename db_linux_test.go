@@ -88,8 +88,6 @@ func init() {
 	)
 }
 
-// newStore creates a store under storeSchema in a fresh directory and
-// answers its path, closed.
 func newStore(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -98,7 +96,6 @@ func newStore(t *testing.T) string {
 	return path
 }
 
-// openStore opens path under storeSchema and closes it when the test ends.
 func openStore(t *testing.T, path string) *bolttable.DB {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
@@ -113,8 +110,6 @@ func closeDB(t *testing.T, db *bolttable.DB) {
 	}
 }
 
-// recordEngineOptions records the options of every engine open until the
-// test ends.
 func recordEngineOptions(t *testing.T) *[]bbolt.Options {
 	t.Helper()
 	var got []bbolt.Options
@@ -122,7 +117,6 @@ func recordEngineOptions(t *testing.T) *[]bbolt.Options {
 	return &got
 }
 
-// failAt makes the open step named step answer err until the test ends.
 func failAt(t *testing.T, step string, err error) {
 	t.Helper()
 	t.Cleanup(bolttable.SetOpenStepHook(func(s string) error {
@@ -133,8 +127,8 @@ func failAt(t *testing.T, step string, err error) {
 	}))
 }
 
-// descriptorsOn counts this process's descriptors open on the file at
-// path, under whichever name it was opened.
+// Compare file identities so descriptors opened under another name
+// still count.
 func descriptorsOn(t *testing.T, path string) int {
 	t.Helper()
 	want, err := os.Stat(path)
@@ -157,8 +151,8 @@ func descriptorsOn(t *testing.T, path string) int {
 	return n
 }
 
-// descriptorsUnder counts this process's descriptors open on a name under
-// dir, deleted names included.
+// Count deleted names too so unlinking a work file cannot hide a
+// leaked descriptor.
 func descriptorsUnder(t *testing.T, dir string) int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
@@ -174,8 +168,6 @@ func descriptorsUnder(t *testing.T, dir string) int {
 	return n
 }
 
-// engineGoroutines answers the stacks of every goroutine running engine
-// or library code outside a test function.
 func engineGoroutines(t *testing.T) []string {
 	t.Helper()
 	var b bytes.Buffer
@@ -364,8 +356,6 @@ func writeEngine(t *testing.T, path string, fn func(tx *bbolt.Tx) error) {
 	}
 }
 
-// openSteps are the steps of each entry point, in order, by the names the
-// open-step hook sees.
 var openSteps = []struct {
 	name   string
 	steps  []string
@@ -432,7 +422,6 @@ func TestFailedOpenClosesEverything(t *testing.T) {
 	}
 }
 
-// wantFixedOptions fails unless o is the fixed engine options.
 func wantFixedOptions(t *testing.T, what string, o bbolt.Options, readOnly bool) {
 	t.Helper()
 	if o.NoSync || o.NoGrowSync || o.NoFreelistSync || !o.PreLoadFreelist || o.FreelistType != bbolt.FreelistMapType ||
@@ -446,7 +435,7 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		readOnly bool
-		// open answers the writable DB, nil for a read-only open.
+		// open returns a nil DB for a read-only case.
 		open func(t *testing.T, path string) (db *bolttable.DB, closeIt func())
 	}{
 		{"Create", false, func(t *testing.T, path string) (*bolttable.DB, func()) {
@@ -526,10 +515,6 @@ func TestEngineOptionsAreDurable(t *testing.T) {
 	})
 }
 
-// TestNoSyncSwitchTurnsEngineSyncsOff pins internal/nosync's switch, the
-// crash suite's red control: while it is on, every engine open has bbolt's
-// NoSync on and the other options fixed; once it is off again, an open
-// has the fixed options.
 func TestNoSyncSwitchTurnsEngineSyncsOff(t *testing.T) {
 	path := newStore(t)
 	opts := recordEngineOptions(t)
@@ -719,7 +704,7 @@ func TestDescriptorClosedOnce(t *testing.T) {
 	for _, c := range []struct {
 		open     func(t *testing.T, path string, s *bolttable.Schema, l *bolttable.Lock)
 		name     string
-		readOnly bool // the engine open that ends its goroutine
+		readOnly bool // mode that receives Goexit
 		lock     bool
 	}{
 		{func(t *testing.T, path string, s *bolttable.Schema, _ *bolttable.Lock) {
@@ -991,10 +976,8 @@ func TestViewAnswersAtOnce(t *testing.T) {
 	}
 }
 
-// wantNoStrandedPage fails the test unless bbolt's consistency check of
-// the closed store at path passes: pages a commit took and never stored,
-// left out of a freelist a later commit stored, read as unreachable
-// unfreed.
+// Check for pages stranded by a failed commit and omitted from a
+// later commit's freelist.
 func wantNoStrandedPage(t *testing.T, path string) {
 	t.Helper()
 	errs, err := engineCheck(path)
@@ -1006,8 +989,6 @@ func wantNoStrandedPage(t *testing.T, path string) {
 	}
 }
 
-// engineCheck answers what bbolt's consistency check finds in the closed
-// file at path.
 func engineCheck(path string) (found []error, err error) {
 	e, err := bbolt.Open(path, 0o600, &bbolt.Options{ReadOnly: true, Timeout: watchdog})
 	if err != nil {
@@ -1023,8 +1004,6 @@ func engineCheck(path string) (found []error, err error) {
 	return found, err
 }
 
-// sameValues reports whether got and want hold the same values, each as
-// often, in any order.
 func sameValues(got, want []any) bool {
 	count := func(vs []any) map[any]int {
 		m := map[any]int{}
@@ -1036,7 +1015,6 @@ func sameValues(got, want []any) bool {
 	return maps.Equal(count(got), count(want))
 }
 
-// panicValues are the Values of every *PanicError in err's tree.
 func panicValues(err error) []any {
 	var vs []any
 	if pe, ok := err.(*bolttable.PanicError); ok { //nolint:errorlint // the walk reads each node itself
@@ -1053,9 +1031,8 @@ func panicValues(err error) []any {
 	return vs
 }
 
-// TestOpenUnwindExitGivesTheLeaseBack ends the goroutine in the engine's
-// close while a failed Open unwinds: the Lock the open adopted is the
-// caller's again, so it releases.
+// TestOpenUnwindExitGivesTheLeaseBack injects Goexit to catch a lease
+// release that depends on the engine close returning.
 func TestOpenUnwindExitGivesTheLeaseBack(t *testing.T) {
 	path := newStore(t)
 	lock := holdLockChecked(t, path)

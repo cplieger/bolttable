@@ -11,16 +11,8 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// A classification case stores a file under stored, opens it under build,
-// then opens it again under stored, the reverse difference; each open is
-// checked against what the classification gives its difference in the
-// namespace kind the case declares: a clear runs, and a step this tag
-// lacks refuses with ErrUpgradeBlocked.
-
 type outcome func(t *testing.T, path string, c contract)
 
-// opens requires the open to succeed and record c's manifest, each table
-// at generation 1 unless generations names it.
 func opens(generations map[string]uint64) outcome {
 	return func(t *testing.T, path string, c contract) {
 		t.Helper()
@@ -31,7 +23,6 @@ func opens(generations map[string]uint64) outcome {
 	}
 }
 
-// opensUnchanged requires the open to succeed and write nothing.
 func opensUnchanged(t *testing.T, path string, c contract) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -40,8 +31,6 @@ func opensUnchanged(t *testing.T, path string, c contract) {
 	sameTree(t, dir, before)
 }
 
-// refuses requires the open to answer what check accepts with the
-// directory byte-identical.
 func refuses(check func(t *testing.T, err error)) outcome {
 	return func(t *testing.T, path string, c contract) {
 		t.Helper()
@@ -49,13 +38,10 @@ func refuses(check func(t *testing.T, err error)) outcome {
 	}
 }
 
-// refusesWith is refuses over a *ContractError naming exactly tables.
 func refusesWith(tables ...bolttable.Difference) outcome {
 	return refusesAt(func(string) []bolttable.Difference { return tables })
 }
 
-// refusesAt is refusesWith over the differences tables answers for the
-// file at path.
 func refusesAt(tables func(path string) []bolttable.Difference) outcome {
 	return func(t *testing.T, path string, c contract) {
 		t.Helper()
@@ -67,7 +53,6 @@ func refusesAt(tables func(path string) []bolttable.Difference) outcome {
 	}
 }
 
-// blocked is refuses over the dev tag's refusal of step on table.
 func blocked(step, table, declaration string) outcome {
 	return refuses(wantBlockedFor(step, table, declaration))
 }
@@ -77,7 +62,7 @@ type classification struct {
 	forward, reverse outcome
 	name             string
 	stored, build    contract
-	rows             map[string]string // a row's value by table ID, stored before the forward open
+	rows             map[string]string
 }
 
 func TestClassificationTable(t *testing.T) {
@@ -308,8 +293,6 @@ func TestClassificationTable(t *testing.T) {
 	}
 }
 
-// The file-level classifications: a schema name or layout this build does
-// not serve, and a manifest that does not split, leave the file untouched.
 func TestClassificationOfTheFile(t *testing.T) {
 	base := storedPair()
 	t.Run("a schema name that differs", func(t *testing.T) {
@@ -344,10 +327,6 @@ func TestClassificationOfTheFile(t *testing.T) {
 	})
 }
 
-// TestBlockedRefusalNamesTheLinkedVersion opens a file whose plan needs a
-// step this tag lacks, a unique index built over stored rows, under each
-// build-info answer: the refusal names the bolttable version the build
-// links, or this build when that is unknown.
 func TestBlockedRefusalNamesTheLinkedVersion(t *testing.T) {
 	const module = "github.com/cplieger/bolttable/v2"
 	app := debug.Module{Path: "example.com/app", Version: "(devel)"}

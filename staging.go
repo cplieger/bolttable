@@ -29,9 +29,8 @@ const (
 	chunkBytes = 8 << 20
 )
 
-// stagedTable is one stored table's staging: the indexes it builds into
-// staged buckets and the counters it sums in memory, sums[i] counters[i]'s
-// total over the rows of its committed chunks.
+// sums[i] accumulates counters[i]'s total across successful chunks.
+// Keep them aligned so publication writes each total to the right counter.
 type stagedTable struct {
 	d        *tableDef
 	indexes  []*indexDef
@@ -51,8 +50,6 @@ func (t *stagedTable) ids() []derivedID {
 	return out
 }
 
-// stagedTables groups the indexes and counters staging builds by their
-// table, in the order of builds, then counts.
 func stagedTables(builds []*indexDef, counts []*counterDef) []*stagedTable {
 	var out []*stagedTable
 	of := func(d *tableDef) *stagedTable {
@@ -73,11 +70,8 @@ func stagedTables(builds []*indexDef, counts []*counterDef) []*stagedTable {
 	return out
 }
 
-// stage builds each structure of p over its table's stored rows in
-// staging, one table at a time, in chunks, each its own library write
-// transaction; the first takes the attempt number and writes attempt. A
-// row that does not parse or decode gives no entries and is counted
-// damaged, and a staged table's damage replaces the decode pass's.
+// Staging rescans each staged table and replaces its decode-pass damage
+// counts so a damaged row is reported only once.
 func (p *plan) stage(ctx context.Context, u *upgrading) error {
 	n := 0
 	for _, t := range p.staged {
@@ -97,8 +91,8 @@ func (p *plan) stage(ctx context.Context, u *upgrading) error {
 	return nil
 }
 
-// stageTable runs t's chunks until its rows end, n counting the open's
-// chunks; a counter whose total leaves int64 refuses the open.
+// Check each counter's range after all chunks so a later chunk can bring
+// an intermediate sum back into int64 range.
 func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *int) error {
 	var after []byte
 	for done := false; !done; {
@@ -131,9 +125,6 @@ func (p *plan) stageTable(ctx context.Context, u *upgrading, t *stagedTable, n *
 	return nil
 }
 
-// chunkResult is what one committed chunk read; attempt is 0 when an
-// earlier chunk took the attempt number; sums[i] is the chunk's sum of its
-// table's i-th counter.
 type chunkResult struct {
 	last    []byte
 	keys    []string
@@ -143,12 +134,13 @@ type chunkResult struct {
 	done    bool
 }
 
-// chunk is one staging chunk of t inside ph, from the first row after the
-// key after, or the table's first row when after is nil. A row whose
-// entries would carry the chunk past chunkBytes starts the next chunk.
+// A row deferred by the byte cap contributes only when a chunk accepts it,
+// even if both chunks run its callbacks.
 func (p *plan) chunk(ph *physical, t *stagedTable, after []byte) (chunkResult, error) {
 	res := chunkResult{sums: make([]wide, len(t.counters))}
 	lib := ph.tx.Bucket(libraryBucket)
+	// Write the attempt record with the first staging chunk so recovery
+	// can find every committed staging bucket.
 	if p.attempt == 0 {
 		a, err := beginAttempt(ph, lib)
 		if err != nil {
@@ -195,8 +187,6 @@ func (res *chunkResult) take(key []byte, weights []int64, ok bool, fp fingerprin
 	res.last = key
 }
 
-// beginAttempt takes the next attempt number in lib and writes attempt,
-// the record of the attempt staging runs under.
 func beginAttempt(ph *physical, lib *bbolt.Bucket) (uint64, error) {
 	a, err := nextAttempt(lib)
 	if err != nil {
@@ -209,8 +199,6 @@ func beginAttempt(ph *physical, lib *bbolt.Bucket) (uint64, error) {
 	return a, nil
 }
 
-// resume places cur on the first row after the key after, or on the first
-// row when after is nil.
 func resume(cur *bbolt.Cursor, after []byte) (k, v []byte) {
 	if after == nil {
 		return cur.First()
@@ -221,13 +209,12 @@ func resume(cur *bbolt.Cursor, after []byte) (k, v []byte) {
 	return k, v
 }
 
-// stagedBuckets answers each of t's staged buckets in its order, under
-// staging/<namespace ID>/<table ID>/, which the table's first chunk creates;
-// a table staging only sums creates none.
 func stagedBuckets(ph *physical, lib *bbolt.Bucket, t *stagedTable, first bool) ([]*bbolt.Bucket, error) {
 	if len(t.indexes) == 0 {
 		return nil, nil
 	}
+	// Count bucket creation so an empty first chunk still commits the
+	// buckets that publication needs.
 	if first {
 		ph.writes += 1 + len(t.indexes)
 	}
@@ -250,7 +237,6 @@ func stagedBuckets(ph *physical, lib *bbolt.Bucket, t *stagedTable, first bool) 
 	return out, nil
 }
 
-// stagedEntry is one entry a row gives the staged bucket of t's i-th index.
 type stagedEntry struct {
 	key, value []byte
 	i          int
@@ -274,13 +260,9 @@ func (es stagedEntries) write(staged []*bbolt.Bucket) error {
 	return nil
 }
 
-// rowEntries answers the entries the stored row key, value gives t's
-// indexes and its weight for each of t's counters; ok is false, with
-// none, for a row whose key does not parse or whose value does not
-// decode, or a nested bucket at the key. A declared function's failure, or
-// an entry the store cannot hold, refuses the open.
 func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stagedEntries, weights []int64, ok bool, err error) {
 	d := t.d
+	// For a present key, [bbolt.Cursor] uses nil to mark a nested bucket.
 	if value == nil {
 		return nil, nil, false, nil
 	}
@@ -316,8 +298,7 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stage
 	return out, weights, true, nil
 }
 
-// An entry the store cannot hold is the one refusal of a function's run
-// that is not a *CallbackError already.
+// Attach a row fingerprint to an oversized index key's refusal.
 func callbackOf(err error, wrap func() *CallbackError) *CallbackError {
 	if cbe, ok := err.(*CallbackError); ok { //nolint:errorlint // a function's run answers its own *CallbackError, never one wrapped
 		return cbe
@@ -325,10 +306,6 @@ func callbackOf(err error, wrap func() *CallbackError) *CallbackError {
 	return wrap()
 }
 
-// stagingRefusal is the open's refusal of d's structure id whose function
-// failed on a row, gave an entry the store cannot hold or summed to a
-// total it cannot hold: a *ContractError with one callback finding naming
-// cbe's row, whose Unwrap answers cbe.
 func (d *tableDef) stagingRefusal(id derivedID, cbe *CallbackError) refusedError {
 	f := newFinding(FindingCallback, d.derivedPiece(id))
 	if cbe.Key != "" {
@@ -338,21 +315,16 @@ func (d *tableDef) stagingRefusal(id derivedID, cbe *CallbackError) refusedError
 	return refusedError{&ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}}
 }
 
-// upgrading is one open's upgrade on h. halt: a simulated crash, or a
-// library commit unknown or interrupted, after which the open writes
-// nothing more on its engine and leaves its attempt to the next open;
-// unknown: such a commit's outcome is unknown. Only tx and fault set them.
+// halt leaves any surviving attempt for the next open to retire.
+// See opening.planningRead for close-error handling when unknown is set.
 type upgrading struct {
 	h       *handle
 	halt    bool
 	unknown bool
 }
 
-// retire is step 2 of the upgrade at open: in one library write
-// transaction it moves an earlier attempt's staging bucket whole into
-// retired/<attempt>/ under its own name and deletes attempt. A file with no
-// attempt writes nothing, and no context stops it. moved reports a
-// staging bucket moved into the retired area.
+// Move staging and clear attempt atomically to avoid orphaning staging.
+// Use a separate context so retirement can run after cancellation.
 func (u *upgrading) retire() (bool, error) {
 	moved := false
 	err := u.tx(context.Background(), seam.StepRetireAttempt, 0, func(ph *physical) error {
@@ -380,9 +352,7 @@ func (u *upgrading) retire() (bool, error) {
 	return moved && err == nil, err
 }
 
-// tx runs write in one library write transaction and commits it. Its two
-// context checks, before the transaction and at the commit step, are the
-// operation's own: either answers ctx's error.
+// Only tx's own context checks classify an error as cancellation.
 func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *physical) error) (err error) {
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
@@ -416,20 +386,15 @@ func (u *upgrading) tx(ctx context.Context, step uint8, n int, write func(ph *ph
 	return ph.res.err
 }
 
-// outcome is how one failed operation of the upgrade ended, which its
-// answer is classed by.
 type outcome uint8
 
 const (
-	opFailed    outcome = iota // the operation's failure, under ErrUpgrade
-	opCancelled                // one of its own context checks found ctx ended: ctx's error
-	opRefused                  // a declaration's refusal staging built: its *ContractError
+	opFailed outcome = iota
+	opCancelled
+	opRefused
 )
 
-// answer is the open's answer to an operation that ended as o with err:
-// a cancellation or a refusal as it stands, a failure under ErrUpgrade,
-// the rollback's panic rolled under ErrUpgrade beside either; nil when
-// neither failed.
+// Preserve a cancellation or refusal when rollback adds its own failure.
 func (o outcome) answer(err error, rolled *PanicError) error {
 	switch {
 	case err == nil && rolled == nil:
@@ -450,8 +415,6 @@ type refusedError struct{ err *ContractError }
 
 func (r refusedError) Error() string { return r.err.Error() }
 
-// fault asks the test fault at step's n-th run; ErrCrash itself halts
-// the upgrade.
 func (u *upgrading) fault(step uint8, n int) error {
 	err := u.h.ws.upgradeFault(step, n)
 	if err == seam.ErrCrash { //nolint:errorlint // the kit's crash signal is the sentinel itself, never one wrapped
@@ -460,7 +423,6 @@ func (u *upgrading) fault(step uint8, n int) error {
 	return err
 }
 
-// upgradeFault asks the test fault at step's n-th run; nil outside tests.
 func (ws *writeState) upgradeFault(step uint8, n int) error {
 	if ws.faults.Upgrade == nil {
 		return nil
@@ -468,9 +430,6 @@ func (ws *writeState) upgradeFault(step uint8, n int) error {
 	return ws.faults.Upgrade(step, n)
 }
 
-// moveStaged moves each staged bucket of p from staging into its live
-// table bucket under its own name, a bucket already standing at that name
-// moved first into retired/<attempt>/<namespace ID>/<table ID>/.
 func (p *plan) moveStaged(tx *bbolt.Tx) error {
 	lib := tx.Bucket(libraryBucket)
 	for _, t := range p.staged {
@@ -487,6 +446,7 @@ func (p *plan) moveStaged(tx *bbolt.Tx) error {
 	return nil
 }
 
+// Retire the old bucket first to free the live name for the replacement.
 func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) error {
 	if to.Bucket(name) != nil {
 		out, err := retiredParent(lib, p.attempt, d.ns.id, d.id)
@@ -500,17 +460,11 @@ func (p *plan) moveIn(lib, from, to *bbolt.Bucket, d *tableDef, name []byte) err
 	return moveBucket(from, to, name)
 }
 
-// droppedStructure is a stored structure of d's table the commit point
-// drops: one the build no longer declares, or a unique index its tombstone
-// removes.
 type droppedStructure struct {
 	d  *tableDef
 	id derivedID
 }
 
-// moveDropped moves each dropped index's bucket of p into
-// retired/<attempt>/<namespace ID>/<table ID>/ under its own name; one
-// the file does not hold has nothing to move.
 func (p *plan) moveDropped(tx *bbolt.Tx) error {
 	lib := tx.Bucket(libraryBucket)
 	for _, ds := range p.dropped {
@@ -544,9 +498,8 @@ func (p *plan) writeCounters(ph *physical) error {
 	return nil
 }
 
-// writeSums writes each of t's counters' totals from staging's sums. A sum
-// cannot hold the weight of a row staging skipped as damaged, so over such
-// a table each counter gets its drift flag.
+// A staged sum omits damaged rows, so mark the counter as drifted when
+// staging skipped any.
 func (t *stagedTable) writeSums(ph *physical) error {
 	if len(t.counters) == 0 {
 		return nil
@@ -597,8 +550,8 @@ func (ds droppedStructure) dropCounter(ph *physical) error {
 	return nil
 }
 
-// endAttempt is the commit point's clean-up: attempt and the staging
-// bucket, holding only the empty buckets its moves left, are deleted.
+// Clear attempt and staging after the moves, in the publishing
+// transaction, so a crash cannot leave a published attempt active.
 func endAttempt(lib *bbolt.Bucket) error {
 	if lib.Get(attemptKeyName) != nil {
 		if err := lib.Delete(attemptKeyName); err != nil {

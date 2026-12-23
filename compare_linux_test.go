@@ -19,15 +19,10 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// The comparison's tests build the stored file with one contract and open
-// it with a second, both in this binary over the same IDs.
-
-// remover is a declared table, which takes tombstones.
 type remover interface {
 	Remove(r bolttable.Removal) error
 }
 
-// valueDef declares a table whose values are one JSON type.
 type valueDef func(ns *bolttable.Namespace, prefix byte, name string, o bolttable.TableOptions, jo bolttable.JSONOptions) (remover, error)
 
 func jsonValue[V any]() valueDef {
@@ -36,14 +31,12 @@ func jsonValue[V any]() valueDef {
 	}
 }
 
-// jsonStringKey is jsonValue with string keys.
 func jsonStringKey[V any]() valueDef {
 	return func(ns *bolttable.Namespace, prefix byte, name string, o bolttable.TableOptions, jo bolttable.JSONOptions) (remover, error) {
 		return bolttable.DefineTable(ns, prefix, name, bolttable.StringKey{}, bolttable.JSON[V](jo), o)
 	}
 }
 
-// The value types the cases change between builds.
 type (
 	count32 struct {
 		Count int32 `json:"count"`
@@ -104,14 +97,11 @@ type (
 	}
 )
 
-// cns is a namespace of a contract; its name is its ID.
 type cns struct {
 	id        string
 	clearable bool
 }
 
-// ctable is a table of a contract; name defaults to the ID and value to
-// jsonValue[row].
 type ctable struct {
 	value    valueDef
 	ns       string
@@ -125,23 +115,19 @@ type ctable struct {
 }
 
 type contract struct {
-	// structures declares indexes, counters and cascades over the tables
-	// whose values are row, by table ID, once every table is declared.
+	// Run after all tables are declared so a cascade can resolve both ends.
 	structures func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])
-	schemaName string // "app" when empty
+	schemaName string
 	namespaces []cns
 	tables     []ctable
 }
 
-// schema declares c under the schema name "app".
 func (c contract) schema(t *testing.T) *bolttable.Schema {
 	t.Helper()
 	s, _ := c.declare(t)
 	return s
 }
 
-// declare declares c under the schema name "app" and answers its tables
-// by ID.
 func (c contract) declare(t *testing.T) (*bolttable.Schema, map[string]remover) {
 	t.Helper()
 	s := mustSchema(t, cmpOr(c.schemaName, "app"))
@@ -185,7 +171,6 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// with answers c with the table of ID id changed by change.
 func (c contract) with(id string, change func(*ctable)) contract {
 	out := c
 	out.namespaces, out.tables = slices.Clone(c.namespaces), slices.Clone(c.tables)
@@ -197,7 +182,6 @@ func (c contract) with(id string, change func(*ctable)) contract {
 	return out
 }
 
-// kind answers c with namespace id's kind set to clearable.
 func (c contract) kind(id string, clearable bool) contract {
 	out := c
 	out.namespaces, out.tables = slices.Clone(c.namespaces), slices.Clone(c.tables)
@@ -209,21 +193,16 @@ func (c contract) kind(id string, clearable bool) contract {
 	return out
 }
 
-// declaring answers c with structures declaring its indexes, counters and
-// cascades.
 func (c contract) declaring(structures func(t *testing.T, tables map[string]*bolttable.Table[uint64, row])) contract {
 	out := c
 	out.structures = structures
 	return out
 }
 
-// rowEntries is an index's entries for a row: one, the row's N.
 func rowEntries(_ uint64, v *row) ([]bolttable.Entry, error) {
 	return []bolttable.Entry{{Key: []byte(strconv.Itoa(v.N))}}, nil
 }
 
-// declareIndex declares index name on tb under revision, unique or not,
-// its entries rowEntries.
 func declareIndex(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string, unique bool) {
 	t.Helper()
 	if _, err := bolttable.DefineIndex(tb, name, bolttable.IndexOptions{Unique: unique, Revision: revision}, rowEntries); err != nil {
@@ -231,8 +210,6 @@ func declareIndex(t *testing.T, tb *bolttable.Table[uint64, row], name, revision
 	}
 }
 
-// declareCounter declares counter name on tb under revision, each row
-// weighing 1.
 func declareCounter(t *testing.T, tb *bolttable.Table[uint64, row], name, revision string) *bolttable.Counter[uint64, row] {
 	t.Helper()
 	c, err := bolttable.DefineCounter(tb, name, bolttable.CounterOptions{Revision: revision}, func(uint64, *row) (int64, error) { return 1, nil })
@@ -242,9 +219,6 @@ func declareCounter(t *testing.T, tb *bolttable.Table[uint64, row], name, revisi
 	return c
 }
 
-// declareCascade declares the ownerless prefix cascade name from parent
-// to child under revision: a parent row's children are the child rows
-// at its key.
 func declareCascade(t *testing.T, parent, child *bolttable.Table[uint64, row], name, revision string) {
 	t.Helper()
 	prefix := func(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
@@ -253,8 +227,6 @@ func declareCascade(t *testing.T, parent, child *bolttable.Table[uint64, row], n
 	}
 }
 
-// storedPair is the stored contract most cases change: app.t at prefix 1
-// and app.u at prefix 2 in the durable namespace app.
 func storedPair() contract {
 	return contract{
 		namespaces: []cns{{id: "app"}},
@@ -262,7 +234,6 @@ func storedPair() contract {
 	}
 }
 
-// createContract's store is closed when it returns.
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -271,14 +242,12 @@ func createContract(t *testing.T, c contract) string {
 	return path
 }
 
-// openContract closes the DB before it returns.
 func openContract(t *testing.T, path string, c contract) error {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
 	return closeAnswer(t, db, err)
 }
 
-// opensUnder requires the open of path under c to succeed.
 func opensUnder(t *testing.T, path string, c contract) {
 	t.Helper()
 	if err := openContract(t, path, c); err != nil {
@@ -286,8 +255,6 @@ func opensUnder(t *testing.T, path string, c contract) {
 	}
 }
 
-// refusedUnchanged opens path under c and requires check to accept the
-// answer, with the directory byte-identical.
 func refusedUnchanged(t *testing.T, path string, c contract, check func(t *testing.T, err error)) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -296,8 +263,6 @@ func refusedUnchanged(t *testing.T, path string, c contract, check func(t *testi
 	sameTree(t, dir, before)
 }
 
-// wantContract requires err to be a *ContractError naming exactly tables,
-// that matches ErrNewerBuild, never ErrWriteFenced, and classes newer.
 func wantContract(tables ...bolttable.Difference) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
@@ -305,7 +270,6 @@ func wantContract(tables ...bolttable.Difference) func(t *testing.T, err error) 
 	}
 }
 
-// wantContractErr is wantContract over err.
 func wantContractErr(t *testing.T, err error, tables ...bolttable.Difference) {
 	t.Helper()
 	ce, ok := errors.AsType[*bolttable.ContractError](err)
@@ -330,12 +294,10 @@ func sameDifference(a, b bolttable.Difference) bool {
 		})
 }
 
-// diff is one table's difference with its findings.
 func diff(ns, table string, findings ...bolttable.Finding) bolttable.Difference {
 	return bolttable.Difference{Namespace: ns, Table: table, Name: table, Findings: findings}
 }
 
-// nsDiff is namespace ns's own difference with its findings.
 func nsDiff(ns string, findings ...bolttable.Finding) bolttable.Difference {
 	return bolttable.Difference{Namespace: ns, Findings: findings}
 }
@@ -344,14 +306,10 @@ func finding(r bolttable.FindingReason, declaration string) bolttable.Finding {
 	return bolttable.Finding{Reason: r, Declaration: declaration}
 }
 
-// wantBlocked requires err to be the dev tag's ErrUpgradeBlocked refusal
-// naming this build, the step and the table, and no *ContractError.
 func wantBlocked(step, table string) func(t *testing.T, err error) {
 	return wantBlockedFor(step, table, "")
 }
 
-// wantBlockedFor is wantBlocked with the declaration that needs the step
-// named too, when declaration is not empty.
 func wantBlockedFor(step, table, declaration string) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
@@ -369,8 +327,7 @@ func wantBlockedFor(step, table, declaration string) func(t *testing.T, err erro
 	}
 }
 
-// putStoredRow writes one row under table id of namespace ns through the
-// engine, so the table holds a row whatever the value encoding is.
+// Bypass the value codec so the fixture can plant undecodable rows.
 func putStoredRow(t *testing.T, path, ns, id, value string) {
 	t.Helper()
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
@@ -378,7 +335,6 @@ func putStoredRow(t *testing.T, path, ns, id, value string) {
 	})
 }
 
-// manifestOnFile answers the manifest stored for namespace ns.
 func manifestOnFile(t *testing.T, path, ns string) []byte {
 	t.Helper()
 	var b []byte
@@ -389,8 +345,6 @@ func manifestOnFile(t *testing.T, path, ns string) []byte {
 	return b
 }
 
-// rewriteManifest replaces namespace ns's stored manifest by change's
-// answer.
 func rewriteManifest(t *testing.T, path, ns string, change func(b []byte) []byte) {
 	t.Helper()
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
@@ -399,8 +353,6 @@ func rewriteManifest(t *testing.T, path, ns string, change func(b []byte) []byte
 	})
 }
 
-// wantManifestOf requires namespace ns's stored manifest to be the one c
-// declares, each table at generation 1 unless generations names it.
 func wantManifestOf(t *testing.T, path string, c contract, ns string, generations map[string]uint64) {
 	t.Helper()
 	g := map[string]uint64{}
@@ -516,7 +468,7 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 			}
 			_, _, err = tables["app.t"].Get(r, 1)
 			wantContractErr(t, err, want)
-			// An edit of one answer reaches no later read's answer.
+			// Mutate the refusal to catch later reads reusing its findings.
 			if ce, ok := errors.AsType[*bolttable.ContractError](err); ok {
 				ce.Differences[0].Findings[0].Declaration = "edited"
 			}
@@ -623,15 +575,12 @@ func TestReadOnlyOpenReadsMatchingTable(t *testing.T) {
 	})
 }
 
-// countingT answers c with the counter n declared on app.t, set in count.
 func countingT(c contract, count **bolttable.Counter[uint64, row]) contract {
 	return c.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 		*count = declareCounter(t, tables["app.t"], "n", "1")
 	})
 }
 
-// readOnly opens path read-only under c, runs fn in a View with c's
-// row-valued tables by ID, and requires the directory byte-identical.
 func readOnly(t *testing.T, path string, c contract, fn func(r *bolttable.ReadTx, tables map[string]*bolttable.Table[uint64, row])) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -844,8 +793,8 @@ func TestUnknownTableKept(t *testing.T) {
 	if !slices.Equal(before[1:], after[1:]) {
 		t.Errorf("namespace app's buckets changed: %q, were %q", after[1:], before[1:])
 	}
-	// The manifest is replaced whole: the rename recorded, app.u's entry
-	// and the section scoped to it carried as stored.
+	// The rename forces a manifest rewrite that must preserve app.u's entry
+	// and feature section.
 	renamed := stored.with("app.t", func(d *ctable) { d.name = "renamed" })
 	want := bolttable.AddSection("app", bolttable.EncodeManifest(renamed.schema(t), "app", map[string]uint64{"app.t": 1, "app.u": 1}), "zz", "app.u")
 	if got := manifestOnFile(t, path, "app"); string(got) != string(want) {
@@ -860,8 +809,7 @@ func TestUnknownTableKept(t *testing.T) {
 
 func TestUnreadableStoredDescriptorRefuses(t *testing.T) {
 	c := storedPair()
-	// d1 member b, then a: each a path, kind int64, no fixed array, length
-	// 0, no key, no emission fields.
+	// Use valid members to isolate out-of-order and duplicate paths.
 	member := func(name byte) []byte { return []byte{3, 2, 'n', name, 5, 'i', 'n', 't', '6', '4', 0, 0, 0, 0, 0} }
 	outOfOrder := append(append([]byte{2}, member('b')...), member('a')...)
 	repeated := append(append([]byte{2}, member('a')...), member('a')...)
@@ -915,8 +863,7 @@ func TestUnknownFeatureRefusesOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A namespace that declares no table still carries its own
-		// difference.
+		// Leave app.n without tables to catch checks that only visit tables.
 		path := createContract(t, c)
 		rewriteManifest(t, path, "app.n", func(b []byte) []byte { return bolttable.AddSection("app.n", b, "zz", "") })
 		rewriteManifest(t, path, "app", func(b []byte) []byte { return bolttable.AddSection("app", b, "yy", "") })
@@ -1012,9 +959,8 @@ func TestDevTagRefusesMissingStep(t *testing.T) {
 	})
 }
 
-// A stored constraint the build lacks at its identity, with no tombstone
-// that applies, refuses at every table it protects that is not clearable
-// on both sides, the file byte-identical.
+// TestConstraintComparedByFullIdentity checks that a changed constraint
+// still blocks protected tables the build declares when they cannot clear.
 func TestConstraintComparedByFullIdentity(t *testing.T) {
 	base := storedPair()
 	index := func(revision string, unique bool) func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
@@ -1027,8 +973,7 @@ func TestConstraintComparedByFullIdentity(t *testing.T) {
 			declareCascade(t, tables[parent], tables[child], "owns", revision)
 		}
 	}
-	// A finding names a stored name or revision only where the build
-	// declares it at that place, and [*] where it does not.
+	// Use bolttable.Finding's redaction rule for expected names and revisions.
 	uniqueAs := func(declaration string) []bolttable.Difference {
 		return []bolttable.Difference{diff("app", "app.t", finding(bolttable.FindingConstraint, declaration))}
 	}
@@ -1079,9 +1024,8 @@ func TestConstraintComparedByFullIdentity(t *testing.T) {
 	}
 }
 
-// A tombstone that applies to nothing records its reservation, and a
-// later build declaring the removed constraint again refuses, the file
-// byte-identical, while the removing build still opens.
+// TestReservationRefusesOlderBuild starts without the constraint so
+// the reservation must work even when there is nothing to remove.
 func TestReservationRefusesOlderBuild(t *testing.T) {
 	base := storedPair()
 	for _, c := range []struct {
@@ -1120,9 +1064,6 @@ func TestReservationRefusesOlderBuild(t *testing.T) {
 	}
 }
 
-// A tombstone that applies removes the stored cascade at the commit
-// point: the manifest holds its reservation and no cascade, and the next
-// open of that build writes nothing.
 func TestCascadeRemovedWithTombstone(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, base.declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
@@ -1140,8 +1081,8 @@ func TestCascadeRemovedWithTombstone(t *testing.T) {
 	sameTree(t, dir, before)
 }
 
-// A removed cascade's reservation names its parent by table ID, so a
-// renamed parent still refuses the cascade declared again.
+// TestCascadeReservationFollowsParent checks that a reservation keyed
+// by table ID still applies after renaming the parent.
 func TestCascadeReservationFollowsParent(t *testing.T) {
 	base := storedPair()
 	owns := func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
@@ -1161,9 +1102,8 @@ func TestCascadeReservationFollowsParent(t *testing.T) {
 	})
 }
 
-// A drop over rows that hold the member passes the decode pass and
-// records its reservation, which then refuses the build that declares
-// the member, while the dropping build reopens.
+// TestReservationRefusesOlderBuildMember stores the dropped member so
+// the decode pass must accept the declared drop before it is reserved.
 func TestReservationRefusesOlderBuildMember(t *testing.T) {
 	base := storedPair()
 	a := valued(base, jsonValue[holdRow]())
@@ -1181,9 +1121,7 @@ func TestReservationRefusesOlderBuildMember(t *testing.T) {
 	opensUnder(t, path, b)
 }
 
-// A drop nested under a member a later build drops too: both are
-// accepted, both reservations recorded at the open, and a fresh file of
-// that build stores the same two.
+// Reserve the child first to check it survives a later drop of its parent.
 func TestNestedDropUnderDroppedParent(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, valued(base, jsonValue[oldToken]()))
@@ -1226,8 +1164,8 @@ func TestNewCascadeRecordedAtCommitPoint(t *testing.T) {
 			sameTree(t, dir, before)
 		})
 	}
-	// A stored cascade between two tables the build does not declare is
-	// carried as stored when the commit point replaces the manifest.
+	// Force a manifest rewrite to check that a cascade between two
+	// undeclared tables survives.
 	stored := contract{namespaces: base.namespaces, tables: append(slices.Clone(base.tables), ctable{ns: "app", id: "app.x", prefix: 3, rev: "a"})}.
 		declaring(func(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 			declareCascade(t, tables["app.u"], tables["app.x"], "owns", "c1")
@@ -1303,14 +1241,10 @@ func TestTombstoneDigestsMatchFreshAndUpgraded(t *testing.T) {
 	}
 }
 
-// The commit point: a declared table or namespace the file does not
-// store is created with empty buckets at the next file generation, and
-// every other table keeps its generation.
+// Create tables in different namespaces to test one file-wide generation.
 func TestCommitPointCreatesDeclaredTables(t *testing.T) {
 	stored := storedPair()
 	path := createContract(t, stored)
-	// app.v declares a unique index and a counter, which the commit point
-	// creates with the table, as a birth does.
 	var created *bolttable.Table[uint64, row]
 	var total *bolttable.Counter[uint64, row]
 	build := contract{
@@ -1415,8 +1349,8 @@ func TestCommitPointRollbackPanicAbandonsTheEngine(t *testing.T) {
 	}
 }
 
-// A build that declares a reserved member and a reserved unique index of
-// one kept table again is refused naming both, the member first.
+// TestReservedMemberSortsBeforeAReservedIndex uses two reserved
+// findings to exercise ordering by declaration.
 func TestReservedMemberSortsBeforeAReservedIndex(t *testing.T) {
 	stored := storedPair().with("app.t", func(d *ctable) {
 		d.value, d.drops = jsonValue[count32](), []bolttable.Dropped{{Path: bolttable.Member("n"), Revision: "a+j1"}}

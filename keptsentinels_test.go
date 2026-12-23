@@ -17,9 +17,8 @@ var keptLists = []struct{ file, list, pkg string }{
 	{"internal/sealedfree/sealedfree.go", "sentinels", firstParty + "sealed/v2"},
 }
 
-// TestKeptSentinelsAreComplete fails when a dependency bump adds a sentinel
-// a kept list lacks. A sentinel its package documents as Deprecated is
-// left out.
+// Read the dependency sources selected by the module so a bump cannot
+// silently leave a nondeprecated Err* variable out of a kept list.
 func TestKeptSentinelsAreComplete(t *testing.T) {
 	for _, k := range keptLists {
 		t.Run(k.list, func(t *testing.T) {

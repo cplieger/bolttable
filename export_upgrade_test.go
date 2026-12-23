@@ -6,8 +6,7 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// MoveBucket runs the commit point's move of name from the bucket at path
-// from to the bucket at path to, both paths under the library bucket.
+// MoveBucket takes both parent paths relative to the library bucket.
 func MoveBucket(tx *bbolt.Tx, from, to [][]byte, name []byte) error {
 	at := func(path [][]byte) *bbolt.Bucket {
 		b := tx.Bucket(libraryBucket)
@@ -26,8 +25,7 @@ func SetCommitPointStatsHook(f func(bbolt.TxStats)) (restore func()) {
 	return func() { commitPointStatsHook = nil }
 }
 
-// SetRetiredTxHook makes f see the keys each transaction of the retired
-// area's deletion deleted, until restore.
+// See retiredTxHook for when the hook runs.
 func SetRetiredTxHook(f func(keys int)) (restore func()) {
 	retiredTxHook = f
 	return func() { retiredTxHook = nil }
@@ -44,9 +42,10 @@ func SetRetiredStopHook(f func(err error)) (restore func()) {
 // runtime.Goexit.
 var ErrMaintenanceExit = errMaintenanceExit
 
-// WaitRetiredDeletion waits within ctx for the latest worker of db's
-// retired area's deletion to leave: joined reports that it left or none
-// started, err then why (nil when nothing was left); else err is ctx's.
+// Join the latest deletion run observed at entry, even if it has ended.
+// Return true and nil if none started, or true with the run's result
+// when completion is observed. If the wait observes cancellation,
+// return false with ctx.Err() only if the run is pending on recheck.
 func WaitRetiredDeletion(ctx context.Context, db *DB) (joined bool, err error) {
 	return waitMaintenance(ctx, db, &db.retired)
 }

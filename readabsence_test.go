@@ -2,17 +2,13 @@ package bolttable_test
 
 import "testing"
 
-// readAbsenceCase is one arm of TestReadErrorsNeverBecomeAbsence: run makes
-// one read over an injected read failure or stored bytes that do not
-// decode, and answers what the read told its caller. A unit that adds a
-// read appends its arm from its own test file's init function.
+// Register each new read's failure cases in readAbsenceCases from its
+// test file's init. Return the error and result from the same read.
 type readAbsenceCase struct {
 	run  func(t *testing.T) readAnswer
 	name string
 }
 
-// readAnswer is one read's answer: found for a by-key read, the rows or
-// entries a scan visited, the total for a counter, and the error.
 type readAnswer struct {
 	err     error
 	visited int

@@ -9,8 +9,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// orderedKey answers a fingerprint key under which "a" fingerprints
-// after "b" when reversed is true, before it otherwise.
 func orderedKey(t *testing.T, reversed bool) [32]byte {
 	t.Helper()
 	for i := range 256 {
@@ -36,13 +34,11 @@ func TestFindingsSortByTheStoredPath(t *testing.T) {
 	}
 }
 
-// twoCascades declares the cascades c1 and c2 from app.t to app.u.
 func twoCascades(t *testing.T, tables map[string]*bolttable.Table[uint64, row]) {
 	declareCascade(t, tables["app.t"], tables["app.u"], "c1", "a")
 	declareCascade(t, tables["app.t"], tables["app.u"], "c2", "a")
 }
 
-// Two stored identities the build prints alike stay two findings.
 func TestDistinctFindingsOfOneText(t *testing.T) {
 	owns := finding(bolttable.FindingConstraint, "cascade [*] (revision [*])")
 	t.Run("two undeclared cascades", func(t *testing.T) {
@@ -95,8 +91,8 @@ func TestDistinctFindingsOfOneText(t *testing.T) {
 	})
 }
 
-// A stored identity is named only where the build declares it at the
-// same place: a table in its namespace, a cascade in its namespace.
+// Reuse table IDs and cascade names across namespaces to check that
+// findings mask out-of-scope stored references. Build names may appear.
 func TestNamesBindAtTheirPlace(t *testing.T) {
 	t.Run("a prefix holder the build declares in another namespace", func(t *testing.T) {
 		path := createContract(t, contract{namespaces: []cns{{id: "app"}}, tables: []ctable{{ns: "app", id: "app.h", prefix: 1}, {ns: "app", id: "app.u", prefix: 2}}})
@@ -180,9 +176,8 @@ func TestNamesBindAtTheirPlace(t *testing.T) {
 	})
 }
 
-// A table ID the file stores twice is a damaged manifest: under a
-// namespace's ID, at the table's own manifest; in two namespaces, at the
-// later of them. No build declares one ID twice.
+// TestTableIDStoredTwiceIsCorrupt edits the stored manifest directly to
+// exercise ID collisions a schema declaration would reject.
 func TestTableIDStoredTwiceIsCorrupt(t *testing.T) {
 	c := contract{
 		namespaces: []cns{{id: "app"}, {id: "app.s"}},
@@ -203,9 +198,6 @@ func TestTableIDStoredTwiceIsCorrupt(t *testing.T) {
 	}
 }
 
-// One stored member reservation that folds onto two build members refuses
-// each of them, whichever spelling it was stored under, and two that fold
-// onto one member each refuse it.
 func TestOneReservationRefusesEveryFoldedMember(t *testing.T) {
 	for _, reserved := range []string{"hold", "Hold"} {
 		t.Run(reserved, func(t *testing.T) {
@@ -228,8 +220,7 @@ func TestOneReservationRefusesEveryFoldedMember(t *testing.T) {
 
 func TestUnknownLibraryKeyIsIgnored(t *testing.T) {
 	path := createContract(t, storedPair())
-	// "build" is the record earlier builds wrote; "zz-later" stands for a
-	// record of a later build.
+	// "build" exercises a legacy record alongside a synthetic unknown key.
 	records := map[string]string{"build": "build-a", "zz-later": "x"}
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		for k, v := range records {

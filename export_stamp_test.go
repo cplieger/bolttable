@@ -1,7 +1,7 @@
 package bolttable
 
-// PutStampRecord writes b as the library bucket's stamp record, counted
-// as one engine write.
+// PutStampRecord plants b as the stamp record and counts it as a write
+// so an update that only plants the record can commit it.
 func PutStampRecord(tx *Tx, b []byte) error {
 	if err := tx.read.tx.Bucket(libraryBucket).Put([]byte("stamp"), b); err != nil {
 		return err
@@ -17,7 +17,6 @@ func StampRecord(r *ReadTx) ([]byte, bool) {
 	return append([]byte(nil), v...), v != nil
 }
 
-// HolderLabels answers the label of each call db's registry holds.
 func HolderLabels(db *DB) []string {
 	db.mu.Lock()
 	defer db.mu.Unlock()

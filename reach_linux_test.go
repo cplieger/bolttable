@@ -42,9 +42,8 @@ func reachLines(t *testing.T, rec *recorder, dir string) map[string][]string {
 	return got
 }
 
-// reachOf is how a warning renders who else can reach the fixture at
-// path, or why it cannot be read, so the call's own error is the one
-// reported.
+// Keep probe failures in the expected text so they appear in the output
+// when the reach comparison fails.
 func reachOf(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -60,9 +59,8 @@ func reachOf(path string) string {
 
 var unproven = (&gofilesafe.Reach{Kind: gofilesafe.ReachUnproven}).String()
 
-// notStored stands for a filesystem that keeps a mode of its own: the new
-// file comes out readable by its group, and the mode is reported not
-// stored.
+// Leave group-read permission so the mode failure can produce a concrete
+// reach warning.
 func notStored(f *os.File, _ os.FileMode) (os.FileMode, error) {
 	if err := f.Chmod(0o640); err != nil {
 		return 0, err
@@ -70,7 +68,6 @@ func notStored(f *os.File, _ os.FileMode) (os.FileMode, error) {
 	return 0o640, fmt.Errorf("%w: the test's filesystem", gofilesafe.ErrModeNotStored)
 }
 
-// chmodRefused stands for a filesystem that refuses the chmod.
 func chmodRefused(*os.File, os.FileMode) (os.FileMode, error) { return 0, syscall.EPERM }
 
 func chmodPath(t *testing.T, path string, m os.FileMode) {
@@ -80,8 +77,6 @@ func chmodPath(t *testing.T, path string, m os.FileMode) {
 	}
 }
 
-// reachableStore is a closed store whose private directory, work/ and
-// copies/ its group can enter, and the reach of each by its file.
 func reachableStore(t *testing.T) (path string, reach map[string]string) {
 	t.Helper()
 	path = newStore(t)
@@ -94,8 +89,6 @@ func reachableStore(t *testing.T) (path string, reach map[string]string) {
 	return path, reach
 }
 
-// reachableCopies is a closed store whose copies/ its group can enter,
-// and that folder's reach.
 func reachableCopies(t *testing.T) (path, reach string) {
 	t.Helper()
 	path = newStore(t)
@@ -104,7 +97,6 @@ func reachableCopies(t *testing.T) (path, reach string) {
 	return path, reachOf(copies)
 }
 
-// only keeps the files of reach a call opens.
 func only(reach map[string]string, files ...string) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
@@ -333,8 +325,8 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 	}
 }
 
-// TestNewFileModeFailureOtherThanEPERMRefuses keeps a mode request's other
-// failures refusals: only a mode not stored and chmod's EPERM are reported.
+// TestNewFileModeFailureOtherThanEPERMRefuses injects EACCES to exercise
+// the refusal path regardless of the test user's filesystem privileges.
 func TestNewFileModeFailureOtherThanEPERMRefuses(t *testing.T) {
 	t.Cleanup(bolttable.SetEnforceMode(func(*os.File, os.FileMode) (os.FileMode, error) { return 0, syscall.EACCES }))
 	opened, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)

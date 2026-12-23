@@ -10,30 +10,27 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// finding is a Finding before publication: its reason, its declaration
-// as pieces that keep each stored identity raw with its scope, and the
-// row fingerprints. Dedup and sort compare the raw pieces; publish names
-// each identity once, as the build declares it at that place.
+// Keep stored identities scoped and raw until rendering so deduplication
+// and sorting are independent of redacted display names.
 type finding struct {
 	reason FindingReason
 	decl   []piece
 	keys   []string
 }
 
-// pieceKind is a piece's kind. The reset journal stores the kinds
-// journaled answers true for, so each keeps its value.
+// Keep journaled piece kind values stable so existing records decode.
 type pieceKind byte
 
 const (
-	pieceText      pieceKind = 0 // text printed and compared as is: fixed words, the build's own IDs, and numbers; never a stored name
-	pieceDeclared  pieceKind = 1 // the build's own declaration, printed; name and revision the identity it stands for
-	pieceNamespace pieceKind = 2 // a stored namespace ID
-	pieceTable     pieceKind = 3 // a stored table ID of namespace ns
+	pieceText      pieceKind = 0 // verbatim. Use fixed text, declared metadata, or numbers.
+	pieceDeclared  pieceKind = 1 // name and revision identify the declaration
+	pieceNamespace pieceKind = 2
+	pieceTable     pieceKind = 3
 	pieceDerived   pieceKind = 4 // an index or counter of table ns/table; side is its kind byte
 	pieceCascade   pieceKind = 5 // a cascade of a table of namespace ns; table is its whole identity
 	pieceCodec     pieceKind = 6 // the key (side 'k') or value codec of table ns/table
 	pieceSection   pieceKind = 7 // a feature section this build does not know
-	pieceMember    pieceKind = 8 // a member of table ns/table: name is its typed path, revision its loss, empty for a kind change
+	pieceMember    pieceKind = 8 // name is typed path, revision is loss (empty on kind change)
 	pieceFormat    pieceKind = 9 // a stored descriptor format; side is its number
 )
 
@@ -85,15 +82,10 @@ func (d *tableDef) cascadePiece(cs *cascadeDef) piece {
 	return piece{kind: pieceCascade, ns: d.ns.id, table: string(cs.identity()), name: cs.name, revision: cs.revision}
 }
 
-// memberPiece is the piece of the member at path of table ns/table, and
-// its loss.
 func memberPiece(ns, table string, path Path, loss string) piece {
 	return piece{kind: pieceMember, ns: ns, table: table, name: path.segs, revision: loss}
 }
 
-// keyedPath is the typed path segs with each member name replaced by its
-// fingerprint under fp: the form the journal stores, which holds no name
-// read from a row.
 func keyedPath(segs string, fp func([]byte) string) string {
 	var out Path
 	for _, s := range (Path{segs: segs}).segments() {
@@ -106,9 +98,7 @@ func keyedPath(segs string, fp func([]byte) string) string {
 	return out.segs
 }
 
-// raw appends p's identity, every field but printed, to b: its kind and
-// side bytes, then ns, table, name and revision. The reset journal stores
-// a piece in this layout, a member's path keyed (stored).
+// Keep raw's layout in sync with readFinding so stored pieces decode.
 func (p *piece) raw(b []byte) []byte {
 	b = append(b, byte(p.kind), p.side)
 	for _, s := range []string{p.ns, p.table, p.name, p.revision} {
@@ -117,7 +107,7 @@ func (p *piece) raw(b []byte) []byte {
 	return b
 }
 
-// stored is p as the journal stores it: a member's path keyed under fp.
+// Fingerprint member names to keep raw names out of paths in new journal records.
 func (p *piece) stored(fp func([]byte) string) piece {
 	q := *p
 	if q.kind == pieceMember {
@@ -126,11 +116,10 @@ func (p *piece) stored(fp func([]byte) string) piece {
 	return q
 }
 
-// journaled reports whether a journal value may hold p: a kind a clear
-// trigger takes and that kind's side; for a member, a keyed path and a
-// loss the decode pass reports. Only a member's keyed names and loss
-// print as stored, so nothing else read from the journal reaches a
-// Declaration unbound.
+// Reject pieceText because it prints a stored name verbatim.
+// Reject pieceDeclared because the record omits its display text.
+// memberText can print names and loss labels verbatim. Require
+// fingerprint syntax for names and a known label if present.
 func (p *piece) journaled() bool {
 	switch p.kind {
 	case pieceFormat:
@@ -148,8 +137,6 @@ func (p *piece) journaled() bool {
 	return false
 }
 
-// keyedMemberPath reports whether segs splits into element, map value
-// and name segments, each name a fingerprint.
 func keyedMemberPath(segs string) bool {
 	r := byteReader{b: []byte(segs)}
 	for len(r.b) > 0 {
@@ -168,8 +155,6 @@ func keyedMemberPath(segs string) bool {
 	return !r.bad
 }
 
-// isFingerprint reports whether s has a fingerprint's form: 16 lowercase
-// hex digits.
 func isFingerprint(s string) bool {
 	return len(s) == 16 && strings.Trim(s, "0123456789abcdef") == ""
 }
@@ -182,12 +167,10 @@ func (f finding) raw() []byte {
 	return b
 }
 
-// compareFindings orders findings by reason, then by their raw pieces.
 func compareFindings(a, b finding) int {
 	return cmp.Or(cmp.Compare(a.reason, b.reason), bytes.Compare(a.raw(), b.raw()))
 }
 
-// appendFinding appends f to fs unless fs holds it.
 func appendFinding(fs []finding, f finding) []finding {
 	for _, g := range fs {
 		if bytes.Equal(g.raw(), f.raw()) {
@@ -197,17 +180,14 @@ func appendFinding(fs []finding, f finding) []finding {
 	return append(fs, f)
 }
 
-// renderer publishes the findings of one file as the build s reads it:
-// key is the file's fingerprint key, which binds a member's keyed names
-// to the names s declares. keyed is true for findings read from the
-// journal, whose member paths are keyed already.
+// Use the file's fingerprint key when binding member names. Set keyed
+// for journaled findings so their member names are not hashed again.
 type renderer struct {
 	s     *Schema
 	key   fingerprintKey
 	keyed bool
 }
 
-// fileKey answers tx's fingerprint key, zero when tx is nil or holds none.
 func fileKey(tx *bbolt.Tx) fingerprintKey {
 	var k fingerprintKey
 	if tx != nil {
@@ -226,7 +206,6 @@ func (r *renderer) publish(f finding) Finding {
 	return Finding{Reason: f.reason, Declaration: b.String(), Keys: f.keys}
 }
 
-// publishAll publishes fs; nil when fs is empty.
 func (r *renderer) publishAll(fs []finding) []Finding {
 	if len(fs) == 0 {
 		return nil
@@ -240,14 +219,12 @@ func (r *renderer) publishAll(fs []finding) []Finding {
 
 var derivedWords = map[byte]string{'c': "counter", 'i': "index", 'u': "unique index"}
 
-// render names a stored identity of p only where the build declares it
-// at that place. A derived structure or a cascade of a reserved finding
-// reads "reserved under revision".
 func (s *Schema) render(p *piece) string {
 	r := renderer{s: s}
 	return r.render(p, "")
 }
 
+// Resolve stored names against declarations in their original scope.
 func (r *renderer) render(p *piece, reason FindingReason) string {
 	s := r.s
 	revision := " (revision "
@@ -287,7 +264,6 @@ func (r *renderer) render(p *piece, reason FindingReason) string {
 	return unnamed
 }
 
-// codecText names the key or value codec of p as its table declares it.
 func (s *Schema) codecText(p *piece) string {
 	var declared [][2]string
 	which := "value"
@@ -304,8 +280,6 @@ func (s *Schema) codecText(p *piece) string {
 	return which + " codec " + n + " (revision " + r + ")"
 }
 
-// memberTree is the descriptor tree of table ns/id as s declares it,
-// empty when s declares no such table.
 func (s *Schema) memberTree(ns, id string) descTree {
 	d := s.tableOf(ns, id)
 	if d == nil {
@@ -315,9 +289,6 @@ func (s *Schema) memberTree(ns, id string) descTree {
 	return newDescTree(members)
 }
 
-// memberText is a member's declaration: "member", its keyed path segs
-// walked through the build's descriptor tree t, and its loss, when there
-// is one, in parentheses.
 func memberText(segs, loss string, t descTree, fp func([]byte) string) string {
 	text := "member " + memberPath(segs, t, fp)
 	if loss != "" {
@@ -326,11 +297,8 @@ func memberText(segs, loss string, t descTree, fp func([]byte) string) string {
 	return text
 }
 
-// memberPath prints the keyed path segs through t, the root as "(root)":
-// an element "[]", a map value "{}", and a name quoted as the member t
-// declares there whose fingerprint under fp it holds, else as that
-// fingerprint. Below a segment whose kind is not t's there, every name
-// prints as its fingerprint.
+// The caller supplies fingerprint-form names. From the first failed
+// binding onward, render the supplied name segments verbatim.
 func memberPath(segs string, t descTree, fp func([]byte) string) string {
 	if segs == "" {
 		return "(root)"
@@ -355,8 +323,6 @@ func memberPath(segs string, t descTree, fp func([]byte) string) string {
 	return strings.Join(parts, ".")
 }
 
-// derivedPairs answers the name and revision of every structure of p's
-// kind its table declares, and for a unique index each index Removal.
 func (s *Schema) derivedPairs(p *piece) [][2]string {
 	d := s.tableOf(p.ns, p.table)
 	if d == nil {
@@ -374,9 +340,7 @@ func (s *Schema) derivedPairs(p *piece) [][2]string {
 	return out
 }
 
-// cascadePairs answers the name and revision of every cascade and
-// cascade Removal the tables of namespace ns declare: a cascade name is
-// reserved across its namespace.
+// Cascade reservations span the namespace, so search every table in it.
 func (s *Schema) cascadePairs(ns string) [][2]string {
 	var out [][2]string
 	for _, d := range s.tables {

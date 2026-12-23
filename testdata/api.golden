@@ -735,7 +735,7 @@ type Copy struct {
     Copy is one copy the library keeps of a store file.
 
 type CorruptError struct {
-	Namespace string        // namespace name; "bolttable" for the library's own records
+	Namespace string        // namespace name, "bolttable" for CorruptRecord
 	Table     string        // table name; empty for a namespace or library record
 	Record    LibraryRecord // the library record for CorruptRecord; empty otherwise and for the library bucket itself
 	Index     string        // the index, counter or grouped counter; empty for a row
@@ -745,8 +745,8 @@ type CorruptError struct {
 }
     CorruptError reports stored damage or a derived structure that contradicts
     its rows. It matches ErrCorrupt and omits codec errors. Locations use
-    declared names, LibraryRecord constants or "[*]". In errors returned by the
-    library, only Subject can hold stored bytes.
+    declared names, LibraryRecord constants or "[*]". In a CorruptError
+    constructed by the library, only Subject can hold stored bytes.
 
 func (e *CorruptError) Error() string
     Error names the fault, the structure and the key's fingerprint.

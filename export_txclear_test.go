@@ -1,8 +1,7 @@
 package bolttable
 
-// PutStoredManifest writes b as namespace ns's stored manifest in tx, so a
-// later transaction's snapshot holds a stored contract the open did not
-// compare.
+// Commit the planted manifest in a separate Update so Clear sees it
+// without tripping its first-write check.
 func PutStoredManifest(tx *Tx, ns string, b []byte) error {
 	if !tx.read.state.enter() {
 		return ErrTxDone

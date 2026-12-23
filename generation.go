@@ -41,9 +41,8 @@ func (r *ReadTx) TableGeneration(t TableRef) (Generation, error) {
 	return g, nil
 }
 
-// storedGeneration answers d's table generation as tx's manifest of its
-// namespace records it, 0 when the file does not store d, which no stored
-// table's generation is.
+// Zero denotes an absent table because stored table generations are
+// nonzero.
 func storedGeneration(tx *bbolt.Tx, d *tableDef) (uint64, error) {
 	entries, err := manifestEntries(tx)
 	if err != nil {

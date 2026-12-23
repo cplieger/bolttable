@@ -7,16 +7,13 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// commitUnknownCase is one real commit-failure answer of
-// TestCommitUnknownIsNotErrCommit: unknown says which sentinel it matches.
 type commitUnknownCase struct {
 	err     func(*testing.T) error
 	name    string
 	unknown bool
 }
 
-// commitUnknownCases is every arm. A unit that produces a commit-failure
-// answer appends its arms from its own test file's init function.
+// Platform-specific fixtures register commit-failure cases in init.
 var commitUnknownCases []commitUnknownCase
 
 func TestCommitUnknownIsNotErrCommit(t *testing.T) {

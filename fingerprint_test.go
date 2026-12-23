@@ -12,14 +12,12 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// fingerprintCase is one arm of TestFingerprintIsKeyedPerFile. A unit that
-// adds a way to reach a file's key appends its arm from its own test file's
-// init function.
 type fingerprintCase struct {
 	name string
 	run  func(t *testing.T)
 }
 
+// Register Linux-only cases from the init functions in their test files.
 var fingerprintCases = []fingerprintCase{
 	{"birth", fingerprintBirthArm},
 }
@@ -32,9 +30,6 @@ func TestFingerprintIsKeyedPerFile(t *testing.T) {
 
 var fingerprintForm = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-// bornFile builds a bbolt file whose birth transaction wrote the
-// fingerprint key, answering the key's fingerprint function and the stored
-// key.
 func bornFile(t *testing.T) (fp func([]byte) string, stored []byte) {
 	t.Helper()
 	db, err := bbolt.Open(filepath.Join(t.TempDir(), "x.db"), 0o600, nil)

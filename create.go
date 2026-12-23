@@ -24,20 +24,18 @@ func Create(ctx context.Context, path string, s *Schema, o Options, init func(*T
 	return admitted(openStore(ctx, path, s, &o, &birth{schema: s, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{}))
 }
 
-// birth is a new store's birth transaction: the library bucket and the
-// records it adds at creation, every declared namespace's manifest and
-// buckets, then init's rows.
 type birth struct {
 	schema *Schema
 	init   func(*Tx) error
 	before beforeCommitFunc
-	data   *dataFile      // the work/ file the birth writes
-	keep   uint64         // Options.retention, which the logged birth trims by
-	fp     fingerprintKey // the one records wrote
+	data   *dataFile
+	keep   uint64
+	fp     fingerprintKey
 }
 
-// write runs the birth of the store at path in tx, which the caller
-// commits or rolls back; init's Tx context is ctx with a marker of no open.
+// Install the schema before init can use its buckets. Mark init's context
+// so nested lease calls cannot wait on Create's lease.
+// The caller owns commit and rollback.
 func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	if err := guardFault("birth records", func() error { return b.records(tx) }); err != nil {
 		return err
@@ -60,8 +58,8 @@ func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
 	return t.phys.writeStamp()
 }
 
-// records writes the schema's own records: the library bucket's, then
-// every namespace's manifest and buckets.
+// Write each manifest with its buckets in the caller's transaction
+// so a failed birth can roll back both.
 func (b *birth) records(tx *bbolt.Tx) error {
 	fp, ferr := newFingerprintKey(tx)
 	if ferr != nil {
@@ -92,9 +90,8 @@ func (b *birth) records(tx *bbolt.Tx) error {
 	return nil
 }
 
-// libraryRecords writes the file-wide generation counter at 1, the
-// generation of every table the birth creates, so no stored table has
-// generation zero.
+// Start the file generation at 1 to match the nonzero initial table
+// generations written by records.
 func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	for _, r := range []struct{ key, value []byte }{
 		{layoutKeyName, binary.BigEndian.AppendUint32(nil, servedLayout)},
@@ -108,8 +105,6 @@ func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	return nil
 }
 
-// namespaceBuckets creates ns's bucket, and in it each table's bucket with
-// its rows bucket and each index's bucket.
 func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 	nsb, err := createBucket(tx, []byte(ns.id))
 	if err != nil {
@@ -126,8 +121,6 @@ func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 	return nil
 }
 
-// tableBuckets creates t's bucket in nsb with every bucket t records and a
-// zero total per counter.
 func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 	tb, err := createBucket(nsb, []byte(t.id))
 	if err != nil {
@@ -146,13 +139,10 @@ func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 	return nil
 }
 
-// bucketMaker is what holds buckets: a transaction or a bucket.
 type bucketMaker interface {
 	CreateBucket(name []byte) (*bbolt.Bucket, error)
 }
 
-// errBucketFault, set only by tests, is the engine's answer to the next
-// bucket a birth creates.
 var errBucketFault error
 
 func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
@@ -166,8 +156,6 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 	return b, nil
 }
 
-// runInit runs Create's init; a panic answers a *CallbackError of kind
-// CallbackCreate.
 func runInit(init func(*Tx) error, tx *Tx) error {
 	var err error
 	if pe := catch(func() { err = init(tx) }); pe != nil {
@@ -176,9 +164,8 @@ func runInit(init func(*Tx) error, tx *Tx) error {
 	return err
 }
 
-// engineFault is an engine error the library's own structure prevents:
-// a defect, answered as ErrInternal wrapping its projection (engineCause),
-// whose errnos stay in the chain and whose engine sentinels stay text.
+// Classify an unexpected engine failure as ErrInternal and project
+// its cause through engineCause.
 func engineFault(what string, err error) error {
 	return fmt.Errorf("%w: %s: %w", ErrInternal, what, engineCause(err))
 }

@@ -23,8 +23,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// metaFault is a Faults.AfterMeta that fences every commit while armed,
-// and records every attempt BeforeMeta and AfterMeta saw.
 type metaFault struct {
 	before []bolttabletest.Commit
 	after  []bolttabletest.Commit
@@ -54,8 +52,6 @@ func (f *metaFault) attempts() (before, after []bolttabletest.Commit) {
 	return slices.Clone(f.before), slices.Clone(f.after)
 }
 
-// fencedStore creates a store whose commits fence while f is armed, with
-// seen recording every change OnCommit receives.
 func fencedStore(t *testing.T, f *metaFault, seen *changes) (*bolttable.DB, *bolttable.Table[uint64, row], string) {
 	t.Helper()
 	o := storeOptions()
@@ -65,8 +61,6 @@ func fencedStore(t *testing.T, f *metaFault, seen *changes) (*bolttable.DB, *bol
 	return callbackStoreAt(t, bolttabletest.WithFaults(o, f.faults()))
 }
 
-// fenceOf answers the *WriteFenceError db.Err holds, failing the test when
-// it holds none.
 func fenceOf(t *testing.T, db *bolttable.DB) *bolttable.WriteFenceError {
 	t.Helper()
 	fe, ok := errors.AsType[*bolttable.WriteFenceError](db.Err())
@@ -76,7 +70,6 @@ func fenceOf(t *testing.T, db *bolttable.DB) *bolttable.WriteFenceError {
 	return fe
 }
 
-// wantFenced fails the test unless err is a fenced refusal.
 func wantFenced(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
@@ -84,7 +77,6 @@ func wantFenced(t *testing.T, what string, err error) {
 	}
 }
 
-// wantUnknown fails the test unless err answers an unknown commit.
 func wantUnknown(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) {
@@ -382,8 +374,8 @@ func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
 	closeAbandoned(t, db)
 }
 
-// An engine panic's error Value is projected like the engine's errors:
-// its errno stays, its path does not, and the trace is kept.
+// TestEnginePanicHoldsNoPath checks path redaction in the recovered
+// Value because callers can inspect it directly.
 func TestEnginePanicHoldsNoPath(t *testing.T) {
 	planted := &fs.PathError{Op: "write", Path: "/srv/secret/x.db", Err: syscall.EIO}
 	for _, c := range []struct {
@@ -444,9 +436,6 @@ func TestFenceFromRollbackPanic(t *testing.T) {
 	closeDB(t, wantStore(t, reopened, err))
 }
 
-// TestFenceKeepsTheFirstCause fails a commit whose rollback panics: the
-// rollback's panic fences first, and the commit's own fence cause is
-// logged and dropped.
 func TestFenceKeepsTheFirstCause(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -573,9 +562,7 @@ func TestFencedCloseFailure(t *testing.T) {
 	t.Run("Live.Reopen", fencedCloseFailureLive)
 }
 
-// extendedSchema is the tests' store schema with one more table,
-// app.extra, so an open of a store created under the store schema writes
-// its commit point.
+// Add a table so reopening the fixture must write an upgrade commit.
 func extendedSchema(t *testing.T) *bolttable.Schema {
 	t.Helper()
 	s, err := bolttable.NewSchema("app")
@@ -676,7 +663,6 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 	}
 }
 
-// commitKey marks the run a commit fault selects.
 type commitKey struct{}
 
 func TestCommitFaultNeverFences(t *testing.T) {
@@ -823,8 +809,6 @@ func init() {
 	}})
 }
 
-// interruptions end the engine's Commit before it finishes; want is the
-// sentinel the answer matches beside ErrCommit, nil for the *PanicError.
 var interruptions = []struct {
 	name string
 	hook func(func() error) error
@@ -834,8 +818,6 @@ var interruptions = []struct {
 	{"a memory fault", func(func() error) error { memoryFault(); return nil }, bolttable.ErrReadFault},
 }
 
-// wantInterrupted fails the test unless err answers a commit the engine
-// did not finish.
 func wantInterrupted(t *testing.T, what string, err, want error) {
 	t.Helper()
 	_, panicked := errors.AsType[*bolttable.PanicError](err)
@@ -844,8 +826,6 @@ func wantInterrupted(t *testing.T, what string, err, want error) {
 	}
 }
 
-// wantInterruptedFence fails the test unless a commit the engine did not
-// finish fenced db's writes with labels.
 func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.Tx) error, labels []string) {
 	t.Helper()
 	wantFenced(t, "the next Update", db.Update(t.Context(), write))
@@ -855,8 +835,6 @@ func wantInterruptedFence(t *testing.T, db *bolttable.DB, write func(*bolttable.
 	}
 }
 
-// reopenWrites fails the test unless a write after closing the fenced db
-// and opening path again commits and strands no page.
 func reopenWrites(t *testing.T, db *bolttable.DB, reopen func() *bolttable.DB, write func(*bolttable.Tx) error, path string) {
 	t.Helper()
 	closeFenced(t, db, db.Err())
@@ -969,8 +947,6 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 	})
 }
 
-// TestInterruptedCommitFenceWaitsForTheEarlierDelivery holds an earlier
-// commit's delivery while the next commit is interrupted inside the engine.
 func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	var seen changes
 	hold, inHold := make(chan struct{}), make(chan struct{})
@@ -1057,8 +1033,6 @@ func reusablePages(e *bbolt.DB) int {
 	return st.FreePageN + st.PendingPageN
 }
 
-// limitToSize limits the process's file size to path's size, which it
-// answers.
 func limitToSize(path string) (size int64, lift func() error, err error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -1068,10 +1042,8 @@ func limitToSize(path string) (size int64, lift func() error, err error) {
 	return fi.Size(), lift, err
 }
 
-// strandsWithoutFence proves the fixture on a bare engine at path, opened
-// with the store's engine options: a commit that takes reusable pages and
-// then panics at the failed grow, rolled back through the public Rollback,
-// leaves pages that a later commit's freelist misses.
+// Commit again on the same engine after rollback so its in-memory
+// freelist damage can reach disk. Reopen and require a consistency error.
 func strandsWithoutFence(path string) error {
 	e, err := bbolt.Open(path, 0o600, &bbolt.Options{
 		Logger: growPanics{quietEngineLogger()}, PreLoadFreelist: true, FreelistType: bbolt.FreelistMapType, InitialMmapSize: 1 << 30,
@@ -1130,17 +1102,14 @@ func strandsWithoutFence(path string) error {
 	return nil
 }
 
-// catchPanic runs f and answers the value it panicked with, nil for none.
 func catchPanic(f func()) (v any) {
 	defer func() { v = recover() }()
 	f()
 	return nil
 }
 
-// commitInterruptedAfterSpill runs in a child process: strandsWithoutFence
-// on a bare engine, then the same commit on the store at path, which must
-// answer ErrCommit with the panic and fence the open. The parent reopens
-// path and checks that a write strands no page.
+// Run in a child to isolate its file size limit. Keep the child alive
+// while the parent reopens so process exit cannot hide a leaked lock.
 func commitInterruptedAfterSpill(path string) error {
 	if err := strandsWithoutFence(filepath.Join(filepath.Dir(path), "bare.db")); err != nil {
 		return err

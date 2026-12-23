@@ -54,8 +54,7 @@ var (
 	batchDelay = 10 * time.Millisecond
 )
 
-// runnerHook, nil outside tests, is called once each runner holds the
-// writer and its group's members.
+// Test hook invoked after the runner acquires the writer and fixes membership.
 var runnerHook func()
 
 type groupState int
@@ -79,11 +78,11 @@ type batchCall struct {
 	ctx      context.Context
 	fn       func(*Tx) error
 	err      error
-	runErr   error // the last run's answer when it was poisoned
+	runErr   error
 	done     chan struct{}
-	wait     <-chan struct{} // the delivery a poisoning answer returns after, nil for none
-	fence    *fence          // the fence the runner found, which the call answers under its own ctx
-	panicked *PanicError     // its fn's panic in its last run
+	wait     <-chan struct{}
+	fence    *fence // the fence the runner found, which the call answers under its own ctx
+	panicked *PanicError
 	solo     bool
 	poisoned bool
 }
@@ -93,8 +92,6 @@ func (m *batchCall) answer(err error) {
 	close(m.done)
 }
 
-// join adds m to the forming group, starting one when none forms, and
-// makes a full group due.
 func (db *DB) join(m *batchCall) *group {
 	w := &db.writer
 	w.groupMu.Lock()
@@ -113,8 +110,8 @@ func (db *DB) join(m *batchCall) *group {
 	return g
 }
 
-// due is the group timer's transition; a group a filling call made due
-// first is left alone.
+// The timer can race the call that fills the group, so only a forming
+// group can start a runner here.
 func (db *DB) due(g *group) {
 	db.writer.groupMu.Lock()
 	defer db.writer.groupMu.Unlock()
@@ -131,8 +128,7 @@ func (db *DB) dueLocked(g *group) {
 	go db.run(g, db.hold(HolderMaintenance, "batch group"))
 }
 
-// withdraw removes m from g unless g's runner has started it; a forming
-// group left empty ends.
+// At groupStarted the runner owns the member slice. Withdrawal would race its use.
 func (db *DB) withdraw(g *group, m *batchCall) bool {
 	w := &db.writer
 	w.groupMu.Lock()
@@ -148,24 +144,18 @@ func (db *DB) withdraw(g *group, m *batchCall) bool {
 	return true
 }
 
-// runner is one group's run, kept where its clean-up can read it.
 type runner struct {
 	db      *DB
 	phys    *physical
-	current *batchCall   // the member whose fn is running
+	current *batchCall
 	pending []*batchCall // the members still in the run, in join order
 	solo    []*batchCall // failed members, sent to run alone once the group ends
 	held    bool
-	// delivering is set once the group's delivery runs: a Goexit from then
-	// on is a callback's, whose delivery answers the members.
+	// Set before delivery so runner cleanup cannot answer members twice.
 	delivering bool
 }
 
-// run is a group's runner: with the writer held it fixes the members,
-// answers each the fence on a fenced open, runs them in one engine
-// transaction, reruns the rest after a failure and commits once. A panic
-// in the runner goes on; its deferred clean-up handles a Goexit, which
-// leaves the body neither returned nor panicked.
+// Goexit bypasses both normal return and panic recovery, so its cleanup is deferred.
 func (db *DB) run(g *group, c *holder) {
 	r := &runner{db: db}
 	ended := false
@@ -182,6 +172,7 @@ func (db *DB) run(g *group, c *holder) {
 	}
 }
 
+// Take the writer before claiming members so queued calls can withdraw.
 func (r *runner) start(g *group) {
 	db := r.db
 	db.writer.lock <- struct{}{}
@@ -206,7 +197,6 @@ func (r *runner) start(g *group) {
 	r.runAll()
 }
 
-// dropEnded answers each member whose ctx has ended.
 func (r *runner) dropEnded() {
 	r.pending = slices.DeleteFunc(r.pending, func(m *batchCall) bool {
 		if err := m.ctx.Err(); err != nil {
@@ -248,8 +238,8 @@ func (r *runner) runAll() {
 	r.sendSolo()
 }
 
-// handOver gives d, once it has run, the pending members' answer err and
-// the failed members' solo runs: from here on d owns them.
+// Delivery answers pending members and unblocks solo runs even if a
+// callback exits its goroutine.
 func (r *runner) handOver(d *delivery, err error) {
 	d.then = func() {
 		r.answerPending(err)
@@ -258,9 +248,8 @@ func (r *runner) handOver(d *delivery, err error) {
 	r.delivering = true
 }
 
-// runMembers runs each pending member's fn over r.phys in join order and
-// answers the first that failed, nil when every run succeeded. A member
-// whose ctx ended before its fn runs leaves without a rollback.
+// A canceled member that has not run can leave without rolling back
+// the other members' writes.
 func (r *runner) runMembers() *batchCall {
 	for _, m := range slices.Clone(r.pending) {
 		if err := m.ctx.Err(); err != nil {
@@ -278,8 +267,8 @@ func (r *runner) runMembers() *batchCall {
 	return nil
 }
 
-// cutoff is the cancellation cutoff: the first member whose ctx has ended
-// once every run succeeded.
+// Recheck before commit because a later member can cancel one whose
+// writes are already staged.
 func cutoff(members []*batchCall) *batchCall {
 	for _, m := range members {
 		if m.ctx.Err() != nil {
@@ -289,9 +278,8 @@ func cutoff(members []*batchCall) *batchCall {
 	return nil
 }
 
-// fail removes a failed member: one whose ctx ended answers at once, its
-// run's poisoning answer when it was poisoned, else ctx.Err(); any other
-// runs alone once the group has ended.
+// A poisoned member whose context ends returns its poisoning error
+// after any preceding delivery.
 func (r *runner) fail(m *batchCall) {
 	r.remove(m)
 	if err := m.ctx.Err(); err != nil {
@@ -304,12 +292,10 @@ func (r *runner) fail(m *batchCall) {
 	r.solo = append(r.solo, m)
 }
 
-// errRolledBack answers the members of an attempt whose rollback after a
-// failed member panicked: their group run read staged writes of members
-// that never committed, so no member's own error answers for the store.
+// A member may have observed another member's uncommitted writes, so
+// its callback error cannot describe the store after a rollback panic.
 var errRolledBack = fmt.Errorf("%w: the rollback after a failed member panicked", ErrCommit)
 
-// rolledBack ends an attempt whose rollback after failed panicked with pe.
 func (r *runner) rolledBack(failed *batchCall, pe *PanicError) {
 	r.remove(failed)
 	failed.answer(rolledAnswer(failed, pe))
@@ -319,9 +305,8 @@ func (r *runner) rolledBack(failed *batchCall, pe *PanicError) {
 	r.pending = nil
 }
 
-// rolledAnswer is m's answer after its attempt's rollback panicked with
-// pe. An ended ctx answers first, poisoned or not, so no poisoning answer
-// carries an error of the group run.
+// After a rollback panic, cancellation masks errors from the discarded
+// member run.
 func rolledAnswer(m *batchCall, pe *PanicError) error {
 	switch {
 	case m.ctx.Err() != nil:
@@ -358,13 +343,9 @@ func (r *runner) sendSolo() {
 	r.solo = nil
 }
 
-// goexit is the runner's clean-up when its goroutine ends through
-// runtime.Goexit before the group's delivery runs. The transaction rolls
-// back under the writer. A delivery the commit step prepared answers the
-// members, on a library goroutine. Otherwise the current member, if any,
-// answers pe and gets no solo run, and every other waiting member runs
-// alone; a rollback panic joins pe and answers the others as rolledBack's
-// do.
+// Roll back any live transaction under the writer. Detach prepared
+// delivery so waiters still get their results. Answer the exiting
+// member directly so a solo retry cannot end its caller's goroutine.
 func (r *runner) goexit(pe *PanicError) {
 	// Deferred, so the members are answered even when the rollback ends
 	// the goroutine.
@@ -399,11 +380,7 @@ func (r *runner) goexit(pe *PanicError) {
 	}
 }
 
-// runMember runs m's fn in its own Tx over the group's transaction and
-// reports whether it failed. A panic is a failure, logged once since the
-// member's solo run may succeed and hide it, and repeated by that run in
-// its caller's goroutine, or kept for rolledAnswer when the attempt's
-// rollback panics; a Goexit passes on to the runner's clean-up.
+// Log a group callback panic because its solo run may succeed and hide it.
 func (r *runner) runMember(m *batchCall) bool {
 	t := r.db.newRun(m.ctx, r.phys, true)
 	defer t.read.end()

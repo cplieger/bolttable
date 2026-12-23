@@ -15,9 +15,9 @@ import (
 // ErrTxDone, and Read, Context, Op and Err answer the values they answered
 // before.
 type Tx struct {
-	fault   error // the first fault a mutation returned
+	fault   error
 	phys    *physical
-	clear   *txClear // what this transaction's Clear wrote; nil when it cleared nothing
+	clear   *txClear
 	op      Op
 	run     runState
 	read    ReadTx
@@ -42,8 +42,8 @@ type ReadTx struct {
 	fp     fingerprintKey // the file's, read once by the open or written by the birth
 }
 
-// newTx is a write transaction over p whose Context is ctx, already
-// marked.
+// newTx takes an already marked context so Tx.Context retains the
+// transaction marker used to reject reentrant calls.
 func newTx(ctx context.Context, p *physical, s *Schema) *Tx {
 	return &Tx{phys: p, read: ReadTx{ctx: ctx, tx: p.tx, schema: s, state: new(txState)}}
 }
@@ -52,8 +52,6 @@ func newReadTx(ctx context.Context, tx *bbolt.Tx, s *Schema) *ReadTx {
 	return &ReadTx{ctx: ctx, tx: tx, schema: s, state: new(txState)}
 }
 
-// end ends the transaction for every later call, once the calls in
-// progress have returned.
 func (r *ReadTx) end() { r.state.end() }
 
 // Declarations returns the declaration digest of every namespace the
@@ -82,10 +80,8 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 	return out, nil
 }
 
-// guardRead runs read, which makes only engine calls and copies, and
-// answers ErrReadFault for a memory fault in it and ErrInvalidFile for
-// any other panic: the engine panics on a page it cannot use, such as one
-// of no valid type.
+// Catch engine panics during page traversal. Keep application code
+// outside this guard because it reports panics as file errors.
 func guardRead[T any](read func() (T, error)) (T, error) {
 	var v T
 	var err error

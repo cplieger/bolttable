@@ -91,7 +91,6 @@ type Canonical[V any] interface {
 	Canonical() V
 }
 
-// jsonCodec is JSON's codec; revision is the app's part of its revision.
 type jsonCodec[V any] struct {
 	descErr   error
 	built     map[string]builtMember
@@ -135,7 +134,6 @@ const (
 	libraryPrefix = libraryName + "."
 )
 
-// checkFormat answers the rule an app-supplied format breaks, or "".
 func checkFormat(f string) string {
 	switch {
 	case f == "" || len(f) > maxFormat || strings.IndexFunc(f, notFormatChar) >= 0:
@@ -150,10 +148,8 @@ func notFormatChar(r rune) bool {
 	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
 }
 
-// checkRevision answers the rule a declared revision breaks, or "". A
-// library codec reports the declared revision joined to its own with '+',
-// which this rule keeps out of every declared one, so the join is
-// unambiguous.
+// Exclude '+' from declared revisions so composite revisions split
+// unambiguously.
 func checkRevision(r string) string {
 	if len(r) > maxRevision || strings.IndexFunc(r, notRevisionChar) >= 0 {
 		return "a revision is 0 to 64 bytes of ASCII letters, digits, '.', '-' and '_'"
@@ -165,9 +161,8 @@ func notRevisionChar(r rune) bool {
 	return notFormatChar(r) && (r < 'A' || r > 'Z')
 }
 
-// checkKeyCodec answers why DefineTable refuses k, or "". The class is the
-// dynamic type alone: an app type embedding a library codec inherits its
-// methods, unexported ones included, so only a type switch tells them apart.
+// Embedding promotes even unexported methods. Match concrete types
+// so app wrappers cannot inherit the library codec exemption.
 func checkKeyCodec[K any](k KeyCodec[K]) string {
 	switch c := any(k).(type) {
 	case nil:
@@ -183,7 +178,6 @@ func checkKeyCodec[K any](k KeyCodec[K]) string {
 	return codecRule("key", k.Format(), k.Revision())
 }
 
-// checkValueCodec answers why DefineTable refuses v, or "".
 func checkValueCodec[V any](v Codec[V]) string {
 	switch c := any(v).(type) {
 	case nil:
@@ -206,7 +200,6 @@ func checkValueCodec[V any](v Codec[V]) string {
 	return codecRule("value", v.Format(), v.Revision())
 }
 
-// codecRule checks an app-supplied format and declared revision.
 func codecRule(which, format, revision string) string {
 	if r := checkFormat(format); r != "" {
 		return fmt.Sprintf("%s codec format %q: %s", which, format, r)

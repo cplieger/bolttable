@@ -111,7 +111,6 @@ func mustDelete(t *testing.T, f *fixture, k uint64) bool {
 	return deleted
 }
 
-// storedRow answers the bytes stored at the encoded key in tb.
 func storedRow(t *testing.T, db *bolttable.DB, tb bolttable.TableRef, key []byte) ([]byte, bool) {
 	t.Helper()
 	var v []byte
@@ -151,8 +150,6 @@ func wantEntries(t *testing.T, what string, got []bolttable.StoredEntry, want ..
 	}
 }
 
-// putThroughIndex puts row 7 into a table whose only index is by_x over
-// fn, and answers row 7's fingerprint with the Put's error.
 func putThroughIndex(t *testing.T, fn func(uint64, *user) ([]bolttable.Entry, error)) (fp string, err error) {
 	t.Helper()
 	var users *bolttable.Table[uint64, user]
@@ -171,23 +168,19 @@ func nilEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 	return []bolttable.Entry{{Key: []byte((*m)[v.Name])}}, nil
 }
 
-// sitedPanicLine is the line sitedPanicEntries panics on, which
-// sitedPanicValue records from its caller's frame.
+// Capture the panic line from the caller's frame so edits above the
+// panic do not make the expected trace stale.
 var sitedPanicLine int
 
 func sitedPanicEntries(uint64, *user) ([]bolttable.Entry, error) { panic(sitedPanicValue()) }
 
-// sitedPanicValue records its caller's line as sitedPanicLine and answers
-// the value to panic with.
 func sitedPanicValue() string {
 	_, _, sitedPanicLine, _ = runtime.Caller(1)
 	return "sited panic"
 }
 
-// TestPanicTraceStartsAtThePanickingLine pins Trace's first line to the
-// panicking function, its file's base name and the line that panicked, and
-// every line to "function file:line" with a base file name and no frame of
-// package runtime.
+// TestPanicTraceStartsAtThePanickingLine checks that the trace identifies
+// the panic site while omitting directory paths.
 func TestPanicTraceStartsAtThePanickingLine(t *testing.T) {
 	_, err := putThroughIndex(t, sitedPanicEntries)
 	pe, ok := errors.AsType[*bolttable.PanicError](err)
@@ -243,8 +236,6 @@ func TestExtractorBufferReuse(t *testing.T) {
 	wantClean(t, db)
 }
 
-// emptyCodec stores a user with no name as zero bytes and any other as
-// its name; it appends nothing to dst for an empty one.
 type emptyCodec struct{}
 
 func (emptyCodec) Format() string   { return "dev.app.empty" }
@@ -363,8 +354,6 @@ func TestTwoProjectionsForOneKeyIsAFault(t *testing.T) {
 	}
 }
 
-// bucketWrites records the bucket of every pipeline write until the test
-// ends.
 func bucketWrites(t *testing.T) *[]string {
 	t.Helper()
 	var got []string
@@ -480,8 +469,6 @@ func TestFreshDecode(t *testing.T) {
 	wantClean(t, db)
 }
 
-// limitFixture is a table keyed by BytesKey with a unique index whose
-// key is the row's Name, a zero-byte one included.
 func limitFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user]) {
 	t.Helper()
 	var tb *bolttable.Table[[]byte, user]
@@ -579,7 +566,6 @@ func wantCorrupt(t *testing.T, what string, err error, kind bolttable.CorruptWha
 	wantCorruptIn(t, what, err, "users", kind, index, fp)
 }
 
-// wantCorruptIn is wantCorrupt for a *CorruptError of table app.<table>.
 func wantCorruptIn(t *testing.T, what string, err error, table string, kind bolttable.CorruptWhat, index, fp string) {
 	t.Helper()
 	ce, ok := errors.AsType[*bolttable.CorruptError](err)
@@ -695,8 +681,8 @@ func TestDeleteWithMissingEntryRemovesNothingElse(t *testing.T) {
 	})
 }
 
-// keepKey appends into dst and keeps the slice it returned, which the
-// test rewrites after Put returns.
+// Keep the encoder buffer so the test can overwrite it after Put and
+// before commit to detect aliasing.
 type keepKey struct{ kept *[]byte }
 
 func (keepKey) Format() string   { return "dev.app.keep-key" }
@@ -707,7 +693,6 @@ func (c keepKey) AppendKey(dst []byte, k uint64) []byte {
 }
 func (keepKey) ParseKey(b []byte) (uint64, error) { return binary.BigEndian.Uint64(b), nil }
 
-// keepValue appends a user's JSON into dst and keeps the result.
 type keepValue struct{ kept *[]byte }
 
 func (keepValue) Format() string   { return "dev.app.keep-value" }
@@ -722,8 +707,8 @@ func (keepValue) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.keep"))
 }
 
-// sharedKey and sharedValue return one internal buffer they rewrite on
-// every call.
+// Reuse encoder buffers so a later Put can expose aliasing of an
+// earlier Put's bytes.
 type sharedKey struct{ buf *[]byte }
 
 func (sharedKey) Format() string   { return "dev.app.shared-key" }
@@ -800,7 +785,6 @@ func TestCodecBufferOwnership(t *testing.T) {
 	})
 }
 
-// copiedPut answers a Put of k into a fresh store over the two codecs.
 func copiedPut[K any](kc bolttable.KeyCodec[K], k K, vc bolttable.Codec[user]) func(t *testing.T) error {
 	return func(t *testing.T) error {
 		var tb *bolttable.Table[K, user]
@@ -850,8 +834,6 @@ func ownership(t *testing.T, kc bolttable.KeyCodec[uint64], vc bolttable.Codec[u
 	wantClean(t, db)
 }
 
-// refusingCodec writes a user's JSON and refuses every decode, its own
-// bytes included.
 type refusingCodec struct{}
 
 func (refusingCodec) Format() string   { return "dev.app.refusing" }
@@ -865,13 +847,12 @@ func (refusingCodec) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.refusing"))
 }
 
-// failingCodec refuses to encode.
 type failingCodec struct{ refusingCodec }
 
 func (failingCodec) Append([]byte, *user) ([]byte, error) { return nil, errors.New("cannot encode") }
 
-// located is a row whose Secret JSON never stores and whose When an
-// extractor reads in its location.
+// Secret is omitted from JSON so an extractor can reveal whether it
+// received the caller's value or the decoded row.
 type located struct {
 	When   time.Time `json:"when"`
 	Secret string    `json:"-"`
@@ -930,7 +911,6 @@ func TestCanonicalMatchesStoredRow(t *testing.T) {
 	}
 }
 
-// locatedApp is an app codec for located.
 type locatedApp struct{}
 
 func (locatedApp) Format() string   { return "dev.app.located" }
@@ -944,9 +924,8 @@ func (locatedApp) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.located"))
 }
 
-// canonicalCase checks that Canonical(k, v), called with no transaction
-// open, is the key ParseKey reads from the stored key and the value Decode
-// reads from the stored value after a Put of k and v.
+// Use the codec on the stored encoding so the expected result is
+// independent of the pipeline's canonical-row helper.
 func canonicalCase[K any](t *testing.T, name string, kc bolttable.KeyCodec[K], k K, vc bolttable.Codec[located], v located) {
 	t.Helper()
 	var tb *bolttable.Table[K, located]
@@ -1016,8 +995,8 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 			return []bolttable.Entry{{Key: []byte(k.Location().String())}}, nil
 		})
 	})
-	// A named zone no host uses: encoding/json keeps only its offset, so
-	// the stored row reads back in a location named by none (time.Parse).
+	// time.Time's JSON stores the offset. A synthetic zone name makes
+	// the decoded location distinguishable from the caller's.
 	when := time.Date(2026, 12, 10, 21, 0, 0, 0, time.FixedZone("Away", 3*3600+1800))
 	v := located{When: when, Secret: "hidden", Name: "n"}
 	var stored located
@@ -1115,7 +1094,6 @@ func indexDiagnostics(t *testing.T) ([]error, []string) {
 	return []error{err}, logged
 }
 
-// markedStore is newFixture under o.
 func markedStore(t *testing.T, o bolttable.Options) *fixture { return fixtureWith(t, o) }
 
 func putOverMarkedRow(t *testing.T, marker string, logger *slog.Logger) error {
@@ -1167,9 +1145,8 @@ func danglingMarkedEntry(t *testing.T, marker string, logger *slog.Logger) error
 	return update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Email: marker}) })
 }
 
-// fingerprintWriteArm reaches each file's key through a write's
-// *CorruptError: one key in two files gives two fingerprints, and one
-// file before and after a reopen gives one.
+// Compare the same stored key across files and after reopen to exercise
+// file-scoped, persistent fingerprints.
 func fingerprintWriteArm(t *testing.T) {
 	corruptKey := func(f *fixture) string {
 		err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{}) })

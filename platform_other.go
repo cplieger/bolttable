@@ -10,8 +10,6 @@ import (
 	"os"
 )
 
-// errUnsupportedPlatform answers every entry point on a system other than
-// Linux, which is the only one bolttable opens a store on.
 var errUnsupportedPlatform = fmt.Errorf("bolttable: stores open on Linux only: %w", errors.ErrUnsupported)
 
 func releaseEngineFile(*os.File) {}

@@ -8,11 +8,7 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// corruptProducerCase is one arm of TestCorruptErrorProducers: run drives
-// one call over one kind of damage and answers its error, which must be a
-// *CorruptError holding want's fields; want.Subject nil means the error's
-// Subject must be empty. A unit that adds a producer appends its arm from
-// its own test file's init function.
+// A nil want.Subject requires an empty subject in the returned error.
 type corruptProducerCase struct {
 	run  func(t *testing.T) (want bolttable.CorruptError, err error)
 	name string

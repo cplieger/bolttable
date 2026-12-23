@@ -5,26 +5,24 @@ import (
 	"encoding/binary"
 )
 
-// coreSection is the feature section of the namespace kind, tables,
-// codecs and descriptors. A section this build does not know is kept as
-// stored: a package that changes a section's entry layout takes a new
-// section name, so an older build never reads an entry it cannot split.
+// Keep this name stable because manifest readers require a core section.
 const coreSection = "core"
 
-// section is one feature section: its scoped entries' framing as stored,
-// each entry a scope (a table ID, or "" for the namespace) and a body.
+// Give incompatible extension bodies new section names so readers can
+// preserve them as unknown. Keep the framing checked by splitEntries.
+// A scope is a table ID, or the empty string for the namespace.
 type section struct {
 	name string
 	body []byte // a count, then each entry's scope and body, by scope
 }
 
-// scopedEntry is one entry of a section.
 type scopedEntry struct {
 	scope string
 	body  []byte
 }
 
-// appendEntries frames entries, which are in scope order.
+// Supply entries in strictly increasing scope order so splitEntries
+// accepts the encoded section.
 func appendEntries(b []byte, entries []scopedEntry) []byte {
 	b = appendCount(b, len(entries))
 	for _, e := range entries {
@@ -34,8 +32,6 @@ func appendEntries(b []byte, entries []scopedEntry) []byte {
 	return b
 }
 
-// splitEntries reads a section body, refusing a scope out of order or
-// repeated and bytes after the last entry.
 func splitEntries(body []byte) ([]scopedEntry, bool) {
 	r := byteReader{b: body}
 	n := r.count()
@@ -52,9 +48,8 @@ func splitEntries(body []byte) ([]scopedEntry, bool) {
 
 func appendBytes(b, v []byte) []byte { return append(appendCount(b, len(v)), v...) }
 
-// byteReader reads the stored encoding: minimal unsigned varints and
-// length-delimited strings. The first fault sets bad and every later
-// read answers zero.
+// A failed read leaves bad set so end rejects the record even when
+// zero-valued fields would otherwise look valid.
 type byteReader struct {
 	b   []byte
 	bad bool
@@ -70,8 +65,8 @@ func (r *byteReader) uvarint() uint64 {
 	return v
 }
 
-// count reads a count or length no larger than the bytes left, so a
-// damaged value never sizes an allocation.
+// Bound counts and lengths by the remaining bytes so corrupt data
+// cannot supply an unchecked allocation size.
 func (r *byteReader) count() int {
 	v := r.uvarint()
 	if v > uint64(len(r.b)) {
@@ -103,7 +98,6 @@ func (r *byteReader) byte1() byte {
 	return v
 }
 
-// flag reads a one-byte bit, 0 or 1.
 func (r *byteReader) flag() bool {
 	v := r.byte1()
 	if v > 1 {
@@ -122,7 +116,6 @@ func (r *byteReader) uint64BE() uint64 {
 	return v
 }
 
-// end reports whether every read succeeded and no byte is left.
 func (r *byteReader) end() bool { return !r.bad && len(r.b) == 0 }
 
 func appendCount(b []byte, n int) []byte { return binary.AppendUvarint(b, uint64(n)) } //nolint:gosec // G115: a length or count is never negative

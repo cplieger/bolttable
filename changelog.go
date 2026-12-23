@@ -54,7 +54,6 @@ var (
 	logBucket   = []byte("log")
 )
 
-// revLimit bounds every stored revision: a revision stays below 2^63.
 const revLimit = 1 << 63
 
 // head is the head record: the newest committed revision and the newest
@@ -65,9 +64,6 @@ func headFault() *CorruptError {
 	return &CorruptError{Namespace: libraryName, Record: LibraryHead, What: CorruptRecord}
 }
 
-// readHead reads the head record of tx, zero when absent; a record that
-// is not 16 bytes, at or above 2^63, or whose lastmark is above its head
-// is damaged.
 func readHead(tx *bbolt.Tx) (head, error) {
 	b := tx.Bucket(libraryBucket).Get(headKeyName)
 	if b == nil {
@@ -83,8 +79,8 @@ func readHead(tx *bbolt.Tx) (head, error) {
 	return h, nil
 }
 
-// reserve answers the revision after the last one p reserved, reading the
-// head once per physical transaction.
+// Reserve from the cached head. Only writing the log entry and head
+// record advances it.
 func (p *physical) reserve() (uint64, error) {
 	if !p.headRead {
 		var h head
@@ -99,8 +95,6 @@ func (p *physical) reserve() (uint64, error) {
 	return p.head.rev + 1, nil
 }
 
-// logChange writes c's kind-0 entry, moves the head to c.Rev and runs
-// the commit's trim.
 func (p *physical) logChange(c *Change) error {
 	return guardFault("change log", func() error {
 		lib := p.tx.Bucket(libraryBucket)
@@ -121,10 +115,8 @@ func (p *physical) logChange(c *Change) error {
 	})
 }
 
-// trimFirst is the commit's trim after p logged rev: the first stored
-// entry goes when it is at or below rev − keep, so one logged revision
-// deletes at most one entry and the log stays contiguous from its first
-// key, whatever retention an earlier open kept.
+// Trim from the front to keep the log contiguous. Limit each appended
+// revision to one deletion because the trim worker handles retention cuts.
 func (p *physical) trimFirst(lb *bbolt.Bucket, rev uint64) error {
 	if rev <= p.keep {
 		return nil
@@ -146,9 +138,7 @@ const (
 	entryMark   byte = 1
 )
 
-// encodeEntry is an app commit's log entry: kind 0, then the subject
-// count and the subjects, then the mark count and the marks, each count
-// an unsigned varint and each item length-delimited by one.
+// This layout is stored on disk and must remain readable by decodeEntry.
 func encodeEntry(c *Change) []byte {
 	b := binary.AppendUvarint([]byte{entryCommit}, uint64(len(c.Subjects)))
 	for _, s := range c.Subjects {
@@ -161,8 +151,6 @@ func encodeEntry(c *Change) []byte {
 	return b
 }
 
-// checkSubject applies the subject rules against s: the prefix of a
-// declared non-silent table, then 1 byte to the engine's key limit.
 func (s *Schema) checkSubject(sub Subject) error {
 	if len(sub) == 0 {
 		return fmt.Errorf("%w: an empty subject", ErrMisuse)
@@ -181,8 +169,6 @@ func (s *Schema) checkSubject(sub Subject) error {
 	return nil
 }
 
-// logMark writes a reserved mark's kind-1 entry at the next revision D,
-// moves the head to (D, D) and runs the commit's trim.
 func (p *physical) logMark() error {
 	rev, err := p.reserve()
 	if err != nil {

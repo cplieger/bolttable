@@ -43,14 +43,10 @@ func init() {
 	storedBytesCases = append(storedBytesCases, storedBytesCase{name: "a replaced stamp record holding marked bytes", run: markedStampRecord})
 }
 
-// stampMS is t as the stamp rule reads it: UTC, truncated to the
-// millisecond.
 func stampMS(t time.Time) time.Time { return time.UnixMilli(t.UnixMilli()).UTC() }
 
 var stampBase = time.Date(2026, 12, 11, 12, 0, 0, 123456789, time.UTC)
 
-// stampOnce commits one Update that binds now and stamps, and answers the
-// stamp.
 func stampOnce(t *testing.T, db *bolttable.DB, now time.Time) time.Time {
 	t.Helper()
 	var at time.Time
@@ -67,7 +63,6 @@ func stampOnce(t *testing.T, db *bolttable.DB, now time.Time) time.Time {
 	return at
 }
 
-// stampRecord answers the stamp record db's file holds.
 func stampRecord(t *testing.T, db *bolttable.DB) ([]byte, bool) {
 	t.Helper()
 	var b []byte
@@ -93,7 +88,6 @@ func putRecord(t *testing.T, db *bolttable.DB, b []byte) {
 
 func recordOf(ms int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(ms)) }
 
-// reopen closes db and opens path again under schema s with o.
 func reopen(t *testing.T, db *bolttable.DB, path string, s *bolttable.Schema, o bolttable.Options) *bolttable.DB {
 	t.Helper()
 	closeDB(t, db)
@@ -390,7 +384,7 @@ func TestSetOpRules(t *testing.T) {
 	cases := []struct {
 		misuse func(tx *bolttable.Tx) error
 		name   string
-		names  string // a word the refusal's text holds
+		names  string
 	}{
 		{name: "a second SetOp", misuse: func(tx *bolttable.Tx) error {
 			if err := tx.SetOp(bolttable.Op{Now: stampBase}); err != nil {
@@ -482,8 +476,6 @@ func TestBatchRerunHasNoOp(t *testing.T) {
 	}
 }
 
-// stampStore creates a fixture, writes b as its stamp record and reopens
-// it under logger, answering the reopened store.
 func stampStore(t *testing.T, b []byte, logger *slog.Logger) (*fixture, *bolttable.DB) {
 	t.Helper()
 	f := &fixture{}
@@ -645,7 +637,6 @@ func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
 	}
 }
 
-// readSchema is a fresh schema declaring the fixture's tables.
 func readSchema(t *testing.T) *bolttable.Schema {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -653,8 +644,8 @@ func readSchema(t *testing.T) *bolttable.Schema {
 	return s
 }
 
-// markedStampRecord reopens a store whose stamp record is the marker,
-// which is not 8 bytes, so the open logs its replacement.
+// Use a marker whose length differs from eight bytes so the open takes
+// the malformed-record logging path.
 func markedStampRecord(t *testing.T, marker string, logger *slog.Logger) error {
 	_, db := stampStore(t, []byte(marker), logger)
 	return db.View(t.Context(), func(r *bolttable.ReadTx) error {

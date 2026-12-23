@@ -11,14 +11,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// storedMarker is the value the diagnostics arms place in rows, errors and
-// panic values; no library-built text may hold it in any encoding.
+// Keep the raw, hex, standard base64, and unpadded URL-safe base64 forms
+// of this marker out of error messages and log attributes.
 const storedMarker = "stored-row-marker"
 
-// diagnosticsCase is one arm of TestCallbackDiagnosticsCarryNoValues. run
-// drives the case over data holding storedMarker and returns every error the
-// calls answered and every attribute value a captured log record carried,
-// as text; it asserts itself that errors.As still reaches the causes.
+// diagnosticsCase lets the redaction test check rendered text separately
+// from any assertions on the underlying errors.
 type diagnosticsCase struct {
 	name string
 	run  func(*testing.T) (answers []error, logged []string)
@@ -26,7 +24,6 @@ type diagnosticsCase struct {
 
 const panicSite = "app.extract extract.go:12"
 
-// markedPanic is a recovered panic whose value quotes a row.
 func markedPanic() *bolttable.PanicError {
 	return &bolttable.PanicError{
 		Value: "row " + storedMarker,
@@ -34,8 +31,7 @@ func markedPanic() *bolttable.PanicError {
 	}
 }
 
-// diagnosticsCases is every arm. A unit that produces a diagnostic appends
-// its arms from its own test file's init function.
+// Register cases in init so the shared redaction test sees them in any test order.
 var diagnosticsCases = []diagnosticsCase{
 	{"returned error", func(t *testing.T) ([]error, []string) {
 		appErr := errors.New("app")

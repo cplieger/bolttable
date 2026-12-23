@@ -20,20 +20,16 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// tenantDir is the name of the directory every refusal below runs under:
-// shaped like a deployment's secret, so no error may carry it.
+// tenantDir is a marker for detecting caller-directory leaks in errors.
 const tenantDir = "s3cr3t-tenant"
 
-// refusal is one refusal a caller can meet, driven on a store at
-// <tmp>/s3cr3t-tenant/app.db.
 type refusal struct {
 	name  string
 	check bolttable.FileCheck
-	path  string // the *FileError's Path(): relative to the data file's directory, "" for the data file
+	path  string // relative to data directory, empty for data file
 	drive func(t *testing.T, path string) error
 }
 
-// tenantStore answers a fresh data path under a directory named tenantDir.
 func tenantStore(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), tenantDir)
@@ -43,7 +39,6 @@ func tenantStore(t *testing.T) string {
 	return filepath.Join(dir, "app.db")
 }
 
-// createAt creates a store at path and closes it.
 func createAt(t *testing.T, path string) {
 	t.Helper()
 	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
@@ -71,7 +66,6 @@ func readTenant(t *testing.T, path string) error {
 	return err
 }
 
-// underLock runs fn under a Lock of path and releases it.
 func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) error {
 	t.Helper()
 	l, err := bolttable.TryLockPath(path, nil)
@@ -86,7 +80,6 @@ func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) erro
 	return fn(l)
 }
 
-// privateOf answers the private directory of a data path.
 func privateOf(path string) string {
 	return filepath.Join(filepath.Dir(path), bolttable.PrivateDirName(filepath.Base(path)))
 }
@@ -111,7 +104,6 @@ func chmod(t *testing.T, path string, m os.FileMode) {
 
 var private = bolttable.PrivateDirName("app.db")
 
-// refusals is every refusal of the module's file handling.
 var refusals = []refusal{
 	{"Open of a missing data file", bolttable.FileData, "", func(t *testing.T, path string) error {
 		return openTenant(t, path)
@@ -253,11 +245,9 @@ var refusals = []refusal{
 	}},
 }
 
-// TestRefusalsNamePathsRelativeToTheDataFile drives every refusal under a
-// directory named like a secret: no rendering of the error, nor of any
-// error errors.As reaches below it, carries the caller's directory, and
-// the *FileError names only a file bolttable derived, relative to the
-// data file's directory.
+// TestRefusalsNamePathsRelativeToTheDataFile allows derived relative
+// names and requires the caller's directory to stay redacted throughout
+// the error tree.
 func TestRefusalsNamePathsRelativeToTheDataFile(t *testing.T) {
 	for _, r := range refusals {
 		t.Run(r.name, func(t *testing.T) {
@@ -275,10 +265,8 @@ func TestRefusalsNamePathsRelativeToTheDataFile(t *testing.T) {
 	}
 }
 
-// TestPathFreeTakesFilesafeNamesOut hands the reduction filesafe's own
-// errors, which answer an absolute name through Name and wrap the
-// system's path errors, and checks that no name is left while each still
-// matches its sentinel.
+// TestPathFreeTakesFilesafeNamesOut requires a path in each input error
+// so a path-free result actually exercises redaction.
 func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), tenantDir)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -318,8 +306,7 @@ func TestPathFreeTakesFilesafeNamesOut(t *testing.T) {
 	}
 }
 
-// TestPathFreeKeepsAShortRead reads past the end of a file, as a page
-// check of a cut file does, and requires the end of file itself.
+// Require io.EOF itself so page checks retain the short-read cause.
 func TestPathFreeKeepsAShortRead(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), tenantDir)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -336,7 +323,6 @@ func TestPathFreeKeepsAShortRead(t *testing.T) {
 	}
 }
 
-// eachInTree calls fn on err and on every error errors.As reaches below it.
 func eachInTree(err error, fn func(error)) {
 	if err == nil {
 		return
@@ -352,11 +338,8 @@ func eachInTree(err error, fn func(error)) {
 	}
 }
 
-// assertRendersNoTenant fails when Error, json.Marshal or any fmt verb of
-// err, of a copy of it or of a copy in an unexported field holds
-// tenantDir: each can walk the struct, the last without calling Format.
-// It also fails when err is an operating system error that carries a
-// path, or answers a name through a Name method, as filesafe's errors do.
+// Format error copies, including a copy in an unexported field, to catch
+// path text that ordinary formatting can hide behind Format methods.
 func assertRendersNoTenant(t *testing.T, err error) {
 	t.Helper()
 	free := func(what, s string) {
@@ -387,18 +370,12 @@ func assertRendersNoTenant(t *testing.T, err error) {
 	}
 }
 
-// failure is one error a caller can meet that names no file of its own:
-// a check of the data file's pages, the engine's open, commit or close, a
-// copy, or a free-space or filesystem read, driven on a store at
-// <tmp>/s3cr3t-tenant/app.db.
 type failure struct {
 	name  string
 	want  error
 	drive func(t *testing.T, path string) error
 }
 
-// failingReader serves r and fails every read at or past from as reading
-// the file at path fails.
 type failingReader struct {
 	r    io.ReaderAt
 	from int64
@@ -412,8 +389,8 @@ func (f failingReader) ReadAt(b []byte, off int64) (int, error) {
 	return f.r.ReadAt(b, off)
 }
 
-// failEngineOpen makes the engine's open take its file, close it and
-// answer what returns; what may panic.
+// Close the file before invoking the hook so a panic leaves no open
+// descriptor.
 func failEngineOpen(t *testing.T, what func(path string) error) {
 	t.Helper()
 	t.Cleanup(bolttable.SetEngineOpen(func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error) {
@@ -426,8 +403,6 @@ func failEngineOpen(t *testing.T, what func(path string) error) {
 	}))
 }
 
-// updateFailing answers an Update of a store created at path whose engine
-// commit answers cause, checking that it matches ErrCommit.
 func updateFailing(t *testing.T, path string, cause error) error {
 	t.Helper()
 	createAt(t, path)
@@ -440,7 +415,6 @@ func updateFailing(t *testing.T, path string, cause error) error {
 	return err
 }
 
-// takeCopyOf answers a TakeCopy of a store created at path.
 func takeCopyOf(t *testing.T, path string) error {
 	t.Helper()
 	createAt(t, path)
@@ -450,10 +424,8 @@ func takeCopyOf(t *testing.T, path string) error {
 	})
 }
 
-// pathFreeFailures is every failure that names no file of the caller's own, each
-// with the error it matches. The engine's errors are shaped as bbolt
-// v1.5.1 builds them: an *fs.PathError naming the absolute file it
-// opened, wrapped or formatted as text.
+// Use wrapped and text-only path errors so redaction is exercised both
+// in the error chain and in a failure's message.
 var pathFreeFailures = []failure{
 	{"Open of a file whose meta pages are not the engine's", bolttable.ErrInvalidFile, func(t *testing.T, path string) error {
 		createAt(t, path)
@@ -692,9 +664,8 @@ type closeFaults []error
 func (c closeFaults) Error() string   { return errors.Join(c...).Error() }
 func (c closeFaults) Unwrap() []error { return c }
 
-// syncFailure is shaped as filesafe's *WriteError for a failed sync: its
-// text names no file, Name answers the file, and it wraps the operating
-// system's error.
+// Model a filesafe sync WriteError (v1.3.0-dev.16, errors.go) so the
+// test exercises a path exposed by Name even when Error hides it.
 type syncFailure struct {
 	name string
 	err  error
@@ -708,10 +679,8 @@ func (e *syncFailure) Error() string {
 func (e *syncFailure) Name() string  { return e.name }
 func (e *syncFailure) Unwrap() error { return e.err }
 
-// TestFailuresNameNoPath drives every failure that names no file of the
-// caller's own under a directory named like a secret: each matches its
-// error, and no rendering of it, nor of any error errors.As reaches below
-// it, carries the caller's directory.
+// TestFailuresNameNoPath checks that preserving the error match leaves
+// the caller's directory redacted throughout the error tree.
 func TestFailuresNameNoPath(t *testing.T) {
 	for _, f := range pathFreeFailures {
 		t.Run(f.name, func(t *testing.T) {

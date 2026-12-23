@@ -12,11 +12,7 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// fuzzFile lays out a file of size bytes as bbolt v1.5.1 does: both meta
-// pages recording ps, root, freelist and pgid, a freelist page header with
-// flags, count, overflow and its first slot, then IDs from id upwards, and
-// a root page header with rootFlags and rootCount. Page 1's meta goes
-// first, so a page too small for a meta cannot overwrite page 0's.
+// Write meta page 1 first so overlapping meta pages leave page 0 intact.
 func fuzzFile(ps uint32, root, freelist, pgid uint64, flags, count uint16, overflow uint32, first, id uint64, rootFlags, rootCount, size uint16) []byte {
 	data := make([]byte, size)
 	for _, txid := range []uint64{1, 0} {
@@ -64,13 +60,9 @@ func fuzzFile(ps uint32, root, freelist, pgid uint64, flags, count uint16, overf
 	return data
 }
 
-// assertBoltWalks fails the test when bbolt panics, faults or reads out of
-// range opening data, loading its synced freelist or reading every bucket and
-// record, the reads after mapping that CheckPages vouches for. An error
-// bbolt returns is its own refusal. A file with no synced freelist opens
-// without the preload: bbolt rebuilds that freelist in a goroutine the
-// fault guard does not cover, and its panic escapes Open with the file
-// still mapped and open (v1.5.1 db.go loadFreelist, freepages).
+// Preload only a stored freelist. In bbolt v1.5.1, rebuilding an absent
+// freelist uses a goroutine outside this test's panic guard
+// (db.go, loadFreelist and freepages).
 func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -106,10 +98,8 @@ func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 	})
 }
 
-// FuzzCheckPages: whatever the stored bytes, the check answers without
-// panicking, bbolt opens and reads a file it accepts without panicking,
-// and that file's high-water mark fits its length and its freelist, when
-// it has one, lies inside that mark.
+// Check accepted files with a separate bbolt open to catch panics in
+// open or traversal. Walk only if bbolt opens the file.
 func FuzzCheckPages(f *testing.F) {
 	const noFreelist = ^uint64(0)
 	f.Add(uint32(4096), uint64(3), uint64(2), uint64(4), uint16(freelistFlag), uint16(0), uint32(0), uint64(0), uint64(3), uint16(leafFlag), uint16(0), uint16(16384))

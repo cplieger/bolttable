@@ -5,7 +5,6 @@ import (
 	"fmt"
 )
 
-// DriftFlagged reports whether c's drift flag is set in r's snapshot.
 func DriftFlagged[K, V any](r *ReadTx, c *Counter[K, V]) bool {
 	return c.def.flagged(tableBucket(r.tx, c.def.table).Bucket(countersBucket))
 }
@@ -19,8 +18,8 @@ func StoredTotal[K, V any](r *ReadTx, c *Counter[K, V]) (int64, bool) {
 	return int64(binary.BigEndian.Uint64(v)), true
 }
 
-// CheckIndexes is CheckStructure's index half: each index bucket of every
-// table holds exactly the entries the table's rows produce.
+// Run CheckStructure's index checks so repair tests can verify indexes
+// with stale stored counter totals.
 func CheckIndexes(r *ReadTx) error {
 	for _, d := range r.schema.tables {
 		tb := tableBucket(r.tx, d)
@@ -43,7 +42,6 @@ func DeleteRawRow(tx *Tx, t TableRef, key []byte) error {
 	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Delete(key)
 }
 
-// CounterNamed answers t's counter called name, nil for none.
 func CounterNamed[K, V any](t *Table[K, V], name string) *Counter[K, V] {
 	for _, c := range t.def.counters {
 		if c.name == name {
@@ -53,7 +51,6 @@ func CounterNamed[K, V any](t *Table[K, V], name string) *Counter[K, V] {
 	return nil
 }
 
-// SetDriftFlag sets c's drift flag in its table's counters bucket.
 func SetDriftFlag[K, V any](tx *Tx, c *Counter[K, V]) error {
 	tx.phys.writes++
 	return tableBucket(tx.read.tx, c.def.table).Bucket(countersBucket).Put(c.def.flagKey(), []byte{})

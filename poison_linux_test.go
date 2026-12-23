@@ -52,7 +52,6 @@ func init() {
 	)
 }
 
-// faultCodec is JSON that refuses to encode a user named "codec-error".
 type faultCodec struct{}
 
 var errCodecRefuses = errors.New("codec refuses")
@@ -73,8 +72,6 @@ func (faultCodec) Schema() bolttable.Descriptor {
 
 var errIndexRefuses = errors.New("index refuses")
 
-// faultEntries indexes a user's email, and fails for the names
-// "index-error" and "index-panic".
 func faultEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 	switch v.Name {
 	case "index-error":
@@ -90,8 +87,6 @@ func faultEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 
 var errWeightRefuses = errors.New("weight refuses")
 
-// faultWeight is 1 a row, math.MaxInt64 for a user named "huge", and
-// fails for "counter-error" and "counter-panic".
 func faultWeight(_ uint64, v *user) (int64, error) {
 	switch v.Name {
 	case "counter-error":
@@ -104,10 +99,6 @@ func faultWeight(_ uint64, v *user) (int64, error) {
 	return 1, nil
 }
 
-// poisonStore is a store whose table app.users (faultCodec) has the
-// unique index by_email over faultEntries and the counter weight over
-// faultWeight, with app.notes (BytesKey) under a prefix cascade, and a
-// table of another schema.
 type poisonStore struct {
 	db      *bolttable.DB
 	users   *bolttable.Table[uint64, user]
@@ -142,10 +133,8 @@ func newPoisonStore(t *testing.T) *poisonStore {
 	return s
 }
 
-// poisonCase is one arm of TestPoisoningMatrix: setup prepares the store
-// in a committed write of its own, and fault makes the mutation that
-// faults inside the function under test. A unit that adds a fault
-// appends its arm from its own test file's init function.
+// Commit setup writes separately so the rollback under test preserves
+// the fixture.
 type poisonCase struct {
 	setup func(t *testing.T, s *poisonStore)
 	fault func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error
@@ -322,9 +311,6 @@ func TestPoisoningMatrix(t *testing.T) {
 	}
 }
 
-// laterMutation is one arm of TestLaterMutationsAnswerThePoison: a
-// mutation called on a poisoned transaction. A unit that adds a mutation
-// appends its arm from its own test file's init function.
 type laterMutation struct {
 	call func(s *poisonStore, tx *bolttable.Tx) error
 	name string
@@ -399,10 +385,6 @@ func TestReadsWorkWhenPoisoned(t *testing.T) {
 	})
 }
 
-// cleanRefusal is one arm of TestCleanRefusalsLeaveNoTrace: refuse makes
-// a call that answers a clean refusal, which match checks. A unit that
-// adds a clean refusal appends its arm from its own test file's init
-// function.
 type cleanRefusal struct {
 	refuse func(s *poisonStore, tx *bolttable.Tx) error
 	match  func(err error) bool
@@ -526,9 +508,6 @@ func TestPoisonOutranksContextEnd(t *testing.T) {
 	}
 }
 
-// TestNilTxAnswersTxDone makes each mutation on a nil *Tx, an app's
-// programming error, which answers ErrTxDone as a read on a nil *ReadTx
-// does.
 func TestNilTxAnswersTxDone(t *testing.T) {
 	f := newFixture(t)
 	var tx *bolttable.Tx

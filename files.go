@@ -48,7 +48,7 @@ type FileError struct {
 	Err   error
 	Check FileCheck
 	path  string
-	step  string // the fixed name of the step that failed, or ""
+	step  string // Use fixed text because Error renders this verbatim.
 }
 
 // Path answers the file the refusal names when bolttable derived it, as a
@@ -76,20 +76,15 @@ func (*FileError) Is(target error) bool { return target == ErrFileRefused }
 // Unwrap returns Err.
 func (e *FileError) Unwrap() error { return e.Err }
 
-// fileError is the *FileError for check at path, relative to the data
-// file's directory and "" for the data file or that directory, with err
-// projected by free.
+// Path returns this argument verbatim. Pass a derived path relative to
+// the data directory, or "" for that directory and the data file.
 func fileError(check FileCheck, path string, err error) *FileError {
 	return &FileError{Check: check, path: path, Err: free(err)}
 }
 
-// free is err, an error of the operating system, filesafe or the engine,
-// projected so that no path is left in it (internal/pathfree): it keeps
-// the errnos, the library's own errors and sentinels, and those of
-// filesafe, the context and io/fs.
+// Pass no text exceptions to pathfree.Free because foreign errors can name paths.
 func free(err error) error { return pathfree.Free(err, freeSentinels, nil) }
 
-// freeSentinels are the library's sentinels free keeps.
 var freeSentinels = []error{
 	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
@@ -100,8 +95,8 @@ var freeSentinels = []error{
 	ownedfile.ErrRefused,
 }
 
-// reasons are fixed phrases for the verdicts an errno beside them would
-// hide: the library's own, then filesafe's.
+// Give these reasons priority because an accompanying errno can obscure
+// the actual refusal.
 var reasons = []struct {
 	err    error
 	reason string
@@ -118,7 +113,6 @@ var reasons = []struct {
 	{filesafe.ErrUnsafePath, "unsafe path"},
 }
 
-// ownedReasons are the phrases of the opened-handle check's refusals.
 var ownedReasons = map[ownedfile.Check]string{
 	ownedfile.CheckSymlink: "a symlink",
 	ownedfile.CheckRegular: "not a regular file",
@@ -138,11 +132,8 @@ var laterReasons = []struct {
 	{fs.ErrClosed, "file already closed"},
 }
 
-// reasonOf is the reason a *FileError renders for err: a fixed phrase
-// where reasons or the opened-handle check has one, else the operating
-// system's text for its errno, else a phrase from laterReasons, else "".
-// A cause's own text never reaches the message, since a foreign one can
-// name a path.
+// Use fixed phrases because cause text can contain a path.
+// slogx.Reason owns errno rendering.
 func reasonOf(err error) string {
 	if err == nil {
 		return ""
@@ -166,20 +157,15 @@ func reasonOf(err error) string {
 	return ""
 }
 
-// dirRoot is a directory of a store's file set opened as a root: the data
-// file's directory, the private directory, its work/ or its copies/. rel
-// is its path relative to the data file's directory, "" for that
-// directory, the only form a *FileError names it in.
+// Keep rel relative to the data directory, empty for that directory,
+// so refusals can name derived files without exposing the anchor path.
 type dirRoot struct {
 	*os.Root
 	rel string
 }
 
-// dataDir is the data file's directory, opened as anchor.
 func dataDir(anchor *os.Root) dirRoot { return dirRoot{Root: anchor} }
 
-// path answers name inside d relative to the data file's directory; "."
-// answers d itself.
 func (d dirRoot) path(name string) string {
 	if name == "." {
 		return d.rel
@@ -187,7 +173,6 @@ func (d dirRoot) path(name string) string {
 	return filepath.Join(d.rel, name)
 }
 
-// openRoot opens d's directory name as a dirRoot.
 func (d dirRoot) openRoot(name string) (dirRoot, error) {
 	r, err := d.OpenRoot(name)
 	return dirRoot{Root: r, rel: d.path(name)}, err
@@ -204,7 +189,7 @@ type Lock struct {
 
 	mu       sync.Mutex
 	released bool
-	adopted  bool // a DB runs under the lease
+	adopted  bool // blocks Release during DB, Live, or layout rewrite use
 }
 
 // LockPath takes the exclusive lease on path, creating <path>.lock at 0600
@@ -258,8 +243,6 @@ func (l *Lock) Release() error {
 	return nil
 }
 
-// adopt binds the Lock to one open of abs: a Lock of another path or a
-// released one answers ErrMisuse, one another open runs under ErrLocked.
 func (l *Lock) adopt(abs string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -275,10 +258,9 @@ func (l *Lock) adopt(abs string) error {
 	return nil
 }
 
-// takeLease takes abs's lease for an open under o: o.Lock adopted, else
-// one taken, tried once when o.LockWait is zero or ctx carries a marker
-// and else waiting up to o.LockWait bounded by ctx. owned reports a lease
-// the caller took and must release.
+// With no supplied lock, try once from a transaction or callback to
+// avoid waiting on the caller's own lease. owned marks a lease the
+// caller must release.
 func takeLease(ctx context.Context, abs string, o *Options, lg *slog.Logger) (l *Lock, owned bool, err error) {
 	if o.Lock != nil {
 		if aerr := o.Lock.adopt(abs); aerr != nil {
@@ -310,12 +292,10 @@ func (l *Lock) unadopt() {
 	l.adopted = false
 }
 
-// errBigEndian answers every entry point on a host that is not
-// little-endian, before any path is touched: bbolt writes its metadata in
-// the host's order and the page checks decode little-endian.
+// See pagecheck.go for the bbolt v1.5.1 byte-order dependency.
 var errBigEndian = fmt.Errorf("bolttable: big-endian host: %w", errors.ErrUnsupported)
 
-// hostLittleEndian reports the host's byte order; tests replace it.
+// A variable so tests can exercise the byte-order refusal.
 var hostLittleEndian = func() bool {
 	var b [2]byte
 	binary.NativeEndian.PutUint16(b[:], 1)
@@ -328,10 +308,6 @@ const (
 	reservedMinimum = len(".x" + privateDirTail)
 )
 
-// storePath applies the path rules at the call: it makes path absolute and
-// refuses with ErrMisuse a path that names no file or whose base name is a
-// lock file's, and, for a writable open or a lease, one with a component
-// of the form .<anything>.bolttable. Both reserved suffixes fold case.
 func storePath(path string, writable bool) (string, error) {
 	if path == "" || os.IsPathSeparator(path[len(path)-1]) {
 		return "", fmt.Errorf("%w: the store path names no file", ErrMisuse)
@@ -356,7 +332,6 @@ func storePath(path string, writable bool) (string, error) {
 	return abs, nil
 }
 
-// isPrivateDirName reports whether name has the form .<anything>.bolttable.
 func isPrivateDirName(name string) bool {
 	return strings.HasPrefix(name, ".") && len([]rune(name)) >= reservedMinimum && hasFoldedSuffix(name, privateDirTail)
 }
@@ -369,7 +344,6 @@ func hasFoldedSuffix(name, suffix string) bool {
 	return len(r) >= n && strings.EqualFold(string(r[len(r)-n:]), suffix)
 }
 
-// joinRoot answers the path of name inside root.
 func joinRoot(root *os.Root, name string) string {
 	return filepath.Join(root.Name(), name)
 }
@@ -381,13 +355,10 @@ var (
 	layoutKeyName = []byte(LibraryLayout)
 )
 
-// fingerprintKey keys a file's fingerprints: born with the file and kept
-// in its library bucket, so a fingerprint is stable for one file and its
-// copies and unguessable from a log line.
+// Keep the file's fingerprint key in copies for stable diagnostics.
+// Key the digest so a log line carries no plain hash of the row key.
 type fingerprintKey [32]byte
 
-// newFingerprintKey draws a file's key and writes it in the birth
-// transaction tx.
 func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
 	var k fingerprintKey
 	_, _ = rand.Read(k[:])
@@ -401,8 +372,6 @@ func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
 	return k, nil
 }
 
-// of answers key's fingerprint: the first 8 bytes, in lowercase hex, of
-// HMAC-SHA-256 over the encoded key.
 func (k *fingerprintKey) of(key []byte) string {
 	mac := hmac.New(sha256.New, k[:])
 	mac.Write(key)

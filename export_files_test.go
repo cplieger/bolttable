@@ -29,8 +29,8 @@ func SetSyncDir(f func(dir string) error) (restore func()) {
 	return func() { syncDir = prev }
 }
 
-// SyncAnswer is syncDir's verdict on what filesafe answered for the
-// directory at rel.
+// SyncAnswer reports a failed or unconfirmed sync as a FileError with
+// FileSync.
 func SyncAnswer(rel string, durable bool, err error) error {
 	return syncAnswer(rel, durable, err)
 }
@@ -55,7 +55,8 @@ func CheckPages(r io.ReaderAt, size int64) (highWater uint64, err error) {
 	return c.meta.pgid, nil
 }
 
-// ReadLayout validates r's pages and reads the layout key through them.
+// ReadLayout validates the pages and returns the stored layout bytes.
+// The boolean reports whether the layout record was found.
 func ReadLayout(r io.ReaderAt, size int64) ([]byte, bool, error) {
 	c, err := checkPages(r, size)
 	if err != nil {
@@ -64,14 +65,12 @@ func ReadLayout(r io.ReaderAt, size int64) ([]byte, bool, error) {
 	return c.layout()
 }
 
-// LogEventRow is one event of the package's table.
 type LogEventRow struct {
 	Name   string
 	Level  slog.Level
 	Fields []string
 }
 
-// LogEventTable answers the package's log events.
 func LogEventTable() []LogEventRow {
 	rows := make([]LogEventRow, 0, len(logEvents))
 	for _, e := range &logEvents {
@@ -80,6 +79,4 @@ func LogEventTable() []LogEventRow {
 	return rows
 }
 
-// LibraryBucket, FingerprintKeyName and LayoutKeyName name the library
-// bucket and two of its records.
 var LibraryBucket, FingerprintKeyName, LayoutKeyName = libraryBucket, fpKeyName, layoutKeyName

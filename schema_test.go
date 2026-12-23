@@ -10,15 +10,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// row is the value type of the declaration tests' tables.
 type row struct {
 	N int `json:"n"`
 }
 
 func rowCodec() bolttable.Codec[row] { return bolttable.JSON[row](bolttable.JSONOptions{}) }
 
-// wantMisuse fails unless err matches ErrMisuse and its message holds each
-// of names.
 func wantMisuse(t *testing.T, what string, err error, names ...string) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrMisuse) {
@@ -59,13 +56,12 @@ func mustTable(t *testing.T, ns *bolttable.Namespace, prefix byte, name string, 
 	return tb
 }
 
-// badIDs breaks each syntactic ID rule once.
 var badIDs = []string{
 	"", strings.Repeat("a", 129), "App", "1app", "a..b", ".a", "a.", "a b", "a/b", "é",
 }
 
-// Every refusal below runs on a schema of its own: a refused declaration
-// poisons its schema, so a second one there would answer the first.
+// TestDeclarationIDRules uses fresh schemas for independent failures
+// because a poisoned schema would return the first refusal again.
 func TestDeclarationIDRules(t *testing.T) {
 	t.Run("schema name", func(t *testing.T) {
 		for _, id := range append(slices.Clone(badIDs), "bolttable", "bolttable.x") {
@@ -334,7 +330,6 @@ func TestMust(t *testing.T) {
 	bolttable.Must(0, err)
 }
 
-// sealSchema declares one table of each kind TestSchemaSealEarly reports.
 func sealSchema(t *testing.T) (*bolttable.Schema, []*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s := mustSchema(t, "app")
@@ -431,8 +426,8 @@ func TestSealOnceAnswersTheFirstResult(t *testing.T) {
 	wantMisuse(t, "Namespace after a failed Seal", err, "sealed")
 }
 
-// sealRefusalOpen, when a platform's opens are built, runs an open over a
-// schema that does not seal.
+// Platform-specific tests supply sealRefusalOpen to verify that Create
+// returns the seal error before leaving anything on disk.
 var sealRefusalOpen func(t *testing.T, s *bolttable.Schema)
 
 func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
@@ -544,8 +539,8 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 	})
 }
 
-// sealedStoredArms are TestSealedIsStored's arms over a file, appended
-// from the platform's test files.
+// Register file-backed cases from platform-specific test files so the
+// declaration check can run without opening a store.
 var sealedStoredArms = map[string]func(*testing.T){}
 
 func TestSealedIsStored(t *testing.T) {

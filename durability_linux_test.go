@@ -16,8 +16,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// metaEvents records the durable-meta step's writes and syncs, and the
-// engine's take of the descriptor, in order, until the test ends.
 type metaEvents struct {
 	events []string
 	writes map[int64][]byte
@@ -43,11 +41,10 @@ func recordMetaStep(t *testing.T, writeErr, syncErr error) *metaEvents {
 	return m
 }
 
-// pageSizeOf reads the page size the file's first meta records.
+// Read the first meta's page size to locate the second without relying
+// on either checksum.
 func pageSizeOf(b []byte) int64 { return int64(binary.LittleEndian.Uint32(b[16+8:])) }
 
-// wantMetaRefusal requires err to be the durable-meta step's refusal: a
-// *FileError with FileData matching ErrCommit and cause.
 func wantMetaRefusal(t *testing.T, err, cause error) {
 	t.Helper()
 	fileErr(t, err, bolttable.FileData, "")
@@ -128,7 +125,6 @@ func TestDurableMetaStep(t *testing.T) {
 	})
 }
 
-// commitKeys commits one Update per key into the store at path.
 func commitKeys(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	db := openStore(t, path)
@@ -140,8 +136,8 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 	closeDB(t, db)
 }
 
-// tearMeta changes the txid of the meta page at index i (0 or 1, or the
-// newer one for -1) and leaves its checksum as it was.
+// Leave the checksum unchanged so validation rejects the selected meta.
+// A negative index selects the higher txid.
 func tearMeta(t *testing.T, path string, i int) {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -215,13 +211,10 @@ func earlierCommit(tx *bolttable.ReadTx) error {
 	return nil
 }
 
-// TestSyncFailureOutcomes fails each sync bolttable issues itself, one
-// case per sync, and requires the call's typed error with the
-// files in one of the row's two states. The engine's own commit and
-// growth syncs, and filesafe's, are the crash suite's.
+// TestSyncFailureOutcomes isolates syncs issued by bolttable from those
+// inside the engine and filesafe.
 func TestSyncFailureOutcomes(t *testing.T) {
-	// failAfter fails the sync of dir once ready reports true, until
-	// stop is called.
+	// Gate the failure on the target change so earlier syncs can complete.
 	failAfter := func(t *testing.T, dir string, ready func() bool) (stop func()) {
 		t.Helper()
 		syncs := recordSyncs(t)
@@ -343,8 +336,6 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 }
 
-// readsDeclarations requires the store at path to open with the tests'
-// declarations.
 func readsDeclarations(t *testing.T, path string) {
 	t.Helper()
 	db := openStore(t, path)

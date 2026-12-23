@@ -176,9 +176,8 @@ func TestPreMetaFailureHealsByItself(t *testing.T) {
 	}
 }
 
-// healthPastFileSizeLimit runs in a child process: a commit that grows the
-// file past RLIMIT_FSIZE records one failure and no fence, a no-op Update
-// leaves the value failing, and the next real commit heals it.
+// Apply the process-wide file-size limit in a child so the test runner
+// can keep writing.
 func healthPastFileSizeLimit(path string) error {
 	ctx := context.Background()
 	s, err := newStoreSchema()
@@ -231,8 +230,6 @@ func healthPastFileSizeLimit(path string) error {
 	return nil
 }
 
-// limitFileSize sets RLIMIT_FSIZE to size with SIGXFSZ ignored, and
-// answers the function that lifts it again.
 func limitFileSize(size int64) (restore func() error, err error) {
 	signal.Ignore(syscall.SIGXFSZ)
 	var limit syscall.Rlimit

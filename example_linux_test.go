@@ -15,9 +15,8 @@ type polledRepo struct {
 	Polled int64 `json:"polled"`
 }
 
-// A compare-and-set is a Get, a comparison and a write inside one Update:
-// the single writer makes it atomic, and a Batch rerun decides again.
-// Here a poll result older than the stored one is never written.
+// Example_compareAndSet keeps the comparison and write in one Update
+// so the single writer makes the decision atomic.
 func Example_compareAndSet() {
 	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "bolttable-example")

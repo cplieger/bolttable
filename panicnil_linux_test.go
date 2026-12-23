@@ -64,8 +64,6 @@ func TestBatchMemberPanickingNilOnceIsLoggedOnce(t *testing.T) {
 	wantOnePanicLine(t, rec, "panicNilOnce.func1")
 }
 
-// panicNilOnce is a member that panics with nil on its first run and
-// stores "p" on the next.
 func panicNilOnce() func(*bolttable.Tx) error {
 	ran := false
 	return func(tx *bolttable.Tx) error {
@@ -131,9 +129,8 @@ func TestBatchRunnerPanickingNilGoesOn(t *testing.T) {
 	}
 }
 
-// batchRunnerPanicNil runs one Batch whose group commit's BeforeMeta
-// panics with nil and whose solo rerun's would not; it returns only when
-// the runner took the panic for a Goexit.
+// Panic only on the first commit attempt so a solo retry could succeed
+// if the runner mistakenly treated panic(nil) as Goexit.
 func batchRunnerPanicNil(path string) error {
 	s, err := newStoreSchema()
 	if err != nil {

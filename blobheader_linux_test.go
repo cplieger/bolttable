@@ -76,7 +76,6 @@ func TestHeaderVariantNeedsBlobsCodec(t *testing.T) {
 	}
 }
 
-// allocated answers the heap bytes fn allocates.
 func allocated(fn func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -86,8 +85,6 @@ func allocated(fn func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// countPayloadReads counts the library's reads of a payload until the
-// test ends.
 func countPayloadReads(t *testing.T) *int {
 	t.Helper()
 	n := new(int)
@@ -278,7 +275,7 @@ func TestBlobsSealRefusesValueReaders(t *testing.T) {
 	for _, c := range []struct {
 		declare func(t *testing.T, owners *bolttable.Table[uint64, row], blobs *bolttable.Table[[]byte, bolttable.Blob]) error
 		name    string
-		names   string // the declaration the refusal names
+		names   string
 	}{
 		{func(_ *testing.T, _ *bolttable.Table[uint64, row], blobs *bolttable.Table[[]byte, bolttable.Blob]) error {
 			_, err := bolttable.DefineIndex(blobs, "by_data", bolttable.IndexOptions{Revision: "a"}, func(_ []byte, v *bolttable.Blob) ([]bolttable.Entry, error) {
@@ -411,8 +408,6 @@ func TestHeaderOnlyRemovedCarriesHeader(t *testing.T) {
 	wantMisuse(t, "DecodeRemovedBlob of another table's row", err)
 }
 
-// idBlobs declares, in ns, the Blobs table app.ids keyed by Uint64Key with
-// the header counter bytes and the header index by_size.
 func idBlobs(t *testing.T, ns *bolttable.Namespace) (*bolttable.Table[uint64, bolttable.Blob], *bolttable.Counter[uint64, bolttable.Blob]) {
 	t.Helper()
 	tb, err := bolttable.DefineTable(ns, 'i', "ids", bolttable.Uint64Key{}, blobCodec(t), bolttable.TableOptions{ID: "app.ids", MaxValue: 64 << 20})

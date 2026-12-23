@@ -29,8 +29,6 @@ func TestLibraryKeyCodecIdentities(t *testing.T) {
 	}
 }
 
-// roundTrip checks that k encodes after dst's bytes to want and parses back
-// to k.
 func roundTrip[K any](t *testing.T, c bolttable.KeyCodec[K], k K, want []byte, equal func(a, b K) bool) {
 	t.Helper()
 	b := c.AppendKey([]byte{0xee}, k)
@@ -50,7 +48,6 @@ func TestLibraryKeyCodecLayouts(t *testing.T) {
 	roundTrip(t, bolttable.Uint64Key{}, 0x0102030405060708, []byte{1, 2, 3, 4, 5, 6, 7, 8}, eq)
 	roundTrip(t, bolttable.Uint64Key{}, math.MaxUint64, bytes.Repeat([]byte{0xff}, 8), eq)
 	roundTrip(t, bolttable.BytesKey{}, []byte{0, 1, 0xff}, []byte{0, 1, 0xff}, bytes.Equal)
-	// The two cases of the golden file example the key codecs' format shows.
 	roundTrip(t, bolttable.StringKey{}, "", mustHex(t, "110001"), eq)
 	roundTrip(t, bolttable.StringKey{}, "abc", mustHex(t, "116162630001"), eq)
 	roundTrip(t, bolttable.StringKey{}, "a\x00b", ordkey.AppendString(nil, "a\x00b"), eq)
@@ -121,7 +118,6 @@ func TestLibraryKeyCodecsRefuseOtherLayouts(t *testing.T) {
 	}
 }
 
-// pair is a two-component OrderedKey key.
 type pair struct {
 	A string
 	B int64

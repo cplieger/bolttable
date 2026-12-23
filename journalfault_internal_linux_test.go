@@ -13,7 +13,8 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// The first read catches a reader that skips the stored value.
+// TestClearedEntriesNamesAnEntryThatDoesNotSplit reads a valid entry
+// first to catch a reader that ignores the stored value.
 func TestClearedEntriesNamesAnEntryThatDoesNotSplit(t *testing.T) {
 	e, err := bbolt.Open(filepath.Join(t.TempDir(), "f.db"), 0o600, &bbolt.Options{Timeout: time.Second})
 	if err != nil {

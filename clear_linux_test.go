@@ -18,24 +18,17 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// storedAsKept is the clear-blocked finding of a table the build declares
-// clearable and the file stores as kept.
 func storedAsKept() bolttable.Finding {
 	return finding(bolttable.FindingClearBlocked, "stored as kept: open this file once with a release that declares the namespace "+
 		"clearable with the stored codecs, then this release")
 }
 
-// blockedBy is a candidate's clear-blocked finding naming the closure
-// member id that blocks its clear, and why.
 func blockedBy(id, why string) bolttable.Finding {
 	return finding(bolttable.FindingClearBlocked, "table "+id+": "+why)
 }
 
-// tableHalf is the table generation a Generation carries, its last 8
-// bytes.
 func tableHalf(g bolttable.Generation) uint64 { return binary.BigEndian.Uint64(g[16:]) }
 
-// openUnder's DB closes when the test ends.
 func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, all := c.declare(t)
@@ -50,7 +43,6 @@ func openUnder(t *testing.T, path string, c contract) (*bolttable.DB, map[string
 	return db, rows
 }
 
-// pendingOf answers db's pending journal entries.
 func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 	t.Helper()
 	var entries []bolttable.JournalEntry
@@ -63,8 +55,8 @@ func pendingOf(t *testing.T, db *bolttable.DB) []bolttable.JournalEntry {
 	return entries
 }
 
-// openPending reads once the open's retired deletion has finished, and
-// closes the open before it returns.
+// Wait for retired deletion before reading the journal. Close the handle
+// before returning so callers can reopen the file to inspect its buckets.
 func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntry, [16]byte) {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"})
@@ -77,8 +69,6 @@ func openPending(t *testing.T, path string, c contract) ([]bolttable.JournalEntr
 	return entries, epoch
 }
 
-// newestClear answers the entries of the newest clear among entries, the
-// ones at the highest table generation, by table ID.
 func newestClear(entries []bolttable.JournalEntry) map[string]bolttable.JournalEntry {
 	var top uint64
 	for _, e := range entries {
@@ -93,8 +83,6 @@ func newestClear(entries []bolttable.JournalEntry) map[string]bolttable.JournalE
 	return out
 }
 
-// clears requires the open to succeed with a clear of exactly the tables
-// want names, each with its reason, every one of them left with no row.
 func clears(want map[string]bolttable.ClearReason) outcome {
 	return func(t *testing.T, path string, c contract) {
 		t.Helper()
@@ -114,12 +102,10 @@ func clears(want map[string]bolttable.ClearReason) outcome {
 	}
 }
 
-// clearsOne is clears of table id alone.
 func clearsOne(id string, r bolttable.ClearReason) outcome {
 	return clears(map[string]bolttable.ClearReason{id: r})
 }
 
-// storedRowCount counts the rows table id of namespace ns stores.
 func storedRowCount(t *testing.T, path, ns, id string) int {
 	t.Helper()
 	n := 0
@@ -132,7 +118,6 @@ func storedRowCount(t *testing.T, path, ns, id string) int {
 	return n
 }
 
-// fileGeneration answers the file-wide generation record.
 func fileGeneration(t *testing.T, path string) uint64 {
 	t.Helper()
 	var g uint64
@@ -143,8 +128,6 @@ func fileGeneration(t *testing.T, path string) uint64 {
 	return g
 }
 
-// rowsBytes lists every key and value of table id's rows bucket in
-// namespace ns.
 func rowsBytes(t *testing.T, path, ns, id string) []string {
 	t.Helper()
 	var out []string
@@ -157,7 +140,6 @@ func rowsBytes(t *testing.T, path, ns, id string) []string {
 	return out
 }
 
-// clearable is storedPair with namespace app clearable.
 func clearable() contract { return storedPair().kind("app", true) }
 
 func revised(c contract, id, rev string) contract {
@@ -184,8 +166,6 @@ func init() {
 	sentinels = append(sentinels, sentinelRow{"ErrUpgradePending", bolttable.ErrUpgradePending, "", refused})
 }
 
-// TestReadOnlyOpenServesStoredFile pins a read-only open's clear arms and
-// its arm for an index a writable open builds.
 func TestReadOnlyOpenServesStoredFile(t *testing.T) {
 	cl := clearable()
 	pending := func(t *testing.T, err error, what string) {
@@ -466,8 +446,6 @@ func TestClearGeneration(t *testing.T) {
 	wantManifestOf(t, path, build, "app", map[string]uint64{"app.t": 4, "app.u": 4})
 }
 
-// wantTableGenerations requires TableGeneration of each table of db named
-// in want to answer db's epoch and the table generation want gives it.
 func wantTableGenerations(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], want map[string]uint64) {
 	t.Helper()
 	view(t, db, func(r *bolttable.ReadTx) {
@@ -479,8 +457,8 @@ func wantTableGenerations(t *testing.T, db *bolttable.DB, tables map[string]*bol
 	})
 }
 
-// clearIn runs one Update of db that binds an Op, clears tb with Tx.Clear,
-// then runs then, and answers the Update's error.
+// Bind the Op before Tx.Clear, then run the callback in the same
+// transaction so it can acknowledge the clear's journal entries.
 func clearIn(t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, row], then func(tx *bolttable.Tx) error) error {
 	t.Helper()
 	return db.Update(t.Context(), func(tx *bolttable.Tx) error {
@@ -707,7 +685,6 @@ func TestClearKeepsReservations(t *testing.T) {
 	}
 }
 
-// The two builds of TestClearRemovesRedeclaredReservation's member case.
 type (
 	heldCount struct {
 		Hold  string `json:"hold"`
@@ -751,9 +728,8 @@ func TestClearKeepsSequence(t *testing.T) {
 	})
 }
 
-// issueIDsTo91 creates a store under c whose app.t issued IDs 1 to 3 and
-// 91, wrote rows 1 to 3 and 90 and deleted row 91, the last ID issued
-// after the high-water record was written.
+// Delete ID 91 so the test can distinguish the saved sequence from the
+// largest surviving row key.
 func issueIDsTo91(t *testing.T, cl contract) string {
 	t.Helper()
 	path := createContract(t, cl)
@@ -784,8 +760,6 @@ func issueIDsTo91(t *testing.T, cl contract) string {
 	return path
 }
 
-// wantNextIDAbove91 requires app.t's NextID, opened under build, to answer
-// above 91.
 func wantNextIDAbove91(t *testing.T, path string, build contract) {
 	t.Helper()
 	db, tables := openUnder(t, path, build)

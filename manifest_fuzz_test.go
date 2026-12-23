@@ -8,8 +8,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// FuzzParseDigest_roundTrip checks that ParseDigest accepts exactly the
-// strings FormatDigest prints.
 func FuzzParseDigest_roundTrip(f *testing.F) {
 	f.Add("sha256:" + strings.Repeat("0a", 32))
 	f.Add("sha256:" + strings.Repeat("0A", 32))

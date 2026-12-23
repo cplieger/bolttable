@@ -21,17 +21,11 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// watchdog is the backstop for named waits, using fake time in synctest.
-// await, eventually and worker joins call abortStray on expiry.
-// If receive times out, stop or release the work and join it within
-// the watchdog before failing the test. If it still runs, call abortStray
-// so cleanup cannot race it. Context and flock deadlines bound only
-// the steps that observe them. Local timers set their own wait bounds.
-// An otherwise unbounded test wait falls to -timeout when enabled.
+// After a receive timeout, stop or release the work and join it before
+// failing the test. If it outlives the watchdog, use abortStray so cleanup
+// cannot race it. In synctest, the watchdog uses fake time.
 const watchdog = 2 * time.Minute
 
-// receive answers what ch gives within the watchdog; ok is false when it
-// passed first.
 func receive[T any](ch <-chan T) (v T, ok bool) {
 	select {
 	case v = <-ch:
@@ -50,8 +44,6 @@ func await[T any](t testing.TB, ch <-chan T, what string) T {
 	return v
 }
 
-// exitsUnanswered runs f on a goroutine of its own and fails the test
-// unless that goroutine ends without f returning: a test hook ended it.
 func exitsUnanswered(t testing.TB, what string, f func()) {
 	t.Helper()
 	exited := make(chan struct{})
@@ -67,8 +59,7 @@ func exitsUnanswered(t testing.TB, what string, f func()) {
 	}
 }
 
-// eventually polls cond, which must return at once. In a synctest bubble,
-// synctest.Wait and one check replace it.
+// cond must return promptly because the watchdog is checked between polls.
 func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(watchdog); !cond(); time.Sleep(time.Millisecond) {
@@ -84,8 +75,7 @@ func watchContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// join answers what wait answers for db's worker, which wait must report
-// gone within the watchdog.
+// wait must honor the watchdog context because join calls it synchronously.
 func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (bool, error), db *bolttable.DB) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
@@ -97,15 +87,12 @@ func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) (
 	return err
 }
 
-// restoreWorkerHook restores, at the test's end, a library hook a
-// maintenance worker calls. Registered before the store's open, it runs
-// after the open helper's closeAtEnd, whose joins have seen the store's
-// workers leave.
+// Register before opening the store so cleanup joins the workers before
+// restoring the hook they use.
 func restoreWorkerHook(t testing.TB, restore func()) { t.Cleanup(restore) }
 
-// restoreAfterClose closes the store *db then holds, then restores a hook
-// its workers call. Called before the open, it runs after the open
-// helper's closeAtEnd.
+// Close and join *db before restoring its worker hook.
+// Register before opening so any closeAtEnd cleanup runs first.
 func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
 	t.Cleanup(func() {
 		if *db != nil {
@@ -142,9 +129,9 @@ func opensOf(c interface{ Close(context.Context) error }) []*bolttable.DB {
 	return nil
 }
 
-// closeJoined's deadline is its own, since a cleanup sees t.Context
-// ended; the engine close and the joins' lock of the handle do not wait on
-// it.
+// Cleanup needs a fresh deadline because t.Context is already canceled.
+// The deadline cannot bound the engine close or the worker handle lock.
+// See https://pkg.go.dev/testing#T.Context.
 func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), watchdog)
@@ -152,10 +139,8 @@ func closeJoined(t testing.TB, c interface{ Close(context.Context) error }) erro
 	return joinClosed(t, ctx, c, c.Close(ctx))
 }
 
-// joinClosed joins the maintenance workers of every writable open c
-// served, which a Close does not wait for once their transactions ended.
-// A refused Close (ErrMisuse, no ErrCloseFailed) joins nothing: the store
-// may still serve.
+// Close can return before maintenance workers exit. A refused close
+// leaves the store serving, so keep its opens registered for a later join.
 func joinClosed(t testing.TB, ctx context.Context, c interface{ Close(context.Context) error }, err error) error {
 	t.Helper()
 	closed := errors.Is(err, bolttable.ErrCloseFailed)
@@ -188,9 +173,8 @@ func closeChecked(t testing.TB, c interface{ Close(context.Context) error }) {
 	}
 }
 
-// closeAbandoned requires the close of a store whose engine a rollback
-// abandoned to skip the engine's close. The Close is awaited, since an
-// engine close there waits on the writer lock if the rollback left it held.
+// Await Close with a watchdog because an abandoned engine may still
+// hold the writer lock that engine close would wait on.
 func closeAbandoned(t testing.TB, db *bolttable.DB) {
 	t.Helper()
 	fence, fenced := db.Err().(*bolttable.WriteFenceError)
@@ -257,11 +241,8 @@ func (c *expiring) Err() error {
 	}
 }
 
-// expired answers what call answers when its context's deadline passes
-// once call's goroutine is parked in a select, and fails the test when
-// call answers before. The select it sees is the first one call's
-// goroutine parks in, so that must be the wait under test, and no other
-// expired call may be in flight.
+// The watched goroutine's first select must be the wait under test.
+// Run one expired call at a time so stack matching identifies that wait.
 func expired(t testing.TB, call func(context.Context) error) error {
 	t.Helper()
 	ctx := &expiring{deadline: time.Now().Add(watchdog), done: make(chan struct{})}
@@ -291,10 +272,8 @@ func blockedIn(t testing.TB, wait, top, caller string) {
 	eventually(t, "a goroutine in "+caller+" parked in "+top, func() bool { return parked(wait, top, caller) })
 }
 
-// parked reports whether a goroutine whose stack holds caller is parked
-// in wait (its header's reason, such as "select"; empty for any) with top,
-// when set, as its first frame: one that only passes through top may not
-// have parked yet.
+// When top is set, require it as the first frame so a goroutine that
+// only passes through it cannot satisfy the wait check.
 func parked(wait, top, caller string) bool {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
@@ -311,7 +290,6 @@ func parked(wait, top, caller string) bool {
 	return false
 }
 
-// recorder is a slog handler that keeps every record it handles.
 type recorder struct {
 	mu      sync.Mutex
 	records []slog.Record
@@ -329,14 +307,12 @@ func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
 func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
 func (r *recorder) WithGroup(string) slog.Handler      { return r }
 
-// all answers a copy of the records handled so far.
 func (r *recorder) all() []slog.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]slog.Record(nil), r.records...)
 }
 
-// attrs answers a record's attributes by key.
 func attrs(rec slog.Record) map[string]slog.Value {
 	m := map[string]slog.Value{}
 	rec.Attrs(func(a slog.Attr) bool {
@@ -351,9 +327,8 @@ func newRecorder() (*recorder, *slog.Logger) {
 	return r, slog.New(r)
 }
 
-// setDefaultLogger makes l the process's default logger until the test
-// ends and answers the one it replaced. The default is process-wide, so
-// no test that sets or reads it may run with t.Parallel.
+// Tests that read or replace the default logger must run serially
+// because the logger is process-wide.
 func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
 	t.Helper()
 	prev = slog.Default()
@@ -362,12 +337,8 @@ func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
 	return prev
 }
 
-// childEnv names the action a re-executed test binary runs instead of its
-// tests (see TestMain).
 const childEnv = "BOLTTABLE_TEST_CHILD"
 
-// TestMain lets a test re-execute its own binary as a child process: with
-// childEnv set, the binary runs that action and exits.
 func TestMain(m *testing.M) {
 	if action := os.Getenv(childEnv); action != "" {
 		os.Exit(runChild(action, os.Getenv(childEnv+"_PATH")))
@@ -376,8 +347,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// childActions are what a child process can do, by name. Each writes
-// "ready" to stdout once its effect holds, then holds it until stdin closes.
+// Actions launched by startChild must report readiness and hold until stdin closes.
 var childActions = map[string]func(path string) error{}
 
 func runChild(action, path string) int {
@@ -393,7 +363,6 @@ func runChild(action, path string) int {
 	return 0
 }
 
-// holdUntilStdinCloses reports ready and waits for the parent to close stdin.
 func holdUntilStdinCloses() {
 	_, _ = os.Stdout.WriteString("ready\n")
 	_, _ = io.Copy(io.Discard, os.Stdin)
@@ -418,8 +387,9 @@ func startChild(t *testing.T, action, path string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// One goroutine reads the ready line, then owns the child's Wait,
-	// which os/exec allows only once the reads are done.
+	// Read readiness before calling Wait so it cannot close the stdout pipe
+	// while the read is still in progress.
+	// See https://pkg.go.dev/os/exec#Cmd.StdoutPipe.
 	lines := make(chan string, 1)
 	exited := make(chan error, 1)
 	go func() {
@@ -450,8 +420,6 @@ func startChild(t *testing.T, action, path string) {
 	})
 }
 
-// snapshot reads every regular file under dir with its mode, and every
-// other entry's mode, keyed by path relative to dir.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	m := map[string]string{}
@@ -476,7 +444,6 @@ func snapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// sameTree fails the test when dir no longer matches the snapshot before.
 func sameTree(t *testing.T, dir string, before map[string]string) {
 	t.Helper()
 	after := snapshot(t, dir)

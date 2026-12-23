@@ -10,15 +10,12 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// outageClassCase is one arm of TestOutageClassTable beyond the catalogue's
-// rows; class "" means the error is no outage of the store.
 type outageClassCase struct {
 	name  string
 	err   func(*testing.T) error
 	class bolttable.Class
 }
 
-// fixed returns a case's error function for an error built without a store.
 func fixed(err error) func(*testing.T) error {
 	return func(*testing.T) error { return err }
 }
@@ -32,9 +29,6 @@ var (
 	newerCallback   = &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: bolttable.ErrNewerBuild}
 )
 
-// outageClassCases is the arms beyond the catalogue's rows. A unit that
-// produces an answer appends its arms from its own test file's init
-// function.
 var outageClassCases = []outageClassCase{
 	{"read fault in a commit", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommit, bolttable.ErrReadFault)), unwritable},
 	{"read fault in a commit of unknown outcome", fixed(fmt.Errorf("%w: %w", bolttable.ErrCommitUnknown, bolttable.ErrReadFault)), unwritable},
@@ -57,8 +51,8 @@ var outageClassCases = []outageClassCase{
 	{"context deadline", fixed(context.DeadlineExceeded), ""},
 }
 
-// classOrder is the classes in the order OutageClass tries them, each with
-// one sentinel of that class.
+// Keep the precedence fixture independent of Class.Values so reordering
+// the production classes changes the test result.
 var classOrder = []struct {
 	class    bolttable.Class
 	sentinel error
@@ -101,7 +95,6 @@ func TestOutageClassTable(t *testing.T) {
 	})
 }
 
-// assertClass checks OutageClass's answer for err; class "" means no outage.
 func assertClass(t *testing.T, name string, err error, class bolttable.Class) {
 	t.Helper()
 	got, ok := bolttable.OutageClass(err)

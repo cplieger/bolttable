@@ -16,11 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// sanitisedAway are the library bucket's keys no copy holds.
 var sanitisedAway = []string{"staging", "retired", "attempt"}
 
-// plantLibrary writes the upgrade's and the clear's library records the
-// copy routine must leave out, and the records it must keep.
 func plantLibrary(tx *bbolt.Tx) error {
 	lib := tx.Bucket(bolttable.LibraryBucket)
 	staging, err := lib.CreateBucket([]byte("staging"))
@@ -63,8 +60,6 @@ func plantLibrary(tx *bbolt.Tx) error {
 	return nil
 }
 
-// plantShapes writes buckets nested to depth 6, an empty bucket, a bucket
-// just over the engine's inline limit and a five-page value.
 func plantShapes(tx *bbolt.Tx) error {
 	rows := usersRows(tx)
 	b := rows
@@ -87,6 +82,8 @@ func plantShapes(tx *bbolt.Tx) error {
 	if err != nil {
 		return err
 	}
+	// These entries put wide over bbolt v1.5.1's inline limit on 4 KiB pages.
+	// https://github.com/etcd-io/bbolt/blob/v1.5.1/bucket.go
 	for i := range 9 {
 		if err := wide.Put(fmt.Appendf(nil, "w%02d", i), bytes.Repeat([]byte{byte('a' + i)}, 120)); err != nil {
 			return err
@@ -95,8 +92,6 @@ func plantShapes(tx *bbolt.Tx) error {
 	return rows.Put([]byte("big"), bytes.Repeat([]byte("five-page"), 5*4096/9+1))
 }
 
-// tree lists every key, value, bucket and bucket sequence the engine
-// reaches in tx, skipping the library keys in skip.
 func tree(tx *bbolt.Tx, skip []string) map[string]string {
 	out := map[string]string{}
 	var walk func(prefix string, b *bbolt.Bucket)
@@ -232,9 +227,6 @@ func TestBackupKeepsReachableBytes(t *testing.T) {
 	}
 }
 
-// pagesZeroPastElements walks every page reachable from the newer meta of
-// the file b and names each one holding a non-zero byte past its elements
-// and their keys and values.
 func pagesZeroPastElements(b []byte) []string {
 	le := binary.LittleEndian
 	ps := uint64(le.Uint32(b[16+8:]))
@@ -274,8 +266,7 @@ func pagesZeroPastElements(b []byte) []string {
 	return faults
 }
 
-// patchOnce replaces the one occurrence of from in the file at path with
-// to, a same-length key, so the page it sits in holds keys out of order.
+// Keep from and to the same length so the patch preserves page offsets.
 func patchOnce(t *testing.T, path, from, to string) {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -345,14 +336,13 @@ func TestInlineRowsCheckedBeforeCopy(t *testing.T) {
 	})
 }
 
-// TestEngineDescriptorsCloseOnExec checks FD_CLOEXEC at each handoff of a
-// descriptor to the engine, so a child process another goroutine starts
-// never inherits a store file or its engine lock.
+// TestEngineDescriptorsCloseOnExec guards against child processes
+// inheriting store files and keeping their locks alive.
 func TestEngineDescriptorsCloseOnExec(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		setup func(t *testing.T) string
-		act   func(t *testing.T, path string) []string // the files handed, in order
+		act   func(t *testing.T, path string) []string // expected engine handoffs, in order
 	}{
 		{"Create", func(t *testing.T) string { return filepath.Join(t.TempDir(), "x.db") }, func(t *testing.T, path string) []string {
 			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)

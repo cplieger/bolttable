@@ -70,26 +70,19 @@ type JournalEntry struct {
 	Generation Generation
 }
 
-// journalBucket is the reset journal in the library bucket: one key per
-// pending entry, the namespace ID, a zero byte, the table ID, a zero byte
-// and the 8-byte table generation.
 var journalBucket = []byte(LibraryJournal)
 
-// journalKey is the entry key of table id of namespace ns at table
-// generation gen.
+// Encode generations big-endian so a cursor reads each table's clears
+// in generation order.
+// See https://pkg.go.dev/go.etcd.io/bbolt#Cursor.
 func journalKey(ns, id string, gen uint64) []byte {
 	b := append(append(append([]byte(ns), 0), id...), 0)
 	return binary.BigEndian.AppendUint64(b, gen)
 }
 
-// journalFormat leads a journal value whose findings are stored as
-// pieces. A value an earlier tag wrote starts with its reason's length,
-// under 0x80, and holds each finding's printed declaration.
+// Use 0x80 because legacy reason lengths fit in one byte below it.
 const journalFormat = 0x80
 
-// encodeJournalValue is an entry's stored value: journalFormat, the
-// reason, the cause, the findings each as its reason, its pieces as
-// stored under fp (piece.raw) and its keys, then At as Unix nanoseconds.
 func encodeJournalValue(reason ClearReason, cause string, findings []finding, at time.Time, fp func([]byte) string) []byte {
 	b := appendString(appendString([]byte{journalFormat}, string(reason)), cause)
 	b = appendCount(b, len(findings))
@@ -107,8 +100,6 @@ func encodeJournalValue(reason ClearReason, cause string, findings []finding, at
 	return binary.BigEndian.AppendUint64(b, uint64(at.UnixNano()))
 }
 
-// writeJournal writes one entry per cleared table of p, each at p's
-// raised generation and At, into lib's journal.
 func (p *plan) writeJournal(lib *bbolt.Bucket) error {
 	if len(p.cleared) == 0 {
 		return nil
@@ -132,9 +123,6 @@ func journalFault(fp *fingerprintKey, k []byte) *CorruptError {
 	return &CorruptError{Namespace: libraryName, Record: LibraryJournal, Key: fp.of(k), What: CorruptRecord}
 }
 
-// journalEntries reads every entry of tx's journal in key order, each
-// Generation carrying epoch, its findings named as the build s reads
-// them.
 func journalEntries(tx *bbolt.Tx, s *Schema, epoch [16]byte) ([]JournalEntry, error) {
 	j := tx.Bucket(libraryBucket).Bucket(journalBucket)
 	if j == nil {
@@ -154,11 +142,6 @@ func journalEntries(tx *bbolt.Tx, s *Schema, epoch [16]byte) ([]JournalEntry, er
 	return out, nil
 }
 
-// decodeJournalEntry splits key k and value v, leaving the epoch half of
-// Generation zero, each finding published by names. A value of the
-// earlier layout reads each Declaration [*]; one whose first byte is
-// 0x80 or more and not journalFormat, or that holds a piece a journal
-// value may not, does not split.
 func decodeJournalEntry(k, v []byte, names *renderer) (JournalEntry, bool) {
 	var e JournalEntry
 	ns, rest, ok := bytes.Cut(k, []byte{0})
@@ -196,9 +179,7 @@ func decodeJournalEntry(k, v []byte, names *renderer) (JournalEntry, bool) {
 	return e, r.end()
 }
 
-// readFinding reads one stored finding: its reason, its pieces when
-// pieces is true, else its declaration, which it drops, then its keys.
-// A finding of pieces holds a clear trigger's reason.
+// Discard legacy display text because it has no schema-bound identities.
 func readFinding(r *byteReader, pieces bool) (finding, bool) {
 	f := finding{reason: FindingReason(r.str())}
 	if !pieces {
@@ -271,9 +252,8 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 	})
 }
 
-// pendingResets names each pending entry of tx's journal by its table and
-// reason as s and this package declare them; a journal it cannot read names
-// none, since PendingResets answers its error.
+// Use [*] for table IDs absent from the schema and reasons outside journalReasons.
+// A failed journal read emits no pending lines. PendingResets returns the error.
 func pendingResets(tx *bbolt.Tx, s *Schema) [][2]string {
 	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, s, [16]byte{}) })
 	if err != nil {
@@ -300,9 +280,8 @@ func logPending(l *slog.Logger, lines [][2]string) {
 	}
 }
 
-// clearedEntries reads back from tx's journal the entries p's commit
-// point wrote, as PendingResets reads them with the build s, their
-// Generation's epoch half zero; nil when it cleared nothing.
+// Decode the entries in the upgrade transaction so the clear report
+// matches the journal. Leave the epoch unset until opening.newDB.
 func (p *plan) clearedEntries(tx *bbolt.Tx, s *Schema) ([]JournalEntry, error) {
 	if len(p.cleared) == 0 {
 		return nil, nil
@@ -328,7 +307,6 @@ func (p *plan) clearedEntries(tx *bbolt.Tx, s *Schema) ([]JournalEntry, error) {
 	return out, nil
 }
 
-// cloneEntries copies entries deeply.
 func cloneEntries(entries []JournalEntry) []JournalEntry {
 	if entries == nil {
 		return nil

@@ -16,9 +16,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// The decode pass's tests store rows under one contract and open the file
-// with a second whose value type differs by members added or removed.
-
 type (
 	metaHoldInner struct {
 		Hold string `json:"hold"`
@@ -40,8 +37,7 @@ type (
 	metaXY struct {
 		Meta metaXYInner `json:"meta"`
 	}
-	// onlyV holds one member v; plusV adds an unrelated member, so a
-	// table moving from one to the other runs the pass.
+	// Adding an unrelated member in plusV triggers the pass for the same V.
 	onlyV[T any] struct {
 		V T `json:"v"`
 	}
@@ -70,7 +66,7 @@ type (
 		N int `json:"n"`
 		M int `json:"m"`
 	}
-	// caseTwinA has a field for each spelling; caseTwinB keeps Foo only.
+	// caseTwinA supplies both spellings so a lost spelling can be detected.
 	caseTwinA struct {
 		Foo  string `json:"Foo,omitempty"`
 		Foo2 string `json:"foo,omitempty"`
@@ -122,7 +118,6 @@ type (
 	}
 )
 
-// tagLeaf is a leaf with its own JSON form: a string it keeps lowercased.
 type tagLeaf struct{ s string }
 
 func (l tagLeaf) MarshalJSON() ([]byte, error) { return json.Marshal(l.s) }
@@ -138,7 +133,6 @@ func (l *tagLeaf) UnmarshalJSON(b []byte) error {
 
 func (*tagLeaf) SchemaDescriptor() string { return "test.tag" }
 
-// wordLeaf is a leaf whose IsZero also calls the word "none" zero.
 type wordLeaf struct{ s string }
 
 func (l wordLeaf) MarshalJSON() ([]byte, error) { return json.Marshal(l.s) }
@@ -159,11 +153,8 @@ type (
 	}
 )
 
-// rowKey is a uint64 table key's stored encoding.
 func rowKey(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
 
-// putRows writes each row's bytes under table id of namespace ns through
-// the engine, keyed by its uint64 key.
 func putRows(t *testing.T, path, ns, id string, rows map[uint64]string) {
 	t.Helper()
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
@@ -177,7 +168,6 @@ func putRows(t *testing.T, path, ns, id string, rows map[uint64]string) {
 	})
 }
 
-// fileFingerprint answers b's keyed fingerprint in the file at path.
 func fileFingerprint(t *testing.T, path string, b []byte) string {
 	t.Helper()
 	var fp string
@@ -196,13 +186,10 @@ func lossy(path string, keys ...string) bolttable.Finding {
 	return bolttable.Finding{Reason: bolttable.FindingDescriptor, Declaration: "member " + path + " (lossy)", Keys: keys}
 }
 
-// valued answers c with app.t's values of type def.
 func valued(c contract, def valueDef) contract {
 	return c.with("app.t", func(d *ctable) { d.value = def })
 }
 
-// countPassRows answers a function reporting how many rows the decode
-// pass has read since countPassRows was called.
 func countPassRows(t *testing.T) func() int {
 	t.Helper()
 	n := 0
@@ -448,7 +435,6 @@ func TestMemberReservationAuthorisesResidue(t *testing.T) {
 	if after := namespaceBytes(t, path, "app"); !slices.Equal(before[1:], after[1:]) {
 		t.Errorf("C's open changed the rows: %q, were %q", after[1:], before[1:])
 	}
-	// C's manifest keeps B's reservation beside C's own declaration.
 	wantManifestOf(t, path, c.with("app.t", func(d *ctable) { d.drops = b.tables[0].drops }), "app", nil)
 }
 
@@ -461,7 +447,6 @@ func TestDecodePassReportsEveryPath(t *testing.T) {
 		notKept(fileFingerprint(t, path, []byte("b")), fileFingerprint(t, path, rowKey(3))))))
 }
 
-// A finding's rows are named by up to 8 fingerprints, in key order.
 func TestDecodePassKeepsEightKeys(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, valued(base, jsonValue[holdRow]()))
@@ -517,8 +502,6 @@ func TestHotfixRewriteRefused(t *testing.T) {
 	})
 }
 
-// A member added, then the build rolled back, each run the pass, and the
-// descriptor is recorded only when it passes.
 func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, base)
@@ -546,8 +529,6 @@ func TestDescriptorDifferenceRunsDecodePassBothWays(t *testing.T) {
 	}
 }
 
-// A drop authorises discarding only the member at its exact stored path,
-// under the value codec revision it names.
 func TestDroppedBindsExactMember(t *testing.T) {
 	base := storedPair()
 	both := valued(base, jsonValue[bothHolds]())
@@ -587,7 +568,6 @@ func FuzzDecodePass(f *testing.F) {
 		if json.Unmarshal(b, &v) != nil {
 			return
 		}
-		// Every top-level member the type lacks is reported not kept.
 		var top map[string]json.RawMessage
 		if json.Unmarshal(b, &top) == nil {
 			for name := range top {
@@ -596,7 +576,6 @@ func FuzzDecodePass(f *testing.F) {
 				}
 			}
 		}
-		// The re-encoding of a row that decodes passes in its turn.
 		again, _ := json.Marshal(&v)
 		if f, dmg := bolttable.DecodePassRow[row](again); dmg || len(f) > 0 {
 			t.Errorf("the re-encoding %q of %q gives %q", again, b, f)
@@ -604,8 +583,6 @@ func FuzzDecodePass(f *testing.F) {
 	})
 }
 
-// withTable opens path under c with build and calls fn with the table of
-// ID id, its values V.
 func withTable[V any](t *testing.T, path string, c contract, id string, fn func(db *bolttable.DB, tb *bolttable.Table[uint64, V])) {
 	t.Helper()
 	s, tables := c.declare(t)
@@ -618,7 +595,6 @@ func withTable[V any](t *testing.T, path string, c contract, id string, fn func(
 	fn(db, tb)
 }
 
-// putIn writes v at k in one Update.
 func putIn[V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, V], k uint64, v *V) {
 	t.Helper()
 	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return tb.Put(tx, k, v) }); err != nil {

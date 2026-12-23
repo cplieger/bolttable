@@ -20,8 +20,6 @@ func (db *DB) DiskFree() (int64, error) {
 
 func (db *DB) diskFree() (int64, error) { return db.ws.diskFree(filepath.Dir(db.data.path)) }
 
-// diskFree is an open's free-space call for dir: Faults.Free's answer when
-// a test set it, the filesystem's otherwise.
 func (ws *writeState) diskFree(dir string) (int64, error) {
 	if ws.faults.Free == nil {
 		return freeSpace(dir)
@@ -55,7 +53,6 @@ func (l *Live) DiskFree() (int64, error) {
 	return db.diskFree()
 }
 
-// shut reports whether the handle refuses its calls: closing or closed.
 func (h *handle) shut() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

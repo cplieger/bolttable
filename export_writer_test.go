@@ -6,26 +6,26 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// SetBatchBounds lowers the group bounds until restore is called.
+// Set and restore the bounds with no concurrent group formation
+// or BatchBounds reads.
 func SetBatchBounds(size int, delay time.Duration) (restore func()) {
 	prevSize, prevDelay := batchSize, batchDelay
 	batchSize, batchDelay = size, delay
 	return func() { batchSize, batchDelay = prevSize, prevDelay }
 }
 
-// BatchBounds answers the group bounds in force.
 func BatchBounds() (int, time.Duration) { return batchSize, batchDelay }
 
-// SetCommitHook makes every engine Commit go through f, which gets the
-// engine's own Commit.
+// See commitHook for scope. A nil hook result requires a successful
+// call to the supplied commit.
 func SetCommitHook(f func(commit func() error) error) (restore func()) {
 	prev := commitHook
 	commitHook = f
 	return func() { commitHook = prev }
 }
 
-// SetBeginHook makes every engine transaction begin answer f's error
-// when it is not nil.
+// SetBeginHook can fail reads and writes through beginTx. Direct
+// beginEngine calls bypass it.
 func SetBeginHook(f func() error) (restore func()) {
 	prev := beginHook
 	beginHook = f
@@ -40,17 +40,15 @@ func SetTxIDRecorder(f func(id int)) (restore func()) {
 	return func() { txIDHook = prev }
 }
 
-// SetRunnerHook calls f as each group's runner starts.
+// See runnerHook for lock ownership and membership when f runs.
 func SetRunnerHook(f func()) (restore func()) {
 	prev := runnerHook
 	runnerHook = f
 	return func() { runnerHook = prev }
 }
 
-// TxID answers the engine transaction ID tx runs in.
 func TxID(tx *Tx) int { return tx.read.tx.ID() }
 
-// ReadTxID answers the engine transaction ID r reads.
 func ReadTxID(r *ReadTx) int { return r.tx.ID() }
 
 // TxPut writes key and value into the users table's rows bucket of the
@@ -67,7 +65,8 @@ func TxPut(tx *Tx, key, value []byte) error {
 	return nil
 }
 
-// TxGet reads a key TxPut wrote, copied.
+// TxGet requires a live ReadTx. Copy the row so it can outlive the
+// transaction.
 func TxGet(r *ReadTx, key []byte) ([]byte, bool) {
 	v := testRows(r.tx).Get(key)
 	return append([]byte(nil), v...), v != nil
@@ -77,7 +76,6 @@ func testRows(tx *bbolt.Tx) *bbolt.Bucket {
 	return tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket(rowsBucket)
 }
 
-// FormingMembers answers the number of calls in db's forming group.
 func FormingMembers(db *DB) int {
 	db.writer.groupMu.Lock()
 	defer db.writer.groupMu.Unlock()
@@ -87,13 +85,12 @@ func FormingMembers(db *DB) int {
 	return len(db.writer.forming.members)
 }
 
-// CallsInFlight answers the number of holders db's registry holds.
+// CallsInFlight counts all registered holders, including internal work.
 func CallsInFlight(db *DB) int {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return len(db.holders)
 }
 
-// CommitKnown is the meta check's classifier: true when the ID the engine
-// serves after a failed Commit places the failure before the meta write.
+// See servesPredecessor for what this check proves after a failed commit.
 func CommitKnown(served, attempted int) bool { return servesPredecessor(served, attempted) }

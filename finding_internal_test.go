@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// A stored cascade's child that neither the file nor the build holds is a
-// closure member with no namespace, named unnamed.
+// TestClosureMemberHeldNowhere uses an empty file state and schema to
+// model a stored cascade whose child has no namespace to render.
 func TestClosureMemberHeldNowhere(t *testing.T) {
 	c := newComparison(nil, &Schema{}, nil)
 	ns := c.namespaceOf("app.gone")
@@ -15,9 +15,6 @@ func TestClosureMemberHeldNowhere(t *testing.T) {
 	}
 }
 
-// A member path prints through the reading build's descriptor: a name
-// quoted where the build declares it, through a cycle too, and its
-// fingerprint below a segment whose kind is not the build's there.
 func TestMemberPathWalksTheBuild(t *testing.T) {
 	var k fingerprintKey
 	cycle := string(binary.AppendUvarint(nil, 1))

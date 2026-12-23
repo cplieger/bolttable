@@ -29,7 +29,6 @@ type TableOptions struct {
 	MaxValue int
 }
 
-// defaultMaxValue is the MaxValue of a table that declares none.
 const defaultMaxValue = 16 << 20
 
 // Table is a declared table whose keys are K and values V.
@@ -55,20 +54,20 @@ type tableDef struct {
 	name          string
 	clearGroup    string
 	keyFormat     string
-	keyRevision   string // as the codec reports it
+	keyRevision   string
 	valueFormat   string
-	valueRevision string                    // as the codec reports it
-	keyCodec      any                       // the KeyCodec[K]
-	valueCodec    any                       // the Codec[V]
-	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
-	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
-	encode        func(any) ([]byte, error) // the value codec's Append of a *V
-	appendKey     func(any) []byte          // the key codec's AppendKey of a K
+	valueRevision string
+	keyCodec      any
+	valueCodec    any
+	parse         func([]byte) (any, error) // returns K, the type appendKey accepts
+	decode        func([]byte) (any, error) // returns a fresh *V, the type encode accepts
+	encode        func(any) ([]byte, error)
+	appendKey     func(any) []byte
 	indexes       []*indexDef
 	counters      []*counterDef
-	cascades      []*cascadeDef // the cascades whose parent this table is
+	cascades      []*cascadeDef // parent-owned so traversal follows parent to child
 	removals      []Removal
-	dropped       []Dropped              // the value codec's, every revision
+	dropped       []Dropped
 	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
 	desc          Descriptor
 	maxValue      int
@@ -76,8 +75,8 @@ type tableDef struct {
 	prefix        byte
 	silent        bool
 	sealed        bool
-	copyValue     bool // the value codec is an app's: encoding copies its result
-	blobs         bool // the value codec is Blobs': every derived structure reads the header alone
+	copyValue     bool // copy app codec results before a write transaction can retain their bytes
+	blobs         bool // Blobs tables keep payloads out of derived-value reads
 }
 
 func (d *tableDef) info() TableInfo {
@@ -118,6 +117,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
+	// Match the codec type so matching row bytes alone cannot enable header-only handling.
 	_, blobs := any(v).(blobCodec)
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,

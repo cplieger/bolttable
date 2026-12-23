@@ -16,7 +16,7 @@ import (
 // is immutable and backs any number of opens at once; per-open state lives
 // on the DB.
 type Schema struct {
-	ids        map[string]string // every namespace and table ID, to the declaration holding it
+	ids        map[string]string
 	nsNames    map[string]bool
 	prefixes   map[byte]*tableDef
 	sealErr    error
@@ -129,7 +129,6 @@ const (
 	idChars     = "is 1 to 128 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter, with no empty dot-separated segment"
 )
 
-// checkID answers the rule a declaration ID breaks, or "".
 func checkID(id string) string {
 	switch {
 	case !validID(id):

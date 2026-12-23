@@ -6,10 +6,6 @@ import (
 	"log/slog"
 )
 
-// logEvent is one line the package writes, named by its row in
-// logEvents, so every event the package can log is a row of the table
-// TestLogEventsAreTheTable checks. The events are API: adding, renaming
-// or changing one changes that test's table.
 type logEvent int
 
 const (
@@ -48,8 +44,8 @@ const (
 	fieldRev       = "rev"
 )
 
-// logEvents is every event's row; an event with no row has an empty name,
-// which the test refuses.
+// A missing event row leaves an empty log name.
+// Event names, levels and fields form a public schema.
 var logEvents = [eventCount]logEventRow{
 	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldRev, fieldLabel, "trace"}},
 	eventEntryLeft:            {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
@@ -68,7 +64,7 @@ var logEvents = [eventCount]logEventRow{
 	eventFileReachable:        {name: "bolttable.file.reachable", level: slog.LevelWarn, fields: []string{"file", "reach"}},
 }
 
-// log writes the event with one value per field, in the table's order.
+// Supply values in logEvents field order so each gets the right name.
 func (e logEvent) log(l *slog.Logger, values ...string) {
 	row := &logEvents[e]
 	attrs := make([]slog.Attr, 0, len(row.fields))
@@ -82,8 +78,7 @@ func (e logEvent) log(l *slog.Logger, values ...string) {
 	l.LogAttrs(context.Background(), row.level, row.name, attrs...)
 }
 
-// errorType answers the Go name of the module's typed error or sentinel
-// err matches, the only form an error takes in a log field.
+// Use a fixed error classification so error text stays out of the field.
 func errorType(err error) string {
 	if _, ok := errors.AsType[*FileError](err); ok {
 		return "FileError"

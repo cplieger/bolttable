@@ -28,8 +28,6 @@ func init() {
 
 var errMemberFails = errors.New("member fails")
 
-// loggedStore opens a fresh store of the tests' store schema whose lines
-// go to the returned recorder.
 func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	t.Helper()
 	path := newStore(t)
@@ -45,7 +43,6 @@ func loggedStore(t *testing.T) (*bolttable.DB, *recorder) {
 	return db, rec
 }
 
-// countCommits counts the engine Commit calls until the test ends.
 func countCommits(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	n := new(atomic.Int32)
@@ -56,8 +53,6 @@ func countCommits(t *testing.T) *atomic.Int32 {
 	return n
 }
 
-// countBegins counts the engine write transactions writers begin until
-// the test ends.
 func countBegins(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	n := new(atomic.Int32)
@@ -65,8 +60,6 @@ func countBegins(t *testing.T) *atomic.Int32 {
 	return n
 }
 
-// goPanicking runs a Batch call on its own goroutine and answers the
-// value it panicked with, or its error when it returned.
 func goPanicking(ctx context.Context, db *bolttable.DB, fn func(*bolttable.Tx) error) <-chan any {
 	ch := make(chan any, 1)
 	go func() {
@@ -80,7 +73,6 @@ func goPanicking(ctx context.Context, db *bolttable.DB, fn func(*bolttable.Tx) e
 	return ch
 }
 
-// panicked answers the records of event bolttable.callback.panicked.
 func panicked(rec *recorder) []map[string]string {
 	var out []map[string]string
 	for _, r := range rec.all() {
@@ -138,10 +130,6 @@ func TestBatchFailingMemberRerunsAlone(t *testing.T) {
 	}
 }
 
-// lastRunArm is one arm of TestBatchOnlyLastRunSurvives: write runs in
-// the member's run number run, and check reads what committed, which
-// must be last's. A unit that adds an effect a run leaves appends its arm
-// from its own test file's init function.
 type lastRunArm struct {
 	write func(tx *bolttable.Tx, run int) error
 	check func(t *testing.T, db *bolttable.DB, last int)
@@ -254,8 +242,8 @@ func TestBatchPanicRerunsAloneAndReachesCaller(t *testing.T) {
 	wantOnePanicLine(t, rec, "panickingMember")
 }
 
-// wantOnePanicLine checks the recorder holds one callback.panicked line
-// for a Batch member whose trace starts at fn, with no panic value.
+// A leak can be in trace itself. Check every attribute for the fixture's
+// panic value and the raw stack header.
 func wantOnePanicLine(t *testing.T, rec *recorder, fn string) {
 	t.Helper()
 	lines := panicked(rec)
@@ -430,11 +418,8 @@ func TestBatchConditionalWritesDecideAgain(t *testing.T) {
 	})
 }
 
-// batchCommitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE
-// at the data file's size, a group of three Batch calls whose commit grows
-// the file past it, and with rerun a fourth that fails its first run and
-// writes one small row in its solo run, once the limit is lifted. It
-// prints each member's run count and answer.
+// Use a child so the file size limit and SIGXFSZ handling stay local to
+// this failure case.
 func batchCommitPastFileSizeLimit(path string, rerun bool) error {
 	ctx := context.Background()
 	by, err := strconv.ParseInt(os.Getenv(answerByEnv), 10, 64)
@@ -564,7 +549,6 @@ func TestBatchCommitFailureIsNotRerun(t *testing.T) {
 // answered.
 const answerByEnv = childEnv + "_ANSWER_BY"
 
-// lineStarting answers the line of out that starts with prefix.
 func lineStarting(out, prefix string) string {
 	for l := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(l, prefix) {
@@ -614,8 +598,6 @@ func TestBatchAllMembersFailDoesNotCommit(t *testing.T) {
 	})
 }
 
-// wantRolledBack fails the test unless err answers a member of an attempt
-// whose rollback panicked, with extra the member's other panic values.
 func wantRolledBack(t *testing.T, what string, err error, extra ...any) {
 	t.Helper()
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, errMemberFails) || errors.Is(err, bolttable.ErrExists) ||
@@ -835,13 +817,12 @@ func batchPanicDiagnostics(t *testing.T) ([]error, []string) {
 	return nil, logged
 }
 
-// memberRefusal is an app's typed refusal, which an answer about the store
-// must never carry.
+// The typed refusal lets the test check that Batch's rollback-panic
+// result omits the callback error.
 type memberRefusal struct{}
 
 func (*memberRefusal) Error() string { return "the member refuses" }
 
-// stampedPut puts key in a run that issues a commit stamp.
 func stampedPut(key string) func(*bolttable.Tx) error {
 	return withOp(func(tx *bolttable.Tx) error {
 		if _, err := tx.Stamp(); err != nil {

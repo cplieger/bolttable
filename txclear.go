@@ -43,8 +43,8 @@ func (e *ClearRefusedError) Error() string {
 // Unwrap answers ErrNewerBuild.
 func (*ClearRefusedError) Unwrap() error { return ErrNewerBuild }
 
-// txClear is what a transaction's Clear wrote: each journal entry's key
-// and table ID, which its commit requires acknowledged.
+// txClear pairs journal keys with table IDs so the commit check can
+// name each unacknowledged table.
 type txClear struct {
 	keys   [][]byte
 	tables []string
@@ -72,9 +72,8 @@ func (tx *Tx) Clear(tables ...TableRef) error {
 	})
 }
 
-// admitClear is Clear's refusals decided before it reads the file,
-// answering the named tables' declarations. None sets the mutation bit,
-// so SetOp still binds after an ErrNoOp.
+// Run admission before mutate so a missing Op leaves the mutation bit
+// untouched for SetOp.
 func (tx *Tx) admitClear(tables []TableRef) ([]*tableDef, error) {
 	if tx == nil || !tx.read.state.enter() {
 		return nil, ErrTxDone
@@ -83,9 +82,8 @@ func (tx *Tx) admitClear(tables []TableRef) ([]*tableDef, error) {
 	if tx.fault != nil {
 		return nil, tx.fault
 	}
-	// The count holds this call: another means Clear runs inside a call
-	// of this transaction, a write running a declared function or a
-	// cascade, or a Scan whose cursor the bucket moves would invalidate.
+	// Clear counts itself. A write callback or scan can still hold
+	// pending writes or a cursor that moving buckets would invalidate.
 	if tx.run.before || tx.read.state.word.Load()&^txEnded > 1 {
 		return nil, fmt.Errorf("%w: Tx.Clear inside a callback or an open iteration of its transaction", ErrReentrant)
 	}
@@ -111,8 +109,6 @@ func (tx *Tx) admitClear(tables []TableRef) ([]*tableDef, error) {
 	return named, nil
 }
 
-// clearDefs answers the declarations of tables, each a clearable table of
-// the transaction's schema named once, or ErrMisuse.
 func (tx *Tx) clearDefs(tables []TableRef) ([]*tableDef, error) {
 	named := make([]*tableDef, 0, len(tables))
 	for _, t := range tables {
@@ -133,9 +129,8 @@ func (tx *Tx) clearDefs(tables []TableRef) ([]*tableDef, error) {
 	return named, nil
 }
 
-// clearPlan computes the closure of named from the stored manifests and
-// the build in the transaction's snapshot and answers the
-// plan that clears it, or the clean *ClearRefusedError naming its blocks.
+// Use this snapshot's stored manifests so the clear respects changes
+// to the stored contract since open.
 func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	stored, err := storedManifests(tx.phys.tx, tx.read.schema)
 	if err != nil {
@@ -169,8 +164,7 @@ func (tx *Tx) clearPlan(named []*tableDef) (*plan, error) {
 	return c.plan(nil)
 }
 
-// txBlocks answers the blocks among members. It sorts before rendering
-// because different IDs can both render as [*].
+// Sort before rendering because distinct IDs can both become [*].
 func (c *comparison) txBlocks(members []string) []ClearBlock {
 	var blocks []ClearBlock
 	for _, id := range members {
@@ -187,9 +181,7 @@ func (c *comparison) txBlocks(members []string) []ClearBlock {
 	return blocks
 }
 
-// txBlock answers why closure member id blocks a Tx.Clear, or "" when it
-// does not. The open records the build's kind, so a table the build
-// declares kept is one the file stores as kept.
+// Check both stored and declared kinds so either can block the clear.
 func (c *comparison) txBlock(id string) string {
 	st, stored := c.tables[id]
 	d := c.decl[id]
@@ -202,9 +194,8 @@ func (c *comparison) txBlock(id string) string {
 	return ""
 }
 
-// namespaceOf answers the namespace ID that stores table id, or that
-// declares it when the file does not store it; "" for neither, a stored
-// cascade's child the file lacks.
+// A stored cascade's child can be absent from both the file and schema,
+// leaving its namespace unset.
 func (c *comparison) namespaceOf(id string) string {
 	if st, ok := c.tables[id]; ok {
 		return st.m.namespace
@@ -215,8 +206,8 @@ func (c *comparison) namespaceOf(id string) string {
 	return ""
 }
 
-// undeclaredCascades records both ends of each stored cascade the build
-// does not declare at its place, which a clear of either end reaches.
+// Record both ends of undeclared stored cascades so a clear of either
+// table checks the other.
 func (c *comparison) undeclaredCascades() {
 	declared := c.declaredCascadeKeys()
 	for _, ns := range slices.Sorted(maps.Keys(c.ns)) {
@@ -229,9 +220,8 @@ func (c *comparison) undeclaredCascades() {
 	}
 }
 
-// applyClear clears p's tables in the transaction as an open's commit
-// point does, its entries at the bound Op's Now and its mark at the
-// transaction's first reserved revision.
+// applyClear writes the journal and change-log mark in the same
+// transaction as the bucket moves so they commit or roll back together.
 func (tx *Tx) applyClear(p *plan) error {
 	btx := tx.phys.tx
 	if err := p.takeAttempt(btx.Bucket(libraryBucket)); err != nil {
@@ -264,9 +254,8 @@ func (tx *Tx) applyClear(p *plan) error {
 	return nil
 }
 
-// clearAcknowledged is the commit's check of the entries the
-// transaction's Clear wrote: one still pending answers
-// ErrClearUnacknowledged, naming its table.
+// Check only this clear's entries so earlier pending resets do not
+// prevent the transaction from committing.
 func (tx *Tx) clearAcknowledged() error {
 	if tx.clear == nil {
 		return nil

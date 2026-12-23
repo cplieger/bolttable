@@ -62,7 +62,6 @@ func init() {
 	)
 }
 
-// nextID allocates one ID of tb in its own committed Update.
 func nextID[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V]) uint64 {
 	t.Helper()
 	var id uint64
@@ -76,7 +75,6 @@ func nextID[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V])
 	return id
 }
 
-// sequence answers tb's Sequence in a View of db.
 func sequence[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V]) uint64 {
 	t.Helper()
 	var seq uint64
@@ -238,8 +236,6 @@ func TestRolledBackIDsAreGivenBack(t *testing.T) {
 	wantNext(t, f.db, f.users, 2)
 }
 
-// A Batch member whose group reran keeps only the ID its last run
-// allocated.
 func TestBatchRerunGivesIDsBack(t *testing.T) {
 	f := newFixture(t)
 	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
@@ -374,8 +370,8 @@ func TestSequenceReadsCurrent(t *testing.T) {
 	}
 }
 
-// appUint64 embeds Uint64Key with its own format and methods, so it is an
-// app codec whose key bytes the library does not read as an ID.
+// appUint64 keeps Uint64Key's byte layout so the test isolates codec
+// identity when checking automatic sequence raises.
 type appUint64 struct{ bolttable.Uint64Key }
 
 func (appUint64) Format() string                        { return "dev.app.uint64" }
@@ -389,7 +385,6 @@ func (appUint64) ParseKey(b []byte) (uint64, error) {
 	return binary.BigEndian.Uint64(b), nil
 }
 
-// inheritsUint64 embeds Uint64Key and inherits its reserved format.
 type inheritsUint64 struct{ bolttable.Uint64Key }
 
 func TestOnlyUint64KeyRaisesSequence(t *testing.T) {

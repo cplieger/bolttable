@@ -88,26 +88,22 @@ type CallbackPanic struct {
 	Rev   uint64 // the change's revision; 0 when the run reserved none
 }
 
-// beforeCommitFunc is Options.BeforeCommit's type.
 type beforeCommitFunc = func(tx *Tx, p *Pending) ([]Subject, error)
 
-// runState is what one run of a Tx records for its change and its
-// delivery.
 type runState struct {
 	delivery context.Context //nolint:containedctx // the run's delivery context, derived from the call's when the run begins
-	label    string          // the call's label, read when the run begins
+	label    string
 	seen     map[string]struct{}
-	changes  []*Change // the changes the run reserved, in revision order: a Tx.Clear's mark, then the change the finish step logged
+	changes  []*Change // revision order, so delivery and gap endpoints follow the change log
 	subjects []Subject
 	marks    []string
 	after    []func(context.Context)
 	removed  []Removed
-	before   bool // the run is inside BeforeCommit
+	before   bool
 	birth    bool // Create's init, whose commit delivers nothing
 	removals bool // BeforeCommit is set, so cascaded rows are copied
 }
 
-// touch records s once, in first-recorded order.
 func (r *runState) touch(s Subject) {
 	if r.seen == nil {
 		r.seen = map[string]struct{}{}
@@ -174,8 +170,6 @@ func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error {
 	})
 }
 
-// record runs one of the run's recording calls: ErrTxDone after the end,
-// the poisoning fault, and any error of do poisons.
 func (tx *Tx) record(do func() error) error {
 	if tx == nil || !tx.read.state.enter() {
 		return ErrTxDone
@@ -191,9 +185,8 @@ func (tx *Tx) record(do func() error) error {
 	return nil
 }
 
-// refuseInBeforeCommit refuses a write to d inside BeforeCommit unless d
-// is Silent: the hook's returned subjects are the change's, so a write
-// that records one is refused, a fault.
+// BeforeCommit supplies the final subjects, so reject its writes to
+// non-silent tables.
 func (tx *Tx) refuseInBeforeCommit(d *tableDef) error {
 	if tx.run.before && !d.silent {
 		return fmt.Errorf("%w: a write to non-silent table %s inside BeforeCommit", ErrMisuse, d.qualified())
@@ -201,11 +194,8 @@ func (tx *Tx) refuseInBeforeCommit(d *tableDef) error {
 	return nil
 }
 
-// finish is the run's finish step, after fn returned nil on an
-// unpoisoned transaction whose context is live: it records a Tx.Clear's
-// mark among the run's changes, then a run that recorded a subject or a
-// mark reserves the next revision, runs before when set, and logs its
-// change in its own engine transaction.
+// finish logs a change in the same engine transaction as the run's
+// writes, so they roll back together.
 func (tx *Tx) finish(before beforeCommitFunc) error {
 	r := &tx.run
 	if tx.clear != nil {
@@ -235,10 +225,8 @@ func (tx *Tx) finish(before beforeCommitFunc) error {
 	return nil
 }
 
-// beforeCommit runs BeforeCommit in the run's BeforeCommit phase and
-// answers its returned subjects, checked against the subject rules and
-// each kept once. fn's Tx has ended, so BeforeCommit gets a Tx of its own
-// over the run, ended when it returns, whose state the run then takes.
+// The caller's Tx has ended, so BeforeCommit gets a fresh handle.
+// End it before copying state that its in-flight calls can still change.
 func (tx *Tx) beforeCommit(before beforeCommitFunc, rev uint64) ([]Subject, error) {
 	r := &tx.run
 	p := &Pending{Rev: rev, Touched: cloneSubjects(r.subjects), Marks: slices.Clone(r.marks), Removed: slices.Clone(r.removed)}

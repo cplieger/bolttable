@@ -11,7 +11,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// logState reads db's head record and every stored log key.
 func logState(t *testing.T, db *bolttable.DB) (head, lastMark uint64, revs []uint64) {
 	t.Helper()
 	view(t, db, func(r *bolttable.ReadTx) {

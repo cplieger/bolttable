@@ -8,8 +8,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// sentinelRow is one exported sentinel with the class OutageClass and the
-// outcome WriteOutcome answer for it; class "" is the catalogue's "none".
 type sentinelRow struct {
 	name    string
 	err     error
@@ -17,9 +15,6 @@ type sentinelRow struct {
 	outcome bolttable.Outcome
 }
 
-// typedRow is one value of a typed error: the one sentinel it matches (nil
-// for none), its class and outcome, and the text its message must and must
-// not hold.
 type typedRow struct {
 	name    string
 	err     error
@@ -39,8 +34,7 @@ const (
 	corruptRow = bolttable.OutcomeCorruptRow
 )
 
-// sentinels is every exported sentinel of the core. A unit that exports
-// another appends its row from its own test file's init function.
+// Register every exported sentinel so the typed-error match test covers it.
 var sentinels = []sentinelRow{
 	{"ErrClosed", bolttable.ErrClosed, unreadable, refused},
 	{"ErrTxDone", bolttable.ErrTxDone, "", refused},
@@ -73,9 +67,7 @@ var sentinels = []sentinelRow{
 
 const fingerprint = "0123456789abcdef"
 
-// typedErrors is one value of each typed error of the core, more where a
-// field changes the message. A unit that exports another typed error
-// appends its rows from its own test file's init function.
+// Register each typed error so its sentinel matches and message are checked.
 var typedErrors = []typedRow{
 	{
 		name:  "CorruptError",

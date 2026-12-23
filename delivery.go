@@ -5,28 +5,24 @@ import (
 	"strconv"
 )
 
-// hooks are an open's commit callbacks, from its Options.
 type hooks struct {
 	before   beforeCommitFunc
 	onCommit func(ctx context.Context, c Change)
 	onPanic  func(ctx context.Context, p CallbackPanic)
 }
 
-// delivery is one physical commit's callbacks in the open's commit-order
-// chain: prev is closed once the delivery before it has finished, and
-// done once this one has. A failure appends nothing: its delivery only
-// waits for prev, and done is nil.
+// A delivery waits on prev before running callbacks and closes done to
+// release its successor. A wait-only delivery has no done channel and
+// leaves the chain intact.
 type delivery struct {
 	db     *DB
 	prev   <-chan struct{}
 	done   chan struct{}
-	then   func()      // answers the commit's calls, run once the delivery has finished
-	goexit *PanicError // the running callback's report when it called runtime.Goexit
+	then   func() // answers the commit's calls, run once the delivery has finished
+	goexit *PanicError
 	calls  []callback
 }
 
-// callback is one OnCommit or AfterCommit call of a delivery, with its
-// run's label.
 type callback struct {
 	ctx   context.Context //nolint:containedctx // the item's delivery context, held until the callback runs
 	fn    func(context.Context)
@@ -35,15 +31,13 @@ type callback struct {
 	rev   uint64
 }
 
-// waiting is the delivery of a failed call: it appends nothing and waits
-// for the chain's last delivery. The caller holds the writer.
+// waiting requires the writer so a failed call waits only for earlier
+// deliveries.
 func (w *writer) waiting(db *DB) *delivery { return &delivery{db: db, prev: w.tail} }
 
-// appendDelivery appends the delivery of runs, which committed (or rolled
-// back with no write), to the chain: one item per run, in join order, the
-// changes it reserved in revision order and then its AfterCommit
-// functions, which carry the run's last revision, each under the run's
-// delivery context. The caller holds the writer.
+// appendDelivery requires the writer to preserve commit order.
+// Within a delivery, runs stay in join order and each run's changes
+// arrive in revision order before its AfterCommit callbacks.
 func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
 	db.writer.tail = d.done
@@ -65,11 +59,9 @@ func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	return d
 }
 
-// appendGap appends the delivery of runs, whose commit's outcome is
-// unknown, to the chain: one gap change from the first revision they
-// reserved through the last, under a context carrying only the delivery
-// marker, and none of their AfterCommit functions; an empty delivery when
-// they reserved none. The caller holds the writer.
+// appendGap requires the writer to preserve commit order. An unknown
+// outcome can deliver one gap under a fresh context marked for delivery.
+// The gap replaces the runs' commit and AfterCommit callbacks.
 func (db *DB) appendGap(runs []*Tx) *delivery {
 	d := &delivery{db: db, prev: db.writer.tail, done: make(chan struct{})}
 	db.writer.tail = d.done
@@ -91,9 +83,8 @@ func (db *DB) appendGap(runs []*Tx) *delivery {
 	return d
 }
 
-// run runs the delivery on the committing goroutine once the delivery
-// before it has finished, then marks it finished and answers its calls. A
-// delivery a crash finds not yet started runs none of its calls.
+// Check for a crash after the wait so a delivery queued behind its
+// predecessor can be skipped before its first callback.
 func (d *delivery) run() {
 	<-d.prev
 	if d.db.crashed.Load() {
@@ -106,10 +97,8 @@ func (d *delivery) run() {
 	d.runFrom(0, nil)
 }
 
-// runFrom runs the calls from k on, first reporting pending. Each call
-// runs under its own recover; a call or an OnCallbackPanic that ends its
-// goroutine through runtime.Goexit leaves the rest of the delivery to a
-// library goroutine holding its own holder, so Close still waits for it.
+// runFrom continues delivery on a new goroutine after a callback or
+// panic handler calls runtime.Goexit, so the chain can still advance.
 func (d *delivery) runFrom(k int, pending *callbackReport) {
 	resume, reporting, completed := k, false, false
 	defer func() {
@@ -146,8 +135,8 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 	}
 }
 
-// detach runs run, a part of d, on a library goroutine holding its own
-// holder, so Close still waits for it.
+// Acquire the delivery holder before starting the goroutine so Close
+// waits for the detached delivery through the handoff.
 func (d *delivery) detach(run func()) {
 	h := d.db.hold(HolderDelivery, "delivery")
 	go func() {
@@ -156,8 +145,8 @@ func (d *delivery) detach(run func()) {
 	}()
 }
 
-// invoke runs one callback, answering its recovered panic; a Goexit
-// records its report in d before the goroutine ends.
+// Record Goexit before unwinding to runFrom so the resumed delivery can
+// report the callback that ended its goroutine.
 func (d *delivery) invoke(c callback) *PanicError {
 	returned := false
 	defer func() {
@@ -170,16 +159,13 @@ func (d *delivery) invoke(c callback) *PanicError {
 	return pe
 }
 
-// callbackReport is a CallbackPanic with the delivery context it is
-// reported under.
 type callbackReport struct {
 	ctx context.Context //nolint:containedctx // the panicking item's delivery context, handed to OnCallbackPanic
 	p   CallbackPanic
 }
 
-// report sends r to OnCallbackPanic, or logs bolttable.callback.panicked
-// when it is nil. A panic or Goexit in OnCallbackPanic itself is logged
-// once as bolttable.panic_handler.panicked.
+// Log a panic-handler failure directly to avoid re-entering the same
+// handler while reporting it.
 func (db *DB) report(r *callbackReport) {
 	rev := strconv.FormatUint(r.p.Rev, 10)
 	if db.hooks.onPanic == nil {

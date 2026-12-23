@@ -51,9 +51,6 @@ func init() {
 	)
 }
 
-// clearHooks is what the declared functions and BeforeCommit of
-// txClearContract call while a test arms them: each runs try once and
-// records its answer.
 type clearHooks struct {
 	try func() error
 	got []error
@@ -81,10 +78,6 @@ func (h *clearHooks) answers() []error {
 	return slices.Clone(h.got)
 }
 
-// txClearContract is the clearable namespace app (app.t and app.v in group
-// app.g, app.c a cascade child of app.t, app.w outside every closure) and
-// the kept namespace app.k (app.k1, whose index by_n and cascade k1_w into
-// app.w call h).
 func txClearContract(h *clearHooks) contract {
 	return contract{
 		namespaces: []cns{{id: "app", clearable: true}, {id: "app.k"}},
@@ -114,10 +107,8 @@ func txClearContract(h *clearHooks) contract {
 	})
 }
 
-// bind binds an Op at now to tx.
 func bind(tx *bolttable.Tx, now time.Time) error { return tx.SetOp(bolttable.Op{Now: now}) }
 
-// ackAll acknowledges every entry PendingResets lists in tx.
 func ackAll(tx *bolttable.Tx) error {
 	entries, err := tx.Read().PendingResets()
 	if err != nil {
@@ -131,7 +122,6 @@ func ackAll(tx *bolttable.Tx) error {
 	return nil
 }
 
-// rowN answers row k of tb in db and whether it is stored.
 func rowN(t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, row], k uint64) (int, bool) {
 	t.Helper()
 	var v row
@@ -145,8 +135,6 @@ func rowN(t *testing.T, db *bolttable.DB, tb *bolttable.Table[uint64, row], k ui
 	return v.N, found
 }
 
-// wantUncleared requires every table of db to hold its row 1 and no entry
-// to be pending.
 func wantUncleared(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	for _, id := range slices.Sorted(maps.Keys(tables)) {
@@ -159,8 +147,6 @@ func wantUncleared(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.
 	}
 }
 
-// reentrantArm makes Tx.Clear of app.t from one callback context of
-// txClearContract's store in tx and answers what it answered.
 type reentrantArm struct {
 	run  func(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], h *clearHooks, tx *bolttable.Tx) error
 	name string
@@ -202,9 +188,6 @@ func firstAnswer(t *testing.T, h *clearHooks) error {
 	return got[0]
 }
 
-// runReentrantArms runs every arm of reentrantArms in its own store: each
-// answers ErrReentrant, clears nothing, and a Put after it in the same
-// transaction commits.
 func runReentrantArms(t *testing.T) {
 	for _, a := range reentrantArms {
 		t.Run(a.name, func(t *testing.T) {
@@ -240,7 +223,6 @@ func runReentrantArms(t *testing.T) {
 	}
 }
 
-// declareRows declares c and answers its schema with its row tables by ID.
 func declareRows(t *testing.T, c contract) (*bolttable.Schema, map[string]*bolttable.Table[uint64, row]) {
 	t.Helper()
 	s, all := c.declare(t)
@@ -253,8 +235,6 @@ func declareRows(t *testing.T, c contract) (*bolttable.Schema, map[string]*boltt
 	return s, rows
 }
 
-// txClearStoreOf's tables each hold rows 1 and 2; the DB closes when the
-// test ends.
 func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string) {
 	t.Helper()
 	path := createContract(t, c)
@@ -267,7 +247,6 @@ func txClearStoreOf(t *testing.T, c contract, s *bolttable.Schema, o bolttable.O
 	return db, path
 }
 
-// newTxClearStore is txClearStoreOf over txClearContract.
 func newTxClearStore(t *testing.T, o bolttable.Options) (*bolttable.DB, map[string]*bolttable.Table[uint64, row], string) {
 	t.Helper()
 	c := txClearContract(&clearHooks{})
@@ -492,7 +471,6 @@ func TestTxClear(t *testing.T) {
 	t.Run("an unknown commit", testTxClearCommitUnknown)
 }
 
-// ungrouped answers c with no table in a ClearGroup.
 func ungrouped(c contract) contract {
 	out := c
 	out.tables = slices.Clone(c.tables)
@@ -502,11 +480,6 @@ func ungrouped(c contract) contract {
 	return out
 }
 
-// wantClearRefused requires Tx.Clear of app.t in db to answer a
-// *ClearRefusedError with blocks that matches ErrNewerBuild and classes
-// newer, as a clean refusal: no bucket written, the transaction usable and
-// a Put after it committing; a transaction that returns the refusal leaves
-// the directory byte-identical.
 func wantClearRefused(t *testing.T, db *bolttable.DB, path string, tables map[string]*bolttable.Table[uint64, row], blocks []bolttable.ClearBlock) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -567,11 +540,8 @@ func wantClearRefused(t *testing.T, db *bolttable.DB, path string, tables map[st
 	}
 }
 
-// testTxClearCleanRun is TestTxClear's clean run: one Update clears app.t's
-// closure, reconciles a kept row and acknowledges each entry; a read held
-// across the commit sees the state before it, one begun after it the state
-// after it; the retired area empties with no reopen, no copy is taken and
-// the epoch stays.
+// Hold the reader open across the commit to catch a bucket move or
+// reconciled write leaking into an existing snapshot.
 func testTxClearCleanRun(t *testing.T) {
 	db, tables, path := newTxClearStore(t, bolttable.Options{})
 	epoch := db.Epoch()
@@ -678,7 +648,6 @@ func testTxClearCleanRun(t *testing.T) {
 	}
 }
 
-// listDir answers the names in dir, none when it does not exist.
 func listDir(t *testing.T, dir string) []string {
 	t.Helper()
 	des, err := os.ReadDir(dir)
@@ -695,10 +664,8 @@ func listDir(t *testing.T, dir string) []string {
 	return out
 }
 
-// testTxClearCommitUnknown is TestTxClear's Faults.AfterMeta arm: the
-// clearing commit answers ErrCommitUnknown and fences the Live; after
-// Live.Reopen the image holding the commit has the closure cleared and no
-// entry pending, and an image taken before it has every row and no entry.
+// The pre-commit copy represents the rollback outcome alongside the
+// committed image from the post-metadata fault.
 func testTxClearCommitUnknown(t *testing.T) {
 	h := &clearHooks{}
 	c := txClearContract(h)
@@ -896,11 +863,8 @@ func TestTableGenerationAnswers(t *testing.T) {
 	})
 }
 
-// TestTxClearAgainBeforeTheRetiredAreaGoes clears a table twice while the
-// first clear's retired bucket still stands: each clear takes its own
-// attempt number, so the second never meets the first's bucket, and a
-// deletion that stopped for good, crashed or out of retries, stays
-// stopped until the next open.
+// Keep the first bucket to catch attempt ID reuse on the second clear.
+// Only reopen restarts deletion after a crash or exhausted retries.
 func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -973,9 +937,8 @@ func TestTxClearAgainBeforeTheRetiredAreaGoes(t *testing.T) {
 	}
 }
 
-// TestTxClearDuringTheDeletionsLastWalk commits a clear as the running
-// deletion is about to stop: the deletion walks retired/ again, so the
-// clear's bucket goes in the same run.
+// Commit a second clear while the stop hook is blocked to exercise
+// the worker's pending-work recheck before it decides to exit.
 func TestTxClearDuringTheDeletionsLastWalk(t *testing.T) {
 	s, _, pages := faultSchema(t, false)
 	path := newStore(t)

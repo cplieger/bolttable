@@ -32,11 +32,8 @@ func NonUniqueEntryKey(indexKey, rowKey []byte) []byte {
 	return append(append(b, 0, 1), rowKey...)
 }
 
-// CheckStructure is the structural oracle over r's snapshot: every table
-// of the open's schema has its rows bucket and each index its bucket, and
-// each index bucket holds exactly the entries the table's rows produce,
-// each row's key parsed and value decoded afresh, in the layout
-// UniqueEntryValue and NonUniqueEntryKey state.
+// Encode expected index entries independently so a production framing
+// bug cannot change both sides of the comparison.
 func CheckStructure(r *ReadTx) error {
 	for _, d := range r.schema.tables {
 		tb := tableBucket(r.tx, d)
@@ -55,10 +52,8 @@ func CheckStructure(r *ReadTx) error {
 	return nil
 }
 
-// checkCounters checks that d's counters bucket holds exactly one 8-byte
-// total per counter, each the exact sum of its weights over d's rows
-// unless its empty c:<name> drift flag is set, and no counters bucket when
-// d declares no counter.
+// A drift flag permits a stale total, so exclude that counter from
+// both sides of the comparison.
 func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 	cb := tb.Bucket(countersBucket)
 	if len(d.counters) == 0 {
@@ -166,7 +161,6 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 	return nil
 }
 
-// StoredEntry is one stored index entry as the file holds it.
 type StoredEntry struct{ Key, Value []byte }
 
 // StoredRow answers the bytes stored at the encoded key in t's rows
@@ -179,7 +173,7 @@ func StoredRow(r *ReadTx, t TableRef, key []byte) ([]byte, bool) {
 	return append([]byte{}, v...), true
 }
 
-// IndexStored answers every entry of ix's bucket in bucket order.
+// IndexStored returns copies of the stored index entries in bucket order.
 func IndexStored[K, V any](r *ReadTx, ix *Index[K, V]) []StoredEntry {
 	var out []StoredEntry
 	c := tableBucket(r.tx, ix.def.table).Bucket(ix.def.bucket).Cursor()
@@ -189,47 +183,46 @@ func IndexStored[K, V any](r *ReadTx, ix *Index[K, V]) []StoredEntry {
 	return out
 }
 
-// PutIndexEntry writes a raw entry into ix's bucket.
+// PutIndexEntry writes an encoded key and value directly to the index
+// and counts the write so the fixture transaction can commit.
 func PutIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key, value []byte) error {
 	tx.phys.writes++
 	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Put(key, value)
 }
 
-// DeleteIndexEntry removes a raw entry from ix's bucket.
+// DeleteIndexEntry removes an encoded key directly from the index and
+// counts the write so the fixture transaction can commit.
 func DeleteIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key []byte) error {
 	tx.phys.writes++
 	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Delete(key)
 }
 
-// PutRawRow writes value at the encoded key in t's rows bucket.
+// PutRawRow writes encoded bytes without decoding them or updating
+// derived structures.
 func PutRawRow(tx *Tx, t TableRef, key, value []byte) error {
 	tx.phys.writes++
 	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, value)
 }
 
-// DeleteTableBucket removes the bucket name ("r", or an index's
-// IndexBucketName) from t's table bucket.
 func DeleteTableBucket(tx *Tx, t TableRef, name string) error {
 	tx.phys.writes++
 	return tableBucket(tx.read.tx, t.table()).DeleteBucket([]byte(name))
 }
 
-// IndexBucketName answers the name of ix's bucket in its table's bucket.
 func IndexBucketName[K, V any](ix *Index[K, V]) string { return string(ix.def.bucket) }
 
-// Fingerprint answers key's fingerprint in r's file.
 func Fingerprint(r *ReadTx, key []byte) string { return r.fingerprint(key) }
 
-// SetBucketWriteRecorder calls f with the bucket name of every write the
-// pipeline makes: "r" for a row, an index's bucket name for an entry.
+// SetBucketWriteRecorder reports the bucket for each write the pipeline
+// counts. The returned function restores the previous recorder.
 func SetBucketWriteRecorder(f func(bucket string)) (restore func()) {
 	prev := bucketWriteHook
 	bucketWriteHook = f
 	return func() { bucketWriteHook = prev }
 }
 
-// SetCodecCopyRecorder calls f with "key" or "value" each time the
-// pipeline copies an app encoder's result.
+// SetCodecCopyRecorder calls f with "key" or "value" when the pipeline
+// copies encoder output. The returned function restores the recorder.
 func SetCodecCopyRecorder(f func(which string)) (restore func()) {
 	prev := codecCopyHook
 	codecCopyHook = f

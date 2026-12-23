@@ -37,7 +37,6 @@ func newPoisonFixture(t *testing.T) poisonFixture {
 	return f
 }
 
-// laters makes one valid declaration of every kind on f.
 func (f poisonFixture) laters() []struct {
 	name    string
 	declare func() error
@@ -85,7 +84,6 @@ func (f poisonFixture) laters() []struct {
 	}
 }
 
-// refusals makes one refused declaration of every kind on f.
 func (f poisonFixture) refusals() []struct {
 	name    string
 	declare func() error

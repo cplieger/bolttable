@@ -54,20 +54,17 @@ const (
 	HolderMaintenance HolderKind = "maintenance" // another Open, Reopen or Close, or a library goroutine
 )
 
-// holder is one entry of an open's registry of what is in flight. pcs
-// are the caller's frames when ctx carried no label, resolved only when
-// a *DrainError names the holder.
+// Resolve caller PCs only in drain reports to avoid stack symbolization
+// during admission.
 type holder struct {
 	started time.Time
-	pin     *pinState // the pin a call through a pinned DB runs under
+	pin     *pinState // leave uses this pin to release the call's in-flight reference
 	kind    HolderKind
 	label   string
 	pcs     [8]uintptr
 	n       int
 }
 
-// newHolder is a holder of kind started now, labelled by ctx's label or,
-// with none, by its caller's frames.
 func newHolder(ctx context.Context, kind HolderKind) *holder {
 	c := &holder{kind: kind, label: labelOf(ctx), started: time.Now()}
 	if c.label == "" {
@@ -76,8 +73,6 @@ func newHolder(ctx context.Context, kind HolderKind) *holder {
 	return c
 }
 
-// report is c as a Holder: its label, else the first frame of its
-// caller outside the package.
 func (c *holder) report() Holder {
 	h := Holder{Kind: c.kind, Label: c.label, Started: c.started}
 	if h.Label != "" {
@@ -96,14 +91,12 @@ func (c *holder) report() Holder {
 	}
 }
 
-// packagePrefix begins the name of every function of this package, and
-// of no function of its tests' package.
+// Keep the trailing dot so holder.report can distinguish package frames
+// from callers in the external test package.
 const packagePrefix = "github.com/cplieger/bolttable/v2."
 
-// drain closes admission and waits within ctx for every holder to
-// leave. On expiry it reopens admission and answers a *DrainError of op
-// naming every holder left; a handle whose last holder left as ctx ended
-// counts as drained, its admission kept closed.
+// Recheck holders after ctx ends so a simultaneous final release still
+// completes the drain with admission closed.
 func (h *handle) drain(ctx context.Context, op string) error {
 	h.mu.Lock()
 	if !h.draining {
@@ -136,7 +129,7 @@ func (h *handle) drain(ctx context.Context, op string) error {
 	return err
 }
 
-// inFlight answers h's holders, oldest first. The caller holds h.mu.
+// inFlight requires h.mu because it reads the holder registry.
 func (h *handle) inFlight() []Holder {
 	out := make([]Holder, 0, len(h.holders))
 	for c := range h.holders {

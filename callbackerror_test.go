@@ -8,23 +8,17 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// callbackErrorCase is one arm of TestCallbackErrorWrapsAndRecovers: run
-// makes the library call a declared function that fails, and answers the
-// call's error with what it expects of it. A unit that calls a kind of
-// declared function appends its arms from its own test file's init
-// function.
 type callbackErrorCase struct {
 	run  func(t *testing.T) (want callbackWant, err error)
 	name string
 }
 
-// callbackWant is what a *CallbackError must hold.
 type callbackWant struct {
-	cause     error  // errors.Is must reach it; nil for a panic
-	value     any    // the *PanicError's Value; nil for a returned error
-	firstLine string // the function Trace's first line starts with
+	cause     error
+	value     any
+	firstLine string
 	kind      bolttable.CallbackKind
-	name      string // the declaration's qualified name
+	name      string
 	key       string // the key's fingerprint
 }
 
@@ -74,7 +68,6 @@ func TestCallbackErrorWrapsAndRecovers(t *testing.T) {
 	}
 }
 
-// asError answers v when it is an error, else nil.
 func asError(v any) error {
 	err, _ := v.(error)
 	return err

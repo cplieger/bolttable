@@ -70,8 +70,7 @@ func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error) {
 	return a.page, nil
 }
 
-// readSince is Since's read of tx, answering the page and, when the read
-// met log damage, its revision with a Full page.
+// The second result keeps ordinary retention misses out of the damage log.
 func readSince(tx *bbolt.Tx, after uint64, limit int) (ChangePage, uint64, error) {
 	full := ChangePage{Full: true}
 	h, err := checkedHead(tx)
@@ -87,7 +86,6 @@ func readSince(tx *bbolt.Tx, after uint64, limit int) (ChangePage, uint64, error
 	}
 	lb := tx.Bucket(libraryBucket).Bucket(logBucket)
 	if lb == nil {
-		// No entry is stored, so the log answers from head + 1, above after.
 		return full, 0, nil
 	}
 	c := lb.Cursor()
@@ -113,17 +111,13 @@ func readSince(tx *bbolt.Tx, after uint64, limit int) (ChangePage, uint64, error
 	return ChangePage{Changes: changes, More: want <= h.rev}, 0, nil
 }
 
-// firstKey answers c's first key, nil for an empty bucket.
 func firstKey(c *bbolt.Cursor) []byte {
 	k, _ := c.First()
 	return k
 }
 
-// revKey is rev's log key, 8 bytes big-endian.
 func revKey(rev uint64) []byte { return binary.BigEndian.AppendUint64(nil, rev) }
 
-// keyRev answers the revision a log key names; false for a key that is
-// not 8 bytes, which no revision names.
 func keyRev(k []byte) (uint64, bool) {
 	if len(k) != 8 {
 		return 0, false
@@ -131,11 +125,9 @@ func keyRev(k []byte) (uint64, bool) {
 	return binary.BigEndian.Uint64(k), true
 }
 
-// checkedHead reads the head record of tx and checks it against the log:
-// a head below the log's last stored key, or a lastmark at or above the
-// first stored key naming an entry that is not a kind-1 mark, is a
-// damaged head record, so no commit allocates a revision over a stored
-// entry.
+// A low head at open could let reserve reuse a stored revision.
+// A retained app entry at lastMark can make Since request a full reload
+// across an ordinary commit.
 func checkedHead(tx *bbolt.Tx) (head, error) {
 	h, err := readHead(tx)
 	if err != nil {
@@ -157,15 +149,13 @@ func checkedHead(tx *bbolt.Tx) (head, error) {
 	return h, nil
 }
 
-// lastKey answers c's last key, nil for an empty bucket.
 func lastKey(c *bbolt.Cursor) []byte {
 	k, _ := c.Last()
 	return k
 }
 
-// decodeEntry decodes an app commit's log entry into a Change whose
-// slices are copies; false for an entry that does not decode, which a
-// reserved mark's kind-1 entry, read where no lastmark covers it, is too.
+// Since decodes only above lastMark, where a reserved mark is damage.
+// Copy the payload so a Change can outlive the transaction.
 func decodeEntry(b []byte) (Change, bool) {
 	if len(b) == 0 || b[0] != entryCommit {
 		return Change{}, false
@@ -189,9 +179,8 @@ type logDamage struct {
 	first  atomic.Uint64
 }
 
-// record keeps and logs rev unless a damaged revision was already
-// recorded; a nil d, a transaction outside an open's reads, records
-// nothing. rev is never 0, the head of an empty log.
+// Revision zero leaves first unset, so recording it would let later reads
+// log damage again.
 func (d *logDamage) record(rev uint64) {
 	if d == nil || !d.first.CompareAndSwap(0, rev) {
 		return

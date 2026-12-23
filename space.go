@@ -20,12 +20,12 @@ type Space struct {
 	PageSize     int   // the open's page size
 }
 
-// dataFile is the data file an open locked, which Space measures and
-// DiskFree reads the directory of.
+// Keep the checked or creation page size so Space avoids the page-zero
+// access in bbolt v1.5.1's DB.Info (db.go).
 type dataFile struct {
 	f        *os.File
 	path     string
-	pageSize int // the page check's, or newPageSize for a new file: bbolt v1.5.1's Info() (db.go) loads mapped page zero outside any guard
+	pageSize int
 }
 
 // Space measures the data file in r's transaction: the size of the

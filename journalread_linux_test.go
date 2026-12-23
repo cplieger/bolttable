@@ -12,8 +12,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// entryAt answers the entry of table id among entries whose table half is
-// half.
 func entryAt(t *testing.T, entries []bolttable.JournalEntry, id string, half uint64) bolttable.JournalEntry {
 	t.Helper()
 	for _, e := range entries {
@@ -25,10 +23,6 @@ func entryAt(t *testing.T, entries []bolttable.JournalEntry, id string, half uin
 	return bolttable.JournalEntry{}
 }
 
-// A journal entry's findings name what the reading build declares at that
-// place: a later build that no longer declares a codec, an index or a
-// cascade reads [*] where the clearing build named it, and one that
-// declares a member the clearing build did not names it.
 func TestJournalNamesAsTheReadingBuildDeclares(t *testing.T) {
 	cl := clearable()
 	withoutT := contract{namespaces: cl.namespaces, tables: []ctable{cl.tables[1]}}
@@ -86,9 +80,6 @@ func wantJournalFault(t *testing.T, err error, fp string) {
 	}
 }
 
-// piecesValue is a journal value of the current layout, its first byte
-// lead, whose one finding of reason holds one piece of kind and side
-// naming name and revision in app.t.
 func piecesValue(lead byte, reason string, kind, side byte, name, revision string) []byte {
 	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
 	b := binary.AppendUvarint(str(str([]byte{lead}, "descriptor"), ""), 1)
@@ -101,7 +92,7 @@ func TestPendingResetsRefusesDamagedPieces(t *testing.T) {
 	cl := clearable()
 	good := append([]byte("app\x00app.t\x00"), binary.BigEndian.AppendUint64(nil, 1)...)
 	const fp = "0123456789abcdef"
-	member := "\x11n" + fp // one name segment, a fingerprint
+	member := "\x11n" + fp // length 17, name tag 'n', then 16 hex digits
 	for name, v := range map[string][]byte{
 		"a first byte above the layout's":      piecesValue(0x81, "descriptor", 8, 0, member, "not kept"),
 		"a piece of text":                      piecesValue(0x80, "descriptor", 0, 0, "x", "not kept"),
@@ -152,12 +143,11 @@ type (
 		A *recNode `json:"a,omitempty"`
 		N int      `json:"n"`
 	}
-	// mapTree's members k nest mapTree again under each map key.
+	// mapTree supplies the recursive map on the stored side of the mismatch.
 	mapTree struct {
 		K map[string]*mapTree `json:"k,omitempty"`
 	}
-	// objTree declares k's values as objects whose k is an object, where
-	// mapTree's recursion holds a map.
+	// objTree supplies an object where the stored descriptor has a map.
 	objTree struct {
 		K map[string]*objMid `json:"k,omitempty"`
 	}
@@ -172,9 +162,8 @@ type (
 	}
 )
 
-// A stored cycle marker that carries member fields is a damaged
-// descriptor: the open refuses it before any clear, so the journal never
-// holds a path it cannot read.
+// TestNoncanonicalCycleMarkerIsRefused guards the clear path from
+// journaling a descriptor path its own reader would reject.
 func TestNoncanonicalCycleMarkerIsRefused(t *testing.T) {
 	cl := valued(clearable(), jsonValue[recNode]())
 	path := createContract(t, cl)
@@ -197,9 +186,8 @@ func TestNoncanonicalCycleMarkerIsRefused(t *testing.T) {
 	}
 }
 
-// Below a stored map that the reading build declares as an object, a
-// name the build declares at the position the map's key would take still
-// reads as its fingerprint, live and from the journal.
+// The reading schema declares q beneath y, so this fixture checks that
+// binding stops at the earlier map-to-object mismatch.
 func TestMemberBelowAKindMismatchIsFingerprinted(t *testing.T) {
 	row := map[uint64]string{1: `{"k":{"x":{"k":{"y":{"q":"s"}}}}}`}
 	want := func(path string) string {
@@ -222,8 +210,8 @@ func TestMemberBelowAKindMismatchIsFingerprinted(t *testing.T) {
 	})
 }
 
-// A journal entry's findings keep the stored path order whatever order
-// the file's key gives their fingerprints.
+// TestJournalFindingsSortByTheStoredPath reverses fingerprint order to
+// catch sorting by displayed names instead of stored paths.
 func TestJournalFindingsSortByTheStoredPath(t *testing.T) {
 	cl := clearable()
 	for _, reversed := range []bool{false, true} {
@@ -245,8 +233,6 @@ func TestJournalFindingsSortByTheStoredPath(t *testing.T) {
 	}
 }
 
-// UpgradeReport.Cleared answers the entries the open's PendingResets
-// reads, a member finding's declaration and row fingerprints included.
 func TestUpgradeReportClearedIsThePendingEntries(t *testing.T) {
 	cl := clearable()
 	path := createContract(t, valued(cl, jsonValue[moreMembers]()))

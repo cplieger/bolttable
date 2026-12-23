@@ -51,30 +51,25 @@ func invalidFile(check, format string, args ...any) error {
 	return fmt.Errorf("%w: %s: %s", ErrInvalidFile, check, fmt.Sprintf(format, args...))
 }
 
-// fileMeta is the meta page bbolt opens a file with.
 type fileMeta struct {
 	pageSize, root, freelist, pgid uint64
 }
 
-// checkedPages is a file whose pages passed every check, read through the
-// same descriptor.
+// Keep the validation reader for layout lookups. Retain both raw meta
+// reads, even an invalid one, so durableMeta can sync what was checked.
 type checkedPages struct {
 	r     io.ReaderAt
-	metas [2]metaRead // what validation read of both meta pages
+	metas [2]metaRead
 	meta  fileMeta
 }
 
-// metaRead is the bytes of one meta page that validation read, at off.
 type metaRead struct {
 	b   []byte
 	off uint64
 }
 
-// checkPages validates the size bytes of r before the engine maps them:
-// the meta page bbolt would choose, the length it records, the freelist
-// page, and every page reachable from the chosen meta. A file that fails
-// a check answers ErrInvalidFile naming it, and a read that fails
-// ErrReadFault; r is only read.
+// Validate through ReaderAt so truncated reads can return errors
+// before bbolt touches mapped pages.
 func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 	if size < 0 {
 		return nil, invalidFile(checkLength, "negative size")
@@ -97,18 +92,15 @@ func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 	return c, nil
 }
 
-// readAt reads len(buf) bytes at off, which a check has kept inside the
-// file; a failed read answers its projection, without the file's path.
+// Callers bound the read before converting off to int64.
+// Pass read errors through free for path projection.
 func readAt(r io.ReaderAt, buf []byte, off uint64) error {
 	_, err := r.ReadAt(buf, int64(off)) //nolint:gosec // off lies inside the file, whose size fits an int64
 	return free(err)
 }
 
-// chosenMeta follows bbolt's open: the page size from the first valid meta
-// page, then the valid meta of the two at that size with the higher txid.
-// It also answers the bytes it read of both meta pages. A failed read
-// refuses: the engine reads both meta pages again, so a page this check
-// could not read must never stand as a damaged one.
+// Use the same meta choice as bbolt v1.5.1 (db.go). Reject either read
+// failure because the engine rereads both pages after validation.
 func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	var reads [2]metaRead
 	ps, ok, err := metaPageSize(r, size)
@@ -145,10 +137,8 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	return fileMeta{}, reads, invalidFile(checkMeta, "no valid meta page at page size %d", ps)
 }
 
-// metaPageSize is bbolt's getPageSize without its host page size guess:
-// the first meta page's size in a file of at least engineFirstMeta bytes,
-// else that of the first valid meta found at 1 KiB to 16 MiB, each probe
-// inside size.
+// Follow bbolt v1.5.1's probe offsets (db.go, getPageSize). Skip the
+// host page-size fallback so a file without valid meta is refused.
 func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err error) {
 	var buf [pageHeaderSize + metaSize]byte
 	if size >= engineFirstMeta {
@@ -187,8 +177,6 @@ type rawMeta struct {
 	root, freelist, pgid, txid uint64
 }
 
-// readMetaAt decodes the meta page at off and keeps the bytes it read in
-// read.
 func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool, error) {
 	buf := make([]byte, pageHeaderSize+metaSize)
 	if err := readAt(r, buf, off); err != nil {
@@ -199,9 +187,8 @@ func readMetaAt(r io.ReaderAt, off uint64, read *metaRead) (rawMeta, bool, error
 	return m, ok, nil
 }
 
-// decodeMeta reads the meta in page and reports whether bbolt's Validate
-// accepts it: its magic, version and FNV-64a checksum of the 56 bytes
-// before the checksum.
+// Match bbolt v1.5.1 meta validation (internal/common/meta.go) so page
+// checks use the same validity criteria as the engine.
 func decodeMeta(page []byte) (rawMeta, bool) {
 	b := page[pageHeaderSize : pageHeaderSize+metaSize]
 	h := fnv.New64a()
@@ -215,18 +202,13 @@ func decodeMeta(page []byte) (rawMeta, bool) {
 	}, true
 }
 
-// freelist is what the chosen meta's freelist page holds: the listed IDs,
-// sorted (free and pending, which bbolt writes together), and the page's
-// own span.
+// The stored freelist includes free and pending IDs. Keep ids sorted
+// for duplicate detection in checkIDs and binary search in claim.
 type freelist struct {
 	ids         []uint64
-	first, last uint64 // the freelist page's own span; first > last when there is none
+	first, last uint64 // inclusive span, empty when first > last
 }
 
-// readFreelist checks the chosen meta's freelist page: its header names its
-// own ID and the freelist type, its span lies past the meta pages and below
-// the high-water mark, and every listed page lies past the meta pages,
-// below the high-water mark and outside that span, listed once.
 func readFreelist(r io.ReaderAt, m fileMeta) (freelist, error) {
 	if m.freelist == noFreelist {
 		return freelist{first: 1, last: 0}, nil
@@ -272,8 +254,6 @@ func readFreelist(r io.ReaderAt, m fileMeta) (freelist, error) {
 	return fl, nil
 }
 
-// checkIDs requires every sorted listed page past the meta pages, below the
-// high-water mark pgid and outside the freelist's own span, listed once.
 func (fl freelist) checkIDs(pgid uint64) error {
 	for i, id := range fl.ids {
 		switch {
@@ -290,20 +270,16 @@ func (fl freelist) checkIDs(pgid uint64) error {
 	return nil
 }
 
-// walkItem is one page the walk has still to check: a page by ID, or an
-// inline bucket's page held in its parent's value.
+// An inline work item carries the parent's value because the inline page
+// has no standalone page ID.
 type walkItem struct {
 	inline []byte
 	id     uint64
 }
 
-// walk checks every page reachable from the chosen meta: the root
-// bucket's page, every branch and leaf below it, every sub-bucket's root
-// or inline page and every page of each overflow span. It keeps one bit
-// per page below the high-water mark, so it reads each page once and a
-// cycle stops at the page it reaches again; bbolt trusts the freelist when
-// it allocates, so a free or reserved page still referenced would be
-// overwritten by the next commit.
+// Reject live pages on the freelist because bbolt can allocate them.
+// Reject overlaps with reserved pages and claim overflow pages too
+// so repeated claims catch cycles and overlapping spans.
 func (c *checkedPages) walk(fl freelist) error {
 	seen := make([]uint64, (c.meta.pgid+63)/64)
 	stack := []walkItem{{id: c.meta.root}}
@@ -323,8 +299,6 @@ func (c *checkedPages) walk(fl freelist) error {
 	return nil
 }
 
-// claim marks page id reached, refusing one past the high-water mark,
-// reserved, free or reached before.
 func (c *checkedPages) claim(id uint64, fl freelist, seen []uint64) error {
 	switch {
 	case id >= c.meta.pgid:
@@ -342,8 +316,6 @@ func (c *checkedPages) claim(id uint64, fl freelist, seen []uint64) error {
 	return nil
 }
 
-// checkPage checks the branch or leaf page id with its overflow span and
-// pushes what its elements reach.
 func (c *checkedPages) checkPage(id uint64, fl freelist, seen []uint64, stack []walkItem) ([]walkItem, error) {
 	if err := c.claim(id, fl, seen); err != nil {
 		return nil, err
@@ -392,7 +364,6 @@ func (c *checkedPages) readSpan(id, overflow uint64) ([]byte, error) {
 	return page, nil
 }
 
-// elementCount answers page's element count once its elements fit in it.
 func elementCount(page []byte) (int, error) {
 	n := int(le.Uint16(page[10:]))
 	if pageHeaderSize+n*elementSize > len(page) {
@@ -401,7 +372,6 @@ func elementCount(page []byte) (int, error) {
 	return n, nil
 }
 
-// span answers page[at+pos : at+pos+n], or false when it leaves the page.
 func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
 	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
 	if start > uint64(len(page)) || n > uint64(len(page))-start {
@@ -410,9 +380,8 @@ func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
 	return page[start : start+n], true
 }
 
-// branchChildren pushes every child of the branch page id. A branch with
-// no elements is refused, because bbolt's cursor reads its first element
-// without checking the count (v1.5.1 cursor.go goToFirstElementOnTheStack).
+// Reject an empty branch because bbolt v1.5.1's cursor assumes a first
+// element (cursor.go, goToFirstElementOnTheStack).
 func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error) {
 	n, err := elementCount(page)
 	if err != nil {
@@ -431,14 +400,11 @@ func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error
 	return stack, nil
 }
 
-// leafElement is one element of a checked leaf page.
 type leafElement struct {
 	key, value []byte
 	flags      uint32
 }
 
-// leafElements answers page's elements once each lies inside it, its keys
-// strictly increasing when ordered is set.
 func leafElements(page []byte, ordered bool) ([]leafElement, error) {
 	n, err := elementCount(page)
 	if err != nil {
@@ -460,8 +426,6 @@ func leafElements(page []byte, ordered bool) ([]leafElement, error) {
 	return elems, nil
 }
 
-// leafBuckets pushes the root page or inline page of every sub-bucket
-// element of the leaf page.
 func leafBuckets(page []byte, stack []walkItem, ordered bool) ([]walkItem, error) {
 	elems, err := leafElements(page, ordered)
 	if err != nil {
@@ -483,9 +447,7 @@ func leafBuckets(page []byte, stack []walkItem, ordered bool) ([]walkItem, error
 	return stack, nil
 }
 
-// checkInline checks an inline bucket's page as a leaf page held in its
-// parent's value, which bbolt's own check skips: its header and elements
-// inside the value, its keys strictly increasing.
+// Validate inline leaves here because bbolt v1.5.1's Tx.Check skips them.
 func checkInline(page []byte, stack []walkItem) ([]walkItem, error) {
 	if len(page) < pageHeaderSize {
 		return nil, invalidFile(faultElement, "inline page of %d bytes", len(page))
@@ -496,9 +458,6 @@ func checkInline(page []byte, stack []walkItem) ([]walkItem, error) {
 	return leafBuckets(page, stack, true)
 }
 
-// layout answers the library bucket's layout record, read through the
-// checked pages; ok is false when the file has no library bucket or no
-// such record.
 func (c *checkedPages) layout() (value []byte, ok bool, err error) {
 	flags, lib, ok, err := c.find(c.meta.root, nil, libraryBucket)
 	if err != nil || !ok || flags&bucketLeafFlag == 0 {
@@ -511,9 +470,8 @@ func (c *checkedPages) layout() (value []byte, ok bool, err error) {
 	return slices.Clone(v), true, nil
 }
 
-// find looks key up in the bucket whose root is root, or whose inline page
-// is inline when root is 0, descending its branch pages as bbolt's cursor
-// does. The walk has checked every page it reads.
+// Look up keys after walk on the same file contents. Branch and
+// overflow reads rely on the earlier bounds checks.
 func (c *checkedPages) find(root uint64, inline, key []byte) (flags uint32, value []byte, found bool, err error) {
 	page := inline
 	for root != 0 {
@@ -544,9 +502,6 @@ func (c *checkedPages) find(root uint64, inline, key []byte) (flags uint32, valu
 	return elems[i].flags, elems[i].value, true, nil
 }
 
-// branchChild answers the child of a checked branch page that holds key:
-// the last element whose key is at most key, else the first; ok is false
-// for a branch with no elements.
 func branchChild(page, key []byte) (child uint64, ok bool) {
 	n := int(le.Uint16(page[10:]))
 	if n == 0 {

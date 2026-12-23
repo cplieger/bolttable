@@ -7,15 +7,15 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// entryPointCase is one arm of TestEveryEntryPointChecksMarkers: a call of
-// the reads or writes rows, made with a read transaction's context while
-// a concurrent writer's commit is held. A unit that adds such a call
-// appends its arm from its own test file's init function.
+// Each case runs with a transaction context while a commit is held, so
+// a write that misses the reentry check would wait on the held writer.
 type entryPointCase struct {
 	call func(ctx context.Context, db *bolttable.DB) error
 	name string
 }
 
+// Register new DB row entry points from their test file's init so the
+// marker suite covers them.
 var entryPointCases = []entryPointCase{
 	{name: "View", call: func(ctx context.Context, db *bolttable.DB) error { return db.View(ctx, viewNothing) }},
 	{name: "Update", call: func(ctx context.Context, db *bolttable.DB) error {
@@ -26,9 +26,8 @@ var entryPointCases = []entryPointCase{
 	}},
 }
 
-// entryPointHandles are TestEveryEntryPointChecksMarkers' arms over the
-// handles beyond a DB, each run with every case; a unit that adds a
-// handle appends its arm from its own test file's init function.
+// Register each new handle's marker checks from its test file's init so
+// the suite covers handles beyond DB.
 var entryPointHandles = map[string]func(t *testing.T, cases []entryPointCase){}
 
 func TestEveryEntryPointChecksMarkers(t *testing.T) {

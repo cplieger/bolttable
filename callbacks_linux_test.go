@@ -16,7 +16,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// events is a concurrency-safe list of what the callbacks of a test saw.
 type events struct {
 	mu   sync.Mutex
 	list []string
@@ -34,7 +33,6 @@ func (e *events) all() []string {
 	return slices.Clone(e.list)
 }
 
-// panics records every CallbackPanic an OnCallbackPanic received.
 type panics struct {
 	mu   sync.Mutex
 	list []bolttable.CallbackPanic
@@ -52,7 +50,6 @@ func (p *panics) all() []bolttable.CallbackPanic {
 	return slices.Clone(p.list)
 }
 
-// changes records every Change an OnCommit received.
 type changes struct {
 	mu   sync.Mutex
 	list []bolttable.Change
@@ -78,9 +75,6 @@ func (c *changes) revs() []uint64 {
 	return out
 }
 
-// silentStore is a store with table app.users (non-silent, prefix u),
-// app.audit (Silent, prefix a), app.parents (Silent, prefix s) whose
-// cascade reaches app.kids (non-silent, prefix k).
 type silentStore struct {
 	db      *bolttable.DB
 	users   *bolttable.Table[uint64, row]
@@ -127,15 +121,12 @@ func putRow(tb *bolttable.Table[uint64, row], k uint64, n int) func(*bolttable.T
 	return func(tx *bolttable.Tx) error { return tb.Put(tx, k, &row{N: n}) }
 }
 
-// callbackStore creates a store of the tests' store schema under o and
-// answers its users table.
 func callbackStore(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttable.Table[uint64, row]) {
 	t.Helper()
 	db, users, _ := callbackStoreAt(t, o)
 	return db, users
 }
 
-// callbackStoreAt is callbackStore with the store's path.
 func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttable.Table[uint64, row], string) {
 	t.Helper()
 	s, users := storeTables(t)
@@ -145,7 +136,6 @@ func callbackStoreAt(t *testing.T, o bolttable.Options) (*bolttable.DB, *bolttab
 	return db, users, path
 }
 
-// afterCommit is a write that puts k and registers fn as its AfterCommit.
 func afterCommit(users *bolttable.Table[uint64, row], k uint64, fn func(context.Context)) func(*bolttable.Tx) error {
 	return func(tx *bolttable.Tx) error {
 		if err := users.Put(tx, k, &row{N: int(k)}); err != nil {
@@ -689,7 +679,6 @@ func TestBeforeCommitRules(t *testing.T) {
 	})
 }
 
-// hasRow reports whether k is stored in tb.
 func hasRow[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) bool {
 	t.Helper()
 	var found bool
@@ -1146,7 +1135,6 @@ func init() {
 	subjectRuleCases = append(subjectRuleCases, touchRuleCases()...)
 }
 
-// touchRuleCases are TestSubjectRules' Touch and BeforeCommit arms.
 func touchRuleCases() []subjectRuleCase {
 	touch := func(subject func(s *silentStore) bolttable.Subject) func(t *testing.T) error {
 		return func(t *testing.T) error {
@@ -1194,10 +1182,8 @@ func touchRuleCases() []subjectRuleCase {
 	}
 }
 
-// TestDeliveryOrderMatchesCommitOrder mixes Update and Batch calls from 64
-// goroutines. Each call's AfterCommit, which runs in commit order, appends
-// its row's NextID value and the revision OnCommit delivered just before
-// it, and both sequences increase.
+// TestDeliveryOrderMatchesCommitOrder uses NextID because IDs increase
+// in write order even among calls sharing a physical commit.
 func TestDeliveryOrderMatchesCommitOrder(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(8, time.Millisecond))
 	var (

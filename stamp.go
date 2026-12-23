@@ -9,19 +9,17 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// stampKeyName is the library bucket's stamp record: the last commit
-// stamp in Unix milliseconds, a big-endian two's-complement int64.
+// stampKeyName names the record that stores the last commit stamp as a
+// big-endian two's-complement int64 of Unix milliseconds.
 var stampKeyName = []byte(LibraryStamp)
 
-// lastStamp is an open's last commit stamp, ok false when the file has
-// issued none or its record is not 8 bytes. The writer guards it.
 type lastStamp struct {
 	ms int64
 	ok bool
 }
 
-// readStampRecord decodes lib's stamp record; well is false for a record
-// present but not 8 bytes, which reads as absent.
+// A present value of the wrong length reads as absent for allocation.
+// well lets Open warn and StampHead report corruption.
 func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 	v := lib.Get(stampKeyName)
 	switch {
@@ -68,9 +66,8 @@ func (tx *Tx) Stamp() (time.Time, error) {
 	return time.UnixMilli(p.stamp).UTC(), nil
 }
 
-// writeStamp is the commit step's first write: the stamp record, when a
-// run of p stamped, so it commits or rolls back with the rows that hold
-// the stamp.
+// Store the stamp in the rows' transaction and count it before commit
+// so a stamp-only Update avoids the no-write rollback.
 func (p *physical) writeStamp() error {
 	if !p.stamped {
 		return nil
@@ -91,7 +88,8 @@ func (p *physical) writeStamp() error {
 // committed row holds in this snapshot is at or below it, and every
 // stamp issued after the snapshot is strictly above it. A record that
 // is not 8 bytes answers a *CorruptError (CorruptRecord, Record
-// LibraryStamp) until a stamped commit rewrites it. It answers ErrTxDone after the transaction ended.
+// LibraryStamp) until a stamped commit rewrites it. It answers
+// ErrTxDone after the transaction ended.
 // It reads only: it needs no Op.
 func (r *ReadTx) StampHead() (head time.Time, ok bool, err error) {
 	if !r.state.enter() {

@@ -10,8 +10,7 @@ import (
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
-// commitRows puts keys 1 to n into users, one Update each, so the log
-// holds revisions 1 to n.
+// Commit each row separately so the fixture gets one revision per row.
 func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, row], n uint64) {
 	t.Helper()
 	for k := uint64(1); k <= n; k++ {
@@ -21,8 +20,6 @@ func commitRows(t *testing.T, db *bolttable.DB, users *bolttable.Table[uint64, r
 	}
 }
 
-// openSchema opens path under s with the tests' store options, closed when
-// the test ends.
 func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	t.Helper()
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
@@ -30,7 +27,6 @@ func openSchema(t *testing.T, path string, s *bolttable.Schema) *bolttable.DB {
 	return db
 }
 
-// handEdit runs fn in one Update, for edits of the library bucket by hand.
 func handEdit(t *testing.T, db *bolttable.DB, fn func(tx *bolttable.Tx) error) {
 	t.Helper()
 	if err := db.Update(t.Context(), fn); err != nil {
@@ -38,7 +34,6 @@ func handEdit(t *testing.T, db *bolttable.DB, fn func(tx *bolttable.Tx) error) {
 	}
 }
 
-// deleteEntries deletes the log entries at revs by hand.
 func deleteEntries(t *testing.T, db *bolttable.DB, revs ...uint64) {
 	t.Helper()
 	handEdit(t, db, func(tx *bolttable.Tx) error {
@@ -51,7 +46,6 @@ func deleteEntries(t *testing.T, db *bolttable.DB, revs ...uint64) {
 	})
 }
 
-// since answers db's Since(after, limit) in one View.
 func since(t *testing.T, db *bolttable.DB, after uint64, limit int) bolttable.ChangePage {
 	t.Helper()
 	var p bolttable.ChangePage
@@ -64,7 +58,6 @@ func since(t *testing.T, db *bolttable.DB, after uint64, limit int) bolttable.Ch
 	return p
 }
 
-// pageRevs answers a page's revisions.
 func pageRevs(p bolttable.ChangePage) []uint64 {
 	revs := []uint64{}
 	for _, c := range p.Changes {
@@ -73,7 +66,6 @@ func pageRevs(p bolttable.ChangePage) []uint64 {
 	return revs
 }
 
-// wantFull fails the test unless p is a Full answer.
 func wantFull(t *testing.T, what string, p bolttable.ChangePage) {
 	t.Helper()
 	if !p.Full || p.Changes != nil || p.More {
@@ -81,7 +73,6 @@ func wantFull(t *testing.T, what string, p bolttable.ChangePage) {
 	}
 }
 
-// wantPage fails the test unless p holds exactly revs and more.
 func wantPage(t *testing.T, what string, p bolttable.ChangePage, revs []uint64, more bool) {
 	t.Helper()
 	if p.Full || p.Changes == nil || !slices.Equal(pageRevs(p), revs) || p.More != more {
@@ -137,7 +128,6 @@ func TestSinceRange(t *testing.T) {
 	}
 }
 
-// isCorrupt reports whether err is a *CorruptError of what.
 func isCorrupt(err error, what bolttable.CorruptWhat) bool {
 	var ce *bolttable.CorruptError
 	return errors.As(err, &ce) && ce.What == what
@@ -210,7 +200,6 @@ func TestDamagedEntryAnswersFull(t *testing.T) {
 	}
 }
 
-// putW commits row k of app.w in its own Update.
 func putW(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], k uint64) {
 	t.Helper()
 	if err := db.Update(t.Context(), putRow(tables["app.w"], k, int(k))); err != nil {
@@ -270,9 +259,8 @@ func TestSincePagesAgreeInOneTransaction(t *testing.T) {
 	t.Run("a concurrent Tx.Clear", testPagesAcrossClear)
 }
 
-// testPagesAcrossClear is TestSincePagesAgreeInOneTransaction's clear arm:
-// a Tx.Clear committed between two pages leaves one View's pages on the
-// pre-clear log and turns a later View's page Full.
+// Commit the clear between pages to distinguish snapshot paging from
+// paging across separate Views.
 func testPagesAcrossClear(t *testing.T) {
 	db, tables, _ := newTxClearStore(t, bolttable.Options{})
 	head0, _, _ := logState(t, db)

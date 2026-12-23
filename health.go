@@ -12,7 +12,9 @@ import (
 // is safe for concurrent use and satisfies health/v2's Signal, so an app
 // registers it once at start-up.
 type WriteHealth struct {
-	fence atomic.Pointer[atomic.Pointer[fence]] // the current open's fence; nil while a Live has no open
+	// Live clears the slot on open failure or detach so later reads
+	// cannot report the old fence.
+	fence atomic.Pointer[atomic.Pointer[fence]] // set at open start
 	rec   WriteRecord
 	mu    sync.Mutex
 }
@@ -49,7 +51,7 @@ func (h *WriteHealth) Healthy() bool {
 // Live's open answers the Live's.
 func (db *DB) WriteHealth() *WriteHealth { return db.ws.health }
 
-// succeeded records a physical commit that answers its calls nil.
+// Record success after a physical commit so a no-op cannot heal write health.
 func (h *WriteHealth) succeeded() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -57,8 +59,8 @@ func (h *WriteHealth) succeeded() {
 	h.rec.Failing, h.rec.FirstFailed = false, time.Time{}
 }
 
-// failed records a storage failure, an error matching ErrCommit or
-// ErrCommitUnknown.
+// Pass storage failures matching ErrCommit or ErrCommitUnknown to
+// keep refusals out of write health.
 func (h *WriteHealth) failed(err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

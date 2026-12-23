@@ -14,21 +14,17 @@ import (
 // manifestHeader is "btm2" and the manifest encoding number 1.
 const manifestHeader = "btm2\x01"
 
-// manifest is one namespace's stored contract: the header, the namespace
-// ID and its feature sections enter the declaration digest; the trailing
-// name and table records do not.
 type manifest struct {
 	namespace           string
 	name                string
 	tables              []tableEntry  // the core section's table entries, by table ID
-	records             []tableRecord // trailing records, one per table entry, by table ID
-	others              []section     // the sections this build does not know, as stored
-	cascades            [][]byte      // the identities of the cascades whose parent is in the namespace, sorted
+	records             []tableRecord // see recordsMatch
+	others              []section     // unknown section bytes to preserve
+	cascades            [][]byte      // sorted identities for the parent namespace
 	cascadeReservations [][]byte      // the namespace-scoped entry's records, sorted
 	clearable           bool
 }
 
-// tableEntry is a table's identity in the core section.
 type tableEntry struct {
 	id            string
 	keyFormat     string
@@ -43,9 +39,8 @@ type tableEntry struct {
 	prefix        byte
 }
 
-// derivedID is a derived structure's identity in its table's entry: its
-// kind byte ('c' a counter, 'i' a non-unique index, 'u' a unique one),
-// name and revision.
+// On disk, 'c' identifies a counter, 'i' a non-unique index and 'u' a
+// unique index.
 type derivedID struct {
 	name     string
 	revision string
@@ -56,14 +51,12 @@ func compareDerived(a, b derivedID) int {
 	return cmp.Or(cmp.Compare(a.kind, b.kind), strings.Compare(a.name, b.name))
 }
 
-// encode is the identity's bytes: the kind byte, then the table ID, name
-// and revision, each length-delimited.
+// Keep the kind byte unframed and the three strings length-delimited
+// to match readDerived.
 func (id derivedID) encode(table string) []byte {
 	return appendString(appendString(appendString([]byte{id.kind}, table), id.name), id.revision)
 }
 
-// readDerived reads one identity of table's entry, refusing a kind this
-// build does not know and another table's identity.
 func readDerived(b []byte, table string) (derivedID, bool) {
 	r := byteReader{b: b}
 	id := derivedID{kind: r.byte1()}
@@ -72,7 +65,6 @@ func readDerived(b []byte, table string) (derivedID, bool) {
 	return id, r.end() && owner == table && (id.kind == 'c' || id.kind == 'i' || id.kind == 'u')
 }
 
-// tableRecord is a table's fields outside the digest.
 type tableRecord struct {
 	id         string
 	name       string
@@ -81,8 +73,6 @@ type tableRecord struct {
 	sealed     bool
 }
 
-// derived answers the identities of d's indexes and counters, by kind
-// byte, then name.
 func (d *tableDef) derived() []derivedID {
 	out := make([]derivedID, 0, len(d.indexes)+len(d.counters))
 	for _, ix := range d.indexes {
@@ -95,8 +85,6 @@ func (d *tableDef) derived() []derivedID {
 	return out
 }
 
-// manifestOf is the manifest the build declares for ns, each table at the
-// generation generations names (zero when absent).
 func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manifest {
 	m := &manifest{namespace: ns.id, name: ns.name, clearable: ns.clearable}
 	for _, d := range s.tables {
@@ -122,8 +110,8 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 	return m
 }
 
-// encode answers the stored bytes and the length of the header, the
-// namespace ID and the sections, which the declaration digest covers.
+// Leave trailing metadata outside the digest so generation changes
+// leave the digest stable.
 func (m *manifest) encode() (b []byte, digestEnd int) {
 	sections := append([]section{{name: coreSection, body: m.coreBody()}}, m.others...)
 	slices.SortFunc(sections, func(a, b section) int { return strings.Compare(a.name, b.name) })
@@ -145,8 +133,6 @@ func (m *manifest) encode() (b []byte, digestEnd int) {
 	return b, digestEnd
 }
 
-// coreBody frames the namespace-scoped entry (the kind, the cascades and
-// the cascade reservations) and each table's entry.
 func (m *manifest) coreBody() []byte {
 	ns := appendCount([]byte{boolByte(m.clearable)}, len(m.cascades))
 	for _, id := range m.cascades {
@@ -171,11 +157,7 @@ func (m *manifest) coreBody() []byte {
 	return appendEntries(nil, entries)
 }
 
-// decodeManifest reads the manifest stored under key. A header this build
-// does not know answers ErrFormat; any other value that does not split by
-// the encoding's rules, or names another namespace, answers a
-// *CorruptError CorruptManifest. Each names key's namespace as s declares
-// it.
+// Use the bucket key with manifestFault so errors omit untrusted IDs.
 func decodeManifest(s *Schema, key string, b []byte) (*manifest, error) {
 	corrupt := s.manifestFault(key, "")
 	if len(b) < len(manifestHeader) {
@@ -200,8 +182,6 @@ func decodeManifest(s *Schema, key string, b []byte) (*manifest, error) {
 	return m, nil
 }
 
-// readSections reads the feature sections, in name order with none
-// repeated, and reports whether the core section was among them.
 func (m *manifest) readSections(r *byteReader) (core, ok bool) {
 	prev := ""
 	for i := range r.count() {
@@ -225,8 +205,6 @@ func (m *manifest) readSections(r *byteReader) (core, ok bool) {
 	return core, true
 }
 
-// readCore reads the core section: the namespace-scoped entry first, then
-// one entry per table, each scoped to its own table ID.
 func (m *manifest) readCore(body []byte) bool {
 	entries, ok := splitEntries(body)
 	if !ok || len(entries) == 0 || entries[0].scope != "" {
@@ -256,10 +234,8 @@ func (m *manifest) readCore(body []byte) bool {
 	return !slices.ContainsFunc(m.cascades, func(id []byte) bool { return !cascadeIdentityReads(id, tables) })
 }
 
-// cascadeIdentityReads reports whether id splits as a cascade identity
-// whose parent is one of the namespace's tables: its name, parent and
-// child table IDs, a backing index that is empty or the child's, a known
-// owner kind and its revision.
+// A cascade belongs to its parent's namespace. A backing index, when
+// present, must name the child table.
 func cascadeIdentityReads(id []byte, tables map[string]bool) bool {
 	r := byteReader{b: id}
 	_, parent, child := r.str(), r.str(), r.str()
@@ -277,8 +253,6 @@ func cascadeIdentityReads(id []byte, tables map[string]bool) bool {
 	return b.end() && ixTable == child && ixName != ""
 }
 
-// readTableEntry reads one table's entry of the core section, scoped to
-// its own table ID.
 func readTableEntry(e scopedEntry) (tableEntry, bool) {
 	r := byteReader{b: e.body}
 	t := tableEntry{id: r.str()}
@@ -302,8 +276,8 @@ func readTableEntry(e scopedEntry) (tableEntry, bool) {
 	return t, true
 }
 
-// recordsMatch reports whether the trailing records hold one per table entry,
-// in table ID order.
+// Require IDs in the same order so comparison can pair entries and
+// metadata by position.
 func (m *manifest) recordsMatch() bool {
 	return slices.EqualFunc(m.tables, m.records, func(t tableEntry, r tableRecord) bool { return t.id == r.id })
 }

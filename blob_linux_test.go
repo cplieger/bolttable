@@ -17,11 +17,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-// blobFixture is a store with table app.owners keyed by Uint64Key and
-// the Blobs table app.blobs keyed by an owner's key then a part name,
-// cascaded from app.owners with OwnerKey, with the header index by_size
-// (key the payload's size) and the header counter bytes (each row's
-// size).
 type blobFixture struct {
 	db     *bolttable.DB
 	owners *bolttable.Table[uint64, row]
@@ -55,8 +50,6 @@ func sizeEntries(_ []byte, h bolttable.BlobHeader) ([]bolttable.Entry, error) {
 	return []bolttable.Entry{{Key: binary.BigEndian.AppendUint64(nil, h.Size)}}, nil
 }
 
-// declareBlobs declares the fixture's tables in ns, app.blobs under
-// maxValue, setting f's fields.
 func declareBlobs(t *testing.T, f *blobFixture, ns *bolttable.Namespace, maxValue int) {
 	t.Helper()
 	var err error
@@ -85,7 +78,6 @@ func newBlobFixture(t *testing.T, o bolttable.Options, maxValue int) *blobFixtur
 	return f
 }
 
-// payload answers n bytes derived from seed.
 func payload(seed uint64, n int) []byte {
 	b := make([]byte, n)
 	r := rand.NewChaCha8([32]byte{byte(seed), byte(seed >> 8), byte(seed >> 16)})
@@ -125,7 +117,6 @@ func (f *blobFixture) header(t *testing.T, k []byte) (bolttable.BlobHeader, bool
 	return h, found, err
 }
 
-// rowBySize answers Index.Row of k's by_size entry, the key size.
 func (f *blobFixture) rowBySize(t *testing.T, k []byte, size int) (bolttable.Blob, bool, error) {
 	t.Helper()
 	var b bolttable.Blob
@@ -143,7 +134,6 @@ func (f *blobFixture) rowBySize(t *testing.T, k []byte, size int) (bolttable.Blo
 	return b, found, err
 }
 
-// stored answers the bytes stored at k in app.blobs.
 func (f *blobFixture) stored(t *testing.T, k []byte) []byte {
 	t.Helper()
 	v, ok := storedRow(t, f.db, f.blobs, k)
@@ -260,8 +250,6 @@ func TestBlobHeaderComputedByPut(t *testing.T) {
 	}
 }
 
-// wantGoldenHex compares got with the hex golden file at path, which
-// UPDATE_GOLDEN=1 rewrites.
 func wantGoldenHex(t *testing.T, path string, got []byte) {
 	t.Helper()
 	text := hex.EncodeToString(got) + "\n"
@@ -365,7 +353,8 @@ func TestBlobIndexRowChecksTheLength(t *testing.T) {
 		{"a payload one byte long", append(slices.Clone(valid), 0)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			plantRow(t, f.db, f.blobs, k, c.value) // by_size's entry for k stays
+			// Keep the index entry so Index.Row reaches the damaged row.
+			plantRow(t, f.db, f.blobs, k, c.value)
 			_, _, err := f.rowBySize(t, k, len(data))
 			wantCorruptIn(t, "Index.Row", err, "blobs", bolttable.CorruptPayload, "", fingerprintIn(t, f.db, k))
 		})
@@ -431,8 +420,6 @@ func TestMaxValueCountsTheHeader(t *testing.T) {
 	})
 }
 
-// wantTooLarge requires a Put of n payload bytes to answer ErrTooLarge,
-// class OutcomeRefused, and poison its transaction.
 func wantTooLarge(t *testing.T, f *blobFixture, n int) {
 	t.Helper()
 	var first, second error
@@ -559,8 +546,6 @@ func TestBlobDeletedWithOwner(t *testing.T) {
 	wantClean(t, f.db)
 }
 
-// sameSubjects reports whether a and b hold the same subjects, each
-// once, in any order.
 func sameSubjects(a, b []bolttable.Subject) bool {
 	key := func(s []bolttable.Subject) []string {
 		out := make([]string, 0, len(s))

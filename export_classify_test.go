@@ -5,8 +5,8 @@ import (
 	"sync"
 )
 
-// SetBuildInfo makes the build-info read answer info and ok, read afresh
-// by the next refusal.
+// Reset the cache on both swaps so each source is read afresh.
+// Keep these tests serial and register the restore with t.Cleanup.
 func SetBuildInfo(info *debug.BuildInfo, ok bool) (restore func()) {
 	prev := readBuildInfo
 	readBuildInfo = func() (*debug.BuildInfo, bool) { return info, ok }

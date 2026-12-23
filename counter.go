@@ -11,8 +11,6 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// countersBucket is a table's counters bucket: one key per counter name,
-// its 8-byte big-endian total, and c:<name>, the counter's drift flag.
 var countersBucket = []byte("c")
 
 // CounterOptions configures a counter.
@@ -27,7 +25,7 @@ type Counter[K, V any] struct{ def *counterDef }
 // schema.
 type counterDef struct {
 	table    *tableDef
-	fn       func(k, v any) (int64, error) // the declared function over K and *V
+	fn       func(k, v any) (int64, error)
 	name     string
 	revision string
 	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
@@ -52,8 +50,6 @@ func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 	})
 }
 
-// defineCounter declares a counter whose function fn takes what
-// defineIndex's does.
 func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHeader, nilFn bool, fn func(k, v any) (int64, error)) (*Counter[K, V], error) {
 	d := t.table()
 	if d == nil {
@@ -85,8 +81,6 @@ func (d *tableDef) checkCounter(name, revision string, nilFn bool) string {
 	return persistedRevision(revision, "CounterOptions")
 }
 
-// persistedRevision answers what is wrong with a persisted callback's
-// revision: an empty one carries a fresh random revision to declare.
 func persistedRevision(revision, options string) string {
 	if revision == "" {
 		return fmt.Sprintf("a persisted callback's revision is never empty; declare a new one, such as %s{Revision: %q}", options, rand.Text()[:16])
@@ -145,18 +139,14 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	return d.sumRows(r)
 }
 
-// flagKey is the counter's drift flag in its table's counters bucket,
-// empty-valued and present only while set.
 func (c *counterDef) flagKey() []byte { return counterFlagKey(c.name) }
 
-// counterFlagKey is the drift flag of the counter named name. A counter
-// name holds no ':', so it never equals a total's key.
+// Counter names exclude ':', so the c: prefix keeps flag keys distinct
+// from total keys.
 func counterFlagKey(name string) []byte { return []byte("c:" + name) }
 
-// id is the counter's identity in its table's manifest entry.
 func (c *counterDef) id() derivedID { return derivedID{kind: 'c', name: c.name, revision: c.revision} }
 
-// flagged reports whether c's drift flag is set in its counters bucket cb.
 func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
 	if cb == nil {
 		return false
@@ -165,9 +155,8 @@ func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
 	return ok
 }
 
-// sumRows answers the exact sum of c's weights over the rows of its
-// table in r, each key parsed and value decoded afresh outside the engine
-// read.
+// Parse and decode outside the engine read guard so application panics
+// are not classified as file damage.
 func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
 	d := c.table
 	var sum wide
@@ -209,7 +198,6 @@ func (c *Counter[K, V]) name() string {
 	return c.def.qualified()
 }
 
-// stored reads the counter's total from its table's counters bucket cb.
 func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
 	corrupt := func(what CorruptWhat) error {
 		return &CorruptError{Namespace: c.table.ns.name, Table: c.table.name, Index: c.name, What: what}
@@ -224,8 +212,6 @@ func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
 	return int64(binary.BigEndian.Uint64(v)), nil //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 }
 
-// weightOf runs c's function over one row under a recover; an error or a
-// panic answers a *CallbackError of kind counter.
 func (c *counterDef) weightOf(k, v any, fp func() string) (int64, error) {
 	var w int64
 	var err error
@@ -238,9 +224,8 @@ func (c *counterDef) weightOf(k, v any, fp func() string) (int64, error) {
 	return w, nil
 }
 
-// wide is a two-word signed accumulator: deltas sum exactly, and only the
-// final total is range-checked into int64. overflow is set once a sum
-// leaves 128 bits, which no closure of fewer than 2^63 rows reaches.
+// Keep intermediate sums wider than int64 so cancelling weights can
+// bring the final total back into range.
 type wide struct {
 	hi       uint64
 	lo       uint64
@@ -261,15 +246,12 @@ func (a *wide) sub(w int64) {
 	a.hi, a.lo = hi, lo
 }
 
-// check sets overflow when x and y, the high words' operands, share a
-// sign the result's high word does not.
 func (a *wide) check(x, y, result uint64) {
 	if (x^y)>>63 == 0 && (x^result)>>63 == 1 {
 		a.overflow = true
 	}
 }
 
-// addWide adds b's sum to a's, exactly.
 func (a *wide) addWide(b wide) {
 	lo, carry := bits.Add64(a.lo, b.lo, 0)
 	hi, _ := bits.Add64(a.hi, b.hi, carry)
@@ -280,8 +262,6 @@ func (a *wide) addWide(b wide) {
 
 func (a *wide) zero() bool { return a.hi == 0 && a.lo == 0 && !a.overflow }
 
-// total answers stored plus the accumulated delta, ok false when it
-// leaves int64.
 func (a *wide) total(stored int64) (int64, bool) {
 	sum := *a
 	sum.add(stored)
@@ -291,8 +271,6 @@ func (a *wide) total(stored int64) (int64, bool) {
 	return int64(sum.lo), true //nolint:gosec // G115: in range, checked above
 }
 
-// skipDeleteTotals, a test seam zero outside tests, makes the next that
-// many row deletes write no counter total.
 var skipDeleteTotals int
 
 func init() {

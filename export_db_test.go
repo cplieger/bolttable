@@ -6,42 +6,43 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// CopiedOptionFields are the slice, map and pointer-to-struct fields of
-// Options that Options.accepted deep-copies.
+// CopiedOptionFields lists reference-valued Options fields the copy
+// test treats as covered by the options copier.
 var CopiedOptionFields []string
 
-// SetOpenStepHook makes the open step named by f's argument answer f's
-// error until restore is called.
+// SetOpenStepHook calls f at open checkpoints until restored. A
+// returned error stops the open.
 func SetOpenStepHook(f func(step string) error) (restore func()) {
 	prev := openStepHook
 	openStepHook = f
 	return func() { openStepHook = prev }
 }
 
-// SetEngineOptionsRecorder calls f with the options of every engine open.
+// SetEngineOptionsRecorder calls f with the options before each engine
+// open until restored.
 func SetEngineOptionsRecorder(f func(bbolt.Options)) (restore func()) {
 	prev := engineOptionsHook
 	engineOptionsHook = f
 	return func() { engineOptionsHook = prev }
 }
 
-// SetEngineOpen replaces the engine's open.
+// A replacement must follow startEngine's descriptor ownership contract.
 func SetEngineOpen(f func(path string, mode os.FileMode, o *bbolt.Options) (*bbolt.DB, error)) (restore func()) {
 	prev := engineOpen
 	engineOpen = f
 	return func() { engineOpen = prev }
 }
 
-// SetEngineClose makes f answer in place of each close made through
-// engineClose, given the real close's answer, until restore.
+// SetEngineClose lets f replace the result of the real engine close
+// until restored.
 func SetEngineClose(f func(err error) error) (restore func()) {
 	prev := engineCloseHook
 	engineCloseHook = f
 	return func() { engineCloseHook = prev }
 }
 
-// SetCloseDescriptor calls f with each descriptor the library closes
-// itself, then closes it.
+// SetCloseDescriptor calls f before the existing descriptor closer
+// until restored.
 func SetCloseDescriptor(f func(*os.File)) (restore func()) {
 	prev := closeDescriptor
 	closeDescriptor = func(file *os.File) {
@@ -59,14 +60,16 @@ func SetDescriptorHook(f func(event string, file *os.File)) (restore func()) {
 	return func() { descriptorHook = prev }
 }
 
-// SetServedLayout makes the build serve layout until restore is called.
+// SetServedLayout sets the layout used to create and validate stores
+// until restored.
 func SetServedLayout(layout uint32) (restore func()) {
 	prev := servedLayout
 	servedLayout = layout
 	return func() { servedLayout = prev }
 }
 
-// SetBucketFault makes every bucket a birth creates answer err.
+// Inject err through createBucket in birth or upgrade. The library
+// bucket bypasses this hook.
 func SetBucketFault(err error) (restore func()) {
 	prev := errBucketFault
 	errBucketFault = err

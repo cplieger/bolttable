@@ -50,8 +50,7 @@ type Options struct {
 	// through Logger at error level.
 	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
-	// faults are bolttabletest's test faults, set only through
-	// internal/seam.
+	// faults is set through internal/seam for tests.
 	faults seam.Faults
 
 	// Name is the store's part name, required: 1 to 64 bytes of lowercase
@@ -86,7 +85,6 @@ type ResetPolicy struct {
 	Keep int
 }
 
-// keep is the number of copies pruning keeps.
 func (p ResetPolicy) keep() int { return max(p.Keep, 1) }
 
 // ReadOptions configures OpenReadOnly.
@@ -94,10 +92,8 @@ type ReadOptions struct {
 	Logger *slog.Logger
 }
 
-// accepted validates o and answers the copy the open keeps: invalid
-// options answer an error wrapping ErrMisuse that names the field. Options
-// holds no slice, map or pointer-to-struct beyond the Logger and Lock
-// handles, so the value copy is deep.
+// Deep-copy any new mutable configuration fields so caller edits
+// cannot change an open. Logger and Lock are shared handles.
 func (o *Options) accepted() (Options, error) {
 	switch {
 	case !validName(o.Name):
@@ -121,7 +117,6 @@ func validName(name string) bool {
 // catch up.
 const defaultRetention = 10000
 
-// retention is the number of newest revisions the change log keeps.
 func (o *Options) retention() uint64 {
 	if o.Retention == 0 {
 		return defaultRetention
@@ -129,8 +124,6 @@ func (o *Options) retention() uint64 {
 	return uint64(o.Retention) //nolint:gosec // G115: accepted refuses a negative Retention
 }
 
-// openLogger is the logger the library writes through: l, or
-// slog.Default, with part when it is not empty.
 func openLogger(l *slog.Logger, part string) *slog.Logger {
 	if l == nil {
 		l = slog.Default()

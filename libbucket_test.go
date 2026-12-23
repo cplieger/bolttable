@@ -16,13 +16,12 @@ func init() {
 	})
 }
 
-// layoutMarkerArm is one arm of TestLayoutMarker over an open. A unit that
-// adds an open appends its arm from its own test file's init function.
 type layoutMarkerArm struct {
 	name string
 	run  func(t *testing.T)
 }
 
+// Register Linux-only cases from the init functions in their test files.
 var layoutMarkerArms []layoutMarkerArm
 
 func corruptRecord(err error, rec bolttable.LibraryRecord) *bolttable.CorruptError {

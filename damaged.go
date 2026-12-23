@@ -26,7 +26,7 @@ func (t *Table[K, V]) DeleteDamaged(tx *Tx, k K) (deleted bool, err error) {
 		}
 		key, keyErr := t.encodeKey(k)
 		if keyErr != nil {
-			return nil // a key that can hold no row is absent; the key is the caller's untrusted input
+			return nil // Encoding the caller's key says nothing about stored damage.
 		}
 		w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
 		var runErr error
@@ -51,9 +51,8 @@ func (t *Table[K, V]) Corrupt(r *ReadTx, k K) *CorruptError {
 	return d.undecodable(key, r.fingerprint(key))
 }
 
-// deleteDamaged is DeleteDamaged's damaged path: it plans every removal
-// before its first write. A nested bucket at the key, which no table
-// holds, is damage it removes as it removes a row that does not decode.
+// Plan the removals before writing so a corrupt cascade child can
+// refuse the delete without leaving a partially applied cascade.
 func (w *rowWrite) deleteDamaged() (bool, error) {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
@@ -76,6 +75,8 @@ func (w *rowWrite) deleteDamaged() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// The damaged row has no reliable old weight. Flag its table's
+	// counters below and keep cascade deltas for other tables.
 	for _, op := range ops {
 		op.deltas = dropCounters(op.deltas, d)
 	}
@@ -94,9 +95,8 @@ func (w *rowWrite) deleteDamaged() (bool, error) {
 	return true, w.flagCounters("delete_damaged")
 }
 
-// unlink plans the deletion of every entry of the table's indexes whose
-// row key is the row's: a non-unique entry's bytes after its separator, a
-// unique entry's framed row key.
+// Scan stored entries for the row key because a damaged value cannot
+// reliably regenerate its index entries.
 func (w *rowWrite) unlink() {
 	for _, ix := range w.d.indexes {
 		c := w.tb.Bucket(ix.bucket).Cursor()
@@ -115,8 +115,6 @@ func (w *rowWrite) unlink() {
 	}
 }
 
-// dropCounters removes the deltas of d's counters, whose flags the call
-// sets in place of a total.
 func dropCounters(deltas []counterDelta, d *tableDef) []counterDelta {
 	out := deltas[:0]
 	for _, c := range deltas {
@@ -127,8 +125,6 @@ func dropCounters(deltas []counterDelta, d *tableDef) []counterDelta {
 	return out
 }
 
-// flagCounters sets the drift flag of every counter of w's table, for the
-// commit's log line naming code.
 func (w *rowWrite) flagCounters(code string) error {
 	if len(w.d.counters) == 0 {
 		return nil
@@ -165,8 +161,8 @@ func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options
 		return 0, err
 	}
 	defer func() {
-		// The step is the open's one call and has returned, so Close
-		// waits for nothing; its deadline only satisfies Close's rule.
+		// Give Close a fresh deadline so it can drain even if the repair's
+		// context was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		if cerr := db.Close(cctx); err == nil && cerr != nil {
@@ -182,7 +178,6 @@ func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options
 	return deleted, nil
 }
 
-// tableNamed answers the table whose qualified name is name, nil for none.
 func (s *Schema) tableNamed(name string) *tableDef {
 	if s == nil {
 		return nil
@@ -195,9 +190,8 @@ func (s *Schema) tableNamed(name string) *tableDef {
 	return nil
 }
 
-// deleteUnparsable is DeleteUnparsableRows' transaction over d: one walk
-// finds the unparsable keys and refuses an undecodable row before any
-// write, then the deletions, the index rebuild and the recount.
+// Preflight the rows before deleting any keys so an undecodable
+// retained row can stop the repair before its first write.
 func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 	if err := tx.admit(d, false); err != nil {
 		return 0, err
@@ -236,9 +230,6 @@ func (tx *Tx) deleteUnparsable(d *tableDef) (int, error) {
 	return len(bad), nil
 }
 
-// rebuild replaces each index of d with the entries its rows produce and
-// writes each counter's recounted total, clearing its drift flag; a sum
-// outside int64 sets the flag instead.
 func (tx *Tx) rebuild(d *tableDef, tb *bbolt.Bucket) error {
 	for _, ix := range d.indexes {
 		tx.phys.writes++
@@ -259,8 +250,6 @@ func (tx *Tx) rebuild(d *tableDef, tb *bbolt.Bucket) error {
 	return tx.recount(d, tb.Bucket(countersBucket), sums)
 }
 
-// rebuildRow writes one row's entries into d's emptied indexes and adds
-// its weights to sums.
 func (tx *Tx) rebuildRow(d *tableDef, tb *bbolt.Bucket, rowKey, value []byte, sums []wide) error {
 	fp := func() string { return tx.read.fingerprint(rowKey) }
 	ck, err := d.parse(bytes.Clone(rowKey))
@@ -286,7 +275,6 @@ func (tx *Tx) rebuildRow(d *tableDef, tb *bbolt.Bucket, rowKey, value []byte, su
 	return nil
 }
 
-// reindex writes one row's entries for ix into its emptied bucket ib.
 func (tx *Tx) reindex(d *tableDef, ib *bbolt.Bucket, ix *indexDef, ck, cv any, rowKey []byte, fp func() string) error {
 	entries, err := ix.entriesOf(ck, cv, rowKey, fp)
 	if err != nil {
@@ -305,7 +293,6 @@ func (tx *Tx) reindex(d *tableDef, ib *bbolt.Bucket, ix *indexDef, ck, cv any, r
 	return nil
 }
 
-// recount writes each of d's counters' recounted totals sums into cb.
 func (tx *Tx) recount(d *tableDef, cb *bbolt.Bucket, sums []wide) error {
 	for i, c := range d.counters {
 		tx.phys.writes++

@@ -40,14 +40,13 @@ func init() {
 	)
 }
 
-// entryPoint is one call that opens or locks a store path; the platform
-// and byte-order refusals run over every one. A unit that adds an entry
-// point appends it from its own test file's init function.
 type entryPoint struct {
 	name string
 	call func(t *testing.T, path string) error
 }
 
+// Register new open and lock entry points from their test file's init
+// so the platform and byte-order refusal tests cover them.
 var entryPoints []entryPoint
 
 func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
@@ -60,8 +59,6 @@ func releaseIfHeld(t *testing.T, l *bolttable.Lock) {
 	}
 }
 
-// refusedTouchingNothing runs every entry point on a path in an empty
-// directory and requires an error matching want and an empty directory.
 func refusedTouchingNothing(t *testing.T, want error) {
 	t.Helper()
 	if len(entryPoints) == 0 {

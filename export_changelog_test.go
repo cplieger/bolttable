@@ -5,7 +5,6 @@ import (
 	"slices"
 )
 
-// LogRevisions reads r's head record and every stored log key.
 func LogRevisions(r *ReadTx) (head, lastMark uint64, revs []uint64, err error) {
 	h, err := readHead(r.tx)
 	if err != nil {
@@ -34,12 +33,11 @@ func LogEntry(r *ReadTx, rev uint64) []byte {
 	return slices.Clone(lb.Get(binary.BigEndian.AppendUint64(nil, rev)))
 }
 
-// SetHead writes the head record by hand, counted as one engine write.
+// SetHead counts the mutation so the test transaction commits the
+// head record it plants.
 func SetHead(tx *Tx, rev, lastMark uint64) error {
 	tx.phys.writes++
 	return tx.read.tx.Bucket(libraryBucket).Put(headKeyName, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, rev), lastMark))
 }
 
-// PendingRemoved answers how many cascaded rows tx's run has copied for
-// Pending.Removed.
 func PendingRemoved(tx *Tx) int { return len(tx.run.removed) }

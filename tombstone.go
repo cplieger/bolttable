@@ -69,8 +69,6 @@ func (d *tableDef) checkRemoval(r Removal) string {
 	return ""
 }
 
-// repeatedRemovals answers a seal refusal for each Removal d declares
-// twice.
 func (d *tableDef) repeatedRemovals() []string {
 	var out []string
 	seen := make(map[Removal]bool, len(d.removals))
@@ -97,9 +95,6 @@ type Dropped struct {
 	Revision string
 }
 
-// checkDropped answers the rule the first refused drop breaks, or "".
-// members is the declared type's description and revision the codec's
-// reported revision.
 func checkDropped(members []member, revision string, drops []Dropped) string {
 	for i, dr := range drops {
 		segs := dr.Path.segments()
@@ -118,6 +113,7 @@ func checkDropped(members []member, revision string, drops []Dropped) string {
 		if _, ok := declaredKind(members, segs, true); ok {
 			return fmt.Sprintf("Dropped %s: the build's type declares it under revision %q, names folded as encoding/json folds them", dr.Path, revision)
 		}
+		// A drop names a concrete stored path, so require an exact prefix.
 		prefix := segs[:len(segs)-1]
 		kind, _ := declaredKind(members, prefix, false)
 		if !composite(kind) && !slices.ContainsFunc(drops, func(o Dropped) bool {
@@ -129,9 +125,8 @@ func checkDropped(members []member, revision string, drops []Dropped) string {
 	return ""
 }
 
-// declaredKind answers the kind members declare at the path of segs, a
-// cycle member standing for the ancestor it names, with name segments
-// folded as encoding/json folds them when fold is set.
+// Follow a recursive member's reference to its ancestor so lookup can
+// continue through the declared type.
 func declaredKind(members []member, segs []string, fold bool) (string, bool) {
 	m, ok := child(members, nil, "", false)
 	var at []string
@@ -149,9 +144,6 @@ func declaredKind(members []member, segs []string, fold bool) (string, bool) {
 	return m.kind, ok
 }
 
-// child answers the member one segment below at whose last segment
-// matches seg; seg "" names the root and a lone cycle kind byte any
-// cycle segment.
 func child(members []member, at []string, seg string, fold bool) (member, bool) {
 	for _, m := range members {
 		ms := m.path.segments()
@@ -172,7 +164,6 @@ func child(members []member, at []string, seg string, fold bool) (member, bool) 
 	return member{}, false
 }
 
-// cycleLevel answers the ancestor count a cycle member's segment names.
 func cycleLevel(m member) int {
 	segs := m.path.segments()
 	r := byteReader{b: []byte(segs[len(segs)-1][1:])}
@@ -186,9 +177,8 @@ func sameSegment(a, b string, fold bool) bool {
 	return foldName(a[1:]) == foldName(b[1:])
 }
 
-// foldName is encoding/json's case folding of a member name: ASCII
-// letters upper-cased, every other rune mapped to the smallest rune of its
-// simple fold orbit (encoding/json's fold.go).
+// Match encoding/json's fold.go so a case alias cannot bypass the
+// check for a dropped member still declared by the codec.
 func foldName(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -214,14 +204,13 @@ const (
 	recordDrop    byte = 'm'
 )
 
-// reservations answers d's reservation records: those of its table entry
-// and those of its namespace-scoped entry (a removed cascade's), each
-// sorted by record bytes. A drop records only under d's value codec
-// revision.
+// Store cascade reservations at namespace scope and sort both lists by
+// record bytes so readReservations accepts the encoded order.
 func (d *tableDef) reservations() (table, namespace [][]byte) {
 	for _, r := range d.removals {
 		b := removalRecord(r.Kind, r.Name, r.Revision)
 		if r.Kind == RemoveCascade {
+			// Include the parent ID to distinguish tables in this namespace.
 			namespace = append(namespace, appendString(b, d.id))
 			continue
 		}
@@ -245,13 +234,10 @@ func reservedMember(p Path, revision string) string {
 	return "member " + p.String() + " (reserved under revision " + revision + ")"
 }
 
-// removalRecord is the reservation record of a removal of kind, name and
-// revision; a cascade's appends its parent table ID.
 func removalRecord(kind RemovalKind, name, revision string) []byte {
 	return appendString(appendString([]byte{recordRemoval, byte(kind)}, name), revision)
 }
 
-// appendRecords appends a count of records, then each length-delimited.
 func appendRecords(b []byte, records [][]byte) []byte {
 	b = appendCount(b, len(records))
 	for _, rec := range records {
@@ -260,9 +246,6 @@ func appendRecords(b []byte, records [][]byte) []byte {
 	return b
 }
 
-// readReservations reads a count of reservation records, each valid for
-// a table entry or, with namespace set, the namespace-scoped entry, in
-// strictly ascending byte order.
 func readReservations(r *byteReader, namespace bool) ([][]byte, bool) {
 	n := r.count()
 	out := make([][]byte, 0, n)
@@ -300,8 +283,6 @@ func validReservation(rec []byte, namespace bool) bool {
 	return r.end()
 }
 
-// validPath reports whether segs are a stored member path: one or more
-// segments, each a name, an element or a map value.
 func validPath(segs []byte) bool {
 	r := byteReader{b: segs}
 	for n := 0; ; n++ {

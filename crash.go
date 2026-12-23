@@ -20,11 +20,9 @@ func init() {
 	}
 }
 
-// crash stops db as a killed process would at a quiescent boundary:
-// admission closes, deliveries not yet started are dropped, the calls in
-// flight are waited for up to wait, then the engine, its descriptor and
-// the lease are released with nothing a close does after the last commit.
-// A wait that ends first answers the drain's *DrainError, db serving.
+// crash simulates process exit at a quiescent boundary. If draining
+// times out, it returns a *DrainError and the DB keeps serving with
+// its lease.
 func (db *DB) crash(wait time.Duration) error {
 	if db.live != nil {
 		return fmt.Errorf("%w: Crash of a DB a Live owns", ErrMisuse)
@@ -43,8 +41,6 @@ func (db *DB) crash(wait time.Duration) error {
 	return nil
 }
 
-// crash is DB.crash on the handle's current open, after which the handle
-// holds no open and no lease and answers ErrClosed.
 func (l *Live) crash(wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -78,9 +74,8 @@ func (l *Live) crash(wait time.Duration) error {
 	return nil
 }
 
-// crashDrain drops the deliveries not yet started, drains within wait and
-// releases the engine as a process exit does: no engine close error and no
-// close fault is answered.
+// Set the crash flag before draining so delivery.run can see it.
+// Skip Faults.Close and ignore close errors to model process exit.
 func (db *DB) crashDrain(wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()

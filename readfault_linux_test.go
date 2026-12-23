@@ -441,7 +441,7 @@ func TestWithReadFaultFailsAReadOnlyOpensRead(t *testing.T) {
 
 func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 	for _, c := range []struct {
-		read func(f *blobFixture, r *bolttable.ReadTx) (results int, err error)
+		read func(f *blobFixture, r *bolttable.ReadTx) (seen []bolttable.BlobHeader, err error)
 		call string
 		asks int // when nothing fails, on the one-row fixture
 		fail int
@@ -456,25 +456,23 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 			f.put(t, []byte("k"), bolttable.Blob{Base: blobBase, Data: []byte("p")})
 			want := bolttabletest.Read{Call: c.call, Namespace: "app", Table: "blobs"}
 			view(t, f.db, func(r *bolttable.ReadTx) {
-				if n, err := c.read(f, r); err != nil || n != 1 {
-					t.Fatalf("%d results, %v, want the one row", n, err)
+				seen, err := c.read(f, r)
+				stored := bolttable.BlobHeader{Base: blobBase, Size: 1, SHA256: sha256.Sum256([]byte("p"))}
+				if err != nil || len(seen) != 1 || seen[0].Size != stored.Size || !seen[0].Base.Equal(stored.Base) || seen[0].SHA256 != stored.SHA256 {
+					t.Fatalf("headers %+v, %v, want only the stored %+v", seen, err, stored)
 				}
 				wantAsks(t, rf, want, c.asks)
 				wantContexts(t, rf.ctxs, r.Context())
-				h, found, err := bolttable.GetBlobHeader(f.blobs, r, []byte("k"))
-				if err != nil || !found || h.Size != 1 || !h.Base.Equal(blobBase) || h.SHA256 != sha256.Sum256([]byte("p")) {
-					t.Errorf("header %+v, %v, %v, want the stored one", h, found, err)
-				}
 			})
 			rf = &readFaults{}
 			f = newBlobFixture(t, faultedOptions(rf), 0)
 			f.put(t, []byte("k"), bolttable.Blob{Base: blobBase, Data: []byte("p")})
 			rf.failing(failNth(c.call, c.fail))
 			view(t, f.db, func(r *bolttable.ReadTx) {
-				n, err := c.read(f, r)
+				seen, err := c.read(f, r)
 				wantReadFault(t, err)
-				if n != c.fail-1 {
-					t.Errorf("%d results, want the %d before the failed step", n, c.fail-1)
+				if len(seen) != c.fail-1 {
+					t.Errorf("headers %+v, want the %d before the failed step", seen, c.fail-1)
 				}
 				wantContexts(t, rf.ctxs, r.Context())
 			})
@@ -482,11 +480,11 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 			rf.failing(failNth(c.call, c.fail+len(rf.of(c.call))))
 			before := len(rf.ctxs)
 			if err := update(t, f.db, func(tx *bolttable.Tx) error {
-				n, err := c.read(f, tx.Read())
+				seen, err := c.read(f, tx.Read())
 				wantContexts(t, rf.ctxs[before:], tx.Context())
 				wantReadFault(t, err)
-				if n != c.fail-1 {
-					t.Errorf("%d results, want the %d before the failed step", n, c.fail-1)
+				if len(seen) != c.fail-1 {
+					t.Errorf("headers %+v, want the %d before the failed step", seen, c.fail-1)
 				}
 				if tx.Err() != nil {
 					t.Errorf("Err = %v after a read fault, want nil", tx.Err())
@@ -505,16 +503,19 @@ func TestFaultsReadFailsBlobHeaderReads(t *testing.T) {
 	}
 }
 
-func getBlobHeader(f *blobFixture, r *bolttable.ReadTx) (int, error) {
+func getBlobHeader(f *blobFixture, r *bolttable.ReadTx) ([]bolttable.BlobHeader, error) {
 	h, found, err := bolttable.GetBlobHeader(f.blobs, r, []byte("k"))
-	if found || h.Size != 0 || !h.Base.IsZero() || h.SHA256 != [32]byte{} {
-		return 1, err
+	if !found && h.Size == 0 && h.Base.IsZero() && h.SHA256 == [32]byte{} {
+		return nil, err
 	}
-	return 0, err
+	return []bolttable.BlobHeader{h}, err
 }
 
-func scanBlobHeaders(f *blobFixture, r *bolttable.ReadTx) (int, error) {
-	n := 0
-	err := bolttable.ScanBlobHeaders(f.blobs, r, bolttable.Range{}, func([]byte, bolttable.BlobHeader) (bool, error) { n++; return true, nil })
-	return n, err
+func scanBlobHeaders(f *blobFixture, r *bolttable.ReadTx) ([]bolttable.BlobHeader, error) {
+	var seen []bolttable.BlobHeader
+	err := bolttable.ScanBlobHeaders(f.blobs, r, bolttable.Range{}, func(_ []byte, h bolttable.BlobHeader) (bool, error) {
+		seen = append(seen, h)
+		return true, nil
+	})
+	return seen, err
 }

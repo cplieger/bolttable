@@ -298,7 +298,8 @@ func (t *stagedTable) rowEntries(key, value []byte, fp func() string) (out stage
 	return out, weights, true, nil
 }
 
-// Attach a row fingerprint to an oversized index key's refusal.
+// Preserve an existing CallbackError so staging keeps its callback
+// identity and row fingerprint.
 func callbackOf(err error, wrap func() *CallbackError) *CallbackError {
 	if cbe, ok := err.(*CallbackError); ok { //nolint:errorlint // a function's run answers its own *CallbackError, never one wrapped
 		return cbe
@@ -315,8 +316,9 @@ func (d *tableDef) stagingRefusal(id derivedID, cbe *CallbackError) refusedError
 	return refusedError{&ContractError{cause: cbe, Differences: []Difference{{Namespace: d.ns.id, Table: d.id, Name: d.name, Findings: r.publishAll([]finding{f})}}}}
 }
 
-// halt leaves any surviving attempt for the next open to retire.
-// See opening.planningRead for close-error handling when unknown is set.
+// halt: a simulated crash or a fenced commit outcome, after which the
+// open writes nothing more on its engine (opening.upgrade). See
+// opening.planningRead for close-error handling when unknown is set.
 type upgrading struct {
 	h       *handle
 	halt    bool

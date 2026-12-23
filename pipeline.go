@@ -89,7 +89,7 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
 		}
 		key, keyErr := t.encodeKey(k)
 		if keyErr != nil {
-			return nil // An unstorable key is absent.
+			return nil
 		}
 		w := &rowWrite{tx: tx, d: d, key: key, k: k, delete: true}
 		if runErr := w.run(); runErr != nil {
@@ -173,8 +173,8 @@ func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	return key, nil
 }
 
-// Preserve Append's error as a cause. Normalize nil encoder output to
-// a present empty value.
+// Append encodes the caller's own value, so preserve its error as a
+// cause.
 func (t *Table[K, V]) encodeValue(v *V) ([]byte, error) {
 	d := t.def
 	vc, _ := d.valueCodec.(Codec[V])
@@ -500,7 +500,6 @@ func (ix *indexDef) call(k, v any) ([]Entry, error) {
 	return entries, err
 }
 
-// The row suffix makes a non-unique deletion specific to this row.
 // Remove a unique entry only if it names this row. Check competing
 // or malformed claims before overwriting.
 func (w *rowWrite) diff(ix *indexDef, before, after []Entry) {
@@ -674,8 +673,9 @@ func (tx *Tx) wrote(bucket []byte, err error) error {
 	return err
 }
 
-// Treat bbolt v1.5.1's ErrIncompatibleValue from Put or Delete as
-// stored bucket damage (bucket.go). Route other errors to engineFault.
+// Treat bbolt v1.5.1's ErrIncompatibleValue from Bucket.Put or
+// Bucket.Delete as stored bucket damage. Route other errors to engineFault.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/bucket.go
 func writeFailed(corrupt *CorruptError, step string, err error) error {
 	if errors.Is(err, bolterrors.ErrIncompatibleValue) {
 		return corrupt

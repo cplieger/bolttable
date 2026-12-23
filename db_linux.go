@@ -43,8 +43,6 @@ type opening struct {
 	logTrim bool
 }
 
-// Finish creating or validating the file before planning against its
-// stored schema.
 func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth, as openAs) (db *DB, err error) {
 	var epoch [16]byte
 	_, _ = rand.Read(epoch[:])
@@ -95,7 +93,6 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options, b *birth
 	return op.newDB(as, epoch), nil
 }
 
-// Record pending work for admission by admitMaintenance.
 func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	o := &op.opts
 	db := &DB{dbOpen: &dbOpen{
@@ -217,6 +214,8 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "clean-up"); err != nil {
 		return err
 	}
+	// Sync the parent after cleanup so a directory-sync failure stops the
+	// open before either meta page is rewritten.
 	if err := syncDir(dataDir(op.lock.anchor), op.logger); err != nil {
 		return err
 	}
@@ -414,8 +413,7 @@ func (op *opening) planningRead() error {
 	return nil
 }
 
-// Retire the earlier attempt before reusing staging buckets. The next
-// open can retire work left after a halt or engine abandonment.
+// Retire the earlier attempt before reusing staging buckets.
 func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 	if earlier {
 		moved, err := u.retire()
@@ -425,6 +423,9 @@ func (op *opening) upgrade(u *upgrading, p *plan, earlier bool) error {
 		op.retired = op.retired || moved
 	}
 	err := op.apply(u, p)
+	// After a simulated crash or a fenced commit outcome, leave staging for
+	// the next open. Another write could reuse pages still referenced by
+	// the durable meta.
 	if err != nil && !u.halt && len(p.staged) > 0 && p.attempt != 0 && !op.ws.abandoned.Load() {
 		if _, rerr := u.retire(); rerr != nil {
 			err = errors.Join(err, rerr)

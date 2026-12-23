@@ -18,8 +18,8 @@ type lastStamp struct {
 	ok bool
 }
 
-// A present value of the wrong length reads as absent for allocation.
-// well lets Open warn and StampHead report corruption.
+// A malformed record supplies no stamp for allocation. The validity bit
+// distinguishes it from a missing record.
 func readStampRecord(lib *bbolt.Bucket) (last lastStamp, well bool) {
 	v := lib.Get(stampKeyName)
 	switch {

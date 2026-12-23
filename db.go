@@ -363,8 +363,9 @@ func beginTx(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
 }
 
 // Disable panic-on-fault around Begin. In bbolt v1.5.1, recovering a
-// meta-page fault inside Begin can leave its locks held and block
-// subsequent calls and close (db.go, DB.Begin).
+// meta-page fault inside DB.Begin can leave its locks held and block
+// subsequent calls and close.
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func beginEngine(e *bbolt.DB, writable bool) (*bbolt.Tx, error) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(false))
 	if faultHook != nil && writable {
@@ -383,8 +384,6 @@ func engineClose(e *bbolt.DB) error {
 	return err
 }
 
-// A close hook can call runtime.Goexit, so callers must defer cleanup
-// that needs to run even if engineClose never returns.
 var engineCloseHook func(err error) error
 
 var engineOpen = bbolt.Open
@@ -485,8 +484,6 @@ func engineOpenError(err error) error {
 	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
 }
 
-// Keep errFileAskedAgain by identity in freeSentinels so projection
-// preserves its path-free message.
 var errFileAskedAgain = fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
 
 var engineSentinels = []error{

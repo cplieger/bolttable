@@ -32,7 +32,8 @@ var commitPendingFile = func(ctx context.Context, pf *filesafe.PendingFile) erro
 var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
 // Omit the library's staging, retired, and attempt entries so copies
-// carry no staged upgrade state or retired bucket contents.
+// carry no staged upgrade state or retired bucket contents. Preserve the
+// fingerprint-key record so the same row keeps its fingerprint in a copy.
 var leftOut = [][]byte{stagingBucket, retiredBucket, attemptKeyName}
 
 // ended reports cancellation observed by the copy, for the upgrade outcome.
@@ -117,7 +118,8 @@ func endedBy(ctx context.Context, err error) bool {
 }
 
 // Include AllocSize for bbolt v1.5.1's growth headroom on mappings
-// over 1 GiB (db.go, grow and growSize).
+// over 1 GiB (DB.grow and DB.growSize).
+// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go
 func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	ps := int64(src.Info().PageSize)
 	st := src.Stats()
@@ -299,8 +301,8 @@ func (w *copyWriter) at(path [][]byte) *bbolt.Bucket {
 	return b
 }
 
-// Clear w.tx only once the engine ends it so deferred cleanup rolls
-// back only a transaction the writer still owns.
+// Clear w.tx after a successful Commit. On failure, keep it for deferred
+// rollback.
 func (w *copyWriter) commit() error {
 	if w.tx == nil {
 		return nil

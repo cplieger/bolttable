@@ -47,7 +47,7 @@ func (as openAs) health() *WriteHealth {
 	return &WriteHealth{}
 }
 
-// The hook sees "open", "reopen" or "close" before the slot select,
+// The hook sees the operation takeSlot names before the slot select,
 // even when the slot is free.
 var slotWaitHook func(op string)
 

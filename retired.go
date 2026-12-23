@@ -18,8 +18,8 @@ var (
 	retiredBucket   = []byte(LibraryRetired)
 )
 
-// nextAttempt relies on checkLibrary to reject a non-eight-byte attempt
-// record before Uint64 decodes it.
+// checkLibrary rejects a malformed attempts counter before nextAttempt
+// decodes it as a uint64.
 func nextAttempt(lib *bbolt.Bucket) (uint64, error) {
 	var last uint64
 	if b := lib.Get(attemptsKeyName); b != nil {

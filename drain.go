@@ -123,6 +123,8 @@ func (h *handle) drain(ctx context.Context, op string) error {
 	h.draining, h.idle, h.stop = false, nil, make(chan struct{})
 	err := &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
 	h.mu.Unlock()
+	// Reopen admission and release h.mu before resuming workers, which take
+	// the same lock and reject an active drain.
 	if h.resume != nil {
 		h.resume()
 	}

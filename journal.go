@@ -252,8 +252,9 @@ func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
 	})
 }
 
-// Use [*] for table IDs absent from the schema and reasons outside journalReasons.
-// A failed journal read emits no pending lines. PendingResets returns the error.
+// Use [*] for a table whose stored namespace and ID do not resolve
+// together in s, and for a reason outside journalReasons. A failed journal
+// read suppresses all pending-reset logs.
 func pendingResets(tx *bbolt.Tx, s *Schema) [][2]string {
 	entries, err := guardRead(func() ([]JournalEntry, error) { return journalEntries(tx, s, [16]byte{}) })
 	if err != nil {

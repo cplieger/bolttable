@@ -85,6 +85,8 @@ func fileError(check FileCheck, path string, err error) *FileError {
 // Pass no text exceptions to pathfree.Free because foreign errors can name paths.
 func free(err error) error { return pathfree.Free(err, freeSentinels, nil) }
 
+// Projection keeps these errors as themselves. A wrapped one left out
+// projects to the sentinels it wraps and loses its own fixed text.
 var freeSentinels = []error{
 	ErrClosed, ErrTxDone, ErrReentrant, ErrCommit, ErrCommitUnknown, ErrWriteFenced,
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
@@ -355,7 +357,6 @@ var (
 	layoutKeyName = []byte(LibraryLayout)
 )
 
-// Keep the file's fingerprint key in copies for stable diagnostics.
 // Key the digest so a log line carries no plain hash of the row key.
 type fingerprintKey [32]byte
 

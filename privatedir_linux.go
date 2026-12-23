@@ -118,6 +118,8 @@ func openProven(parent dirRoot, name string, l *slog.Logger, created *filesafe.R
 	return root, logReach(l, dirFile(name), reach), nil
 }
 
+// Recheck ownership on the opened root because matching directory
+// identities do not establish current ownership.
 func provenRoot(root dirRoot, seen fs.FileInfo) (*filesafe.Reach, error) {
 	opened, err := root.Stat(".")
 	if err != nil {

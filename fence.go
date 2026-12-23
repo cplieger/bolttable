@@ -55,8 +55,8 @@ type fence struct {
 	delivered <-chan struct{}
 }
 
-// An already completed delivery wins before the cancellation check.
-// Otherwise wait for either delivery or context cancellation.
+// Check delivery first because select can choose cancellation when both
+// channels are ready.
 func (f *fence) refuse(ctx context.Context) error {
 	select {
 	case <-f.delivered:

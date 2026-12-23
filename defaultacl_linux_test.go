@@ -298,9 +298,9 @@ func storeUnderDefaultACL(t *testing.T, before func(t *testing.T, a aclFixture, 
 func wantCopy(t *testing.T, path, copies string, name *regexp.Regexp) {
 	t.Helper()
 	if filepath.Dir(path) != copies || !name.MatchString(filepath.Base(path)) {
-		t.Fatalf("a copy at %q, want a name matching %s in copies/", filepath.Base(path), name)
+		t.Errorf("a copy at %q, want a name matching %s in copies/", filepath.Base(path), name)
 	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("the copy %s: %v, want a regular file", filepath.Base(path), err)
+		t.Errorf("the copy %s: %v, want a regular file", filepath.Base(path), err)
 	}
 }

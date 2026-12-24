@@ -22,6 +22,9 @@ type Report struct {
 	// table, key and value a line.
 	Damaged     int
 	DamagedFile string
+	// Restore is the last restore: this open's, or an earlier one's; nil when
+	// there was none.
+	Restore *RestoreInfo
 	// Reach lists the private directory, the lock file and the data file
 	// whose reach is wider than their owner's, or unproven.
 	Reach []PathReach
@@ -48,6 +51,6 @@ func (db *DB) Report(ctx context.Context) (Report, error) {
 
 func (db *DB) buildReport(tx *ReadTx) Report {
 	return Report{
-		New: db.isNew, Copy: db.copy, Damaged: db.damaged, DamagedFile: db.damagedFile, Emptied: slices.Clone(db.emptied), ToFill: toFill(tx.tx), Reach: slices.Clone(db.reach),
+		New: db.isNew, Restore: db.restore, Copy: db.copy, Damaged: db.damaged, DamagedFile: db.damagedFile, Emptied: slices.Clone(db.emptied), ToFill: toFill(tx.tx), Reach: slices.Clone(db.reach),
 	}
 }

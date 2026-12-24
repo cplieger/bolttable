@@ -29,6 +29,7 @@ const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
 	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, or changed between its check and its open; or a copy that pruning could not remove
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FileCopy       FileCheck = "copy refused"                 // a copy, its folder or the note of a restore could not be read or written; or the name exists
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
 	FileReplace    FileCheck = "data file not replaced"       // an update's rename over the data path failed

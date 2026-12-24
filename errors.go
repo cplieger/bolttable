@@ -233,9 +233,10 @@ type CallbackKind string
 
 // The kinds of declared function.
 const (
-	CallbackIndex   CallbackKind = "index"   // an index's entries
-	CallbackCounter CallbackKind = "counter" // a counter's weight
-	CallbackPrefix  CallbackKind = "prefix"  // a cascade's prefix function
+	CallbackIndex    CallbackKind = "index"    // an index's entries
+	CallbackCounter  CallbackKind = "counter"  // a counter's weight
+	CallbackRestored CallbackKind = "restored" // Options.Restored
+	CallbackPrefix   CallbackKind = "prefix"   // a cascade's prefix function
 )
 
 // CallbackError reports a declared function that returned an error or

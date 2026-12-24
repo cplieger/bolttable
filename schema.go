@@ -54,6 +54,11 @@ type NamespaceOptions struct {
 	// open empties the whole namespace and Report.ToFill names it until
 	// Tx.Filled. Without it, such an open is refused.
 	Clearable bool
+	// NotCopied keeps the records out of every copy, though an update keeps
+	// them, such as open tabs or a key that is better typed anew. After a
+	// restore the namespace is empty and Report.ToFill names it. A clearable
+	// namespace is never copied.
+	NotCopied bool
 }
 
 // Namespace is a group of tables stored in one top-level bucket named by
@@ -64,6 +69,7 @@ type Namespace struct {
 	id         string
 	name       string
 	clearable  bool
+	notCopied  bool
 }
 
 // Namespace declares a namespace. name follows the ID character rules, is
@@ -81,7 +87,7 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	if r := s.checkNamespace(name, o.ID); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r))
 	}
-	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, tableNames: map[string]bool{}}
+	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, notCopied: o.NotCopied, tableNames: map[string]bool{}}
 	s.namespaces = append(s.namespaces, ns)
 	s.nsNames[name] = true
 	s.ids[o.ID] = fmt.Sprintf("namespace %q", name)

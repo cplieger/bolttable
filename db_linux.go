@@ -25,7 +25,10 @@ type opening struct {
 	priv    *privateDir
 	file    *os.File // the data or work file until the engine takes it
 	engine  *bbolt.DB
-	ef      *os.File // the descriptor the engine took
+	source  *bbolt.DB    // a copy that is being restored, read instead of engine
+	restore *RestoreInfo // the last restore, this open's included
+	marked  bool         // the file read is a copy
+	ef      *os.File     // the descriptor the engine took
 	ws      *writeState
 	plan    *plan       // the planning read's
 	reach   []PathReach // Report.Reach's entries
@@ -74,14 +77,19 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options) (db *DB,
 	if err != nil {
 		return nil, err
 	}
-	err = op.existing()
-	if errors.Is(err, errNoFile) {
-		err = op.create()
+	r, err := op.waitingRestore()
+	switch {
+	case err != nil:
+	case r != nil:
+		err = op.restored(r)
+	default:
+		if err = op.existing(); errors.Is(err, errNoFile) {
+			err = op.create()
+		}
+		if err == nil {
+			err = op.planningRead()
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	err = op.planningRead()
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +103,7 @@ func (op *opening) newDB() *DB {
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), reach: op.reach, damaged: op.damaged.count, damagedFile: op.kept,
+		app:   o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), reach: op.reach, damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
 	return db
@@ -358,8 +366,13 @@ func (op *opening) birth() (err error) {
 // the comparison in one read transaction, then the update.
 func (op *opening) planningRead() error {
 	var p *plan
-	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
+	err := readLibrary(op.from(), func(tx *bbolt.Tx) error {
 		stored, raw, err := checkLibrary(tx, op.schema)
+		if err == nil {
+			var m *copyMark
+			m, err = markOf(tx)
+			op.marked = m != nil || op.source != nil
+		}
 		if err == nil {
 			op.fp = fileKey(tx)
 			p, err = compare(stored, raw, op.schema)
@@ -373,7 +386,7 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
-	if p.rewrite || op.opts.DropDamaged {
+	if p.rewrite || op.marked || op.opts.DropDamaged {
 		if err := op.update(p); err != nil {
 			return upgradeFailed(err)
 		}

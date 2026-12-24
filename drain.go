@@ -47,6 +47,7 @@ const (
 	HolderView        HolderKind = "view"
 	HolderUpdate      HolderKind = "update"
 	HolderBatch       HolderKind = "batch"
+	HolderCopy        HolderKind = "copy"        // CopyTo or PlaceRestore
 	HolderDelivery    HolderKind = "delivery"    // OnCommit and AfterCommit functions running
 	HolderMaintenance HolderKind = "maintenance" // another Close, or a library goroutine
 )

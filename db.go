@@ -82,10 +82,13 @@ func sealForOpen(s *Schema) error {
 type DB struct {
 	hooks       hooks
 	lock        *Lock
-	isNew       bool        // this open made the store
-	copy        string      // the file from before this open's update, or ""
-	emptied     []string    // the namespaces the update emptied
-	damagedFile string      // where the damaged records the update left out are
+	isNew       bool     // this open made the store
+	copy        string   // the file from before this open's update, or ""
+	emptied     []string // the namespaces the update emptied
+	damagedFile string   // where the damaged records the update left out are
+	app         string   // Options.App
+	restore     *RestoreInfo
+	restoring   sync.Mutex  // one PlaceRestore or CancelRestore at a time
 	damaged     int         // how many
 	reach       []PathReach // what the open's reach checks answered
 	writer      writer

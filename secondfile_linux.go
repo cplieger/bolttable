@@ -2,9 +2,12 @@ package bolttable
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -82,6 +85,11 @@ func (op *opening) replace(p *plan) error {
 	if err := op.fillSecond(p, e); err != nil {
 		return err
 	}
+	if op.marked {
+		if err := op.runRestored(e); err != nil {
+			return err
+		}
+	}
 	if op.kept, err = op.keepDamaged(); err != nil {
 		return err
 	}
@@ -92,36 +100,57 @@ func (op *opening) replace(p *plan) error {
 	old := op.engine
 	op.engine, op.ef = e, f
 	op.noteReach("data", reach)
-	if err := engineClose(old.Close); err != nil {
-		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
+	if op.file != nil { // the replaced file, which did not open
+		closeDescriptor(op.file)
+		op.file = nil
+	}
+	if old != nil {
+		if err := engineClose(old.Close); err != nil {
+			return fmt.Errorf("%w: %w", ErrCloseFailed, err)
+		}
 	}
 	return prune(op.priv.copies, op.opts.Reset.keep())
 }
 
 // fillSecond writes the whole store into e, in the form p plans.
 func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
-	read, err := beginEngine(op.engine, false)
+	read, err := beginEngine(op.from(), false)
 	if err != nil {
 		return engineFault("begin the update's read", err)
 	}
 	defer func() { _ = read.Rollback() }()
-	need, err := guardRead(func() (int64, error) { return copyEstimate(op.engine, read), nil })
-	if err != nil {
-		return err
-	}
-	avail, err := freeSpace(op.priv.work.Name())
-	if err != nil {
-		return err
-	}
-	if avail < need {
-		return &SpaceError{Op: "upgrade", Dir: op.priv.work.path("."), Need: need, Free: avail}
-	}
 	s := &secondFile{
 		p: p, schema: op.schema, read: read, work: op.priv.work, fp: op.fp,
 		w: &copyWriter{done: op.ctx.Done(), dst: e},
 	}
 	if op.opts.DropDamaged {
 		s.drop = op.drop
+	}
+	if op.source != nil && op.engine != nil {
+		if s.floor, err = beginEngine(op.engine, false); err != nil {
+			return engineFault("begin the read of the replaced file", err)
+		}
+		defer func() { _ = s.floor.Rollback() }()
+	}
+	return s.fill(op.ctx, op.from(), "upgrade")
+}
+
+// from is the file the second one is written from: a copy that is being
+// restored, or the live file.
+func (op *opening) from() *bbolt.DB { return cmp.Or(op.source, op.engine) }
+
+// fill writes the whole store of src, which s reads, into s's file.
+func (s *secondFile) fill(ctx context.Context, src *bbolt.DB, what string) error {
+	need, err := guardRead(func() (int64, error) { return copyEstimate(src, s.read), nil })
+	if err != nil {
+		return err
+	}
+	avail, err := freeSpace(s.work.Name())
+	if err != nil {
+		return err
+	}
+	if avail < need {
+		return &SpaceError{Op: what, Dir: s.work.path("."), Need: need, Free: avail}
 	}
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, s.write() })
 	if err == nil {
@@ -132,7 +161,7 @@ func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
 			err = errors.Join(err, pe)
 		}
 		if errors.Is(err, errCopyEnded) {
-			return op.ctx.Err()
+			return ctx.Err()
 		}
 		return spaceError(err)
 	}
@@ -158,17 +187,27 @@ func (op *opening) swapIn(name string) (string, error) {
 	if err := at("link"); err != nil {
 		return "", err
 	}
-	if err := linkNew(anchor, op.base, filepath.Join(private, copiesDir, old), op.priv.copies, op.logger); err != nil {
-		return "", err
+	switch _, err := anchor.Lstat(op.base); {
+	case errors.Is(err, fs.ErrNotExist): // a copy takes the place of a lost file
+		old = ""
+	case err != nil:
+		return "", fileError(FileData, op.abs, err)
+	default:
+		if err := linkNew(anchor, op.base, filepath.Join(private, copiesDir, old), op.priv.copies, op.logger); err != nil {
+			return "", err
+		}
 	}
 	if err := at("rename"); err != nil {
 		return "", err
 	}
 	if err := publishReplace(anchor, filepath.Join(private, workDir, name), op.base, op.priv.work, op.logger); err != nil {
-		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace {
+		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace && old != "" {
 			_ = op.priv.copies.Remove(old)
 		}
 		return "", err
+	}
+	if old == "" {
+		return "", at("serve")
 	}
 	return joinRoot(op.priv.copies.Root, old), at("serve")
 }
@@ -212,6 +251,9 @@ type secondFile struct {
 	w      *copyWriter
 	work   dirRoot
 	fp     fingerprintKey
+	floor  *bbolt.Tx                                   // the file a restore replaces, whose numbers are not given out again; nil for none
+	mark   *copyMark                                   // written into a copy; nil for a store
+	bare   bool                                        // a copy: records alone, no lists and no totals
 	drop   func(table string, key, value []byte) error // keeps a damaged record aside; nil when one refuses the update
 }
 
@@ -268,7 +310,7 @@ func (s *secondFile) library() error {
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		var err error
 		switch {
-		case bytes.Equal(k, tablesBucket):
+		case bytes.Equal(k, tablesBucket), bytes.Equal(k, copyKeyName):
 		case bytes.Equal(k, toFillBucket):
 			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why); return nil })
 		case v == nil:
@@ -282,6 +324,11 @@ func (s *secondFile) library() error {
 	}
 	for ns, why := range s.p.emptied {
 		fill[ns.id] = why
+	}
+	if s.mark != nil {
+		if err := s.w.put(path, copyKeyName, s.mark.encode()); err != nil {
+			return err
+		}
 	}
 	if err := s.w.create(path, tablesBucket, 0); err != nil {
 		return err
@@ -352,14 +399,24 @@ func (s *secondFile) table(d *tableDef) error {
 			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
 		}
 	}
-	for _, name := range d.bucketNames() {
+	names := d.bucketNames()
+	if s.bare {
+		names = [][]byte{rowsBucket}
+	}
+	for _, name := range names {
 		var seq uint64
-		if rows != nil && bytes.Equal(name, rowsBucket) {
-			seq = rows.Sequence()
+		if bytes.Equal(name, rowsBucket) {
+			seq = s.lastNumber(d, rows)
 		}
 		if err := s.w.create(path, name, seq); err != nil {
 			return err
 		}
+	}
+	if s.bare {
+		if rows == nil || s.p.clears(d) {
+			return nil
+		}
+		return s.whole(d, rows, func(k, v []byte) error { return s.w.put(append(path, rowsBucket), k, v) })
 	}
 	lists := make([]*sorter, len(d.indexes))
 	for i := range lists {
@@ -390,6 +447,23 @@ func (s *secondFile) table(d *tableDef) error {
 	return nil
 }
 
+// lastNumber is the highest record number d gave out, in rows, nil for none,
+// and in the file a restore replaces.
+func (s *secondFile) lastNumber(d *tableDef, rows *bbolt.Bucket) uint64 {
+	var seq uint64
+	if rows != nil {
+		seq = rows.Sequence()
+	}
+	if s.floor != nil {
+		if tb := tableBucket(s.floor, d); tb != nil {
+			if live := tb.Bucket(rowsBucket); live != nil {
+				seq = max(seq, live.Sequence())
+			}
+		}
+	}
+	return seq
+}
+
 // clears reports whether the plan empties d.
 func (p *plan) clears(d *tableDef) bool { return p.emptied[d.ns] != "" }
 
@@ -408,7 +482,8 @@ func (p *plan) emptiedIDs() []string {
 // with how many there are; with drop set a damaged one is kept aside.
 func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists []*sorter, sums []wide) error {
 	unread := 0
-	seq := rows.Sequence()
+	first := s.lastNumber(d, rows)
+	seq := first
 	each := func(k, v []byte) error {
 		key := bytes.Clone(k)
 		seq = d.highestKey(seq, key)
@@ -447,7 +522,7 @@ func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists 
 		return s.w.put(path, key, v)
 	}
 	err := s.source(d, rows, each)
-	if err == nil && seq > rows.Sequence() {
+	if err == nil && seq > first {
 		err = s.w.sequence(path, seq)
 	}
 	if err != nil {
@@ -494,7 +569,7 @@ func (s *secondFile) whole(d *tableDef, rows *bbolt.Bucket, each func(key, value
 		}
 	}
 	if damaged > 0 {
-		return fmt.Errorf("%w: table %s holds %s; go back to a copy, or open once with Options.DropDamaged to go on without", ErrUpgradeBlocked, d.qualified(), plural(damaged, "damaged record"))
+		return fmt.Errorf("%w: table %s holds %s; restore a copy, or open once with Options.DropDamaged to go on without", ErrUpgradeBlocked, d.qualified(), plural(damaged, "damaged record"))
 	}
 	return nil
 }

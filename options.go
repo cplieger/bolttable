@@ -60,6 +60,16 @@ type Options struct {
 	// refuses the update all the same.
 	DropDamaged bool
 
+	// App is the app's version, which its copies carry.
+	App string
+
+	// Restored runs once in every file made from a copy, before that file
+	// takes the store's place: after a restore, after GoBack, and for a copy
+	// somebody put in place by hand. There the app ends what must not come
+	// back to life, such as sessions. Its writes are one save; its error
+	// refuses the restore and leaves the store as it was.
+	Restored func(ctx context.Context, tx *Tx) error
+
 	// Reset configures the copies an open takes before it deletes or
 	// rewrites rows.
 	Reset ResetPolicy

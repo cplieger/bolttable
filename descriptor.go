@@ -301,8 +301,8 @@ type jsonField struct {
 // choose one or none. in holds the structs t is embedded in.
 func jsonFields(t reflect.Type, in ...reflect.Type) (fields []jsonField, err error) {
 	seen := map[string]bool{}
-	for i := range t.NumField() {
-		sf := t.Field(i)
+	for sf := range t.Fields() {
+		sf := sf
 		tag := sf.Tag.Get("json")
 		name, options, _ := strings.Cut(tag, ",")
 		et := sf.Type

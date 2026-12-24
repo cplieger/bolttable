@@ -25,7 +25,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"log/slog"
@@ -123,7 +122,7 @@ func digest[V any](db *bolttable.DB, t *bolttable.Table[uint64, V], text func(*V
 	return fmt.Sprint(n, " ", texts), err
 }
 
-var options = bolttable.Options{Name: "powercut", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+var options = bolttable.Options{Name: "powercut", Logger: slog.New(slog.DiscardHandler)}
 
 // open opens the store in dir with the newer program and answers its digest.
 func open(dir string) (string, error) {
@@ -145,7 +144,7 @@ func fill(path, which string, then func(db *bolttable.DB) error) error {
 	}
 	err = db.Update(context.Background(), func(tx *bolttable.Tx) error {
 		for id := uint64(1); id <= rows; id++ {
-			if err := put(tx, id, fmt.Sprintf("row %d of %s", id, which)); err != nil {
+			if err = put(tx, id, fmt.Sprintf("row %d of %s", id, which)); err != nil {
 				return err
 			}
 		}
@@ -174,19 +173,19 @@ func try(kind string, cuts int, r *rand.Rand, control bool) (broken int, err err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(top)) }()
 	rec := filepath.Join(top, "rec")
-	if err := os.Mkdir(rec, 0o700); err != nil {
+	if err = os.Mkdir(rec, 0o700); err != nil {
 		return 0, err
 	}
 	old := "the store"
 	var waiting func(db *bolttable.DB) error
 	if kind == "restore" {
 		cp := filepath.Join(top, "copy.db")
-		if err := fill(filepath.Join(top, "other.db"), "the copy", func(db *bolttable.DB) error { _, err := db.CopyTo(context.Background(), cp); return err }); err != nil {
+		if err = fill(filepath.Join(top, "other.db"), "the copy", func(db *bolttable.DB) error { _, err := db.CopyTo(context.Background(), cp); return err }); err != nil {
 			return 0, err
 		}
 		waiting = func(db *bolttable.DB) error { _, err := db.PlaceRestore(context.Background(), cp); return err }
 	}
-	if err := fill(filepath.Join(rec, "a.db"), old, waiting); err != nil {
+	if err = fill(filepath.Join(rec, "a.db"), old, waiting); err != nil {
 		return 0, err
 	}
 	start, err := snapshot(rec)

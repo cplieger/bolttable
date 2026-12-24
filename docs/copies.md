@@ -39,7 +39,7 @@ Options{
 }
 ```
 
-`Copied` changes the copy alone, never the store. The copy is written once more after it, so no sealed value is left in its empty pages. Such a copy holds the secrets in the open: keep it where the key file could lie too.
+`Copied` changes the copy alone, never the store. The copy is written once more after it, and the store once more after `Restored`, so nothing of what they replaced is left in empty pages. Such a copy holds the secrets in the open: keep it where the key file could lie too.
 
 ## Going back after an update
 

@@ -43,6 +43,8 @@ type Store struct {
 }
 
 // Set is the copies of one app. Its methods are safe for concurrent use.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Set struct {
 	App     string // the app's name; copies of another app in the same folder are left alone
 	Version string // the app's version, for the list
@@ -71,6 +73,8 @@ type Copy struct {
 }
 
 // CopyFile is one file of a copy.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type CopyFile struct {
 	Name   string                   `json:"name"`
 	Size   int64                    `json:"size"`
@@ -111,12 +115,12 @@ func (s *Set) Make(ctx context.Context) (Copy, error) {
 }
 
 func (s *Set) write(ctx context.Context) (c Copy, err error) {
-	if err := os.MkdirAll(s.Folder, 0o700); err != nil {
+	if err = os.MkdirAll(s.Folder, 0o700); err != nil {
 		return c, err
 	}
 	made := time.Now().UTC().Truncate(time.Second)
 	for range 3 { // one name a second: a copy right after another one waits for the next
-		if _, err := os.Lstat(filepath.Join(s.Folder, made.Format(layout))); err != nil {
+		if _, err = os.Lstat(filepath.Join(s.Folder, made.Format(layout))); err != nil {
 			break
 		}
 		time.Sleep(time.Until(made.Add(time.Second)))
@@ -124,11 +128,11 @@ func (s *Set) write(ctx context.Context) (c Copy, err error) {
 	}
 	c = Copy{Name: made.Format(layout), App: s.App, Version: s.Version, Made: made}
 	final := filepath.Join(s.Folder, c.Name)
-	if _, err := os.Lstat(final); err == nil {
+	if _, err = os.Lstat(final); err == nil {
 		return c, &fs.PathError{Op: "copy", Path: final, Err: fs.ErrExist}
 	}
 	dir := final + unready
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err = os.Mkdir(dir, 0o700); err != nil {
 		return c, err
 	}
 	defer func() {
@@ -367,7 +371,7 @@ func (s *Set) tidy(now time.Time) error {
 			days[day] = true
 			continue
 		}
-		if err := s.remove(c); err != nil {
+		if err = s.remove(c); err != nil {
 			return err
 		}
 	}

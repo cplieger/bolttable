@@ -6,6 +6,8 @@ import (
 )
 
 // Report is what an open found and did.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Report struct {
 	// New reports that this open made the store: there was no file.
 	New bool

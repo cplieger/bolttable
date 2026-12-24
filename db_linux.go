@@ -15,6 +15,8 @@ import (
 
 // opening is one open's state while its file steps run: what it holds,
 // released in reverse order when a step fails.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type opening struct {
 	ctx      context.Context
 	schema   *Schema

@@ -14,6 +14,8 @@ import (
 // tableForm is what a file says about one of its tables, stored as JSON so
 // a person or a program can read it without this library: the form of the
 // records, and every rule the build that wrote them kept.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type tableForm struct {
 	Group     string            `json:"group"` // the namespace's ID
 	GroupName string            `json:"group_name"`
@@ -178,17 +180,17 @@ func storedForms(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]b
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		id := string(k)
 		f := &tableForm{}
-		v, err := unsealed(libraryName, k, v)
+		b, err := unsealed(libraryName, k, v)
 		if err != nil {
 			return nil, nil, corrupt(id)
 		}
-		if err := decodeWhole(v, f); err != nil {
+		if err := decodeWhole(b, f); err != nil {
 			return nil, nil, fmt.Errorf("%w: table %s is described in words this build does not know", ErrNewerBuild, id)
 		}
 		if f.Group == "" || f.Form < 1 || tx.Bucket([]byte(f.Group)) == nil || tx.Bucket([]byte(f.Group)).Bucket(k) == nil {
 			return nil, nil, corrupt(id)
 		}
-		forms[id], raw[id] = f, bytes.Clone(v)
+		forms[id], raw[id] = f, bytes.Clone(b)
 	}
 	c = tx.Cursor()
 	for ns, _ := c.First(); ns != nil; ns, _ = c.Next() {

@@ -18,6 +18,8 @@ var ErrDrop = errors.New("bolttable: the step drops this record")
 
 // formStep is one declared step of a table: how a record of one form becomes
 // one of the next.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type formStep struct {
 	from                 int
 	fields               map[string]string // what the old type has, nil for a codec that cannot tell

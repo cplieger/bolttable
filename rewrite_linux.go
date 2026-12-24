@@ -11,6 +11,8 @@ import (
 // Key names the key file the sealed fields of a store belong to, so that a
 // store and a key that do not belong together are noticed when the store is
 // opened, not when a field cannot be read.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Key struct {
 	// ID is the number of the key that seals new fields. It is written into
 	// the store.
@@ -71,15 +73,12 @@ func (op *opening) hollow(tx *bbolt.Tx) bool {
 // hollowAt is hollowFrom; tests lower it.
 var hollowAt int64 = hollowFrom
 
-// afresh runs Rewrite's function in e, the second file, and puts a third one
-// in the store's place, written from it: what the function replaced lies in
-// free pages of e, which goes. Until then the store is untouched.
+// afresh puts a file written from e, the second one, in the store's place. Until
+// then the store is untouched.
 func (op *opening) afresh(p *plan, e *bbolt.DB) error {
-	if err := op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
-		return err
-	}
+	from := op.source
 	op.keyID, op.opts.rewrite, op.marked, op.source = op.newKeyID(), nil, false, e
-	defer func() { op.source = nil }()
+	defer func() { op.source = from }()
 	return op.replace(&plan{forms: p.forms, emptied: map[*Namespace]string{}})
 }
 

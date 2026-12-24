@@ -46,11 +46,12 @@ type Fault struct {
 type Faults []Fault
 
 func (f Faults) Error() string {
-	s := "settings: refused:"
+	var s strings.Builder
+	s.WriteString("settings: refused:")
 	for _, one := range f {
-		s += " " + one.Path + " " + one.Code + one.allowed() + ";"
+		s.WriteString(" " + one.Path + " " + one.Code + one.allowed() + ";")
 	}
-	return s[:len(s)-1]
+	return s.String()[:len(s.String())-1]
 }
 
 // allowed says what would have been right, for a program without a page.
@@ -102,6 +103,8 @@ func New(ns *bolttable.Namespace, prefix string) (*Settings, error) {
 }
 
 // Options describes a section of values T.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Options[T any] struct {
 	About   string // one sentence
 	Read    string // the permission to read it
@@ -133,6 +136,8 @@ type record[T any] struct {
 }
 
 // Section is one section of settings.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Section[T any] struct {
 	all   *Settings
 	table *bolttable.Table[string, record[T]]
@@ -307,7 +312,7 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 		return nil
 	}
 	if s.o.Within != nil {
-		if err := s.o.Within(ctx, tx, &old.Value, &next); err != nil {
+		if err = s.o.Within(ctx, tx, &old.Value, &next); err != nil {
 			return err
 		}
 	}
@@ -381,7 +386,7 @@ func (s *Settings) note(tx *bolttable.Tx, e SettingsEntry) error {
 	if err != nil {
 		return err
 	}
-	if err := s.history.Put(tx, id, &e); err != nil {
+	if err = s.history.Put(tx, id, &e); err != nil {
 		return err
 	}
 	_, err = s.history.KeepNewest(tx, kept)
@@ -401,6 +406,8 @@ func (s *Settings) History(ctx context.Context, db *bolttable.DB) (out []Setting
 }
 
 // SettingsFile is an export: every section without the texts of its secrets.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type SettingsFile struct {
 	Settings string                     `json:"settings"` // the prefix New was given
 	Made     time.Time                  `json:"made"`
@@ -409,6 +416,8 @@ type SettingsFile struct {
 
 // SettingsContent is one section of a SettingsFile. A secret that is set reads {"set":true};
 // add "value" to it by hand to bring it along.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type SettingsContent struct {
 	Form  int             `json:"form"`
 	Value json.RawMessage `json:"value"`

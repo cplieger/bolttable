@@ -11,6 +11,8 @@ import (
 // damagedRecord is one line of the file an open with Options.DropDamaged
 // keeps the damaged records in. Key and Value are the stored bytes in base64,
 // Value without its checksum; Text is Value as text where it is one.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type damagedRecord struct {
 	Table string `json:"table"`
 	Key   []byte `json:"key"`

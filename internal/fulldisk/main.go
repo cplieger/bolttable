@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -34,8 +33,10 @@ const records = 12000
 
 var disk string // a folder on the small disk
 
-var ctx = context.Background()
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+var (
+	ctx   = context.Background()
+	quiet = slog.New(slog.DiscardHandler)
+)
 
 type app[V any] struct {
 	s *bolttable.Schema
@@ -61,6 +62,7 @@ func v2() *app[B] {
 	}
 	return b
 }
+
 func text(i uint64) string {
 	return fmt.Sprintf("%020d", i*7919%1000003) + strings.Repeat("abcdefghij", 40)
 }
@@ -72,6 +74,7 @@ func free() int64 {
 	}
 	return int64(st.Bavail) * int64(st.Bsize)
 }
+
 func fill(rest int64) {
 	n := free() - rest
 	if n <= 0 {
@@ -92,6 +95,7 @@ func sum(p string) string {
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
+
 func cp(from, to string) {
 	b, err := os.ReadFile(from)
 	if err != nil {
@@ -161,6 +165,7 @@ func run() int {
 	size := func(p string) int64 { fi, _ := os.Stat(p); return fi.Size() }
 	fmt.Println("store", size(first), "copy", size(copied), "free", free())
 
+	//nolint:govet // fieldalignment: the fields stand in the order they are read in
 	type job struct {
 		name string
 		run  func(p string) error
@@ -250,7 +255,7 @@ func run() int {
 				}
 			}
 			if err != nil && sum(p) != before {
-				if db, err := bolttable.Open(ctx, p, a.s, a.o); err != nil { // changed by an ordinary open at most
+				if db, err = bolttable.Open(ctx, p, a.s, a.o); err != nil { // changed by an ordinary open at most
 					bad("%s: after a failure the store does not open: %v", j.name, err)
 				} else {
 					db.Close(ctx)

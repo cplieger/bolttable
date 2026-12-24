@@ -81,7 +81,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 		}
 		defer func() { _ = o.Lock.Release() }()
 	}
-	if _, err := placeRestore(ctx, o.Lock, from, s); err != nil {
+	if _, err = placeRestore(ctx, o.Lock, from, s); err != nil {
 		return Report{}, err
 	}
 	db, err := Open(ctx, path, s, o)
@@ -110,14 +110,14 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		}
 		defer func() { _ = lock.Release() }()
 	}
-	if err := lock.adopt(lock.path); err != nil {
+	if err = lock.adopt(lock.path); err != nil {
 		return Copy{}, err
 	}
 	defer lock.unadopt()
 	lg := quiet
 	err = lock.private(func(p *privateDir) error {
 		op := &opening{ctx: ctx, abs: lock.path, base: filepath.Base(lock.path), lock: lock, priv: p, logger: lg, marked: true}
-		if err := op.dropAlias(); err != nil && !errors.Is(err, fs.ErrNotExist) { // an update that a kill ended before its rename
+		if err = op.dropAlias(); err != nil && !errors.Is(err, fs.ErrNotExist) { // an update that a kill ended before its rename
 			return err
 		}
 		all, err := listCopies(lock.path)
@@ -154,7 +154,7 @@ func markCopy(ctx context.Context, work dirRoot, name string, l *Lock, lg *slog.
 	if err != nil {
 		return err
 	}
-	if _, err := validate(f); err != nil {
+	if _, err = validate(f); err != nil {
 		closeDescriptor(f)
 		return err
 	}
@@ -432,6 +432,8 @@ func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error,
 }
 
 // appInFile runs the app's functions in a file no handle has open yet.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type appInFile struct {
 	schema *Schema
 	fp     fingerprintKey

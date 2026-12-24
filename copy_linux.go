@@ -43,11 +43,11 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 	defer func() { _ = dir.Close() }()
 	root, base := dataDir(dir), filepath.Base(abs)
 	part := freshWorkName(base) + ".part" // two calls never meet
-	if _, err := root.Lstat(base); err == nil {
+	if _, err = root.Lstat(base); err == nil {
 		return StoreContents{}, fileError(fileCopy, abs, fs.ErrExist)
 	}
 	defer func() { _ = root.Remove(part) }()
-	if err := db.writeCopy(ctx, root, part); err != nil {
+	if err = db.writeCopy(ctx, root, part); err != nil {
 		return StoreContents{}, err
 	}
 	c, err := look(ctx, root.path(part))
@@ -130,7 +130,7 @@ func (db *DB) inNewFile(root dirRoot, name string, fn func(e *bbolt.DB) (stuck b
 	if err != nil {
 		return fileError(fileCopy, root.path(name), err)
 	}
-	if err := ownerOnly(db.writer.logger, f); err != nil {
+	if err = ownerOnly(db.writer.logger, f); err != nil {
 		closeDescriptor(f)
 		return fileError(fileCopy, root.path(name), err)
 	}

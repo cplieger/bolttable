@@ -44,6 +44,8 @@ func (t *Table[K, V]) table() *tableDef {
 }
 
 // tableDef is a table's declaration, shared by every open of its schema.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type tableDef struct {
 	ns          *Namespace
 	id          string

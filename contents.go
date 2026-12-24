@@ -7,6 +7,8 @@ import (
 )
 
 // StoreContents is what a store file or a copy of one holds, as Look finds it.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type StoreContents struct {
 	Schema string          `json:"schema"`        // the kind of file, NewSchema's name
 	Copy   bool            `json:"copy"`          // a copy, not a store in use
@@ -16,6 +18,8 @@ type StoreContents struct {
 }
 
 // TableContents is one table of a StoreContents.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type TableContents struct {
 	ID      string `json:"id"`
 	Group   string `json:"group"` // the namespace's ID
@@ -73,6 +77,8 @@ const (
 )
 
 // RestoreInfo is the last restore of a store, or the one that waits.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type RestoreInfo struct {
 	State   RestoreState `json:"state"`
 	From    string       `json:"from"`           // the copy

@@ -31,6 +31,7 @@ func (op *opening) update(p *plan) error {
 	// has no room for.
 	defer debug.SetGCPercent(debug.SetGCPercent(25))
 	for {
+		op.discardDamaged()
 		err := op.replace(p)
 		g, ok := errors.AsType[*groupFault](err)
 		if !ok {
@@ -56,7 +57,6 @@ func ofRecords(err error) bool {
 
 // replace is one attempt of update.
 func (op *opening) replace(p *plan) error {
-	op.discardDamaged()
 	name := freshWorkName("next")
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -76,13 +76,15 @@ func (op *opening) replace(p *plan) error {
 		_ = op.priv.work.Remove(name)
 		return outOfSpace(err, "upgrade", op.priv.work, 0)
 	}
-	swapped := false
+	swapped, again := false, false
 	op.stuck, op.renamed = false, false
 	defer func() {
 		if swapped {
 			return
 		}
-		op.discardDamaged()
+		if !again {
+			op.discardDamaged()
+		}
 		if op.stuck {
 			releaseEngineFile(f)
 		} else {
@@ -94,15 +96,24 @@ func (op *opening) replace(p *plan) error {
 			op.kept = ""
 		}
 	}()
-	if err := op.fillSecond(p, e); err != nil {
+	if err = op.fillSecond(p, e); err != nil {
 		return err
 	}
 	if op.marked {
-		if err := op.runInSecond(e, op.opts.Restored, callbackRestored); err != nil {
+		if err = op.runInSecond(e, op.opts.Restored, callbackRestored); err != nil {
 			return err
 		}
 	}
 	if op.opts.rewrite != nil {
+		if err = op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
+			return err
+		}
+	}
+	// What such a function replaced lies in free pages of e, an open secret or
+	// one sealed with the old key: then a third file, written from e, is the one
+	// that counts.
+	if op.opts.rewrite != nil || op.marked && op.opts.Restored != nil && op.opts.Key.ID != "" {
+		again = true
 		return op.afresh(p, e)
 	}
 	if op.kept, err = op.keepDamaged(); err != nil {
@@ -299,6 +310,8 @@ func (op *opening) dropAlias() error {
 
 // secondFile writes one read of a store into another file in the form a plan
 // gives it: rows as stored, every index and counter built from the rows.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type secondFile struct {
 	p      *plan
 	schema *Schema

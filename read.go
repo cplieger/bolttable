@@ -116,7 +116,7 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	}
 	defer r.state.exit()
 	d := t.table()
-	if err := r.admitRead(d, "Get"); err != nil {
+	if err = r.admitRead(d, "Get"); err != nil {
 		return v, false, err
 	}
 	key, err := t.encodeKey(k)

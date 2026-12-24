@@ -9,6 +9,8 @@ import (
 
 // IndexHit is one index entry as a read returns it. Its slices are the
 // caller's own copies.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type IndexHit[K any] struct {
 	IndexKey []byte   // the entry's index key, as Entry.Key held it
 	RowKey   K        // the key of the row the entry belongs to
@@ -27,7 +29,7 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	}
 	defer r.state.exit()
 	def := ix.index()
-	if err := r.admitIndex(def, "Lookup"); err != nil {
+	if err = r.admitIndex(def, "Lookup"); err != nil {
 		return hit, false, err
 	}
 	switch {

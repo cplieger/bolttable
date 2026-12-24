@@ -19,6 +19,8 @@ import (
 // says {"set":true} or {}. What is sent back like that, or left out, leaves it
 // as it is; {"value":"..."} sets it and {"clear":true} removes it. It prints
 // and logs without its text.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Secret struct {
 	Set   bool    `json:"set,omitempty"`
 	Value *string `json:"value,omitempty"`
@@ -58,6 +60,8 @@ var (
 )
 
 // member is a field of a section's struct as JSON names it.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type member struct {
 	reflect.StructField
 	name string
@@ -65,8 +69,8 @@ type member struct {
 
 func members(t reflect.Type) []member {
 	var out []member
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
+		f := f
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
 			for _, m := range members(f.Type) {
@@ -252,10 +256,10 @@ func (p *pass) value(path string, old, next reflect.Value) {
 // secret settles one secret: moved says that it would go to another address
 // than the stored one, or belongs to something new.
 func (p *pass) secret(path string, old, next reflect.Value, moved bool) {
-	n, _ := next.Interface().(Secret)
+	n, _ := reflect.TypeAssert[Secret](next)
 	var was Secret
 	if old.IsValid() {
-		was, _ = old.Interface().(Secret)
+		was, _ = reflect.TypeAssert[Secret](old)
 	}
 	out := Secret{}
 	switch {
@@ -301,13 +305,13 @@ func limits(v any) (out Faults) {
 			v = v.Elem()
 		}
 		if v.Type() == secretType {
-			s, _ := v.Interface().(Secret)
+			s, _ := reflect.TypeAssert[Secret](v)
 			if s.Set {
 				bounded(&out, path, int64(utf8.RuneCountInString(s.Text())), tag)
 			}
 			return
 		}
-		if e, ok := v.Interface().(Enum); ok && v.Kind() == reflect.String {
+		if e, ok := reflect.TypeAssert[Enum](v); ok && v.Kind() == reflect.String {
 			if words := e.Values(); !slices.Contains(words, v.String()) {
 				out = append(out, Fault{Path: path, Code: "not_allowed", Allowed: words})
 			}
@@ -369,8 +373,8 @@ func changes(old, next any) []SettingsChange {
 	var walk func(path string, a, b reflect.Value)
 	walk = func(path string, a, b reflect.Value) {
 		if a.Type() == secretType {
-			x, _ := a.Interface().(Secret)
-			y, _ := b.Interface().(Secret)
+			x, _ := reflect.TypeAssert[Secret](a)
+			y, _ := reflect.TypeAssert[Secret](b)
 			if x.Set != y.Set || x.Text() != y.Text() {
 				out = append(out, SettingsChange{Path: path, Secret: true})
 			}
@@ -437,7 +441,7 @@ func shown(v reflect.Value) json.RawMessage {
 }
 
 func clone[T any](v T) T {
-	out, _ := copied(reflect.ValueOf(&v).Elem()).Interface().(T)
+	out, _ := reflect.TypeAssert[T](copied(reflect.ValueOf(&v).Elem()))
 	return out
 }
 
@@ -490,7 +494,7 @@ func copied(v reflect.Value) reflect.Value {
 func mask(v reflect.Value) {
 	each(v, func(v reflect.Value) {
 		if v.Type() == secretType {
-			s, _ := v.Interface().(Secret)
+			s, _ := reflect.TypeAssert[Secret](v)
 			v.Set(reflect.ValueOf(Secret{Set: s.Set}))
 		}
 	})
@@ -634,7 +638,7 @@ func describe(out *[]SettingsField, path string, t reflect.Type, def reflect.Val
 }
 
 func words(t reflect.Type) []string {
-	e, _ := reflect.Zero(t).Interface().(Enum)
+	e, _ := reflect.TypeAssert[Enum](reflect.Zero(t))
 	return e.Values()
 }
 

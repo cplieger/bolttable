@@ -164,7 +164,6 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	if got := descriptorLines(t, slice); !slices.Equal(got, []string{`(root) ?array`, `[] int64`}) {
 		t.Errorf("*[]int: %q, want it told from *[0]int", got)
 	}
-
 }
 
 type embInner struct{ A, B int }

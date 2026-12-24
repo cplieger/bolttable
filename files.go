@@ -62,7 +62,7 @@ func (*FileError) Is(target error) bool { return target == errFileRefused }
 // Unwrap returns Err.
 func (e *FileError) Unwrap() error { return e.Err }
 
-func fileError(check string, path string, err error) *FileError {
+func fileError(check, path string, err error) *FileError {
 	return &FileError{Check: check, Path: path, Err: err}
 }
 

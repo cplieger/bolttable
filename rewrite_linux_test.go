@@ -199,6 +199,9 @@ func TestCopied(t *testing.T) {
 	if _, err := bolttable.Restore(t.Context(), k.path, cp, k.s, o); err != nil {
 		t.Fatalf("Restore on a new machine = %v", err)
 	}
+	if bytes.Contains(fileBytes(t, k.path), []byte("readable")) {
+		t.Error("the restored store still holds what lay open in the copy")
+	}
 	db = k.open("two")
 	defer func() { closeDB(t, db) }()
 	view(t, db, func(r *bolttable.ReadTx) {

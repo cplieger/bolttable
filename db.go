@@ -63,6 +63,8 @@ func sealForOpen(s *Schema) error {
 
 // DB is one open of a bolttable file. Its methods are safe for concurrent
 // use.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type DB struct {
 	onCommit    func(ctx context.Context, changes []Change)
 	lock        *Lock
@@ -112,6 +114,8 @@ func (db *DB) Close(ctx context.Context) error {
 }
 
 // handle is a DB's engine and the admission of its calls.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type handle struct {
 	engine   *bbolt.DB
 	schema   *Schema

@@ -282,7 +282,7 @@ func (db *DB) cleaner() {
 func (db *DB) endAtOpen(ctx context.Context) {
 	_, due, err := db.nextEnd(ctx)
 	if err == nil && due {
-		err = db.Update(ctx, func(tx *Tx) error { _, err := tx.removeEnded(); return err })
+		err = db.Update(ctx, func(tx *Tx) error { _, rerr := tx.removeEnded(); return rerr })
 	}
 	if err != nil && ctx.Err() == nil {
 		eventEndedLeft.log(db.writer.logger, "error", err.Error())

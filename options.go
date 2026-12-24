@@ -13,6 +13,8 @@ import (
 // Options configures Open. Every zero value but Name's works
 // and means the default its field names. Open copies every value
 // it keeps, so a caller may change or reuse o afterwards.
+//
+//nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Options struct {
 	// Logger receives the library's operator log lines, each with the
 	// open's Name as its part. Lines carry kinds and counts, never key,

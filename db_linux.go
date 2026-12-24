@@ -38,6 +38,8 @@ type opening struct {
 	opts    Options
 	fp      fingerprintKey // the file's, which the planning step read
 	damaged damagedFile
+	stuck   bool   // the second file's engine cannot be closed: its rollback panicked
+	renamed bool   // the second file stands in the live one's place
 	isNew   bool   // the open makes the store
 	kept    string // the damaged file's path under copies/, if any
 	owned   bool
@@ -386,7 +388,7 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
-	if p.rewrite || op.marked || op.opts.DropDamaged {
+	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
 		if err := op.update(p); err != nil {
 			return upgradeFailed(err)
 		}

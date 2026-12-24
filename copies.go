@@ -15,9 +15,9 @@ import (
 // Dir, Need and Free, never Err.
 type SpaceError struct {
 	Err  error  // the write's error, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
-	Op   string // "upgrade", an open's update
+	Op   string // "upgrade", an open's update, or "copy"
 	Dir  string // where they are needed
-	Need int64  // bytes the operation needs
+	Need int64  // bytes the operation needs; 0 when it ended before that was known
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }
 

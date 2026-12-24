@@ -491,10 +491,6 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 
 // writeTotals writes each changed counter total once.
 func (w *rowWrite) writeTotals(totals []totalWrite) error {
-	if w.delete && skipDeleteTotals > 0 {
-		skipDeleteTotals--
-		return nil
-	}
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 		if err = w.tx.wrote(countersBucket, err); err != nil {

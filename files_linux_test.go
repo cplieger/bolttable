@@ -59,8 +59,8 @@ func fileErr(t *testing.T, err error, check bolttable.FileCheck, path string) {
 	if !errors.As(err, &fe) {
 		t.Fatalf("err = %v, want a *FileError", err)
 	}
-	if fe.Check != check || fe.Path() != path {
-		t.Errorf("FileError{%q, %q}, want {%q, %q}", fe.Path(), fe.Check, path, check)
+	if fe.Check != check || !filepath.IsAbs(fe.Path) || !strings.HasSuffix(fe.Path, path) {
+		t.Errorf("FileError{%q, %q}, want {an absolute path ending in %q, %q}", fe.Path, fe.Check, path, check)
 	}
 	if !errors.Is(err, bolttable.ErrFileRefused) {
 		t.Errorf("%v does not match ErrFileRefused", err)
@@ -248,11 +248,6 @@ func TestLeaseErrorsTranslated(t *testing.T) {
 				l, err := e.lock(t.Context(), path)
 				releaseIfHeld(t, l)
 				fileErr(t, err, bolttable.FileLock, "x.db.lock")
-				for _, s := range engineSentinels {
-					if errors.Is(err, s) {
-						t.Errorf("%v matches the engine's %v", err, s)
-					}
-				}
 				for _, s := range sentinels {
 					if s.err != bolttable.ErrFileRefused && errors.Is(err, s.err) {
 						t.Errorf("%v matches %s", err, s.name)

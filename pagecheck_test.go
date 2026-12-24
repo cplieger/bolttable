@@ -286,9 +286,6 @@ func TestPageReadFailureRefuses(t *testing.T) {
 			if !errors.Is(err, syscall.EIO) {
 				t.Errorf("err = %v, want the read's EIO", err)
 			}
-			if _, ok := errors.AsType[*fs.PathError](err); ok || strings.Contains(fmt.Sprintf("%+v", err), path) {
-				t.Errorf("err = %+v, want the errno without the read's path", err)
-			}
 		})
 	}
 }

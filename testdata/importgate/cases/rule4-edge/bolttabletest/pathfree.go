@@ -1,3 +1,3 @@
 package bolttabletest
 
-import _ "github.com/cplieger/bolttable/v2/internal/pathfree"
+import _ "github.com/cplieger/bolttable/v2/internal/ownedfile"

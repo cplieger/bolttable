@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -171,7 +172,7 @@ func TestPrivateDirRules(t *testing.T) {
 		}))
 		_, err := bolttable.OpenPrivateDir(openAnchor(t, t.TempDir()), "x.db", slog.New(slog.DiscardHandler))
 		fe, ok := errors.AsType[*bolttable.FileError](err)
-		if !ok || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable" || !errors.Is(err, gofilesafe.ErrParentNotSynced) || !errors.Is(err, syscall.EIO) {
+		if !ok || fe.Check != bolttable.FileSync || !strings.HasSuffix(fe.Path, ".x.db.bolttable") || !errors.Is(err, gofilesafe.ErrParentNotSynced) || !errors.Is(err, syscall.EIO) {
 			t.Errorf("err = %v, want a FileSync *FileError naming .x.db.bolttable and wrapping ErrParentNotSynced and EIO", err)
 		}
 	})
@@ -658,7 +659,7 @@ func TestSwappedLeafKeepsItsTarget(t *testing.T) {
 	path := newStore(t)
 	plant(t, copiesOf(path), "old-1")
 	private := privateOf(path)
-	work := filepath.Join(filepath.Base(private), "work")
+	work := filepath.Join(private, "work")
 	t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
 		if rel != work {
 			return

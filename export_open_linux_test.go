@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"os"
+	"time"
 )
 
 // SetFreeSpace makes the copy routine's free-space call answer f for the
@@ -19,9 +20,6 @@ func SetCopyCommitHook(f func(n int) error) (restore func()) {
 	copyCommitHook = f
 	return func() { copyCommitHook = prev }
 }
-
-// PathFree is free.
-var PathFree = free
 
 // SetSortBytes makes a sorter write a run every n bytes, and answers the
 // undo.
@@ -80,4 +78,15 @@ func SetDataSyncHook(f func() error) (restore func()) {
 		return prev(fd)
 	}
 	return func() { metaSync = prev }
+}
+
+// PruneAt removes the files from before an update in the directory dir that
+// need not stay at now.
+func PruneAt(dir string, now time.Time) error {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	return prune(dirRoot{Root: r}, now)
 }

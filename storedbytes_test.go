@@ -47,30 +47,31 @@ func markerForms(m string) []string {
 }
 
 func TestErrorsCarryNoStoredBytes(t *testing.T) {
-	for _, m := range []string{marker, tokenMarker} {
+	for kind, m := range map[string]string{"plain": marker, "token": tokenMarker} {
 		for _, c := range storedBytesCases {
-			t.Run(m+"/"+c.name, func(t *testing.T) {
-				rec, logger := newRecorder()
-				err := c.run(t, m, logger)
-				var texts []string
-				if err != nil {
-					texts = append(texts, "Error() "+err.Error())
-					texts = append(texts, exportedTexts(err)...)
-				}
-				for _, r := range rec.all() {
-					texts = append(texts, "msg "+r.Message)
-					for k, v := range attrs(r) {
-						texts = append(texts, "attr "+k+" "+v.String())
+			t.Run(kind+"/"+c.name, // no marker in the folder's name, which the errors show
+				func(t *testing.T) {
+					rec, logger := newRecorder()
+					err := c.run(t, m, logger)
+					var texts []string
+					if err != nil {
+						texts = append(texts, "Error() "+err.Error())
+						texts = append(texts, exportedTexts(err)...)
 					}
-				}
-				for _, text := range texts {
-					for _, form := range markerForms(m) {
-						if strings.Contains(text, form) {
-							t.Errorf("%s holds the marker as %q", text, form)
+					for _, r := range rec.all() {
+						texts = append(texts, "msg "+r.Message)
+						for k, v := range attrs(r) {
+							texts = append(texts, "attr "+k+" "+v.String())
 						}
 					}
-				}
-			})
+					for _, text := range texts {
+						for _, form := range markerForms(m) {
+							if strings.Contains(text, form) {
+								t.Errorf("%s holds the marker as %q", text, form)
+							}
+						}
+					}
+				})
 		}
 	}
 }

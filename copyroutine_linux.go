@@ -33,17 +33,17 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	return max(pages, 0)*ps + int64(src.AllocSize)
 }
 
-// spaceError answers err as a *SpaceError when it
-// matches ENOSPC or EDQUOT, else as itself; the caller fills in the rest
-// of the *SpaceError. A *SpaceError is answered as it stands.
-func spaceError(err error) error {
-	if _, ok := errors.AsType[*SpaceError](err); ok {
+// outOfSpace answers err as a *SpaceError when the disk or a quota is full,
+// with the free space of dir read again, else as itself.
+func outOfSpace(err error, what string, dir dirRoot, need int64) error {
+	if _, ok := errors.AsType[*SpaceError](err); ok || !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
 		return err
 	}
-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
-		return &SpaceError{Err: err}
+	se := &SpaceError{Err: err, Op: what, Dir: dir.path("."), Need: need}
+	if free, ferr := freeSpace(dir.Name()); ferr == nil {
+		se.Free = free
 	}
-	return err
+	return se
 }
 
 // copyWriter writes a copy in transactions of at most copyCommitBytes.

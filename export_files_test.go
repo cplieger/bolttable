@@ -22,7 +22,7 @@ func SetSyncDir(f func(dir string) error) (restore func()) {
 	prev := syncDir
 	syncDir = func(dir dirRoot, l *slog.Logger) error {
 		if err := f(dir.Name()); err != nil {
-			return syncAnswer(dir.rel, false, err)
+			return syncAnswer(dir.path("."), false, err)
 		}
 		return prev(dir, l)
 	}

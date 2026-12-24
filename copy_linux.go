@@ -74,7 +74,12 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 	if err != nil {
 		return err
 	}
+	var s *secondFile
 	defer func() {
+		if s != nil && s.stuck {
+			releaseEngineFile(f)
+			return
+		}
 		if cerr := engineClose(e.Close); err == nil && cerr != nil {
 			err = fmt.Errorf("%w: %w", ErrCloseFailed, cerr)
 		}
@@ -84,7 +89,7 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 		return db.beginFailure("begin the copy's read", err)
 	}
 	defer func() { _ = read.Rollback() }()
-	s := &secondFile{
+	s = &secondFile{
 		p: &plan{emptied: map[*Namespace]string{}}, schema: db.schema, read: read, work: root, fp: db.fp, bare: true,
 		mark: &copyMark{Made: time.Now().UTC().Truncate(time.Second), App: db.app}, w: &copyWriter{done: ctx.Done(), dst: e},
 	}

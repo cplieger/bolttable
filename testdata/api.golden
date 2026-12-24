@@ -37,9 +37,8 @@ var ErrCommit = errors.New("bolttable: commit failed")
     ended the engine's Commit, which fences the open's writes. It also wraps a
     writable open's failure to make its meta pages durable, any failure of a new
     file's first commit, and a panicking rollback of a write-free transaction or
-    of a Batch attempt after a failed member. The cause keeps its errnos and the
-    engine's texts but no path; a page's memory fault also matches ErrReadFault.
-    A failed remap answers ErrCommitUnknown, never this.
+    of a Batch attempt after a failed member. A page's memory fault also matches
+    ErrReadFault. A failed remap answers ErrCommitUnknown, never this.
 
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
     ErrCommitUnknown reports a commit that failed at or after its meta write,
@@ -245,6 +244,12 @@ func DefineTable[K, V any](ns *Namespace, name string,
     A codec is the library's only when its dynamic type is one of the library's
     codec types, so a type embedding one is an app codec.
 
+func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error)
+    GoBack puts the newest file from before an update in the place of the store
+    at path, for the program that wrote it, while no program has the store open.
+    What was written since the update is not in it; the present file stays as
+    the newest copy. It answers the copy it took.
+
 func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error)
     LockPath takes the exclusive lease on path, creating <path>.lock at 0600
     when absent and never removing it, and waits while another holder has
@@ -254,6 +259,11 @@ func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, err
     one given the Lock as Options.Lock, in any process, on a local filesystem;
     a read-only open takes none. The Lock's calls write their events to logger,
     a nil one resolved to slog.Default when it is taken.
+
+func Look(ctx context.Context, path string) (Contents, error)
+    Look reads the store file at path whole, every page and the checksum of
+    every record, and answers what is in it. It needs no schema and writes
+    nothing. A file a running program has open answers ErrLocked.
 
 func Must[T any](v T, err error) T
     Must returns v, panicking with err when err is not nil; for package-level
@@ -290,6 +300,11 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
     shared engine lock, tried once: a writer holding the file answers ErrLocked.
     It never creates a file; it creates no lock file or private directory and
     never writes.
+
+func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Report, error)
+    Restore puts the copy at from in the place of the store at path while
+    no program has it open, or makes the store from it when there is none.
+    It is PlaceRestore, an open and a close.
 
 func TryLockPath(path string, logger *slog.Logger) (*Lock, error)
     TryLockPath is LockPath's single attempt, with its lease and logger:
@@ -357,9 +372,10 @@ type CallbackKind string
     *CallbackError with one of these kinds.
 
 const (
-	CallbackIndex   CallbackKind = "index"   // an index's entries
-	CallbackCounter CallbackKind = "counter" // a counter's weight
-	CallbackPrefix  CallbackKind = "prefix"  // a cascade's prefix function
+	CallbackIndex    CallbackKind = "index"    // an index's entries
+	CallbackCounter  CallbackKind = "counter"  // a counter's weight
+	CallbackRestored CallbackKind = "restored" // Options.Restored
+	CallbackPrefix   CallbackKind = "prefix"   // a cascade's prefix function
 )
     The kinds of declared function.
 
@@ -471,6 +487,18 @@ func (e *ConflictError) Error() string
 func (*ConflictError) Is(target error) bool
     Is reports whether target is ErrConflict.
 
+type Contents struct {
+	Schema string          `json:"schema"`        // the kind of file, NewSchema's name
+	Copy   bool            `json:"copy"`          // a copy, not a store in use
+	Made   time.Time       `json:"made,omitzero"` // when the copy was made
+	App    string          `json:"app,omitempty"` // the Options.App of the program that made it
+	Tables []TableContents `json:"tables"`
+}
+    Contents is what a store file or a copy of one holds, as Look finds it.
+
+func (c *Contents) Damaged() int
+    Damaged is how many damaged records c counts.
+
 type Copy struct {
 	Taken time.Time // the copy file's modification time, UTC
 	Path  string    // the copy's path, for OpenReadOnly
@@ -549,18 +577,42 @@ func (db *DB) Batch(ctx context.Context, fn func(*Tx) error) error
     each member answers ErrCommit (with its fn's panic, if any), ctx.Err() or
     its Goexit's *PanicError, joined with that panic.
 
+func (db *DB) CancelRestore() (bool, error)
+    CancelRestore takes back a copy laid ready, and answers whether there was
+    one.
+
 func (db *DB) Close(ctx context.Context) error
-    Close stops admission, waits for the calls, pins and callbacks in flight
-    within ctx, which must carry a deadline (else ErrMisuse), closes the file
-    and releases the lease Open took; ctx ending first answers a *DrainError
-    and the handle keeps serving. A second Close returns nil. A failed engine
+    Close stops admission, waits for the calls and callbacks in flight within
+    ctx, which must carry a deadline (else ErrMisuse), closes the file and
+    releases the lease Open took; ctx ending first answers a *DrainError and
+    the handle keeps serving. A second Close returns nil. A failed engine
     close wraps ErrCloseFailed; a fenced open answers its *WriteFenceError,
     joined with that error. A ctx of this open's transaction or callback answers
     ErrReentrant.
 
+func (db *DB) CopyTo(ctx context.Context, path string) (Contents, error)
+    CopyTo writes a copy of the store to path, a new file, and answers what
+    is in it. The copy is an ordinary store file for its owner alone, with the
+    records and no lists; the groups a NamespaceOptions leaves out are empty in
+    it. It is one moment of the store, writes go on beside it, and it is read
+    back whole before its name appears. A damaged record answers ErrCorrupt and
+    leaves no copy. An open of a copy brings it into the build's form and calls
+    Options.Restored.
+
 func (db *DB) Err() error
     Err reports the open's write fence: nil, or a *WriteFenceError, which
     matches ErrWriteFenced and holds its cause in Cause without wrapping it.
+
+func (db *DB) LastRestore() (*RestoreInfo, error)
+    LastRestore answers the restore that waits, or how the last one ended;
+    nil when there was none.
+
+func (db *DB) PlaceRestore(ctx context.Context, from string) (Contents, error)
+    PlaceRestore checks the copy at from and lays it ready: the next open brings
+    it into the build's form and puts it in the store's place, the present file
+    staying as Report.Copy. So the app calls it and restarts. A copy that is
+    damaged, of another kind of file or of a newer build is refused, and nothing
+    is laid ready.
 
 func (db *DB) Report(ctx context.Context) (Report, error)
     Report reads what the open found and did, and what is still to fill.
@@ -626,6 +678,7 @@ const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
 	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, or changed between its check and its open; or a copy that pruning could not remove
 	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FileCopy       FileCheck = "copy refused"                 // a copy, its folder or the note of a restore could not be read or written; or the name exists
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
 	FileReplace    FileCheck = "data file not replaced"       // an update's rename over the data path failed
@@ -635,28 +688,19 @@ const (
 type FileError struct {
 	Err   error
 	Check FileCheck
-
+	Path  string // the file or directory
 	// Has unexported fields.
 }
     FileError reports a file or directory beside a store that bolttable refused
-    or could not make durable. It matches ErrFileRefused and unwraps to Err,
-    the filesystem's or filesafe's error with the operating system's path
-    errors reduced to their errno, so errors.Is still matches fs.ErrNotExist,
-    the errno and filesafe's sentinels. Neither its text nor any error below it
-    names a path; Path names a file bolttable derived.
+    or could not make durable. It matches ErrFileRefused and unwraps to Err, so
+    errors.Is still matches fs.ErrNotExist, the errno and filesafe's sentinels.
 
 func (e *FileError) Error() string
-    Error names the check, the step that failed where one is named, and the
-    cause's reason, never a path.
+    Error names the check, the path, the step that failed where one is named,
+    and the cause.
 
 func (*FileError) Is(target error) bool
     Is reports whether target is ErrFileRefused.
-
-func (e *FileError) Path() string
-    Path answers the file the refusal names when bolttable derived it,
-    as a path relative to the data file's directory, such as app.db.lock or
-    .app.db.bolttable/work; it is empty for the data file and its directory,
-    which the caller named.
 
 func (e *FileError) Unwrap() error
     Unwrap returns Err.
@@ -681,6 +725,7 @@ const (
 	HolderView        HolderKind = "view"
 	HolderUpdate      HolderKind = "update"
 	HolderBatch       HolderKind = "batch"
+	HolderCopy        HolderKind = "copy"        // CopyTo or PlaceRestore
 	HolderDelivery    HolderKind = "delivery"    // OnCommit and AfterCommit functions running
 	HolderMaintenance HolderKind = "maintenance" // another Close, or a library goroutine
 )
@@ -827,6 +872,11 @@ type NamespaceOptions struct {
 	// open empties the whole namespace and Report.ToFill names it until
 	// Tx.Filled. Without it, such an open is refused.
 	Clearable bool
+	// NotCopied keeps the records out of every copy, though an update keeps
+	// them, such as open tabs or a key that is better typed anew. After a
+	// restore the namespace is empty and Report.ToFill names it. A clearable
+	// namespace is never copied.
+	NotCopied bool
 }
     NamespaceOptions configures a namespace.
 
@@ -873,9 +923,15 @@ type Options struct {
 	// refuses the update all the same.
 	DropDamaged bool
 
-	// Reset configures the copies an open takes before it deletes or
-	// rewrites rows.
-	Reset ResetPolicy
+	// App is the app's version, which its copies carry.
+	App string
+
+	// Restored runs once in every file made from a copy, before that file
+	// takes the store's place: after a restore, after GoBack, and for a copy
+	// somebody put in place by hand. There the app ends what must not come
+	// back to life, such as sessions. Its writes are one save; its error
+	// refuses the restore and leaves the store as it was.
+	Restored func(ctx context.Context, tx *Tx) error
 
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
@@ -1012,24 +1068,34 @@ type Report struct {
 	// table, key and value a line.
 	Damaged     int
 	DamagedFile string
+	// Restore is the last restore: this open's, or an earlier one's; nil when
+	// there was none.
+	Restore *RestoreInfo
 	// Reach lists the private directory, the lock file and the data file
 	// whose reach is wider than their owner's, or unproven.
 	Reach []PathReach
 }
     Report is what an open found and did.
 
-type ResetPolicy struct {
-	// Keep is how many copies an open's pruning keeps: the Keep
-	// highest-numbered of either kind, an open's (copies/old-<n>) and an
-	// install's (old-<n>-<generation>), the one just taken included. Zero
-	// means 1; a negative value refuses the open with ErrMisuse. An app
-	// that alternates builds over one file sets Keep to at least 2 per
-	// build switch it wants to survive, or gives each build its own data
-	// path.
-	Keep int
+type RestoreInfo struct {
+	State   RestoreState `json:"state"`
+	From    string       `json:"from"`           // the copy
+	Placed  time.Time    `json:"placed"`         // when it was laid ready
+	Ended   time.Time    `json:"ended,omitzero"` // when it was done or failed
+	Problem string       `json:"problem,omitempty"`
 }
-    ResetPolicy configures the copies an open takes before it deletes or
-    rewrites rows.
+    RestoreInfo is the last restore of a store, or the one that waits.
+
+type RestoreState string
+    RestoreState is where a restore stands.
+
+const (
+	RestoreWaiting RestoreState = "waiting" // laid ready; the next open applies it
+	RestoreExpired RestoreState = "expired" // laid ready more than 15 minutes before a start, so not applied
+	RestoreDone    RestoreState = "done"
+	RestoreFailed  RestoreState = "failed" // the store is as it was; Problem says why
+)
+    The states of a restore.
 
 type Schema struct {
 	// Has unexported fields.
@@ -1072,19 +1138,20 @@ type SchemaDescriber interface {
     JSON calls it on the zero value.
 
 type SpaceError struct {
-	Err  error  // the write's error, projected, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
-	Op   string // "upgrade", an open's update
-	Need int64  // bytes the operation needs
+	Err  error  // the write's error, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
+	Op   string // "upgrade", an open's update, or "copy"
+	Dir  string // where they are needed
+	Need int64  // bytes the operation needs; 0 when it ended before that was known
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }
     SpaceError reports that an operation lacked space: a space check that
     refused it before it wrote anything (Err nil), or a second file whose write
     ran out of space after the check passed (Err the write's error; the file is
-    discarded). It matches ErrNoSpace. Its text names Op, Need and Free only,
+    discarded). It matches ErrNoSpace. Its text names Op, Dir, Need and Free,
     never Err.
 
 func (e *SpaceError) Error() string
-    Error prints Op, Need and Free only.
+    Error prints Op, Dir, Need and Free only.
 
 func (*SpaceError) Is(target error) bool
     Is reports whether target is ErrNoSpace.
@@ -1190,6 +1257,16 @@ func (t *Table[K, V]) UpdateExisting(tx *Tx, k K, v *V) error
     and the key's fingerprint, and the row is never created. A stored row that
     does not decode answers its *CorruptError, a fault. A byte-identical value
     is skipped as Put skips it.
+
+type TableContents struct {
+	ID      string `json:"id"`
+	Group   string `json:"group"` // the namespace's ID
+	Form    int    `json:"form"`
+	Records int    `json:"records"`            // the damaged ones included
+	Damaged int    `json:"damaged"`            // those whose checksum fails
+	LeftOut bool   `json:"left_out,omitempty"` // the copy leaves its records out
+}
+    TableContents is one table of a Contents.
 
 type TableInfo struct {
 	ID        string // its declaration ID
@@ -1441,6 +1518,96 @@ func (st *Store) Restart(t testing.TB)
     again.
 
 
+==> github.com/cplieger/bolttable/v2/copies
+package copies // import "github.com/cplieger/bolttable/v2/copies"
+
+Package copies keeps dated copies of an app's store files, and of files the app
+adds, in one folder.
+
+Each copy is a folder named by its time in UTC, such as 20261224T163000Z.
+It holds a bolttable copy of every store and copy.json, which is written last:
+a folder without it is not a copy. The files are not encrypted; the folder and
+what is in it are for their owner alone where the disk knows owners.
+
+TYPES
+
+type Copy struct {
+	Name    string    `json:"name"` // its folder's name
+	App     string    `json:"app"`
+	Version string    `json:"version"`
+	Made    time.Time `json:"made"`
+	Files   []File    `json:"files"`
+}
+    Copy is one complete copy.
+
+type Failure struct {
+	At  time.Time
+	Err error
+}
+    Failure is a Make that failed.
+
+type File struct {
+	Name   string              `json:"name"`
+	Size   int64               `json:"size"`
+	SHA256 string              `json:"sha256"`
+	Store  *bolttable.Contents `json:"store,omitempty"` // what is in a store's copy
+}
+    File is one file of a copy.
+
+type Set struct {
+	App     string // the app's name; copies of another app in the same folder are left alone
+	Version string // the app's version, for the list
+	Folder  string // made when it is missing
+	Stores  []Store
+	// Files adds files of the app to a copy before it counts as complete; it
+	// writes them into dir, which holds nothing else yet. May be nil.
+	Files func(ctx context.Context, dir string) error
+	// Days is how many days with a copy are kept, the newest copy of each and
+	// every one of the last 24 hours; 7 when 0.
+	Days int
+
+	// Has unexported fields.
+}
+    Set is the copies of one app. Its methods are safe for concurrent use.
+
+func (s *Set) Check(ctx context.Context, name string) (Copy, error)
+    Check reads the copy name whole and compares it with what it was when it was
+    made: every file's checksum, and every page and record of the stores.
+
+func (s *Set) Failed() *Failure
+    Failed answers the last Make when it failed, nil when it did not or none has
+    run in this process.
+
+func (s *Set) List() ([]Copy, error)
+    List answers the app's complete copies, the newest first. A folder that is
+    no copy of this app is passed over; a missing Folder holds none.
+
+func (s *Set) Make(ctx context.Context) (Copy, error)
+    Make makes a copy and then removes those past Days. A copy that failed
+    leaves nothing and removes nothing.
+
+func (s *Set) Path(name string) string
+    Path answers the folder of the copy name, which List names.
+
+func (s *Set) Place(ctx context.Context, name string) (Copy, error)
+    Place checks the copy name and lays its stores ready, those marked
+    ByCommand left out. The app then ends and starts again, which applies them
+    (bolttable.DB.PlaceRestore), and finds the copy's folder for its own files
+    beside Report.Restore.From.
+
+func (s *Set) TakeBack() (bool, error)
+    TakeBack takes back what Place laid ready, and answers whether anything was.
+
+type Store struct {
+	DB   *bolttable.DB
+	Name string // the file's name in a copy, such as "app.db"
+	// ByCommand keeps Place from restoring it: it comes back only by a command
+	// on the server (bolttable.Restore), as accounts do.
+	ByCommand bool
+}
+    Store is one store file of the app.
+
+
 ==> github.com/cplieger/bolttable/v2/internal/ownedfile
 package ownedfile // import "github.com/cplieger/bolttable/v2/internal/ownedfile"
 
@@ -1467,11 +1634,10 @@ type Check string
     Check names what a refusal found.
 
 const (
-	CheckBaseName Check = "base name"    // the name is not one base name
-	CheckSymlink  Check = "symlink"      // the final name is a symlink
-	CheckRegular  Check = "regular file" // not a regular file
-	CheckOwner    Check = "owner"        // not owned by the effective uid
-
+	CheckBaseName Check = "not one base name"
+	CheckSymlink  Check = "a symbolic link" // the final name
+	CheckRegular  Check = "not a regular file"
+	CheckOwner    Check = "not owned by the user this program runs as"
 )
     The checks Open refuses by.
 
@@ -1479,8 +1645,8 @@ type Error struct {
 	Err   error // the system call's errno, for fstat and blocking mode
 	Check Check
 }
-    Error is a refusal: the check that refused. It carries no path and no byte
-    of the file; the caller knows which file it opened.
+    Error is a refusal: the check that refused. The caller knows which file it
+    opened.
 
 func (e *Error) Error() string
 
@@ -1489,33 +1655,6 @@ func (*Error) Is(target error) bool
 
 func (e *Error) Unwrap() error
     Unwrap returns Err.
-
-
-==> github.com/cplieger/bolttable/v2/internal/pathfree
-package pathfree // import "github.com/cplieger/bolttable/v2/internal/pathfree"
-
-Package pathfree projects another package's error onto what a bolttable package
-may answer: errnos, the sentinels its caller names, this module's own errors,
-and their structure. A foreign error's own text, fields and type never reach the
-result, since any of them can name a path.
-
-VARIABLES
-
-var ErrWithheld = errors.New("cause withheld")
-    ErrWithheld stands for a foreign error that keeps no part.
-
-
-FUNCTIONS
-
-func Free(err error, keep, asText []error) error
-    Free is err projected. A syscall.Errno, one of common or keep and an error
-    of a type this module defines are kept as themselves; one of asText as an
-    error of its text alone, outside any chain. An *fs.PathError, *os.LinkError
-    or *os.SyscallError stands for its cause; any other error for its parts, the
-    sentinels its own Is matches then its causes projected: one stands alone,
-    several join with ": ", none is ErrWithheld, as is a typed nil or a node
-    whose foreign Is or Unwrap panics. A nil cause adds no part but spends a
-    visit; a nil err is nil.
 
 
 ==> github.com/cplieger/bolttable/v2/internal/seam

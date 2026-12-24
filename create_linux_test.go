@@ -22,8 +22,8 @@ func init() {
 			t.Cleanup(bolttable.SetBucketFault(bolterrors.ErrBucketExists))
 			db, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
 			closeIfOpen(t, db)
-			if !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrBucketExists) {
-				t.Errorf("Open = %v, want ErrInternal with no engine error in its chain", err)
+			if !errors.Is(err, bolttable.ErrInternal) {
+				t.Errorf("Open = %v, want ErrInternal", err)
 			}
 			if err != nil && !strings.Contains(err.Error(), bolterrors.ErrBucketExists.Error()) {
 				t.Errorf("%q does not keep the engine's text", err)

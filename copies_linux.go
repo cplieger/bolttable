@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 )
@@ -22,13 +24,31 @@ func nextCopyNumber(copies dirRoot) (int, error) {
 	return names[0].N + 1, nil
 }
 
-// prune removes every copy of copies but the keep newest.
-func prune(copies dirRoot, keep int) error {
+// The files from before an update that stay: the newest always, up to two
+// more for seven days.
+const (
+	keepOld    = 3
+	keepOldFor = 7 * 24 * time.Hour
+)
+
+// prune removes the files from before an update that need not stay. A file's
+// status change is when the update set it aside.
+func prune(copies dirRoot, now time.Time) error {
 	names, err := copyNames(copies)
 	if err != nil {
 		return err
 	}
-	for _, c := range names[min(keep, len(names)):] {
+	for i, c := range names {
+		if i == 0 {
+			continue
+		}
+		fi, err := copies.Lstat(c.name)
+		if err != nil {
+			return fileError(FilePrivateDir, copies.path(c.name), err)
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && i < keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
+			continue
+		}
 		if err := filesafe.RemoveFileInRoot(copies.Root, c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileError(FilePrivateDir, copies.path(c.name), err)
 		}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -72,14 +73,24 @@ func (op *opening) replace(p *plan) error {
 	e, err := startEngine(f, false, op.logger)
 	if err != nil {
 		_ = op.priv.work.Remove(name)
-		return err
+		return outOfSpace(err, "upgrade", op.priv.work, 0)
 	}
 	swapped := false
+	op.stuck, op.renamed = false, false
 	defer func() {
-		if !swapped {
-			op.discardDamaged()
+		if swapped {
+			return
+		}
+		op.discardDamaged()
+		if op.stuck {
+			releaseEngineFile(f)
+		} else {
 			_ = engineClose(e.Close)
-			_ = op.priv.work.Remove(name)
+		}
+		_ = op.priv.work.Remove(name)
+		if op.kept != "" && !op.renamed { // nothing was dropped after all
+			_ = op.priv.copies.Remove(filepath.Base(op.kept))
+			op.kept = ""
 		}
 	}()
 	if err := op.fillSecond(p, e); err != nil {
@@ -109,7 +120,7 @@ func (op *opening) replace(p *plan) error {
 			return fmt.Errorf("%w: %w", ErrCloseFailed, err)
 		}
 	}
-	return prune(op.priv.copies, op.opts.Reset.keep())
+	return prune(op.priv.copies, time.Now())
 }
 
 // fillSecond writes the whole store into e, in the form p plans.
@@ -132,7 +143,9 @@ func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
 		}
 		defer func() { _ = s.floor.Rollback() }()
 	}
-	return s.fill(op.ctx, op.from(), "upgrade")
+	err = s.fill(op.ctx, op.from(), "upgrade")
+	op.stuck = s.stuck
+	return err
 }
 
 // from is the file the second one is written from: a copy that is being
@@ -157,13 +170,14 @@ func (s *secondFile) fill(ctx context.Context, src *bbolt.DB, what string) error
 		err = s.w.commit()
 	}
 	if err != nil {
+		if errors.Is(err, errCopyEnded) {
+			err = ctx.Err()
+		}
 		if pe := s.w.rollback(); pe != nil {
+			s.stuck = true
 			err = errors.Join(err, pe)
 		}
-		if errors.Is(err, errCopyEnded) {
-			return ctx.Err()
-		}
-		return spaceError(err)
+		return outOfSpace(err, what, s.work, need)
 	}
 	return nil
 }
@@ -201,11 +215,16 @@ func (op *opening) swapIn(name string) (string, error) {
 		return "", err
 	}
 	if err := publishReplace(anchor, filepath.Join(private, workDir, name), op.base, op.priv.work, op.logger); err != nil {
-		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace && old != "" {
-			_ = op.priv.copies.Remove(old)
+		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace {
+			if old != "" {
+				_ = op.priv.copies.Remove(old)
+			}
+			return "", err
 		}
+		op.renamed = true
 		return "", err
 	}
+	op.renamed = true
 	if old == "" {
 		return "", at("serve")
 	}
@@ -250,6 +269,7 @@ type secondFile struct {
 	read   *bbolt.Tx
 	w      *copyWriter
 	work   dirRoot
+	stuck  bool // the engine's rollback panicked, and its close would wait forever
 	fp     fingerprintKey
 	floor  *bbolt.Tx                                   // the file a restore replaces, whose numbers are not given out again; nil for none
 	mark   *copyMark                                   // written into a copy; nil for a store

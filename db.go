@@ -118,7 +118,7 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn)
 }
 
-// Close stops admission, waits for the calls, pins and callbacks in
+// Close stops admission, waits for the calls and callbacks in
 // flight within ctx, which must carry a deadline (else ErrMisuse), closes
 // the file and releases the lease Open took; ctx ending first answers a
 // *DrainError and the handle keeps serving. A second Close returns nil. A

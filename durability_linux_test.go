@@ -103,11 +103,6 @@ func TestDurableMetaStep(t *testing.T) {
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)
 			wantMetaRefusal(t, err, syscall.EIO)
-			_, pathErr := errors.AsType[*fs.PathError](err)
-			_, sysErr := errors.AsType[*os.SyscallError](err)
-			if pathErr || sysErr || strings.Contains(fmt.Sprintf("%v %+v", err, errors.Unwrap(err)), "s3cr3t") {
-				t.Errorf("err = %v reaches the failed call's path", err)
-			}
 			if slices.Contains(m.events, "handed") {
 				t.Error("the engine took the descriptor after the step failed")
 			}

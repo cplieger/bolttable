@@ -36,17 +36,17 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                    {"./ordkey", "./internal/seam", "./internal/ownedfile", "./internal/pathfree"},
+	".":                    {"./ordkey", "./internal/seam", "./internal/ownedfile"},
 	"./ordkey":             nil,
 	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
+	"./copies":             {"."},
 	"./internal/seam":      nil,
 	"./internal/ownedfile": nil,
-	"./internal/pathfree":  nil,
 }
 
 // coreLinks are the module's packages a program importing just the core may
 // link (rule 1).
-var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/ownedfile", "./internal/pathfree"}
+var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/ownedfile"}
 
 // coreModules are the modules besides this one a program importing just the
 // core may link (rule 1).
@@ -214,7 +214,7 @@ func TestImportGateFindsViolations(t *testing.T) {
 		{"rule1-rule4-no-row", []string{". reaches newpkg (NeverReach", "rule 4: package ./newpkg has no row"}},
 		{"rule2", []string{"bolttabletest imports go.etcd.io/bbolt (OnlyFrom ."}},
 		{"rule3", []string{"ordkey imports " + filesafe + " (OnlyImports"}},
-		{"rule4-edge", []string{"bolttabletest imports internal/pathfree (OnlyFrom"}},
+		{"rule4-edge", []string{"bolttabletest imports internal/ownedfile (OnlyFrom"}},
 		{"rule7", []string{"internal/ownedfile imports " + filesafe + " (OnlyImports"}},
 		{"rule9-test-file", []string{"ordkey", "imports " + httpwire + " (OnlyFrom", "rule 9: the build list holds " + httpwire}},
 		{"rule9-go-mod", []string{"rule 9: the build list holds " + sse}},

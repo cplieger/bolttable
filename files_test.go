@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -105,7 +106,7 @@ func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {
 				return
 			}
 			var fe *bolttable.FileError
-			if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || fe.Path() != ".x.db.bolttable/work" || !errors.Is(err, c.want) {
+			if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || !strings.HasSuffix(fe.Path, ".x.db.bolttable/work") || !errors.Is(err, c.want) {
 				t.Errorf("err = %v, want a FileSync *FileError for .x.db.bolttable/work matching %v", err, c.want)
 			}
 		})

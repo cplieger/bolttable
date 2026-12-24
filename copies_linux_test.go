@@ -104,7 +104,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 		if err := rewrite(t, path, nil); err != nil {
 			t.Fatal(err)
 		}
-		want := append([]string{"old-2"}, others...)
+		want := append([]string{"old-1", "old-2"}, others...)
 		slices.Sort(want)
 		if got := names(t, copiesOf(path)); !slices.Equal(got, want) {
 			t.Errorf("copies/ holds %v, want %v", got, want)
@@ -133,38 +133,35 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 	})
 }
 
-func TestPruneKeepsTheHighestNumbers(t *testing.T) {
-	for _, c := range []struct {
-		keep int
-		want []string
-	}{{0, []string{"old-4"}}, {2, []string{"old-3", "old-4"}}} {
-		t.Run(fmt.Sprintf("Keep %d", c.keep), func(t *testing.T) {
-			path := newStore(t)
-			dir := filepath.Dir(path)
-			plant(t, dir, "x.db.old-1")
-			plant(t, filepath.Join(dir, ".y.db.bolttable", "copies"), "old-1")
-			plant(t, copiesOf(path), "notes")
-			ahead := time.Now().Add(24 * time.Hour) // the newest copy is told by its number, never by a clock
-			for _, n := range []string{"old-1", "old-2", "old-3"} {
-				plant(t, copiesOf(path), n)
-				if err := os.Chtimes(filepath.Join(copiesOf(path), n), ahead, ahead); err != nil {
-					t.Fatal(err)
-				}
-			}
-			o := storeOptions()
-			o.DropDamaged, o.Reset.Keep = true, c.keep
-			db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			closeDB(t, db)
-			if got, want := names(t, copiesOf(path)), append([]string{"notes"}, c.want...); !slices.Equal(got, want) {
-				t.Errorf("copies/ holds %v, want %v", got, want)
-			}
-			if a, b := names(t, filepath.Join(dir, ".y.db.bolttable", "copies")), names(t, dir); len(a) != 1 || !slices.Contains(b, "x.db.old-1") {
-				t.Errorf("another store's copies are %v and the directory holds %v, want both files kept", a, b)
-			}
-		})
+// TestOldFilesStay: of the files from before an update the newest always
+// stays, two more for seven days, and nothing that is not one is touched.
+func TestOldFilesStay(t *testing.T) {
+	path := newStore(t)
+	dir := filepath.Dir(path)
+	plant(t, dir, "x.db.old-1")
+	plant(t, filepath.Join(dir, ".y.db.bolttable", "copies"), "old-1")
+	plant(t, copiesOf(path), "notes")
+	for _, n := range []string{"old-1", "old-2", "old-3"} {
+		plant(t, copiesOf(path), n)
+	}
+	o := storeOptions()
+	o.DropDamaged = true
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	if got, want := names(t, copiesOf(path)), []string{"notes", "old-2", "old-3", "old-4"}; !slices.Equal(got, want) {
+		t.Errorf("copies/ holds %v, want %v", got, want)
+	}
+	if a, b := names(t, filepath.Join(dir, ".y.db.bolttable", "copies")), names(t, dir); len(a) != 1 || !slices.Contains(b, "x.db.old-1") {
+		t.Errorf("another store's copies are %v and the directory holds %v, want both files kept", a, b)
+	}
+	if err := bolttable.PruneAt(copiesOf(path), time.Now().Add(8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := names(t, copiesOf(path)), []string{"notes", "old-4"}; !slices.Equal(got, want) {
+		t.Errorf("eight days later copies/ holds %v, want %v", got, want)
 	}
 }
 
@@ -205,7 +202,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	t.Run("a copies directory gone after its check", func(t *testing.T) {
 		path := newStore(t)
 		plant(t, copiesOf(path), "old-1")
-		gone := filepath.Join(bolttable.PrivateDirName(filepath.Base(path)), "copies")
+		gone := copiesOf(path)
 		t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
 			if rel == gone {
 				if err := os.RemoveAll(copiesOf(path)); err != nil {

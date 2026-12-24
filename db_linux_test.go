@@ -36,40 +36,6 @@ func init() {
 		holdUntilStdinCloses()
 		return nil
 	}
-	noEngineErrorCases = append(noEngineErrorCases,
-		noEngineErrorCase{"closed DB", func(t *testing.T) error {
-			db := openStore(t, newStore(t))
-			closeDB(t, db)
-			return db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
-		}},
-		noEngineErrorCase{"ended transaction", func(t *testing.T) error {
-			db, users := callbackStore(t, storeOptions())
-			var kept *bolttable.ReadTx
-			if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { kept = r; return nil }); err != nil {
-				t.Fatal(err)
-			}
-			_, _, err := users.Get(kept, 1)
-			if !errors.Is(err, bolttable.ErrTxDone) {
-				t.Errorf("a ReadTx after its View: %v, want ErrTxDone", err)
-			}
-			return err
-		}},
-		noEngineErrorCase{"invalid file", func(t *testing.T) error {
-			path := filepath.Join(t.TempDir(), "x.db")
-			b := validPages().bytes()
-			b[16+56]++
-			b[craftPageSize+16+56]++
-			if err := os.WriteFile(path, b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-			closeIfOpen(t, db)
-			if !errors.Is(err, bolttable.ErrInvalidFile) {
-				t.Errorf("Open of an invalid file: %v, want ErrInvalidFile", err)
-			}
-			return err
-		}},
-	)
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"ErrInternal from a second OpenFile call", func(t *testing.T) error {
 			setDefaultLogger(t, slog.New(slog.DiscardHandler))
@@ -286,7 +252,6 @@ func TestOptionsRefusedBeforeAnythingIsTouched(t *testing.T) {
 		{"Name holding a colon", func(o *bolttable.Options) { o.Name = "app:1" }, "Name"},
 		{"Name holding a non-ASCII letter", func(o *bolttable.Options) { o.Name = "caf\u00e9" }, "Name"},
 		{"negative LockWait", func(o *bolttable.Options) { o.LockWait = -time.Second }, "LockWait"},
-		{"negative Reset.Keep", func(o *bolttable.Options) { o.Reset.Keep = -1 }, "Reset.Keep"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()

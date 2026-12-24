@@ -203,7 +203,3 @@ func (a *wide) total(stored int64) (int64, bool) {
 	}
 	return int64(sum.lo), true //nolint:gosec // G115: in range, checked above
 }
-
-// skipDeleteTotals, a test seam zero outside tests, makes the next that
-// many row deletes write no counter total.
-var skipDeleteTotals int

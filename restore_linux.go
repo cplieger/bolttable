@@ -227,7 +227,7 @@ func copyBytes(ctx context.Context, from dirRoot, name string, into dirRoot, to 
 		err = cerr
 	}
 	if err != nil && ctx.Err() == nil {
-		return spaceError(fileError(FileCopy, into.path(to), err))
+		return outOfSpace(fileError(FileCopy, into.path(to), err), "copy", into, 0)
 	}
 	return err
 }
@@ -386,7 +386,7 @@ func (op *opening) runRestored(e *bbolt.DB) error {
 	if err != nil {
 		return engineFault("begin the restored file's save", err)
 	}
-	p := &physical{tx: tx, panicked: func(*PanicError) {}}
+	p := &physical{tx: tx, panicked: func(*PanicError) { op.stuck = true }}
 	defer p.rollback()
 	t := newTx(mark(op.ctx, marker{open: &handle{}, path: op.abs}), p, op.schema)
 	t.read.fp = op.fp

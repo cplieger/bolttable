@@ -241,12 +241,6 @@ func init() {
 			return readAnswer{total: n, err: err}
 		}},
 	)
-	noEngineErrorCases = append(noEngineErrorCases, noEngineErrorCase{name: "Get over a missing recorded bucket", run: func(t *testing.T) error {
-		f := seeded(t)
-		removeBucket(t, f, "r")
-		_, _, err := getUser(t, f, 1)
-		return err
-	}})
 	storedBytesCases = append(storedBytesCases,
 		storedBytesCase{name: "Get of an undecodable marked row", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := newFixture(t)

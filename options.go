@@ -70,30 +70,10 @@ type Options struct {
 	// refuses the restore and leaves the store as it was.
 	Restored func(ctx context.Context, tx *Tx) error
 
-	// Reset configures the copies an open takes before it deletes or
-	// rewrites rows.
-	Reset ResetPolicy
-
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
 	LockWait time.Duration
 }
-
-// ResetPolicy configures the copies an open takes before it deletes or
-// rewrites rows.
-type ResetPolicy struct {
-	// Keep is how many copies an open's pruning keeps: the Keep
-	// highest-numbered of either kind, an open's (copies/old-<n>) and an
-	// install's (old-<n>-<generation>), the one just taken included. Zero
-	// means 1; a negative value refuses the open with ErrMisuse. An app
-	// that alternates builds over one file sets Keep to at least 2 per
-	// build switch it wants to survive, or gives each build its own data
-	// path.
-	Keep int
-}
-
-// keep is the number of copies pruning keeps.
-func (p ResetPolicy) keep() int { return max(p.Keep, 1) }
 
 // ReadOptions configures OpenReadOnly.
 type ReadOptions struct {
@@ -110,8 +90,6 @@ func (o *Options) accepted() (Options, error) {
 		return Options{}, fmt.Errorf("%w: Options.Name is 1 to 64 bytes of lowercase ASCII letters, digits, '.', '-' and '_', starting with a letter", ErrMisuse)
 	case o.LockWait < 0:
 		return Options{}, fmt.Errorf("%w: Options.LockWait is negative", ErrMisuse)
-	case o.Reset.Keep < 0:
-		return Options{}, fmt.Errorf("%w: Options.Reset.Keep is negative", ErrMisuse)
 	}
 	return *o, nil
 }

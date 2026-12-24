@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,15 +20,6 @@ import (
 
 func init() {
 	childActions["commit-past-fsize"] = commitPastFileSizeLimit
-	noEngineErrorCases = append(noEngineErrorCases, noEngineErrorCase{"commit failure", func(t *testing.T) error {
-		db := openStore(t, newStore(t))
-		t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return bolterrors.ErrDatabaseNotOpen }))
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
-		if !errors.Is(err, bolttable.ErrCommit) {
-			t.Errorf("a failed commit = %v, want ErrCommit", err)
-		}
-		return err
-	}})
 	outageClassCases = append(outageClassCases,
 		outageClassCase{"Update's own error", func(t *testing.T) error {
 			db := openStore(t, newStore(t))
@@ -74,7 +64,7 @@ func faultedCommit(t *testing.T) error {
 
 // commitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE at
 // the data file's size and SIGXFSZ ignored, a commit that grows the file
-// must fail as known, naming no path, and once the limit is lifted the
+// must fail as known, and once the limit is lifted the
 // next must commit.
 func commitPastFileSizeLimit(path string) error {
 	ctx := context.Background()
@@ -104,9 +94,6 @@ func commitPastFileSizeLimit(path string) error {
 	err = db.Update(ctx, grow)
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
 		return fmt.Errorf("a commit past RLIMIT_FSIZE = %v, want ErrCommit and not ErrCommitUnknown", err)
-	}
-	if strings.Contains(err.Error(), filepath.Dir(path)) {
-		return fmt.Errorf("a commit past RLIMIT_FSIZE = %q, which names the store's directory", err)
 	}
 	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		return err

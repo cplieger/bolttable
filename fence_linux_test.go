@@ -321,9 +321,8 @@ func TestNoWriteUpdateWhoseRollbackPanicsFails(t *testing.T) {
 	}
 }
 
-// An engine panic's error Value is projected like the engine's errors:
-// its errno stays, its path does not, and the trace is kept.
-func TestEnginePanicHoldsNoPath(t *testing.T) {
+// An engine panic's error Value is answered as it is, with the trace.
+func TestEnginePanicKeepsItsValue(t *testing.T) {
 	planted := &fs.PathError{Op: "write", Path: "/srv/secret/x.db", Err: syscall.EIO}
 	for _, c := range []struct {
 		arm   func() (restore func())
@@ -349,8 +348,8 @@ func TestEnginePanicHoldsNoPath(t *testing.T) {
 				t.Fatalf("Update = %v, want the engine's *PanicError", err)
 			}
 			v, isErr := pe.Value.(error)
-			if !isErr || !errors.Is(v, syscall.EIO) || strings.Contains(fmt.Sprintf("%v %#v", v, v), "/srv") || pe.Trace == "" {
-				t.Errorf("Value = %#v, Trace %q; want EIO without the path, and a trace", pe.Value, pe.Trace)
+			if !isErr || !errors.Is(v, syscall.EIO) || pe.Trace == "" {
+				t.Errorf("Value = %#v, Trace %q; want EIO and a trace", pe.Value, pe.Trace)
 			}
 		})
 	}

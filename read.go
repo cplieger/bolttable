@@ -70,16 +70,12 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 	})
 }
 
-// admitRead admits a read of d by a call that entered r: a declaration
-// of this open's schema. On a read-only open it answers the refusal of a
-// table the open did not admit, and absent for a declared table the file
-// does not hold, which reads as empty.
-func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
-	switch {
-	case d == nil || d.ns.schema != r.schema:
-		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
+// admitRead admits a read of d: a declaration of this open's schema.
+func (r *ReadTx) admitRead(d *tableDef, what string) error {
+	if d == nil || d.ns.schema != r.schema {
+		return fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
 	}
-	return false, nil
+	return nil
 }
 
 // rows answers d's rows bucket, a *CorruptError corruptMissing naming d
@@ -93,12 +89,10 @@ func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
 }
 
-// storedRow is a row read by key: its value, copied, found false when no
-// row is stored, nested for a nested bucket at the key.
+// storedRow is a value read by key, copied; found is false when there is none.
 type storedRow struct {
-	value  []byte
-	found  bool
-	nested bool
+	value []byte
+	found bool
 }
 
 // row reads the row at key in d's rows bucket.
@@ -108,31 +102,13 @@ func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
 		if err != nil {
 			return storedRow{}, err
 		}
-		v, found, nested := rowAt(rows, key)
-		return storedRow{value: v, found: found, nested: nested}, nil
+		v, found := seekExact(rows, key)
+		return storedRow{value: v, found: found}, nil
 	})
 }
 
-// nestedAt reports whether the cursor's entry k, v of rows is a nested
-// bucket, which no table holds.
-func nestedAt(rows *bbolt.Bucket, k, v []byte) bool { return v == nil && rows.Bucket(k) != nil }
-
-// rowAt answers the row stored at key in rows, copied, by a cursor's exact
-// match; nested reports a nested bucket at key, which no table holds.
-func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
-	k, v := rows.Cursor().Seek(key)
-	if k == nil || !bytes.Equal(k, key) {
-		return nil, false, false
-	}
-	if nestedAt(rows, k, v) {
-		return nil, true, true
-	}
-	return append([]byte{}, v...), true, false
-}
-
 // Get returns the row at k. found is false, with a nil error, only when no
-// row is stored at k. A stored row that does not decode, or a nested bucket
-// at k, answers its *CorruptError. v is decoded into a fresh value from a
+// row is stored at k. A stored row that does not decode answers its *CorruptError. v is decoded into a fresh value from a
 // copy of the stored bytes.
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
@@ -140,8 +116,7 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	}
 	defer r.state.exit()
 	d := t.table()
-	absent, err := r.admitRead(d, "Get")
-	if err != nil || absent {
+	if err := r.admitRead(d, "Get"); err != nil {
 		return v, false, err
 	}
 	key, err := t.encodeKey(k)
@@ -152,9 +127,6 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if err != nil || !got.found {
 		return v, false, err
 	}
-	if got.nested {
-		return v, false, d.undecodable(key, r.fingerprint(key))
-	}
 	val, err := d.value(key, got.value, true)
 	if err != nil {
 		return v, false, d.undecodable(key, r.fingerprint(key))
@@ -164,17 +136,4 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	}
 	pv, _ := val.(*V)
 	return *pv, true, nil
-}
-
-// rowAt is the package rowAt for d's rows. mapped is the engine's stored value, valid
-// until the transaction's next write.
-func (d *tableDef) rowAt(rows *bbolt.Bucket, key []byte) (value, mapped []byte, found, nested bool) {
-	k, v := rows.Cursor().Seek(key)
-	if k == nil || !bytes.Equal(k, key) {
-		return nil, nil, false, false
-	}
-	if nestedAt(rows, k, v) {
-		return nil, nil, true, true
-	}
-	return append([]byte{}, v...), v, true, false
 }

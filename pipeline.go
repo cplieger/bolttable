@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"go.etcd.io/bbolt"
-	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // keyPath is how the canonical row reads a table's key from its encoding.
@@ -289,9 +288,9 @@ func (w *rowWrite) attempt() error {
 	if cursorHook != nil {
 		cursorHook()
 	}
-	old, mapped, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), w.key)
+	old, found := seekExact(w.tb.Bucket(rowsBucket), w.key)
 	w.found, w.old = found, old
-	if d.ends != nil && found && !nested && !w.ends {
+	if d.ends != nil && found && !w.ends {
 		k, kerr := d.parse(bytes.Clone(w.key))
 		v, verr := d.value(w.key, old, false)
 		if kerr == nil && verr == nil && d.over(k, v, w.tx.read.now) {
@@ -310,13 +309,12 @@ func (w *rowWrite) attempt() error {
 	var oldValue any
 	if w.found {
 		val, err := d.value(w.key, w.old, false)
-		if err != nil || nested {
+		if err != nil {
 			return d.undecodable(w.key, w.fingerprint())
 		}
 		oldValue = val
 	}
-	// mapped is valid here: no write of this call has run yet.
-	if !w.delete && w.found && bytes.Equal(mapped, w.value) {
+	if !w.delete && w.found && bytes.Equal(w.old, w.value) {
 		return nil
 	}
 	return w.write(oldValue)
@@ -491,7 +489,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 		if err = w.tx.wrote(countersBucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: corruptTotal}, "write a counter total", err)
+			return engineFault("write a counter total", err)
 		}
 	}
 	return nil
@@ -597,8 +595,8 @@ func (w *rowWrite) check() error {
 func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	d := w.d
 	fp := func() string { return w.tx.read.fingerprint(holder) }
-	stored, _, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), holder)
-	v, err := c.ix.holder(holder, stored, found, nested, c.key, fp)
+	stored, found := seekExact(w.tb.Bucket(rowsBucket), holder)
+	v, err := c.ix.holder(holder, stored, found, c.key, fp)
 	if err != nil {
 		return err
 	}
@@ -617,7 +615,7 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 // the entry or the row, or the *CallbackError of ix's function. Index.Row
 // and a write's collision share it, so a read and a write meeting one
 // entry give one answer.
-func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
+func (ix *indexDef) holder(rowKey, stored []byte, found bool, indexKey []byte, fp func() string) (any, error) {
 	d := ix.table
 	corrupt := func(what string) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: fp(), What: what}
@@ -628,9 +626,6 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 	k, err := d.parse(bytes.Clone(rowKey))
 	if err != nil {
 		return nil, corrupt(corruptIndexRowKey)
-	}
-	if nested {
-		return nil, d.undecodable(rowKey, fp())
 	}
 	v, err := d.value(rowKey, stored, true)
 	if err != nil {
@@ -660,7 +655,7 @@ func (w *rowWrite) apply() error {
 		err = rows.Put(w.key, w.value)
 	}
 	if err = w.tx.wrote(rowsBucket, err); err != nil {
-		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply
+		return engineFault("write a row", err)
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)
@@ -670,7 +665,7 @@ func (w *rowWrite) apply() error {
 			err = ib.Put(e.key, e.value)
 		}
 		if err = w.tx.wrote(e.ix.bucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: corruptIndexEntry}, "write an index entry", err)
+			return engineFault("write an index entry", err)
 		}
 	}
 	if w.seq != 0 {
@@ -692,15 +687,4 @@ func (tx *Tx) wrote(bucket []byte, err error) error {
 		}
 	}
 	return err
-}
-
-// writeFailed answers an engine error from a write the plan checked: a key
-// holding a nested bucket where the layout keeps a value is damage the
-// file holds, which corrupt names (bbolt v1.5.1 bucket.go: Put and Delete
-// answer ErrIncompatibleValue), and any other error a library defect.
-func writeFailed(corrupt *CorruptError, step string, err error) error {
-	if errors.Is(err, bolterrors.ErrIncompatibleValue) {
-		return corrupt
-	}
-	return engineFault(step, err)
 }

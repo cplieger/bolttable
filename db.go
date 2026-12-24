@@ -113,14 +113,10 @@ func (db *DB) Close(ctx context.Context) error {
 
 // handle is a DB's engine and the admission of its calls.
 type handle struct {
-	engine *bbolt.DB
-	schema *Schema
-	idle   chan struct{} // closed when the last call in flight leaves a closing handle
-	// closing holds one Close at a time, a channel so a waiting Close
-	// keeps its deadline; closer is the Close holding it while that Close
-	// closes the handle, nil once it returns.
-	closing  chan struct{}
-	closer   *holder
+	engine   *bbolt.DB
+	schema   *Schema
+	idle     chan struct{} // closed when the last call in flight leaves a closing handle
+	closing  chan struct{} // holds one Close at a time, a channel so a waiting one keeps its deadline
 	closeErr error
 	holders  map[*holder]struct{} // what is in flight
 	ws       *writeState
@@ -209,32 +205,18 @@ func (h *handle) close(ctx context.Context, release func()) error {
 	if err := h.refuseWait(ctx, "Close"); err != nil {
 		return err
 	}
-	closer := newHolder("Close")
 	select {
 	case h.closing <- struct{}{}:
-	case <-ctx.Done():
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.closed && h.closer == nil {
-			return nil
+	default:
+		select {
+		case h.closing <- struct{}{}:
+		case <-ctx.Done():
+			return fmt.Errorf("bolttable: Close: another Close still runs: %w", ctx.Err())
 		}
-		var held []*holder
-		if h.closer != nil {
-			held = append(held, h.closer)
-		}
-		return stillRunning("Close", held, ctx.Err())
 	}
-	defer func() {
-		h.mu.Lock()
-		h.closer = nil
-		h.mu.Unlock()
-		<-h.closing
-	}()
+	defer func() { <-h.closing }()
 	h.mu.Lock()
 	closed := h.closed
-	if !closed {
-		h.closer = closer
-	}
 	h.mu.Unlock()
 	if closed {
 		return nil
@@ -256,12 +238,12 @@ func (h *handle) close(ctx context.Context, release func()) error {
 // panicked the engine's close is never called: the descriptor is unlocked
 // and closed instead, and the close is reported incomplete.
 func (h *handle) closeEngine() error {
-	if h.ws != nil && h.ws.abandoned.Load() {
+	if h.ws.abandoned.Load() {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", errCloseFailed)
 	}
 	err := engineClose(h.engine.Close)
-	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
+	if err == nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
 	if err != nil {
@@ -395,12 +377,10 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	return e, nil
 }
 
-// engineOpenError translates the engine's open error at the boundary. The
-// engine opens only a file that passed the page check just before, or one
-// whose meta pages it wrote itself, so ErrInvalid, no meta page it could
-// read and accept, is a read it failed; a meta it rejects otherwise is an
-// invalid file, any other engine error a defect, and an OS error stays in
-// the chain.
+// engineOpenError translates the engine's open error. The engine opens only a
+// file that passed the page check just before, or one whose meta pages it
+// wrote itself, so ErrInvalid, no meta page it could read and accept, is a
+// read it failed; a meta it rejects otherwise is an invalid file.
 func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid):
@@ -408,35 +388,12 @@ func engineOpenError(err error) error {
 	case errors.Is(err, bolterrors.ErrVersionMismatch), errors.Is(err, bolterrors.ErrChecksum),
 		errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
 		return fmt.Errorf("%w: %w", ErrInvalidFile, err)
-	case isEngineError(err):
-		return engineFault("open the engine", err)
 	}
 	return fmt.Errorf("bolttable: open the engine: %w", err)
 }
 
 // errFileAskedAgain refuses the engine's second OpenFile call.
 var errFileAskedAgain = fmt.Errorf("%w: the engine asked for its file a second time", errInternal)
-
-// engineSentinels are the engine's sentinels.
-var engineSentinels = []error{
-	bolterrors.ErrDatabaseNotOpen, bolterrors.ErrInvalid, bolterrors.ErrInvalidMapping,
-	bolterrors.ErrVersionMismatch, bolterrors.ErrChecksum, bolterrors.ErrTimeout,
-	bolterrors.ErrTxNotWritable, bolterrors.ErrTxClosed, bolterrors.ErrDatabaseReadOnly,
-	bolterrors.ErrFreePagesNotLoaded, bolterrors.ErrBucketNotFound, bolterrors.ErrBucketExists,
-	bolterrors.ErrBucketNameRequired, bolterrors.ErrKeyRequired, bolterrors.ErrKeyTooLarge,
-	bolterrors.ErrValueTooLarge, bolterrors.ErrMaxSizeReached, bolterrors.ErrIncompatibleValue,
-	bolterrors.ErrSameBuckets, bolterrors.ErrDifferentDB,
-}
-
-// isEngineError reports whether err matches a sentinel of the engine.
-func isEngineError(err error) bool {
-	for _, s := range engineSentinels {
-		if errors.Is(err, s) {
-			return true
-		}
-	}
-	return false
-}
 
 // step runs the open-step hook at the named step after checking ctx, so
 // a cancelled open changes nothing more.

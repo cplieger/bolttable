@@ -95,10 +95,6 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if d == nil || d.table.ns.schema != r.schema {
 		return 0, fmt.Errorf("%w: Total of a counter of another schema (%s)", ErrMisuse, c.name())
 	}
-	absent, err := r.admitRead(d.table, "Total")
-	if err != nil || absent {
-		return 0, err
-	}
 	return engineRead(func() (int64, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {

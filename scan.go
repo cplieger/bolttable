@@ -11,7 +11,7 @@ import (
 // Scan calls fn for each row in rg, in rg's order, until fn returns false or
 // an error, and returns fn's error as is. fn receives the row's key and a
 // value decoded into a fresh V, which fn may keep. A key that does not
-// parse, a value that does not decode or a nested bucket at a key stops the
+// parse or a value that does not decode stops the
 // scan with its *CorruptError. When r's context ends, Scan stops within
 // 256 rows and answers its error. Inside a write transaction fn may write: the
 // scan goes on after the last key it visited, in the transaction's current
@@ -22,8 +22,7 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 	}
 	defer r.state.exit()
 	d := t.table()
-	absent, err := r.admitRead(d, "Scan")
-	if err != nil || absent {
+	if err := r.admitRead(d, "Scan"); err != nil {
 		return err
 	}
 	if fn == nil {
@@ -54,9 +53,6 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 		if err != nil {
 			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: corruptRowKey}
 		}
-		if s.nested {
-			return d.undecodable(s.key, c.r.fingerprint(s.key))
-		}
 		val, err := d.value(s.key, s.value, true)
 		if err != nil {
 			return d.undecodable(s.key, c.r.fingerprint(s.key))
@@ -84,8 +80,7 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 	}
 	defer r.state.exit()
 	def := ix.index()
-	absent, err := r.admitIndex(def, "Index.Scan")
-	if err != nil || absent {
+	if err := r.admitIndex(def, "Index.Scan"); err != nil {
 		return err
 	}
 	if fn == nil {
@@ -107,9 +102,6 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 		}
 		if err != nil || !s.ok {
 			return err
-		}
-		if s.nested {
-			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: corruptIndexEntry}
 		}
 		hit, err := hitOf[K](c.r, def, s.key, s.value)
 		if err != nil {
@@ -134,7 +126,6 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 type cursor struct {
 	r       *ReadTx
 	bucket  func() (*bbolt.Bucket, error)
-	b       *bbolt.Bucket
 	c       *bbolt.Cursor
 	lo, hi  []byte
 	last    []byte // nil before the first step: a stored key is never empty
@@ -144,7 +135,6 @@ type cursor struct {
 // visit is one stored entry, copied; ok is false past the range's end.
 type visit struct {
 	key, value []byte
-	nested     bool
 	ok         bool
 }
 
@@ -166,7 +156,7 @@ func (s *cursor) next() (visit, error) {
 			if err != nil {
 				return visit{}, err
 			}
-			s.b, s.c = b, b.Cursor()
+			s.c = b.Cursor()
 			k, v = s.seek()
 		case s.reverse:
 			k, v = s.c.Prev()
@@ -180,7 +170,7 @@ func (s *cursor) next() (visit, error) {
 			return visit{}, errOrder // a damaged page: seeking by key would miss what is behind it
 		}
 		s.last = bytes.Clone(k)
-		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
+		return visit{key: bytes.Clone(k), value: bytes.Clone(v), ok: true}, nil
 	})
 }
 

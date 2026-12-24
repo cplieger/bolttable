@@ -71,7 +71,7 @@ func (d *delivery) runFrom(k int) {
 		if completed {
 			return
 		}
-		eventCallbackPanicked.log(d.db.writer.logger, d.calls[next-1].hook, recoveredPanic(goexit{}).Trace)
+		eventCallbackPanicked.log(d.db.writer.logger, "code", d.calls[next-1].hook, "trace", recoveredPanic(goexit{}).Trace)
 		h := d.db.hold(holdDelivery)
 		go func() {
 			defer d.db.leave(h)
@@ -82,7 +82,7 @@ func (d *delivery) runFrom(k int) {
 		c := d.calls[next]
 		next++
 		if pe := catch(func() { c.fn(c.ctx) }); pe != nil {
-			eventCallbackPanicked.log(d.db.writer.logger, c.hook, pe.Trace)
+			eventCallbackPanicked.log(d.db.writer.logger, "code", c.hook, "trace", pe.Trace)
 		}
 	}
 	completed = true

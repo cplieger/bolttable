@@ -103,7 +103,7 @@ func (r *ReadTx) hides(d *tableDef, k any, rowKey []byte) (bool, error) {
 		return false, nil
 	}
 	got, err := r.row(d, rowKey)
-	if err != nil || !got.found || got.nested {
+	if err != nil || !got.found {
 		return false, err
 	}
 	v, err := d.value(rowKey, got.value, true)
@@ -261,7 +261,7 @@ func (db *DB) cleaner() {
 			return
 		case errors.Is(err, ErrClosed): // closing, which may yet fail
 		case err != nil:
-			eventEndedLeft.log(db.writer.logger, err.Error())
+			eventEndedLeft.log(db.writer.logger, "error", err.Error())
 		default:
 			if next, _, err := db.nextEnd(ctx); err == nil && !next.IsZero() {
 				wait = min(max(next.Sub(db.clock()), cleanEvery), cleanLatest)
@@ -278,7 +278,7 @@ func (db *DB) endAtOpen(ctx context.Context) {
 		err = db.Update(ctx, func(tx *Tx) error { _, err := tx.removeEnded(); return err })
 	}
 	if err != nil && ctx.Err() == nil {
-		eventEndedLeft.log(db.writer.logger, err.Error())
+		eventEndedLeft.log(db.writer.logger, "error", err.Error())
 	}
 }
 

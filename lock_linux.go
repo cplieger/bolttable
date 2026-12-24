@@ -115,7 +115,7 @@ func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File
 // group or an access list lets in is the choice of whoever runs the machine.
 func warnReadable(l *slog.Logger, f *os.File) {
 	if fi, err := f.Stat(); err == nil && fi.Mode().Perm()&0o004 != 0 {
-		eventFileReadable.log(l, f.Name())
+		eventFileReadable.log(l, "file", f.Name())
 	}
 }
 

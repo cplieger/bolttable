@@ -52,7 +52,7 @@ func (db *DB) crashDrain(wait time.Duration) error {
 	db.mu.Lock()
 	db.closed = true
 	db.mu.Unlock()
-	if db.ws != nil && db.ws.abandoned.Load() {
+	if db.ws.abandoned.Load() {
 		releaseEngineFile(db.file)
 		return nil
 	}

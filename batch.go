@@ -396,7 +396,7 @@ func (r *runner) runMember(m *batchCall) bool {
 		}
 		err = t.answer(err)
 	}); pe != nil {
-		eventCallbackPanicked.log(r.db.writer.logger, "Batch", pe.Trace)
+		eventCallbackPanicked.log(r.db.writer.logger, "code", "Batch", "trace", pe.Trace)
 		m.panicked = pe
 		return true
 	}

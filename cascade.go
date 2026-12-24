@@ -236,12 +236,9 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 // derives for the via index.
 func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) string) (childHit, []Entry, error) {
 	d := cs.child
-	stored, _, ok, nested := d.rowAt(rows, rowKey)
+	stored, ok := seekExact(rows, rowKey)
 	if !ok {
 		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: corruptIndexDangling}
-	}
-	if nested {
-		return childHit{}, nil, d.undecodable(rowKey, fp(rowKey))
 	}
 	h, err := d.hit(rowKey, stored, fp)
 	if err != nil {

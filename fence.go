@@ -70,12 +70,8 @@ func init() {
 	}
 }
 
-// fenced answers h's fence, nil on an open never fenced or a read-only
-// open.
+// fenced answers h's fence, nil on an open never fenced.
 func (h *handle) fenced() *fence {
-	if h.ws == nil {
-		return nil
-	}
 	return h.ws.fence.Load()
 }
 
@@ -102,7 +98,7 @@ func (db *DB) latchFailed(p *physical, err error) {
 func (db *DB) latch(cause error, code string) {
 	f := &fence{err: fmt.Errorf("%w; open the store again to write: %v", ErrWriteFenced, cause), delivered: db.writer.tail}
 	if old := db.ws.fence.Load(); old != nil {
-		eventFenceCauseDropped.log(db.writer.logger, code)
+		eventFenceCauseDropped.log(db.writer.logger, "code", code)
 		f.err = old.err
 	}
 	db.ws.fence.Store(f)

@@ -13,7 +13,7 @@ import (
 var freeSpace = func(dir string) (int64, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
-		return 0, fmt.Errorf("bolttable: read the free space: %w", free(err))
+		return 0, fmt.Errorf("bolttable: read the free space: %w", err)
 	}
 	return availableBytes(&st), nil
 }

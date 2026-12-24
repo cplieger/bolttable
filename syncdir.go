@@ -18,17 +18,16 @@ var errNotDurable = errors.New("the directory sync confirmed nothing")
 // FileSync.
 var syncDir = func(dir dirRoot, l *slog.Logger) error {
 	res, err := filesafe.SyncDirInRoot(dir.Root, ".", filesafe.WithLogger(l))
-	return syncAnswer(dir.rel, res.Durable, err)
+	return syncAnswer(dir.path("."), res.Durable, err)
 }
 
-// syncAnswer is the verdict on filesafe's answer for the directory at
-// rel, relative to the data file's directory.
-func syncAnswer(rel string, durable bool, err error) error {
+// syncAnswer is the verdict on filesafe's answer for the directory at path.
+func syncAnswer(path string, durable bool, err error) error {
 	if err == nil && !durable {
 		err = errNotDurable
 	}
 	if err != nil {
-		return fileError(FileSync, rel, err)
+		return fileError(FileSync, path, err)
 	}
 	return nil
 }

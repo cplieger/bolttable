@@ -47,7 +47,7 @@ type copyName struct {
 func copyNames(dir dirRoot) ([]copyName, error) {
 	entries, err := readDir(dir.Root)
 	if err != nil {
-		return nil, fileError(FilePrivateDir, dir.rel, err)
+		return nil, fileError(FilePrivateDir, dir.path("."), err)
 	}
 	var out []copyName
 	for _, e := range entries {
@@ -69,7 +69,7 @@ func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
 	}
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileData, "", err)
+		return nil, fileError(FileData, abs, err)
 	}
 	defer func() { _ = anchor.Close() }()
 	copies, err := existingRoot(lg, dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)

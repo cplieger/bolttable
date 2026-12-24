@@ -91,7 +91,7 @@ func provenDir(parent dirRoot, name string, l *slog.Logger) (dirRoot, *filesafe.
 	res, err := ensurePrivateDir(parent.Root, name, filesafe.WithLogger(quiet))
 	if err != nil {
 		if errors.Is(err, filesafe.ErrParentNotSynced) {
-			return dirRoot{}, nil, fileError(FileSync, parent.rel, err)
+			return dirRoot{}, nil, fileError(FileSync, parent.path("."), err)
 		}
 		return dirRoot{}, nil, fileError(FilePrivateDir, parent.path(name), err)
 	}
@@ -179,7 +179,7 @@ func (p *privateDir) clean(l *slog.Logger) error {
 	if p.work.Root != nil {
 		entries, err := readDir(p.work.Root)
 		if err != nil {
-			return fileError(FileCleanup, p.work.rel, err)
+			return fileError(FileCleanup, p.work.path("."), err)
 		}
 		for _, e := range entries {
 			if err := removeWorkEntry(p.work.Root, e.Name()); err != nil {
@@ -202,7 +202,7 @@ func (p *privateDir) clean(l *slog.Logger) error {
 func removeTemps(dir dirRoot, l *slog.Logger) error {
 	entries, err := readDir(dir.Root)
 	if err != nil {
-		return fileError(FileCleanup, dir.rel, err)
+		return fileError(FileCleanup, dir.path("."), err)
 	}
 	for _, e := range entries {
 		if !filesafe.IsPackageTemp(e.Name()) {
@@ -267,19 +267,9 @@ func linkNew(root dirRoot, from, to string, dir dirRoot, l *slog.Logger) error {
 		publishHook(to)
 	}
 	if err := root.Link(from, to); err != nil {
-		return fileError(FileData, root.published(to), err)
+		return fileError(FileData, root.path(to), err)
 	}
 	return publicationSync(dir, l)
-}
-
-// published is the path a *FileError names for the name to that d
-// publishes: none in the data file's directory, whose one published name
-// is the data file.
-func (d dirRoot) published(to string) string {
-	if d.rel == "" {
-		return ""
-	}
-	return d.path(to)
 }
 
 // unlinkWork removes the work/ name from of a file linkNew published. One
@@ -298,7 +288,7 @@ func unlinkWork(root dirRoot, from string, work dirRoot) error {
 // logged and refuses nothing.
 func publishReplace(anchor dirRoot, from, to string, work dirRoot, l *slog.Logger) error {
 	if err := anchor.Rename(from, to); err != nil {
-		return fileError(FileReplace, "", err)
+		return fileError(FileReplace, anchor.path(to), err)
 	}
 	if err := publicationSync(anchor, l); err != nil {
 		return err

@@ -33,7 +33,7 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	return max(pages, 0)*ps + int64(src.AllocSize)
 }
 
-// spaceError answers err, a projected error, as a *SpaceError when it
+// spaceError answers err as a *SpaceError when it
 // matches ENOSPC or EDQUOT, else as itself; the caller fills in the rest
 // of the *SpaceError. A *SpaceError is answered as it stands.
 func spaceError(err error) error {
@@ -96,16 +96,16 @@ func (w *copyWriter) create(path [][]byte, name []byte, seq uint64) error {
 		b, err = parent.CreateBucket(name)
 	}
 	if err != nil {
-		return engineCause(err)
+		return err
 	}
-	return engineCause(b.SetSequence(seq))
+	return b.SetSequence(seq)
 }
 
 func (w *copyWriter) put(path [][]byte, k, v []byte) error {
 	if err := w.room(len(k) + len(v)); err != nil {
 		return err
 	}
-	return engineCause(w.at(path).Put(k, v))
+	return w.at(path).Put(k, v)
 }
 
 // sequence sets the sequence of the bucket at path.
@@ -113,7 +113,7 @@ func (w *copyWriter) sequence(path [][]byte, seq uint64) error {
 	if err := w.room(8); err != nil {
 		return err
 	}
-	return engineCause(w.at(path).SetSequence(seq))
+	return w.at(path).SetSequence(seq)
 }
 
 // room commits the open transaction when n more bytes would take it past
@@ -132,7 +132,7 @@ func (w *copyWriter) room(n int) error {
 		}
 		tx, err := beginEngine(w.dst, true)
 		if err != nil {
-			return engineCause(err)
+			return err
 		}
 		w.tx = tx
 	}

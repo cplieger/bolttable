@@ -21,10 +21,10 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 	if err != nil {
 		return nil, err
 	}
-	name := filepath.Base(abs) + lockSuffix
+	name, lock := filepath.Base(abs)+lockSuffix, abs+lockSuffix
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileLock, name, err)
+		return nil, fileError(FileLock, lock, err)
 	}
 	var lease *filesafe.Lease
 	if wait {
@@ -34,7 +34,7 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 	}
 	if err != nil {
 		_ = anchor.Close()
-		return nil, leaseError(ctx, name, err)
+		return nil, leaseError(ctx, lock, err)
 	}
 	return &Lock{path: abs, anchor: anchor, lease: lease, logger: openLogger(logger, "")}, nil
 }
@@ -43,14 +43,14 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 // becomes ErrLocked, a wait the context ended stays joined with its error,
 // a context already done at the call is that context's error, and every
 // other refusal of the lock file name is a *FileError.
-func leaseError(ctx context.Context, name string, err error) error {
+func leaseError(ctx context.Context, path string, err error) error {
 	switch {
 	case errors.Is(err, filesafe.ErrLeaseHeld), errors.Is(err, filesafe.ErrRaced):
-		return fmt.Errorf("%w: %w", ErrLocked, free(err))
+		return fmt.Errorf("%w (%s): %w", ErrLocked, path, err)
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return free(err)
+		return err
 	}
-	return fileError(FileLock, name, err)
+	return fileError(FileLock, path, err)
 }
 
 // openDataFile opens the data file name in dir through the opened-handle
@@ -64,7 +64,7 @@ func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File
 		if errors.As(err, &refused) && refused.Check == ownedfile.CheckBaseName {
 			return nil, nil, fmt.Errorf("%w: the data file's name is not one base name", ErrMisuse)
 		}
-		return nil, nil, fileError(FileData, "", err)
+		return nil, nil, fileError(FileData, filepath.Join(dir.Name(), name), err)
 	}
 	return f, warnReach(l, f, "data", false), nil
 }
@@ -163,9 +163,8 @@ func releaseEngineFile(f *os.File) {
 
 // lockData takes the data file's engine lock on f without waiting,
 // exclusive for a writable open and shared for a read-only one; a lock
-// another descriptor holds answers ErrLocked. path is f's relative to the
-// data file's directory, "" for the data file.
-func lockData(f *os.File, path string, exclusive bool) error {
+// another descriptor holds answers ErrLocked.
+func lockData(f *os.File, exclusive bool) error {
 	how := unix.LOCK_SH
 	if exclusive {
 		how = unix.LOCK_EX
@@ -175,7 +174,7 @@ func lockData(f *os.File, path string, exclusive bool) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, unix.EWOULDBLOCK):
-		return fmt.Errorf("%w: the data file's engine lock is held", ErrLocked)
+		return fmt.Errorf("%w: another program has %s open", ErrLocked, f.Name())
 	}
-	return fileError(FileData, path, err)
+	return fileError(FileData, f.Name(), err)
 }

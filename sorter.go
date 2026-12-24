@@ -56,7 +56,7 @@ func (s *sorter) spill() error {
 	if s.f == nil {
 		f, err := s.create()
 		if err != nil {
-			return free(err)
+			return err
 		}
 		s.f = f
 	}
@@ -75,7 +75,7 @@ func (s *sorter) spill() error {
 	s.runs = append(s.runs, &sortedRun{from: from, size: s.at - from})
 	clear(s.entries)
 	s.entries, s.size = s.entries[:0], 0
-	return free(w.Flush())
+	return w.Flush()
 }
 
 // merge hands every entry to do, in key order.
@@ -140,7 +140,7 @@ func (r *sortedRun) read() (bool, error) {
 			_, err = io.ReadFull(r.r, parts[i])
 		}
 		if err != nil {
-			return false, free(err)
+			return false, err
 		}
 	}
 	r.next = entry{key: parts[0], value: parts[1]}

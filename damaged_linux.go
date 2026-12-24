@@ -37,7 +37,7 @@ func (op *opening) drop(table string, key, value []byte) error {
 	}
 	d.count++
 	if err := d.enc.Encode(damagedRecord{Table: table, Key: key, Value: value}); err != nil {
-		return free(err)
+		return err
 	}
 	return nil
 }

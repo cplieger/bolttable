@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cplieger/bolttable/v2/internal/pathfree"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
@@ -29,7 +28,11 @@ func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, path, s, &o)
+	db, err := openStore(ctx, path, s, &o)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return db, nil
 }
 
 // OpenReadOnly opens path for reading without a lease, under the data
@@ -43,7 +46,11 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err := sealForOpen(s); err != nil {
 		return nil, err
 	}
-	return openReadOnly(ctx, path, s, o)
+	db, err := openReadOnly(ctx, path, s, o)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return db, nil
 }
 
 // admitOpen checks the options before it seals a clean schema, so a refused
@@ -287,7 +294,7 @@ func (h *handle) closeEngine() error {
 		releaseEngineFile(h.file)
 		return fmt.Errorf("%w: the engine's rollback panicked, so its close was skipped", ErrCloseFailed)
 	}
-	err := engineCause(engineClose(h.engine.Close))
+	err := engineClose(h.engine.Close)
 	if err == nil && h.ws != nil && h.ws.faults.Close != nil {
 		err = h.ws.faults.Close()
 	}
@@ -427,22 +434,21 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 // whose meta pages it wrote itself, so ErrInvalid, no meta page it could
 // read and accept, is a read it failed; a meta it rejects otherwise is an
 // invalid file, any other engine error a defect, and an OS error stays in
-// the chain as engineCause projects it.
+// the chain.
 func engineOpenError(err error) error {
 	switch {
 	case errors.Is(err, bolterrors.ErrInvalid):
-		return fmt.Errorf("%w: %w", ErrReadFault, engineCause(err))
+		return fmt.Errorf("%w: %w", ErrReadFault, err)
 	case errors.Is(err, bolterrors.ErrVersionMismatch), errors.Is(err, bolterrors.ErrChecksum),
 		errors.Is(err, bolterrors.ErrFreePagesNotLoaded):
-		return fmt.Errorf("%w: %w", ErrInvalidFile, engineCause(err))
+		return fmt.Errorf("%w: %w", ErrInvalidFile, err)
 	case isEngineError(err):
 		return engineFault("open the engine", err)
 	}
-	return fmt.Errorf("bolttable: open the engine: %w", engineCause(err))
+	return fmt.Errorf("bolttable: open the engine: %w", err)
 }
 
-// errFileAskedAgain refuses the engine's second OpenFile call; the
-// projection keeps it by identity, so its words come back whole.
+// errFileAskedAgain refuses the engine's second OpenFile call.
 var errFileAskedAgain = fmt.Errorf("%w: the engine asked for its file a second time", ErrInternal)
 
 // engineSentinels are the engine's sentinels.
@@ -465,11 +471,6 @@ func isEngineError(err error) bool {
 	}
 	return false
 }
-
-// engineCause is err, an error of the engine, projected as free projects
-// it, with each of the engine's sentinels kept as its text alone, so no
-// error of the engine joins a chain.
-func engineCause(err error) error { return pathfree.Free(err, freeSentinels, engineSentinels) }
 
 // step runs the open-step hook at the named step after checking ctx, so
 // a cancelled open changes nothing more.

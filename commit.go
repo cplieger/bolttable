@@ -107,25 +107,13 @@ func (p *physical) answer(err error) error {
 
 // rollbackEngine calls the engine's Rollback, answering a panic inside it.
 func rollbackEngine(tx *bbolt.Tx) *PanicError {
-	return enginePanic(catch(func() {
+	return catch(func() {
 		if rollbackHook != nil {
 			_ = rollbackHook(tx.Rollback)
 			return
 		}
 		_ = tx.Rollback()
-	}))
-}
-
-// enginePanic is pe, a panic the engine raised, with an error Value
-// projected by free, so it holds no path; the trace stays.
-func enginePanic(pe *PanicError) *PanicError {
-	if pe == nil {
-		return nil
-	}
-	if err, ok := pe.Value.(error); ok {
-		pe.Value = free(err)
-	}
-	return pe
+	})
 }
 
 // errAfterMetaFault is the sync failure Faults.AfterMeta simulates.
@@ -184,7 +172,7 @@ func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
 // reading a page answers ErrReadFault, any other panic its *PanicError,
-// and a returned error its engineCause. recovered reports that a fault or
+// and a returned error is itself. recovered reports that a fault or
 // a panic escaped commit.
 func guardCommit(commit func() error) (recovered bool, err error) {
 	faulted, pe := faultCatch(func() { err = commit() })
@@ -192,9 +180,9 @@ func guardCommit(commit func() error) (recovered bool, err error) {
 	case faulted:
 		return true, pageFault()
 	case pe != nil:
-		return true, enginePanic(pe)
+		return true, pe
 	}
-	return false, engineCause(err)
+	return false, err
 }
 
 func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }

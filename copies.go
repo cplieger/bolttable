@@ -11,18 +11,19 @@ import (
 // SpaceError reports that an operation lacked space: a space check that
 // refused it before it wrote anything (Err nil), or a second file whose write
 // ran out of space after the check passed (Err the write's error; the file is
-// discarded). It matches ErrNoSpace. Its text names Op, Need and
-// Free only, never Err.
+// discarded). It matches ErrNoSpace. Its text names Op,
+// Dir, Need and Free, never Err.
 type SpaceError struct {
-	Err  error  // the write's error, projected, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
+	Err  error  // the write's error, holding its ENOSPC or EDQUOT errno; nil for a check's refusal
 	Op   string // "upgrade", an open's update
+	Dir  string // where they are needed
 	Need int64  // bytes the operation needs
 	Free int64  // bytes available to the process: statfs Bavail times the block size, read again after a failed write
 }
 
-// Error prints Op, Need and Free only.
+// Error prints Op, Dir, Need and Free only.
 func (e *SpaceError) Error() string {
-	return fmt.Sprintf("%s: %s needs %d bytes, free %d", ErrNoSpace.Error(), e.Op, e.Need, e.Free)
+	return fmt.Sprintf("%s in %s: %s needs %d bytes, free %d", ErrNoSpace.Error(), e.Dir, e.Op, e.Need, e.Free)
 }
 
 // Is reports whether target is ErrNoSpace.

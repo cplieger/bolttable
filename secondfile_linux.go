@@ -59,7 +59,7 @@ func (op *opening) replace(p *plan) error {
 	}
 	reach, err := ownerOnly(op.logger, f, "data")
 	if err == nil {
-		err = lockData(f, op.priv.work.path(name), true)
+		err = lockData(f, true)
 	}
 	if err != nil {
 		closeDescriptor(f)
@@ -92,7 +92,7 @@ func (op *opening) replace(p *plan) error {
 	old := op.engine
 	op.engine, op.ef = e, f
 	op.noteReach("data", reach)
-	if err := engineCause(engineClose(old.Close)); err != nil {
+	if err := engineClose(old.Close); err != nil {
 		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
 	}
 	return prune(op.priv.copies, op.opts.Reset.keep())
@@ -114,7 +114,7 @@ func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
 		return err
 	}
 	if avail < need {
-		return &SpaceError{Op: "upgrade", Need: need, Free: avail}
+		return &SpaceError{Op: "upgrade", Dir: op.priv.work.path("."), Need: need, Free: avail}
 	}
 	s := &secondFile{
 		p: p, schema: op.schema, read: read, work: op.priv.work, fp: op.fp,
@@ -183,7 +183,7 @@ func (op *opening) dropAlias() error {
 	}
 	live, err := op.lock.anchor.Lstat(op.base)
 	if err != nil {
-		return fileError(FileData, "", err)
+		return fileError(FileData, op.abs, err)
 	}
 	for _, c := range names {
 		fi, err := op.priv.copies.Lstat(c.name)

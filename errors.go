@@ -2,10 +2,11 @@ package bolttable
 
 import (
 	"errors"
+	"fmt"
+	"path"
+	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/cplieger/go/slogx"
 )
 
 // ErrClosed reports a call on a closed DB or ReadDB. Every such call
@@ -289,10 +290,19 @@ func (e *PanicError) Error() string {
 
 // recoveredPanic is the *PanicError of v, recovered by the deferred
 // function that calls it. Trace starts past recoveredPanic and the
-// deferred function, and slogx.Frames drops every frame of package
-// runtime, so its first line is the function that panicked.
+// deferred function and leaves out every frame of package runtime, so its
+// first line is the function that panicked.
 func recoveredPanic(v any) *PanicError {
-	return &PanicError{Value: v, Trace: slogx.Frames(3)}
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var lines []string
+	for more := true; more; {
+		var f runtime.Frame
+		if f, more = frames.Next(); f.Function != "" && !strings.HasPrefix(f.Function, "runtime.") {
+			lines = append(lines, fmt.Sprintf("%s %s:%d", f.Function, path.Base(f.File), f.Line))
+		}
+	}
+	return &PanicError{Value: v, Trace: strings.Join(lines, "\n")}
 }
 
 // catch runs f and answers the panic that ended it, or nil when f

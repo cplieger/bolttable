@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -254,39 +253,17 @@ func panicValue(f func()) (v any) {
 	return nil
 }
 
-// TestLogHandlerPanicLeavesTheOpen: a log handler that panics in the middle
-// of an update ends the open with its panic, both engines closed and the
-// lease released, and the next open serves the store.
+// TestLogHandlerPanicLeavesTheOpen: a log handler that panics ends the open
+// with its panic, the lease released, and the next open serves the store.
 func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
 	path := newStore(t)
-	h := panicHandler{"bolttable.work.sync_failed"}
-	stop := bolttable.SetSyncDir(func(dir string) error {
-		if dir == workOf(path) {
-			return syscall.EIO
-		}
-		return nil
-	})
-	t.Cleanup(stop)
-	var handed []*os.File
-	restore := bolttable.SetDescriptorHook(func(event string, f *os.File) {
-		if event == "handed" {
-			handed = append(handed, f)
-		}
-	})
-	t.Cleanup(restore)
+	if err := os.Chmod(path, 0o644); err != nil { // worth a warning
+		t.Fatal(err)
+	}
+	h := panicHandler{"bolttable.file.readable_by_all"}
 	var err error
-	v := panicValue(func() { err = rewrite(t, path, slog.New(h)) })
-	stop()
-	if v != h {
+	if v := panicValue(func() { err = rewrite(t, path, slog.New(h)) }); v != h {
 		t.Errorf("the open with a log handler that panics = %v, panic %v; want the handler's panic", err, v)
-	}
-	if len(handed) != 2 {
-		t.Errorf("the open handed the engine %d descriptors, want the old file's and the new one's", len(handed))
-	}
-	for i, f := range handed {
-		if _, serr := f.Stat(); !errors.Is(serr, os.ErrClosed) {
-			t.Errorf("descriptor %d answers Stat %v after the panic, want it closed", i, serr)
-		}
 	}
 	closeDB(t, openStore(t, path))
 }

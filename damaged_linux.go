@@ -59,7 +59,7 @@ func (op *opening) keepDamaged() (string, error) {
 	}
 	private, kept := privateDirName(op.base), d.name+".jsonl"
 	from := filepath.Join(private, workDir, d.name)
-	if err := linkNew(dataDir(op.lock.anchor), from, filepath.Join(private, copiesDir, kept), op.priv.copies, op.logger); err != nil {
+	if err := linkNew(dataDir(op.lock.anchor), from, filepath.Join(private, copiesDir, kept), op.priv.copies); err != nil {
 		return "", err
 	}
 	return joinRoot(op.priv.copies.Root, kept), op.priv.work.Remove(d.name)

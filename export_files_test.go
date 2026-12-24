@@ -20,19 +20,13 @@ func SetHostLittleEndian(little bool) (restore func()) {
 // answer.
 func SetSyncDir(f func(dir string) error) (restore func()) {
 	prev := syncDir
-	syncDir = func(dir dirRoot, l *slog.Logger) error {
+	syncDir = func(dir dirRoot) error {
 		if err := f(dir.Name()); err != nil {
-			return syncAnswer(dir.path("."), false, err)
+			return fileError(FileSync, dir.path("."), err)
 		}
-		return prev(dir, l)
+		return prev(dir)
 	}
 	return func() { syncDir = prev }
-}
-
-// SyncAnswer is syncDir's verdict on what filesafe answered for the
-// directory at rel.
-func SyncAnswer(rel string, durable bool, err error) error {
-	return syncAnswer(rel, durable, err)
 }
 
 // BirthFingerprintKey writes a new file's fingerprint key in tx and answers

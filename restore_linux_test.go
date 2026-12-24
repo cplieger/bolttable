@@ -128,7 +128,7 @@ func TestCopyRestoreGoBack(t *testing.T) {
 	want("restored", r.Restore != nil && r.Restore.State == bolttable.RestoreDone && a.count(a.notes) == 5 && a.hook == 1, r.Restore, a.count(a.notes), a.hook)
 	want("left-out groups are to fill", fmt.Sprint(r.ToFill) == "[app.open app.scan]" && a.count(a.tabs) == 0, r.ToFill)
 	want("no number twice", a.add(a.notes, note1{"new"}) == 11)
-	want("the replaced file stays", len(bolttable.Must(bolttable.Copies(path, nil))) == 1 && r.Copy != "")
+	want("the replaced file stays", len(bolttable.Must(bolttable.Copies(path))) == 1 && r.Copy != "")
 	a.close()
 	r = a.open()
 	want("only once", a.hook == 0 && a.count(a.notes) == 6 && r.Restore.State == bolttable.RestoreDone)

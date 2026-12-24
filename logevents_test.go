@@ -11,9 +11,7 @@ import (
 )
 
 var eventRows = map[string]bolttable.LogEventRow{
-	"bolttable.entry.left":       {Level: slog.LevelWarn, Fields: []string{"code"}},
-	"bolttable.file.reachable":   {Level: slog.LevelWarn, Fields: []string{"file", "reach"}},
-	"bolttable.work.sync_failed": {Level: slog.LevelWarn, Fields: []string{"error_type"}},
+	"bolttable.file.readable_by_all": {Level: slog.LevelWarn, Fields: []string{"file"}},
 }
 
 var eventName = regexp.MustCompile(`^bolttable\.[a-z_]+\.[a-z_]+$`)

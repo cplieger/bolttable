@@ -4,14 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
-
-	"github.com/cplieger/go/filesafe"
 )
 
 // nextCopyNumber is 1 plus the highest number among copies' names, 1 when
@@ -49,7 +46,7 @@ func prune(copies dirRoot, now time.Time) error {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok && i < keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
 			continue
 		}
-		if err := filesafe.RemoveFileInRoot(copies.Root, c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := copies.Remove(c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileError(FilePrivateDir, copies.path(c.name), err)
 		}
 	}
@@ -79,10 +76,9 @@ func copyNames(dir dirRoot) ([]copyName, error) {
 	return out, nil
 }
 
-// listCopies reads livePath's copies/ through roots the private directory's
-// checks prove, creating nothing; no private directory or copies/ answers
-// none.
-func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
+// listCopies reads livePath's copies/, creating nothing; no private
+// directory or copies/ answers none.
+func listCopies(livePath string) ([]Copy, error) {
 	abs, err := storePath(livePath, false)
 	if err != nil {
 		return nil, err
@@ -92,11 +88,22 @@ func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
 		return nil, fileError(FileData, abs, err)
 	}
 	defer func() { _ = anchor.Close() }()
-	copies, err := existingRoot(lg, dataDir(anchor), privateDirName(filepath.Base(abs)), copiesDir)
-	if err != nil || copies.Root == nil {
-		return nil, err
+	private, err := dataDir(anchor).existing(privateDirName(filepath.Base(abs)))
+	if err == nil {
+		defer func() { _ = private.Close() }()
+		var copies dirRoot
+		if copies, err = private.existing(copiesDir); err == nil {
+			defer func() { _ = copies.Close() }()
+			return listed(copies)
+		}
 	}
-	defer func() { _ = copies.Close() }()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return nil, err
+}
+
+func listed(copies dirRoot) ([]Copy, error) {
 	names, err := copyNames(copies)
 	if err != nil {
 		return nil, err
@@ -113,27 +120,4 @@ func listCopies(livePath string, lg *slog.Logger) ([]Copy, error) {
 		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Taken: fi.ModTime().UTC()})
 	}
 	return out, nil
-}
-
-func existingRoot(l *slog.Logger, parent dirRoot, names ...string) (dirRoot, error) {
-	root := parent
-	for _, name := range names {
-		next, err := existingDir(l, root, name)
-		if root.Root != parent.Root {
-			_ = root.Close()
-		}
-		if err != nil || next.Root == nil {
-			return dirRoot{}, err
-		}
-		root = next
-	}
-	return root, nil
-}
-
-func existingDir(l *slog.Logger, parent dirRoot, name string) (dirRoot, error) {
-	if present, err := provenIfPresent(parent, name); err != nil || !present {
-		return dirRoot{}, err
-	}
-	root, _, err := openProven(parent, name, l, nil)
-	return root, err
 }

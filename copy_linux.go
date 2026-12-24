@@ -57,7 +57,7 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 	if n := c.Damaged(); n > 0 {
 		return c, fmt.Errorf("%w: %s in the copy that were whole in the store", ErrCorrupt, plural(n, "record"))
 	}
-	return c, linkNew(root, part, base, root, db.writer.logger)
+	return c, linkNew(root, part, base, root)
 }
 
 // writeCopy writes the copy as the new file name in root.
@@ -66,7 +66,7 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 	if err != nil {
 		return fileError(FileCopy, root.path(name), err)
 	}
-	if _, err := ownerOnly(db.writer.logger, f, "copy"); err != nil {
+	if err := ownerOnly(db.writer.logger, f); err != nil {
 		closeDescriptor(f)
 		return fileError(FileCopy, root.path(name), err)
 	}
@@ -125,7 +125,7 @@ func openLook(ctx context.Context, path string, lg *slog.Logger) (*bbolt.DB, err
 // openSource opens the store file name in dir read-only, its pages and
 // layout checked.
 func openSource(ctx context.Context, dir *os.Root, name string, lg *slog.Logger) (*bbolt.DB, error) {
-	f, _, err := openDataFile(dir, name, os.O_RDONLY, lg)
+	f, err := openDataFile(dir, name, os.O_RDONLY, lg)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +135,9 @@ func openSource(ctx context.Context, dir *os.Root, name string, lg *slog.Logger)
 	}
 	return startEngine(f, true, lg)
 }
+
+// quiet is for a look into a file that serves nothing.
+var quiet = slog.New(slog.DiscardHandler)
 
 func look(ctx context.Context, path string) (c StoreContents, err error) {
 	e, err := openLook(ctx, path, quiet)

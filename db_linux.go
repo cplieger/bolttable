@@ -8,9 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 
-	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
@@ -30,8 +28,7 @@ type opening struct {
 	marked  bool         // the file read is a copy
 	ef      *os.File     // the descriptor the engine took
 	ws      *writeState
-	plan    *plan       // the planning read's
-	reach   []PathReach // Report.Reach's entries
+	plan    *plan // the planning read's
 	abs     string
 	base    string
 	copy    string // the path of the copy the open took, if any
@@ -66,7 +63,6 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options) (db *DB,
 	if err != nil {
 		return nil, err
 	}
-	op.noteReach("lock", op.lock.leaseReach(op.logger))
 	defer func() {
 		if op.priv == nil {
 			return
@@ -105,7 +101,7 @@ func (op *opening) newDB() *DB {
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		app:   o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), reach: op.reach, damaged: op.damaged.count, damagedFile: op.kept,
+		app:   o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
 	return db
@@ -141,23 +137,14 @@ func (op *opening) lease() error {
 	return step(op.ctx, "lease")
 }
 
-// noteReach records kind's reach in place of an earlier one.
-func (op *opening) noteReach(kind string, reach *filesafe.Reach) {
-	op.reach = slices.DeleteFunc(op.reach, func(r PathReach) bool { return r.PathKind == kind })
-	if reach != nil {
-		op.reach = append(op.reach, PathReach{PathKind: kind, Grant: grantOf(reach)})
-	}
-}
-
 // privateDir creates or proves the private directory, work/ and copies/ and
 // opens each as a root.
 func (op *opening) privateDir() error {
-	p, err := openPrivateDir(op.lock.anchor, op.base, op.logger)
+	p, err := openPrivateDir(op.lock.anchor, op.base)
 	if err != nil {
 		return err
 	}
 	op.priv = p
-	op.noteReach("directory", p.reach)
 	return step(op.ctx, "private-dir")
 }
 
@@ -165,7 +152,7 @@ func (op *opening) privateDir() error {
 // and reads its layout, cleans the private directory, syncs the parent,
 // makes the meta pages durable and opens the engine.
 func (op *opening) existing() error {
-	f, reach, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
+	f, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
 	if errors.Is(err, fs.ErrNotExist) {
 		return op.missing()
 	}
@@ -173,7 +160,6 @@ func (op *opening) existing() error {
 		return err
 	}
 	op.file = f
-	op.noteReach("data", reach)
 	if err := lockData(f, true); err != nil {
 		return err
 	}
@@ -187,7 +173,7 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "pages"); err != nil {
 		return err
 	}
-	if err := op.priv.clean(op.logger); err != nil {
+	if err := op.priv.clean(); err != nil {
 		return err
 	}
 	if err := op.dropAlias(); err != nil {
@@ -196,7 +182,7 @@ func (op *opening) existing() error {
 	if err := step(op.ctx, "clean-up"); err != nil {
 		return err
 	}
-	if err := syncDir(dataDir(op.lock.anchor), op.logger); err != nil {
+	if err := syncDir(dataDir(op.lock.anchor)); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "parent-sync"); err != nil {
@@ -274,7 +260,7 @@ func (op *opening) missing() error {
 // store in work/ to link it whole.
 func (op *opening) create() error {
 	op.isNew = true
-	if err := op.priv.clean(op.logger); err != nil {
+	if err := op.priv.clean(); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "clean-up"); err != nil {
@@ -303,11 +289,9 @@ func (op *opening) build(name string) (linked bool, err error) {
 		return false, fileError(FilePrivateDir, work, err)
 	}
 	op.file = f
-	reach, err := ownerOnly(op.logger, f, "data")
-	if err != nil {
+	if err := ownerOnly(op.logger, f); err != nil {
 		return false, fileError(FilePrivateDir, work, err)
 	}
-	op.noteReach("data", reach)
 	if err := lockData(f, true); err != nil {
 		return false, err
 	}
@@ -324,7 +308,7 @@ func (op *opening) build(name string) (linked bool, err error) {
 		return false, err
 	}
 	from := filepath.Join(privateDirName(op.base), workDir, name)
-	if err := linkNew(dataDir(op.lock.anchor), from, op.base, dataDir(op.lock.anchor), op.logger); err != nil {
+	if err := linkNew(dataDir(op.lock.anchor), from, op.base, dataDir(op.lock.anchor)); err != nil {
 		return true, err
 	}
 	if err := step(op.ctx, "link"); err != nil {
@@ -458,7 +442,7 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 		return nil, fileError(FileData, abs, err)
 	}
 	logger := openLogger(o.Logger, "")
-	f, _, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
+	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
 	_ = anchor.Close()
 	if err != nil {
 		return nil, err

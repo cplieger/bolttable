@@ -1,24 +1,16 @@
 package bolttable_test
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/bolttabletest"
-	gofilesafe "github.com/cplieger/go/filesafe"
 )
 
 func openAnchor(t *testing.T, dir string) *os.Root {
@@ -33,7 +25,7 @@ func openAnchor(t *testing.T, dir string) *os.Root {
 
 func openPrivateDir(t *testing.T, dir, base string) *bolttable.PrivateDir {
 	t.Helper()
-	pd, err := bolttable.OpenPrivateDir(openAnchor(t, dir), base, slog.New(slog.DiscardHandler))
+	pd, err := bolttable.OpenPrivateDir(openAnchor(t, dir), base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,598 +77,133 @@ func mode(t *testing.T, path string) os.FileMode {
 	return fi.Mode()
 }
 
-func TestPrivateDirRules(t *testing.T) {
-	t.Run("created 0700", func(t *testing.T) {
-		dir := t.TempDir()
-		openPrivateDir(t, dir, "x.db")
-		private := filepath.Join(dir, ".x.db.bolttable")
-		for _, p := range []string{private, filepath.Join(private, "work"), filepath.Join(private, "copies")} {
-			if m := mode(t, p); m != os.ModeDir|0o700 {
-				t.Errorf("%s mode %v, want drwx------", p, m)
-			}
-		}
-		openPrivateDir(t, dir, "x.db")
-	})
-
-	refusals := []struct {
-		name  string
-		root  bool
-		plant func(t *testing.T, private string)
-	}{
-		{"a symlink", false, func(t *testing.T, private string) {
-			if err := os.Symlink(t.TempDir(), private); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"a file", false, func(t *testing.T, private string) {
-			if err := os.WriteFile(private, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"copies a symlink", false, func(t *testing.T, private string) {
-			if err := os.Mkdir(private, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(t.TempDir(), filepath.Join(private, "copies")); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"owned by another user", true, func(t *testing.T, private string) {
-			if err := os.Mkdir(private, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chown(private, 65534, 65534); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	}
-	for _, c := range refusals {
-		t.Run("refuses "+c.name, func(t *testing.T) {
-			if c.root && os.Geteuid() != 0 {
-				t.Skip("runs as root; the symlink arm is its unprivileged witness")
-			}
-			dir := t.TempDir()
-			private := filepath.Join(dir, ".x.db.bolttable")
-			c.plant(t, private)
-			before := snapshot(t, dir)
-			_, err := bolttable.OpenPrivateDir(openAnchor(t, dir), "x.db", slog.New(slog.DiscardHandler))
-			var fe *bolttable.FileError
-			if !errors.As(err, &fe) || fe.Check != bolttable.FilePrivateDir {
-				t.Errorf("err = %v, want a FilePrivateDir *FileError", err)
-			}
-			sameTree(t, dir, before)
-			l, err := bolttable.TryLockPath(filepath.Join(dir, "x.db"), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := l.Release(); err != nil {
-				t.Fatal(err)
-			}
-			before = snapshot(t, dir)
-			for _, e := range openSteps[:2] {
-				err := e.open(t, filepath.Join(dir, "x.db"))
-				if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir {
-					t.Errorf("%s = %v, want a FilePrivateDir *FileError", e.name, err)
-				}
-			}
-			sameTree(t, dir, before)
-		})
-	}
-
-	t.Run("a parent the ensure could not sync refuses with FileSync", func(t *testing.T) {
-		t.Cleanup(bolttable.SetEnsurePrivateDir(func(root *os.Root, name string, opts ...gofilesafe.PrivateDirOption) (gofilesafe.PrivateDirResult, error) {
-			if name == "work" {
-				return gofilesafe.PrivateDirResult{}, fmt.Errorf("%w: %w", gofilesafe.ErrParentNotSynced, syscall.EIO)
-			}
-			return gofilesafe.EnsurePrivateDirInRoot(root, name, opts...)
-		}))
-		_, err := bolttable.OpenPrivateDir(openAnchor(t, t.TempDir()), "x.db", slog.New(slog.DiscardHandler))
-		fe, ok := errors.AsType[*bolttable.FileError](err)
-		if !ok || fe.Check != bolttable.FileSync || !strings.HasSuffix(fe.Path, ".x.db.bolttable") || !errors.Is(err, gofilesafe.ErrParentNotSynced) || !errors.Is(err, syscall.EIO) {
-			t.Errorf("err = %v, want a FileSync *FileError naming .x.db.bolttable and wrapping ErrParentNotSynced and EIO", err)
-		}
-	})
-}
-
-func TestCleanupKeepsRecords(t *testing.T) {
-	t.Run("the clean-up", func(t *testing.T) { cleanupKeepsRecords(t, false) })
-	t.Run("a writable open", func(t *testing.T) { cleanupKeepsRecords(t, true) })
-}
-
-// cleanupKeepsRecords plants entries in a private directory and runs the
-// clean-up on it, itself or through a writable Open of a store.
-func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
-	dir := t.TempDir()
-	if viaOpen {
-		db, err := createStore(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeDB(t, db)
-	}
-	pd := openPrivateDir(t, dir, "x.db")
-	clean := func(l *slog.Logger) error {
-		if !viaOpen {
-			return pd.Clean(l)
-		}
-		o := storeOptions()
-		o.Logger = l
-		db, err := bolttable.Open(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o)
-		if err == nil {
-			closeDB(t, db)
-		}
-		return err
-	}
-	private := filepath.Join(dir, ".x.db.bolttable")
-	work := filepath.Join(private, "work")
-	outside := filepath.Join(dir, "outside")
-	if err := os.WriteFile(outside, []byte("kept"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"new-0123456789abcdef", "anything.tmp", "old-1"} {
-		if err := os.WriteFile(filepath.Join(work, name), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(work, "tree", "deeper"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "tree", "deeper", "f"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(filepath.Join(work, "fifo"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(24 * time.Hour)
-	var temps []string
-	for _, d := range []string{private, filepath.Join(private, "copies")} {
-		for range 2 {
-			p := filepath.Join(d, gofilesafe.TempName())
-			if err := os.WriteFile(p, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			temps = append(temps, p)
-		}
-		if err := os.Chtimes(temps[len(temps)-1], future, future); err != nil {
-			t.Fatal(err)
-		}
-	}
-	nonRegularTemp := filepath.Join(private, gofilesafe.TempName())
-	if err := os.Mkdir(nonRegularTemp, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	kept := map[string]string{
-		filepath.Join(private, "copies", "old-1"): "copy",
-		filepath.Join(private, "notes"):           "unknown",
-	}
-	if !viaOpen {
-		kept[filepath.Join(dir, "x.db")] = "rows"
-	}
-	for p, b := range kept {
-		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	workBefore, err := os.Stat(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rec, logger := newRecorder()
-	if err := clean(logger); err != nil {
-		t.Fatal(err)
-	}
-
-	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
-		t.Errorf("work/ holds %v (%v), want nothing", entries, err)
-	}
-	if workAfter, err := os.Stat(work); err != nil || !os.SameFile(workBefore, workAfter) {
-		t.Errorf("work/ is not the directory the open proved (%v)", err)
-	}
-	if b, err := os.ReadFile(outside); err != nil || string(b) != "kept" {
-		t.Errorf("the symlink's target holds %q (%v)", b, err)
-	}
-	for _, p := range temps {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("filesafe temporary %s kept (%v)", p, err)
-		}
-	}
-	for p, want := range kept {
-		if b, err := os.ReadFile(p); err != nil || string(b) != want {
-			t.Errorf("%s holds %q (%v), want %q", p, b, err, want)
-		}
-	}
-	if m := mode(t, nonRegularTemp); !m.IsDir() {
-		t.Errorf("the non-regular temporary is now %v", m)
-	}
-	records := rec.all()
-	if len(records) != 1 || records[0].Message != "bolttable.entry.left" || records[0].Level != slog.LevelWarn {
-		t.Fatalf("records %v, want one bolttable.entry.left warning", records)
-	}
-	if code := attrs(records[0])["code"]; code.String() != "directory" {
-		t.Errorf("code = %q, want directory", code)
-	}
-
-	t.Run("an entry that cannot be removed refuses with FileCleanup", func(t *testing.T) {
-		if err := os.WriteFile(filepath.Join(work, "stuck"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		restore := bolttable.SetRemoveWorkEntry(func(string) error { return syscall.EBUSY })
-		defer restore()
-		err := clean(slog.New(slog.DiscardHandler))
-		var fe *bolttable.FileError
-		if !errors.As(err, &fe) || fe.Check != bolttable.FileCleanup || !errors.Is(err, syscall.EBUSY) {
-			t.Errorf("err = %v, want a FileCleanup *FileError wrapping EBUSY", err)
-		}
-	})
-}
-
-func init() {
-	childActions["open-killed-after-link"] = func(path string) error {
-		bolttable.SetOpenStepHook(func(step string) error {
-			if step == "link" {
-				os.Exit(3)
-			}
-			return nil
-		})
-		s, err := newStoreSchema()
-		if err == nil {
-			_, err = createStore(context.Background(), path, s, storeOptions(), nil)
-		}
-		return err
-	}
-}
-
-func TestDataFileLinkedOnce(t *testing.T) {
-	t.Run("a crash between the link and the unlink", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "x.db")
-		cmd := exec.CommandContext(watchContext(t), os.Args[0])
-		cmd.Env = append(os.Environ(), childEnv+"=open-killed-after-link", childEnv+"_PATH="+path)
-		if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
-			t.Fatalf("the child ended %v: %s", err, out)
-		}
-		var st syscall.Stat_t
-		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 2 {
-			t.Fatalf("after the crash the data file has %d links (%v), want 2", st.Nlink, err)
-		}
-		waitForDeadHolder(t, path)
-		wantBirthRecords(t, path)
-		if err := syscall.Stat(path, &st); err != nil || st.Nlink != 1 {
-			t.Errorf("after the next open the data file has %d links (%v), want 1", st.Nlink, err)
-		}
-	})
-	dir := t.TempDir()
-	pd := openPrivateDir(t, dir, "x.db")
-	data := filepath.Join(dir, "x.db")
-	if err := os.WriteFile(data, []byte("rows"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(data, filepath.Join(dir, ".x.db.bolttable", "work", bolttable.FreshWorkName("new"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := pd.Clean(slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(data, &st); err != nil {
-		t.Fatal(err)
-	}
-	if st.Nlink != 1 {
-		t.Errorf("the data file has %d links, want 1", st.Nlink)
-	}
-	if b, err := os.ReadFile(data); err != nil || string(b) != "rows" {
-		t.Errorf("the data file holds %q (%v)", b, err)
-	}
-}
-
-// waitForDeadHolder waits until no process holds the engine lock on
-// path. A killed process's lock goes when its file's last
-// reference does, and its mapping holds one until every other reader of
-// its address space (a /proc reader) lets go, which can outlast its exit.
-func waitForDeadHolder(t *testing.T, path string) {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	deadline := time.Now().Add(watchdog)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the killed child's engine lock is still held at the watchdog: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// staged writes a work/ file of kind holding b and answers its name.
-func staged(t *testing.T, pd *bolttable.PrivateDir, kind, b string) string {
-	t.Helper()
-	name := bolttable.FreshWorkName(kind)
-	if err := pd.Work.WriteFile(name, []byte(b), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return name
-}
-
-func TestPublishNeverReplaces(t *testing.T) {
-	type target struct {
-		root     func(pd *bolttable.PrivateDir, anchor *os.Root) *os.Root
-		from     func(name string) string
-		to       string
-		dir      func(pd *bolttable.PrivateDir, anchor *os.Root) *os.Root
-		final    func(dir string) string
-		syncPath func(dir string) string
-		named    string // the *FileError's path of the published name
-	}
-	targets := map[string]target{
-		"a new store in the parent": {
-			root:     func(_ *bolttable.PrivateDir, a *os.Root) *os.Root { return a },
-			from:     func(n string) string { return filepath.Join(".x.db.bolttable", "work", n) },
-			to:       "x.db",
-			dir:      func(_ *bolttable.PrivateDir, a *os.Root) *os.Root { return a },
-			final:    func(d string) string { return filepath.Join(d, "x.db") },
-			syncPath: func(d string) string { return d },
-			named:    "",
-		},
-		"a copy in copies/": {
-			root:     func(pd *bolttable.PrivateDir, _ *os.Root) *os.Root { return pd.Root },
-			from:     func(n string) string { return filepath.Join("work", n) },
-			to:       filepath.Join("copies", "old-1"),
-			dir:      func(pd *bolttable.PrivateDir, _ *os.Root) *os.Root { return pd.Copies },
-			final:    func(d string) string { return filepath.Join(d, ".x.db.bolttable", "copies", "old-1") },
-			syncPath: func(d string) string { return filepath.Join(d, ".x.db.bolttable", "copies") },
-			named:    filepath.Join(".x.db.bolttable", "copies", "old-1"),
-		},
-	}
-	for name, tg := range targets {
-		t.Run(name+" is linked, synced and unlinked", func(t *testing.T) {
-			dir := t.TempDir()
-			pd := openPrivateDir(t, dir, "x.db")
-			anchor := openAnchor(t, dir)
-			work := staged(t, pd, "new", "bytes")
-			syncs := recordSyncs(t)
-			syncs.at = func(d string) {
-				if d != tg.syncPath(dir) {
-					return
-				}
-				if b, err := os.ReadFile(tg.final(dir)); err != nil || string(b) != "bytes" {
-					t.Errorf("synced %s before the name held the bytes (%q, %v)", d, b, err)
-				}
-			}
-			if err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work, slog.New(slog.DiscardHandler)); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Contains(syncs.synced(), tg.syncPath(dir)) {
-				t.Errorf("syncs %v lack %s", syncs.synced(), tg.syncPath(dir))
-			}
-			if m := mode(t, tg.final(dir)); m != 0o600 {
-				t.Errorf("published mode %v, want 0600", m)
-			}
-			if _, err := pd.Work.Lstat(work); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the work/ name stayed (%v)", err)
-			}
-		})
-
-		t.Run(name+" refuses a name another actor created", func(t *testing.T) {
-			dir := t.TempDir()
-			pd := openPrivateDir(t, dir, "x.db")
-			anchor := openAnchor(t, dir)
-			work := staged(t, pd, "new", "bytes")
-			restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", tg.final(dir)) })
-			defer restore()
-			err := bolttable.PublishNew(tg.root(pd, anchor), tg.from(work), tg.to, tg.dir(pd, anchor), pd.Work, slog.New(slog.DiscardHandler))
-			fileErr(t, err, bolttable.FileData, tg.named)
-			if !errors.Is(err, fs.ErrExist) {
-				t.Errorf("err = %v, want fs.ErrExist", err)
-			}
-			if b, err := os.ReadFile(tg.final(dir)); err != nil || string(b) != foreign {
-				t.Errorf("the other actor's file holds %q (%v)", b, err)
-			}
-			if err := pd.Clean(slog.New(slog.DiscardHandler)); err != nil {
-				t.Fatal(err)
-			}
-			if entries, err := os.ReadDir(filepath.Join(dir, ".x.db.bolttable", "work")); err != nil || len(entries) != 0 {
-				t.Errorf("the next clean-up left %v (%v)", entries, err)
-			}
-		})
-	}
-
-	t.Run("Open refuses a data name another actor created", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "x.db")
-		restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", path) })
-		t.Cleanup(restore)
-		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		restore()
-		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileData, "")
-		if !errors.Is(err, fs.ErrExist) {
-			t.Errorf("err = %v, want fs.ErrExist", err)
-		}
-		if b, err := os.ReadFile(path); err != nil || string(b) != foreign {
-			t.Errorf("the other actor's file holds %q (%v)", b, err)
-		}
-		if w := workEntries(t, path); len(w) != 1 {
-			t.Errorf("work/ holds %v, want the new store left for the next open", w)
-		}
-		db, err = bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		closeIfOpen(t, db)
-		if !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("Open of the other actor's file = %v, want ErrInvalidFile", err)
-		}
-	})
-}
-
-func TestReplaceSyncsBothDirectories(t *testing.T) {
-	setup := func(t *testing.T) (dir string, pd *bolttable.PrivateDir, anchor *os.Root, from string) {
-		t.Helper()
-		dir = t.TempDir()
-		pd = openPrivateDir(t, dir, "x.db")
-		anchor = openAnchor(t, dir)
-		if err := os.WriteFile(filepath.Join(dir, "x.db"), []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return dir, pd, anchor, filepath.Join(".x.db.bolttable", "work", staged(t, pd, "compact", "new"))
-	}
-	holdsNew := func(t *testing.T, dir string) {
-		t.Helper()
-		if b, err := os.ReadFile(filepath.Join(dir, "x.db")); err != nil || string(b) != "new" {
-			t.Errorf("the data path holds %q (%v), want the new file", b, err)
-		}
-	}
-
-	t.Run("both directories synced after the rename", func(t *testing.T) {
-		dir, pd, anchor, from := setup(t)
-		syncs := recordSyncs(t)
-		syncs.at = func(string) { holdsNew(t, dir) }
-		rec, logger := newRecorder()
-		if err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, logger); err != nil {
-			t.Fatal(err)
-		}
-		work := filepath.Join(dir, ".x.db.bolttable", "work")
-		if got := syncs.synced(); !slices.Equal(got, []string{dir, work}) {
-			t.Errorf("syncs %v, want the parent then work/", got)
-		}
-		if r := rec.all(); len(r) != 0 {
-			t.Errorf("logged %v", r)
-		}
-	})
-
-	t.Run("a failed parent sync answers FileSync after the rename", func(t *testing.T) {
-		dir, pd, anchor, from := setup(t)
-		syncs := recordSyncs(t)
-		syncs.fail[dir] = syscall.EIO
-		err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, slog.New(slog.DiscardHandler))
-		fileErr(t, err, bolttable.FileSync, "")
-		if !errors.Is(err, syscall.EIO) {
-			t.Errorf("err = %v, want EIO", err)
-		}
-		holdsNew(t, dir)
-	})
-
-	t.Run("a failed work sync is logged and refuses nothing", func(t *testing.T) {
-		dir, pd, anchor, from := setup(t)
-		syncs := recordSyncs(t)
-		syncs.fail[filepath.Join(dir, ".x.db.bolttable", "work")] = syscall.EIO
-		rec, logger := newRecorder()
-		if err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, logger); err != nil {
-			t.Fatal(err)
-		}
-		holdsNew(t, dir)
-		r := rec.all()
-		if len(r) != 1 || r[0].Message != "bolttable.work.sync_failed" || r[0].Level != slog.LevelWarn {
-			t.Fatalf("records %v, want one bolttable.work.sync_failed warning", r)
-		}
-		if et := attrs(r[0])["error_type"]; et.String() != "FileError" {
-			t.Errorf("error_type = %q, want FileError", et)
-		}
-	})
-
-	t.Run("a failed rename answers FileReplace", func(t *testing.T) {
-		dir, pd, anchor, _ := setup(t)
-		err := bolttable.PublishReplace(anchor, filepath.Join(".x.db.bolttable", "work", "absent"), "x.db", pd.Work, slog.New(slog.DiscardHandler))
-		fileErr(t, err, bolttable.FileReplace, "")
-		if b, err := os.ReadFile(filepath.Join(dir, "x.db")); err != nil || string(b) != "old" {
-			t.Errorf("the data path holds %q (%v), want the old file", b, err)
-		}
-	})
-}
-
-func init() {
-	storedBytesCases = append(storedBytesCases,
-		storedBytesCase{"the clean-up's left entry line", func(t *testing.T, marker string, logger *slog.Logger) error {
-			dir := filepath.Join(t.TempDir(), marker)
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			pd := openPrivateDir(t, dir, marker+".db")
-			if err := pd.Root.Mkdir(gofilesafe.TempName(), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			err := pd.Clean(logger)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return nil
-		}},
-		storedBytesCase{"the work/ sync failure line", func(t *testing.T, marker string, logger *slog.Logger) error {
-			dir := filepath.Join(t.TempDir(), marker)
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			pd := openPrivateDir(t, dir, "x.db")
-			if err := os.WriteFile(filepath.Join(dir, "x.db"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			from := filepath.Join(".x.db.bolttable", "work", staged(t, pd, "compact", "new"))
-			syncs := recordSyncs(t)
-			syncs.fail[filepath.Join(dir, ".x.db.bolttable", "work")] = errors.New("sync of " + marker + " failed")
-			return bolttable.PublishReplace(openAnchor(t, dir), from, "x.db", pd.Work, logger)
-		}},
-	)
-}
-
-func TestPublicationFaultSkipsSyncs(t *testing.T) {
-	publishAll := func(t *testing.T) {
-		t.Helper()
-		dir := t.TempDir()
-		pd := openPrivateDir(t, dir, "x.db")
-		anchor := openAnchor(t, dir)
-		from := filepath.Join(".x.db.bolttable", "work", staged(t, pd, "new", "bytes"))
-		if err := bolttable.PublishNew(anchor, from, "x.db", anchor, pd.Work, slog.New(slog.DiscardHandler)); err != nil {
-			t.Fatal(err)
-		}
-		from = filepath.Join(".x.db.bolttable", "work", staged(t, pd, "compact", "new"))
-		if err := bolttable.PublishReplace(anchor, from, "x.db", pd.Work, slog.New(slog.DiscardHandler)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	syncs := recordSyncs(t)
-	restore := bolttabletest.SkipPublicationSyncs()
-	t.Cleanup(restore)
-	publishAll(t)
-	restore()
-	if got := syncs.synced(); len(got) != 0 {
-		t.Errorf("under the fault both publications synced %v", got)
-	}
-	publishAll(t)
-	if got := len(syncs.synced()); got != 3 {
-		t.Errorf("after restore %d syncs, want 3: the new name's parent, the replaced name's parent and work/ (filesafe syncs each private folder's parent at the open)", got)
-	}
-}
-
-func TestSwappedLeafKeepsItsTarget(t *testing.T) {
+func TestPrivateDirIsMadeForItsOwner(t *testing.T) {
 	path := newStore(t)
+	for _, dir := range []string{privateOf(path), workOf(path), copiesOf(path)} {
+		if m := mode(t, dir); m.Perm() != 0o700 {
+			t.Errorf("%s has mode %v, want 0700", dir, m)
+		}
+	}
+	// One that is there keeps its rights: they are the choice of whoever runs
+	// the machine, and never a reason to refuse.
+	if err := errors.Join(os.Chmod(privateOf(path), 0o777), os.Chmod(copiesOf(path), 0o755), os.Chmod(path, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	rec, logger := newRecorder()
+	o := storeOptions()
+	o.Logger = logger
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+	if err != nil {
+		t.Fatalf("Open with wide rights = %v", err)
+	}
+	closeDB(t, db)
+	if m := mode(t, copiesOf(path)); m.Perm() != 0o755 {
+		t.Errorf("copies/ has mode %v, want it left at 0755", m)
+	}
+	warned := 0
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.file.readable_by_all" {
+			warned++
+		}
+	}
+	if warned != 1 {
+		t.Errorf("%d warnings of a data file every user can read, want one", warned)
+	}
+}
+
+func TestPrivateDirRefuses(t *testing.T) {
+	for _, part := range []string{"", "work", "copies"} {
+		for name, plant := range map[string]func(at string) error{
+			"a link": func(at string) error { return os.Symlink(t.TempDir(), at) },
+			"a file": func(at string) error { return os.WriteFile(at, nil, 0o600) },
+		} {
+			t.Run(name+" at "+part, func(t *testing.T) {
+				path := newStore(t)
+				at := filepath.Join(privateOf(path), part)
+				if err := errors.Join(os.RemoveAll(at), plant(at)); err != nil {
+					t.Fatal(err)
+				}
+				before := fileBytes(t, path)
+				db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+				closeIfOpen(t, db)
+				fileErr(t, err, bolttable.FilePrivateDir, filepath.Base(at))
+				wantBytes(t, path, before)
+			})
+		}
+	}
+}
+
+// TestOpenEmptiesWork: work/ is emptied by a writable open, with links removed
+// as links, and nothing else beside the store is touched.
+func TestOpenEmptiesWork(t *testing.T) {
+	path := newStore(t)
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := errors.Join(os.WriteFile(outside, []byte("x"), 0o600), os.Symlink(outside, filepath.Join(workOf(path), "link")),
+		os.MkdirAll(filepath.Join(workOf(path), "deep", "er"), 0o700), os.WriteFile(filepath.Join(workOf(path), "next-1"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	plant(t, copiesOf(path), "old-1")
-	private := privateOf(path)
-	work := filepath.Join(private, "work")
-	t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
-		if rel != work {
-			return
-		}
-		if err := os.Rename(filepath.Join(private, "work"), filepath.Join(private, "moved")); err != nil {
-			t.Error(err)
-		}
-		if err := os.Symlink("copies", filepath.Join(private, "work")); err != nil {
-			t.Error(err)
-		}
-	}))
+	plant(t, privateOf(path), "notes")
+	db := openStore(t, path)
+	closeDB(t, db)
+	if got := names(t, workOf(path)); len(got) != 0 {
+		t.Errorf("work/ holds %v", got)
+	}
+	if !slices.Equal(names(t, copiesOf(path)), []string{"old-1"}) || !slices.Contains(names(t, privateOf(path)), "notes") {
+		t.Error("the clean-up took something that is not in work/")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("a link in work/ was followed: %v", err)
+	}
+	plant(t, workOf(path), "stuck")
+	t.Cleanup(bolttable.SetRemoveWorkEntry(func(string) error { return syscall.EBUSY }))
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 	closeIfOpen(t, db)
-	if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || !errors.Is(err, gofilesafe.ErrRaced) {
-		t.Errorf("Open = %v, want a FilePrivateDir refusal of the swapped work/", err)
+	fileErr(t, err, bolttable.FileCleanup, "stuck")
+	if !errors.Is(err, syscall.EBUSY) {
+		t.Errorf("err = %v, want EBUSY", err)
 	}
-	if got := names(t, copiesOf(path)); !slices.Equal(got, []string{"old-1"}) {
-		t.Errorf("copies/ holds %v, want the copy kept", got)
+}
+
+// TestNewStoreNeverReplaces: a file somebody else puts at the path while the
+// store is built stays, and the open is refused.
+func TestNewStoreNeverReplaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	t.Cleanup(bolttable.SetPublishHook(func(string) { plant(t, filepath.Dir(path), "x.db") }))
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	closeIfOpen(t, db)
+	fileErr(t, err, bolttable.FileData, "x.db")
+	if !errors.Is(err, fs.ErrExist) || string(fileBytes(t, path)) != "x.db" {
+		t.Errorf("err = %v, want fs.ErrExist and the other file kept", err)
+	}
+}
+
+// TestSyncFailures: a folder that cannot be synced refuses the open, and what
+// is at the path is the whole old or the whole new file.
+func TestSyncFailures(t *testing.T) {
+	for _, dir := range []string{"copies", ""} {
+		t.Run("syncing "+dir, func(t *testing.T) {
+			path := newStore(t)
+			at := filepath.Dir(path)
+			if dir != "" {
+				at = copiesOf(path)
+			}
+			armed := false
+			t.Cleanup(bolttable.SetPublishHook(func(string) { armed = true }))
+			t.Cleanup(bolttable.SetSyncDir(func(d string) error {
+				if armed && d == at {
+					return syscall.EIO
+				}
+				return nil
+			}))
+			err := rewrite(t, path, nil)
+			fileErr(t, err, bolttable.FileSync, filepath.Base(at))
+			if !errors.Is(err, syscall.EIO) {
+				t.Errorf("err = %v, want EIO", err)
+			}
+			armed = false
+			bolttable.SetPublishHook(nil)
+			closeDB(t, openStore(t, path))
+		})
 	}
 }

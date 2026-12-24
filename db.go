@@ -88,9 +88,8 @@ type DB struct {
 	damagedFile string   // where the damaged records the update left out are
 	app         string   // Options.App
 	restore     *RestoreInfo
-	restoring   sync.Mutex  // one PlaceRestore or CancelRestore at a time
-	damaged     int         // how many
-	reach       []PathReach // what the open's reach checks answered
+	restoring   sync.Mutex // one PlaceRestore or CancelRestore at a time
+	damaged     int        // how many
 	writer      writer
 	handle
 	crashed atomic.Bool // a crash runs: deliveries not yet started run nothing

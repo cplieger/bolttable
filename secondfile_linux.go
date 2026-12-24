@@ -61,7 +61,7 @@ func (op *opening) replace(p *plan) error {
 	if err != nil {
 		return fileError(FilePrivateDir, op.priv.work.path(name), err)
 	}
-	reach, err := ownerOnly(op.logger, f, "data")
+	err = ownerOnly(op.logger, f)
 	if err == nil {
 		err = lockData(f, true)
 	}
@@ -110,7 +110,6 @@ func (op *opening) replace(p *plan) error {
 	swapped = true
 	old := op.engine
 	op.engine, op.ef = e, f
-	op.noteReach("data", reach)
 	if op.file != nil { // the replaced file, which did not open
 		closeDescriptor(op.file)
 		op.file = nil
@@ -207,14 +206,14 @@ func (op *opening) swapIn(name string) (string, error) {
 	case err != nil:
 		return "", fileError(FileData, op.abs, err)
 	default:
-		if err := linkNew(anchor, op.base, filepath.Join(private, copiesDir, old), op.priv.copies, op.logger); err != nil {
+		if err := linkNew(anchor, op.base, filepath.Join(private, copiesDir, old), op.priv.copies); err != nil {
 			return "", err
 		}
 	}
 	if err := at("rename"); err != nil {
 		return "", err
 	}
-	if err := publishReplace(anchor, filepath.Join(private, workDir, name), op.base, op.priv.work, op.logger); err != nil {
+	if err := publishReplace(anchor, filepath.Join(private, workDir, name), op.base); err != nil {
 		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace {
 			if old != "" {
 				_ = op.priv.copies.Remove(old)
@@ -254,7 +253,7 @@ func (op *opening) dropAlias() error {
 		if err := op.priv.copies.Remove(c.name); err != nil {
 			return fileError(FileCleanup, op.priv.copies.path(c.name), err)
 		}
-		if err := syncDir(op.priv.copies, op.logger); err != nil {
+		if err := syncDir(op.priv.copies); err != nil {
 			return err
 		}
 	}

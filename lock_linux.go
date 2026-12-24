@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
-	"github.com/cplieger/bolttable/v2/internal/ownedfile"
-	"github.com/cplieger/go/filesafe"
 	"golang.org/x/sys/unix"
 )
+
+// lockEvery is how long a waiting lock call pauses between two tries: a
+// blocking flock could not be ended by a context.
+const lockEvery = 20 * time.Millisecond
 
 // lockPath applies the path rules, opens the parent directory as the
 // anchor and takes the lease through it, waiting until ctx ends when wait
@@ -21,133 +26,107 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 	if err != nil {
 		return nil, err
 	}
-	name, lock := filepath.Base(abs)+lockSuffix, abs+lockSuffix
+	name := filepath.Base(abs) + lockSuffix
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileLock, lock, err)
+		return nil, fileError(FileLock, abs+lockSuffix, err)
 	}
-	var lease *filesafe.Lease
-	if wait {
-		lease, err = filesafe.AcquireLeaseInRoot(ctx, anchor, name)
-	} else {
-		lease, err = filesafe.TryLeaseInRoot(anchor, name)
-	}
+	f, err := openFile(anchor, name, os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		_ = anchor.Close()
-		return nil, leaseError(ctx, lock, err)
+		return nil, fileError(FileLock, abs+lockSuffix, err)
 	}
-	return &Lock{path: abs, anchor: anchor, lease: lease, logger: openLogger(logger, "")}, nil
-}
-
-// leaseError translates filesafe's answer at the boundary: contention
-// becomes ErrLocked, a wait the context ended stays joined with its error,
-// a context already done at the call is that context's error, and every
-// other refusal of the lock file name is a *FileError.
-func leaseError(ctx context.Context, path string, err error) error {
-	switch {
-	case errors.Is(err, filesafe.ErrLeaseHeld), errors.Is(err, filesafe.ErrRaced):
-		return fmt.Errorf("%w (%s): %w", ErrLocked, path, err)
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return err
-	}
-	return fileError(FileLock, path, err)
-}
-
-// openDataFile opens the data file name in dir through the opened-handle
-// check, logs who else can reach it through l and answers that reach. A
-// refusal, a missing file and any other failure are a *FileError with
-// FileData; the file is left as it was.
-func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File, *filesafe.Reach, error) {
-	f, err := ownedfile.Open(dir, name, flag)
-	if err != nil {
-		var refused *ownedfile.Error
-		if errors.As(err, &refused) && refused.Check == ownedfile.CheckBaseName {
-			return nil, nil, fmt.Errorf("%w: the data file's name is not one base name", ErrMisuse)
+	for err = flock(f, unix.LOCK_EX); wait && errors.Is(err, unix.EWOULDBLOCK) && ctx.Err() == nil; err = flock(f, unix.LOCK_EX) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(lockEvery):
 		}
-		return nil, nil, fileError(FileData, filepath.Join(dir.Name(), name), err)
 	}
-	return f, warnReach(l, f, "data", false), nil
+	if err == nil {
+		return &Lock{path: abs, anchor: anchor, file: f, logger: openLogger(logger, "")}, nil
+	}
+	_, _ = f.Close(), anchor.Close()
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w (%s): %w", ErrLocked, abs+lockSuffix, ctx.Err())
+		}
+		return nil, fmt.Errorf("%w (%s)", ErrLocked, abs+lockSuffix)
+	}
+	return nil, fileError(FileLock, abs+lockSuffix, err)
 }
 
-// warnReach logs who besides its owner can reach the file f is open on,
-// named by file, as a warning, never a refusal, and answers that reach; a
-// reach it cannot read, or none beside a mode not stored, is unproven.
-func warnReach(l *slog.Logger, f *os.File, file string, notStored bool) *filesafe.Reach {
-	reach, err := reachOf(f)
-	if err != nil || (reach == nil && notStored) {
-		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
+func flock(f *os.File, how int) error {
+	for {
+		if err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB); !errors.Is(err, unix.EINTR) {
+			return err
+		}
 	}
-	return logReach(l, file, reach)
 }
 
-// leaseReach logs who besides its owner can reach the lock file, judged
-// on the descriptor the lease holds, and answers that reach; one it cannot
-// read is unproven.
-func (l *Lock) leaseReach(lg *slog.Logger) *filesafe.Reach {
-	reach, err := leaseReachOf(l.lease)
-	if err != nil {
-		reach = &filesafe.Reach{Kind: filesafe.ReachUnproven}
-	}
-	return logReach(lg, "lock", reach)
-}
-
-func logReach(l *slog.Logger, file string, reach *filesafe.Reach) *filesafe.Reach {
-	if reach != nil {
-		eventFileReachable.log(l, file, reach.String())
-	}
-	return reach
-}
-
-// The grant values of health's data_reach_wide code, in the order
-// https://github.com/cplieger/go/blob/dev/health/docs/conditions.md gives.
-const (
-	grantGroup, grantOther                        = "group", "other"
-	grantACLUser, grantACLGroup, grantACLEveryone = "acl_user", "acl_group", "acl_everyone"
-	grantUnproven                                 = "unproven"
-)
-
-// grantOf is health's data_reach_wide grant for reach, as PathReach says.
-func grantOf(reach *filesafe.Reach) string {
-	const (
-		mode = filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits
-		list = filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup | filesafe.PrincipalOwningGroup | filesafe.PrincipalEveryone
-	)
-	p := reach.Principals
-	switch {
-	case reach.Kind == filesafe.ReachUnproven, p == 0, p&^(mode|list) != 0, p&mode != 0 && p&list != 0:
-		return grantUnproven
-	case p&filesafe.PrincipalOtherBits != 0:
-		return grantOther
-	case p&filesafe.PrincipalGroupBits != 0:
-		return grantGroup
-	case p&filesafe.PrincipalEveryone != 0:
-		return grantACLEveryone
-	case p&(filesafe.PrincipalNamedGroup|filesafe.PrincipalOwningGroup) != 0:
-		return grantACLGroup
-	}
-	return grantACLUser
-}
-
-// enforceMode is filesafe.EnforceMode; tests replace it.
-var enforceMode = filesafe.EnforceMode
-
-// reachOf and leaseReachOf are filesafe's reach probes; tests replace them.
+// What openFile refuses.
 var (
-	reachOf      = filesafe.ReachOf
-	leaseReachOf = (*filesafe.Lease).Reach
+	errLink       = errors.New("a symbolic link")
+	errNotRegular = errors.New("not a regular file")
+	errNotFolder  = errors.New("not a directory")
 )
 
-// ownerOnly requests mode 0600 for the new file f, logs who else can
-// still reach it, named by file, and answers that reach. A mode the
-// filesystem did not store, or a chmod it answered EPERM, is reported,
-// never refused.
-func ownerOnly(l *slog.Logger, f *os.File, file string) (*filesafe.Reach, error) {
-	_, err := enforceMode(f, 0o600)
-	notStored := errors.Is(err, filesafe.ErrModeNotStored) || errors.Is(err, unix.EPERM)
-	if err != nil && !notStored {
+// openFile opens the regular file name in dir, made at 0600 with O_CREATE. A
+// link is refused: an update puts a file in the name's place, and that would
+// replace the link, not the file it leads to.
+func openFile(dir *os.Root, name string, flag int) (*os.File, error) {
+	named, err := dir.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && flag&os.O_CREATE != 0:
+	case err != nil:
+		return nil, err
+	case named.Mode()&fs.ModeSymlink != 0:
+		return nil, errLink
+	case !named.Mode().IsRegular():
+		return nil, errNotRegular
+	}
+	f, err := dir.OpenFile(name, flag, 0o600)
+	if err != nil {
 		return nil, err
 	}
-	return warnReach(l, f, file, notStored), nil
+	fi, err := f.Stat()
+	if err == nil && (!fi.Mode().IsRegular() || named != nil && !os.SameFile(named, fi)) {
+		err = errNotRegular
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// openDataFile opens the data file name in dir and warns when every user of
+// the machine can read it. A refusal, a missing file and any other failure are
+// a *FileError with FileData; the file is left as it was.
+func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File, error) {
+	f, err := openFile(dir, name, flag)
+	if err != nil {
+		return nil, fileError(FileData, filepath.Join(dir.Name(), name), err)
+	}
+	warnReadable(l, f)
+	return f, nil
+}
+
+// warnReadable logs that every user of the machine can read f. Whom the
+// group or an access list lets in is the choice of whoever runs the machine.
+func warnReadable(l *slog.Logger, f *os.File) {
+	if fi, err := f.Stat(); err == nil && fi.Mode().Perm()&0o004 != 0 {
+		eventFileReadable.log(l, f.Name())
+	}
+}
+
+// ownerOnly gives the new file f to its owner alone, as far as the disk stores
+// that; one that does not is warned of, never refused.
+func ownerOnly(l *slog.Logger, f *os.File) error {
+	if err := f.Chmod(0o600); err != nil && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errors.ErrUnsupported) {
+		return err
+	}
+	warnReadable(l, f)
+	return nil
 }
 
 // releaseEngineFile unlocks and closes f, the descriptor an abandoned
@@ -169,7 +148,7 @@ func lockData(f *os.File, exclusive bool) error {
 	if exclusive {
 		how = unix.LOCK_EX
 	}
-	err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB)
+	err := flock(f, how)
 	switch {
 	case err == nil:
 		return nil
@@ -177,4 +156,19 @@ func lockData(f *os.File, exclusive bool) error {
 		return fmt.Errorf("%w: another program has %s open", ErrLocked, f.Name())
 	}
 	return fileError(FileData, f.Name(), err)
+}
+
+// syncDir makes dir's entries durable. Some file systems, mostly over a
+// network, have no sync for a folder; nothing more can be done there. Tests
+// replace it.
+var syncDir = func(dir dirRoot) error {
+	f, err := dir.Open(".")
+	if err == nil {
+		err = f.Sync()
+		_ = f.Close()
+	}
+	if err == nil || errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return fileError(FileSync, dir.path("."), err)
 }

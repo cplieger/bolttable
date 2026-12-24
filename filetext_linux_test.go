@@ -30,7 +30,7 @@ func TestOpenSaysWhatIsWrong(t *testing.T) {
 		is   error
 	}{
 		{"none/a.db", []string{at("none/a.db.lock"), "no such file"}, fs.ErrNotExist},
-		{"folder.db", []string{"data path refused", "directory"}, bolttable.ErrFileRefused},
+		{"folder.db", []string{"data path refused", "not a regular file"}, bolttable.ErrFileRefused},
 		{"text.db", []string{"not a valid store file"}, bolttable.ErrInvalidFile},
 		{"link.db", []string{"a symbolic link"}, bolttable.ErrFileRefused},
 		{"lost.db", []string{"it is gone and its copies are in " + at(".lost.db.bolttable/copies")}, fs.ErrNotExist},

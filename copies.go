@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -41,12 +40,8 @@ type Copy struct {
 }
 
 // Copies lists livePath's copies, highest N first. It needs no lease and
-// creates nothing; a file with no private directory answers none. It warns
-// logger of who else can reach the private directory and copies/, a nil one
-// resolved to slog.Default at each call.
-func Copies(livePath string, logger *slog.Logger) ([]Copy, error) {
-	return listCopies(livePath, openLogger(logger, ""))
-}
+// creates nothing; a file with no private directory answers none.
+func Copies(livePath string) ([]Copy, error) { return listCopies(livePath) }
 
 // parseCopyName parses name exactly as old-<n>, n a decimal from 1 with no
 // leading zero.

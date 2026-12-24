@@ -25,18 +25,6 @@ type Report struct {
 	// Restore is the last restore: this open's, or an earlier one's; nil when
 	// there was none.
 	Restore *RestoreInfo
-	// Reach lists the private directory, the lock file and the data file
-	// whose reach is wider than their owner's, or unproven.
-	Reach []PathReach
-}
-
-// PathReach is one store path whose reach is wider than its owner's, or
-// unproven. It names no path and no principal beyond its kind. Grant is
-// health's data_reach_wide grant: the reach's widest class in health's
-// order, or unproven.
-type PathReach struct {
-	PathKind string // "directory" (the private directory), "lock" or "data"
-	Grant    string // group, other, acl_user, acl_group, acl_everyone or unproven
 }
 
 // Report reads what the open found and did, and what is still to fill.
@@ -51,6 +39,6 @@ func (db *DB) Report(ctx context.Context) (Report, error) {
 
 func (db *DB) buildReport(tx *ReadTx) Report {
 	return Report{
-		New: db.isNew, Restore: db.restore, Copy: db.copy, Damaged: db.damaged, DamagedFile: db.damagedFile, Emptied: slices.Clone(db.emptied), ToFill: toFill(tx.tx), Reach: slices.Clone(db.reach),
+		New: db.isNew, Restore: db.restore, Copy: db.copy, Damaged: db.damaged, DamagedFile: db.damagedFile, Emptied: slices.Clone(db.emptied), ToFill: toFill(tx.tx),
 	}
 }

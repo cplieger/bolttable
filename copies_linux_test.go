@@ -177,7 +177,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 		}
 		at[n] = mt.UTC()
 	}
-	got, err := bolttable.Copies(path, nil)
+	got, err := bolttable.Copies(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,28 +191,12 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	}
 	t.Run("a path with no private directory", func(t *testing.T) {
 		dir := t.TempDir()
-		got, err := bolttable.Copies(filepath.Join(dir, "x.db"), nil)
+		got, err := bolttable.Copies(filepath.Join(dir, "x.db"))
 		if err != nil || len(got) != 0 {
 			t.Errorf("Copies = %v, %v, want none", got, err)
 		}
 		if n := names(t, dir); len(n) != 0 {
 			t.Errorf("Copies created %v", n)
-		}
-	})
-	t.Run("a copies directory gone after its check", func(t *testing.T) {
-		path := newStore(t)
-		plant(t, copiesOf(path), "old-1")
-		gone := copiesOf(path)
-		t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
-			if rel == gone {
-				if err := os.RemoveAll(copiesOf(path)); err != nil {
-					t.Error(err)
-				}
-			}
-		}))
-		got, err := bolttable.Copies(path, nil)
-		if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || len(got) != 0 {
-			t.Errorf("Copies = %v, %v, want no copy and a *FileError for the private directory", got, err)
 		}
 	})
 }

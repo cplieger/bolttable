@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	gofilesafe "github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 )
 
@@ -527,7 +526,7 @@ func TestOpenLeavesNeighbourStores(t *testing.T) {
 		}
 		closeDB(t, db)
 	}
-	if err := os.WriteFile(filepath.Join(dir, gofilesafe.TempName()), []byte("temp"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "another.tmp"), []byte("temp"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, dir)

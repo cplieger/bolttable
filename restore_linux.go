@@ -35,7 +35,7 @@ func (db *DB) PlaceRestore(ctx context.Context, from string) (StoreContents, err
 	defer db.leave(h)
 	db.restoring.Lock()
 	defer db.restoring.Unlock()
-	return placeRestore(ctx, db.lock, from, db.schema, db.writer.logger)
+	return placeRestore(ctx, db.lock, from, db.schema)
 }
 
 // CancelRestore takes back a copy laid ready, and answers whether there was
@@ -44,13 +44,13 @@ func (db *DB) CancelRestore() (bool, error) {
 	db.restoring.Lock()
 	defer db.restoring.Unlock()
 	was := false
-	err := db.lock.private(db.writer.logger, func(p *privateDir) error {
+	err := db.lock.private(func(p *privateDir) error {
 		r, err := readRestore(p)
 		if err != nil || r == nil || r.State != RestoreWaiting {
 			return err
 		}
 		was = true
-		return p.endRestore(nil, db.writer.logger)
+		return p.endRestore(nil)
 	})
 	return was, err
 }
@@ -61,7 +61,7 @@ func (db *DB) LastRestore() (*RestoreInfo, error) {
 	db.restoring.Lock()
 	defer db.restoring.Unlock()
 	var r *RestoreInfo
-	err := db.lock.private(db.writer.logger, func(p *privateDir) (err error) { r, err = readRestore(p); return err })
+	err := db.lock.private(func(p *privateDir) (err error) { r, err = readRestore(p); return err })
 	return r, err
 }
 
@@ -79,7 +79,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 		}
 		defer func() { _ = o.Lock.Release() }()
 	}
-	if _, err := placeRestore(ctx, o.Lock, from, s, openLogger(o.Logger, o.Name)); err != nil {
+	if _, err := placeRestore(ctx, o.Lock, from, s); err != nil {
 		return Report{}, err
 	}
 	db, err := Open(ctx, path, s, o)
@@ -114,8 +114,8 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 	}
 	defer lock.unadopt()
 	lg := lock.logger
-	err = lock.private(lg, func(p *privateDir) error {
-		all, err := listCopies(lock.path, quiet)
+	err = lock.private(func(p *privateDir) error {
+		all, err := listCopies(lock.path)
 		if err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 // markCopy writes the copy mark into the store file name in work, so the
 // program that opens it calls its Options.Restored, as for any copy.
 func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
-	f, _, err := openDataFile(work.Root, name, os.O_RDWR, lg)
+	f, err := openDataFile(work.Root, name, os.O_RDWR, lg)
 	if err != nil {
 		return err
 	}
@@ -163,7 +163,7 @@ func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
 	})
 }
 
-func placeRestore(ctx context.Context, l *Lock, from string, s *Schema, lg *slog.Logger) (c StoreContents, err error) {
+func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c StoreContents, err error) {
 	abs, err := storePath(from, false)
 	if err != nil {
 		return c, err
@@ -189,7 +189,7 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema, lg *slog
 	if n := c.Damaged(); n > 0 {
 		return c, fmt.Errorf("%w: %s holds %s", ErrCorrupt, abs, plural(n, "damaged record"))
 	}
-	return c, l.private(lg, func(p *privateDir) error {
+	return c, l.private(func(p *privateDir) error {
 		dir, err := os.OpenRoot(filepath.Dir(abs))
 		if err != nil {
 			return fileError(FileCopy, abs, err)
@@ -203,7 +203,7 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema, lg *slog
 		if err := p.root.Rename(filepath.Join(workDir, name), restoreData); err != nil {
 			return fileError(FileCopy, p.root.path(restoreData), err)
 		}
-		return p.note(&RestoreInfo{State: RestoreWaiting, From: abs, Placed: time.Now().UTC().Truncate(time.Second)}, lg)
+		return p.note(&RestoreInfo{State: RestoreWaiting, From: abs, Placed: time.Now().UTC().Truncate(time.Second)})
 	})
 }
 
@@ -246,8 +246,8 @@ func (u untilDone) Read(b []byte) (int, error) {
 }
 
 // private runs fn over the opened private directory of l's path.
-func (l *Lock) private(lg *slog.Logger, fn func(p *privateDir) error) error {
-	p, err := openPrivateDir(l.anchor, filepath.Base(l.path), lg)
+func (l *Lock) private(fn func(p *privateDir) error) error {
+	p, err := openPrivateDir(l.anchor, filepath.Base(l.path))
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func readRestore(p *privateDir) (*RestoreInfo, error) {
 }
 
 // note writes r as what is known of the last restore, durably.
-func (p *privateDir) note(r *RestoreInfo, lg *slog.Logger) error {
+func (p *privateDir) note(r *RestoreInfo) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -296,29 +296,29 @@ func (p *privateDir) note(r *RestoreInfo, lg *slog.Logger) error {
 	if err != nil {
 		return fileError(FileCopy, p.root.path(restoreNote), err)
 	}
-	return syncDir(p.root, lg)
+	return syncDir(p.root)
 }
 
 // endRestore notes r, or forgets the restore for a nil r, and then removes the
 // copy laid ready: in this order a power cut never makes a restore that was
 // done look like one that failed.
-func (p *privateDir) endRestore(r *RestoreInfo, lg *slog.Logger) error {
+func (p *privateDir) endRestore(r *RestoreInfo) error {
 	if r != nil {
-		if err := p.note(r, lg); err != nil {
+		if err := p.note(r); err != nil {
 			return err
 		}
 	} else {
 		if err := p.root.Remove(restoreNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileError(FileCopy, p.root.path(restoreNote), err)
 		}
-		if err := syncDir(p.root, lg); err != nil {
+		if err := syncDir(p.root); err != nil {
 			return err
 		}
 	}
 	if err := p.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fileError(FileCopy, p.root.path(restoreData), err)
 	}
-	return syncDir(p.root, lg)
+	return syncDir(p.root)
 }
 
 // waitingRestore answers the restore this open is to apply, nil for none. One
@@ -337,7 +337,7 @@ func (op *opening) waitingRestore() (*RestoreInfo, error) {
 	}
 	if age := time.Since(r.Placed); age > restoreWait || age < -time.Minute {
 		r.State, r.Problem = RestoreExpired, "no start came within 15 minutes; lay the copy ready again"
-		return nil, op.priv.endRestore(r, op.logger)
+		return nil, op.priv.endRestore(r)
 	}
 	return r, nil
 }
@@ -364,7 +364,7 @@ func (op *opening) restored(r *RestoreInfo) error {
 	if err != nil {
 		r.State, r.Problem = RestoreFailed, err.Error()
 	}
-	if nerr := op.priv.endRestore(r, op.logger); nerr != nil {
+	if nerr := op.priv.endRestore(r); nerr != nil {
 		return errors.Join(err, nerr)
 	}
 	switch {

@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 )
 
@@ -14,12 +13,10 @@ type logEvent int
 
 const (
 	eventCallbackPanicked logEvent = iota
-	eventEntryLeft
-	eventWorkSyncFailed
 	eventEngineFileReopened
 	eventPanicHandlerPanicked
 	eventFenceCauseDropped
-	eventFileReachable
+	eventFileReadable
 	eventCount
 )
 
@@ -34,21 +31,18 @@ type logEventRow struct {
 // fieldCode is the field that names an event's cause, a word from a
 // closed set; fieldLabel carries a call's operation label.
 const (
-	fieldCode      = "code"
-	fieldLabel     = "label"
-	fieldErrorType = "error_type"
+	fieldCode  = "code"
+	fieldLabel = "label"
 )
 
 // logEvents is every event's row; an event with no row has an empty name,
 // which the test refuses.
 var logEvents = [eventCount]logEventRow{
 	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
-	eventEntryLeft:            {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventWorkSyncFailed:       {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{fieldErrorType}},
 	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
 	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
 	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventFileReachable:        {name: "bolttable.file.reachable", level: slog.LevelWarn, fields: []string{"file", "reach"}},
+	eventFileReadable:         {name: "bolttable.file.readable_by_all", level: slog.LevelWarn, fields: []string{"file"}},
 }
 
 // log writes the event with one value per field, in the table's order.
@@ -63,21 +57,4 @@ func (e logEvent) log(l *slog.Logger, values ...string) {
 		attrs = append(attrs, slog.String(f, v))
 	}
 	l.LogAttrs(context.Background(), row.level, row.name, attrs...)
-}
-
-// errorType answers the Go name of the module's typed error or sentinel
-// err matches, the only form an error takes in a log field.
-func errorType(err error) string {
-	if _, ok := errors.AsType[*FileError](err); ok {
-		return "FileError"
-	}
-	for _, s := range []struct {
-		err  error
-		name string
-	}{{ErrCommit, "ErrCommit"}, {ErrInternal, "ErrInternal"}} {
-		if errors.Is(err, s.err) {
-			return s.name
-		}
-	}
-	return "other"
 }

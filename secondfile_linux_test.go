@@ -150,7 +150,7 @@ func checkGrown(t *testing.T, p people, db *bolttable.DB, rows map[uint64]person
 // newest first.
 func copyNumbers(t *testing.T, path string) []int {
 	t.Helper()
-	copies, err := bolttable.Copies(path, nil)
+	copies, err := bolttable.Copies(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestSecondFileAddsListsAndKeepsNumbers(t *testing.T) {
 		t.Fatalf("copies %v, want the one the update left", n)
 	}
 
-	copies, err := bolttable.Copies(path, nil)
+	copies, err := bolttable.Copies(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestSecondFileEndedInTheSwap(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			copies, err := bolttable.Copies(path, nil)
+			copies, err := bolttable.Copies(path)
 			if err != nil {
 				t.Fatal(err)
 			}

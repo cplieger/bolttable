@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// SetPublishFault is assigned by the core: while skip is true, every
-// directory sync of a publication is a no-op, the crash suite's red
-// control, which must then find a lost name.
-var SetPublishFault func(skip bool)
-
 // Faults are bolttabletest.Faults as the core reads them; Commit describes
 // one physical commit attempt to BeforeMeta and AfterMeta, with
 // bolttabletest.Commit's fields.

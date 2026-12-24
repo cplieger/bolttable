@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 )
 
@@ -26,9 +25,9 @@ type FileCheck string
 
 // The checks a *FileError names.
 const (
-	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, or changed between its check and its open; or a copy that pruning could not remove
-	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, or its directory missing
+	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory or a symlink; or a copy that pruning could not remove
+	FileData       FileCheck = "data path refused"            // the data path: a symlink or not a regular file; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileCopy       FileCheck = "copy refused"                 // a copy, its folder or the note of a restore could not be read or written; or the name exists
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
@@ -37,8 +36,7 @@ const (
 
 // FileError reports a file or directory beside a store that bolttable
 // refused or could not make durable. It matches ErrFileRefused and unwraps
-// to Err, so errors.Is still matches fs.ErrNotExist, the errno and
-// filesafe's sentinels.
+// to Err, so errors.Is still matches fs.ErrNotExist and the errno.
 type FileError struct {
 	Err   error
 	Check FileCheck
@@ -83,18 +81,12 @@ func dataDir(anchor *os.Root) dirRoot { return dirRoot{Root: anchor} }
 // path answers the path of name inside d; "." answers d itself.
 func (d dirRoot) path(name string) string { return filepath.Join(d.Name(), name) }
 
-// openRoot opens d's directory name as a dirRoot.
-func (d dirRoot) openRoot(name string) (dirRoot, error) {
-	r, err := d.OpenRoot(name)
-	return dirRoot{Root: r}, err
-}
-
 // Lock is the exclusive lease on a store path, held on its lock file
 // <path>.lock. A Lock that is no longer reachable releases its lease, so
 // keep it while it must hold.
 type Lock struct {
 	anchor *os.Root
-	lease  *filesafe.Lease
+	file   *os.File // the lock file, whose lock is the lease
 	logger *slog.Logger
 	path   string // the absolute data path
 
@@ -141,7 +133,7 @@ func (l *Lock) Release() error {
 		return fmt.Errorf("%w: a DB runs under the Lock", ErrMisuse)
 	}
 	l.released = true
-	err := l.lease.Close()
+	err := l.file.Close()
 	if cerr := l.anchor.Close(); err == nil {
 		err = cerr
 	}

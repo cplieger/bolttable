@@ -5,8 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -80,34 +78,6 @@ func TestOpenRefusesBigEndian(t *testing.T) {
 			}
 			for _, de := range entries {
 				t.Errorf("%s created %s", e.name, de.Name())
-			}
-		})
-	}
-}
-
-func TestSyncDirRefusesUnconfirmedSync(t *testing.T) {
-	var cause error = syscall.EIO
-	for _, c := range []struct {
-		name    string
-		durable bool
-		err     error
-		want    error
-	}{
-		{"durable", true, nil, nil},
-		{"not durable with no error", false, nil, bolttable.ErrFileRefused},
-		{"an error", false, cause, cause},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			err := bolttable.SyncAnswer(".x.db.bolttable/work", c.durable, c.err)
-			if c.want == nil {
-				if err != nil {
-					t.Fatalf("err = %v, want nil", err)
-				}
-				return
-			}
-			var fe *bolttable.FileError
-			if !errors.As(err, &fe) || fe.Check != bolttable.FileSync || !strings.HasSuffix(fe.Path, ".x.db.bolttable/work") || !errors.Is(err, c.want) {
-				t.Errorf("err = %v, want a FileSync *FileError for .x.db.bolttable/work matching %v", err, c.want)
 			}
 		})
 	}

@@ -90,7 +90,7 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 	}
 	defer func() { _ = read.Rollback() }()
 	s = &secondFile{
-		p: &plan{emptied: map[*Namespace]string{}}, schema: db.schema, read: read, work: root, fp: db.fp, bare: true,
+		p: &plan{emptied: map[*Namespace]string{}}, schema: db.schema, read: read, work: root, fp: db.fp, bare: true, keyID: string(read.Bucket(libraryBucket).Get(keyIDName)),
 		mark: &copyMark{Made: time.Now().UTC().Truncate(time.Second), App: db.app}, w: &copyWriter{done: ctx.Done(), dst: e},
 	}
 	err = guardFault("copy", func() (err error) { _, s.p.forms, err = storedForms(read, db.schema); return err })

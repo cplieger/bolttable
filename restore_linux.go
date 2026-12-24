@@ -327,6 +327,9 @@ func (op *opening) waitingRestore() (*RestoreInfo, error) {
 		return nil, err
 	}
 	op.restore = r
+	if op.opts.rewrite != nil { // it takes a waiting copy back with the older files
+		return nil, nil //nolint:nilnil // nothing to apply
+	}
 	if r == nil || r.State != RestoreWaiting {
 		if err := op.priv.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) { // a power cut left it
 			return nil, fileError(fileCopy, op.priv.root.path(restoreData), err)
@@ -374,10 +377,10 @@ func (op *opening) restored(r *RestoreInfo) error {
 	return op.planningRead()
 }
 
-// runRestored calls Options.Restored in one save of e, the second file made
-// from a copy.
-func (op *opening) runRestored(e *bbolt.DB) error {
-	if op.opts.Restored == nil {
+// runInSecond calls fn, the app's part of a restore or a Rewrite, in one save
+// of e, the second file.
+func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) error {
+	if fn == nil {
 		return nil
 	}
 	tx, err := beginEngine(e, true)
@@ -389,13 +392,13 @@ func (op *opening) runRestored(e *bbolt.DB) error {
 	t := newTx(mark(op.ctx, marker{open: &handle{}, path: op.abs}), p, op.schema)
 	t.read.fp, t.read.now = op.fp, time.Now()
 	var ferr error
-	pe := catch(func() { ferr = op.opts.Restored(t.Context(), t) })
+	pe := catch(func() { ferr = fn(t.Context(), t) })
 	t.read.end()
 	if pe != nil {
 		ferr = pe
 	}
 	if err := t.answer(ferr); err != nil {
-		return &CallbackError{Kind: callbackRestored, Name: op.schema.name, Err: err}
+		return &CallbackError{Kind: kind, Name: op.schema.name, Err: err}
 	}
 	if _, err := commitEngine(tx); err != nil {
 		return fmt.Errorf("%w: %w", ErrCommit, err)

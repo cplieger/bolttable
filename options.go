@@ -54,6 +54,13 @@ type Options struct {
 	// refuses the update all the same.
 	DropDamaged bool
 
+	// Key names the key file the store's sealed fields belong to; the zero value
+	// for a store without any. A store of another key answers ErrWrongKey.
+	Key Key
+
+	// rewrite is Rewrite's function.
+	rewrite func(ctx context.Context, tx *Tx) error
+
 	// App is the app's version, which its copies carry.
 	App string
 

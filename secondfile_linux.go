@@ -97,9 +97,12 @@ func (op *opening) replace(p *plan) error {
 		return err
 	}
 	if op.marked {
-		if err := op.runRestored(e); err != nil {
+		if err := op.runInSecond(e, op.opts.Restored, callbackRestored); err != nil {
 			return err
 		}
+	}
+	if err := op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
+		return err
 	}
 	if op.kept, err = op.keepDamaged(); err != nil {
 		return err
@@ -119,6 +122,9 @@ func (op *opening) replace(p *plan) error {
 			return fmt.Errorf("%w: %w", errCloseFailed, err)
 		}
 	}
+	if op.noCopy {
+		return nil
+	}
 	return prune(op.priv.copies, time.Now())
 }
 
@@ -130,7 +136,7 @@ func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
 	}
 	defer func() { _ = read.Rollback() }()
 	s := &secondFile{
-		p: p, schema: op.schema, read: read, work: op.priv.work, fp: op.fp,
+		p: p, schema: op.schema, read: read, work: op.priv.work, fp: op.fp, keyID: op.newKeyID(),
 		w: &copyWriter{done: op.ctx.Done(), dst: e},
 	}
 	if op.opts.DropDamaged {
@@ -201,6 +207,8 @@ func (op *opening) swapIn(name string) (string, error) {
 		return "", err
 	}
 	switch _, err := anchor.Lstat(op.base); {
+	case op.noCopy:
+		old = ""
 	case errors.Is(err, fs.ErrNotExist): // a copy takes the place of a lost file
 		old = ""
 	case err != nil:
@@ -272,6 +280,7 @@ type secondFile struct {
 	fp     fingerprintKey
 	floor  *bbolt.Tx                                   // the file a restore replaces, whose numbers are not given out again; nil for none
 	mark   *copyMark                                   // written into a copy; nil for a store
+	keyID  string                                      // the number of the key its sealed fields belong to
 	bare   bool                                        // a copy: records alone, no lists and no totals
 	drop   func(table string, key, value []byte) error // keeps a damaged record aside; nil when one refuses the update
 }
@@ -329,7 +338,7 @@ func (s *secondFile) library() error {
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		var err error
 		switch {
-		case bytes.Equal(k, tablesBucket), bytes.Equal(k, copyKeyName):
+		case bytes.Equal(k, tablesBucket), bytes.Equal(k, copyKeyName), bytes.Equal(k, keyIDName):
 		case bytes.Equal(k, toFillBucket):
 			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why); return nil })
 		case v == nil:
@@ -343,6 +352,11 @@ func (s *secondFile) library() error {
 	}
 	for ns, why := range s.p.emptied {
 		fill[ns.id] = why
+	}
+	if s.keyID != "" {
+		if err := s.w.put(path, keyIDName, []byte(s.keyID)); err != nil {
+			return err
+		}
 	}
 	if s.mark != nil {
 		if err := s.w.put(path, copyKeyName, s.mark.encode()); err != nil {

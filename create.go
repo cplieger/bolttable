@@ -9,7 +9,10 @@ import (
 
 // birth is a new store's first transaction: the library bucket and its
 // records, and every declared table, empty.
-type birth struct{ schema *Schema }
+type birth struct {
+	schema *Schema
+	keyID  string
+}
 
 // records writes the library bucket's records, then every table's description and buckets.
 func (b birth) records(tx *bbolt.Tx) error {
@@ -19,6 +22,11 @@ func (b birth) records(tx *bbolt.Tx) error {
 	lib := tx.Bucket(libraryBucket)
 	if err := b.libraryRecords(lib); err != nil {
 		return err
+	}
+	if b.keyID != "" {
+		if err := lib.Put(keyIDName, []byte(b.keyID)); err != nil {
+			return engineFault("write the key's number", err)
+		}
 	}
 	tables, err := createBucket(lib, tablesBucket)
 	if err != nil {

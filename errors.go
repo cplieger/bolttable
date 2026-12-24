@@ -52,6 +52,10 @@ var (
 	// index of a store that is otherwise whole is damaged.
 	ErrCorrupt = errors.New("bolttable: stored data is corrupt")
 
+	// ErrWrongKey is a store whose sealed fields belong to another key file
+	// (Options.Key).
+	ErrWrongKey = errors.New("bolttable: the store belongs to another key")
+
 	// ErrNewerBuild is a file a newer version of the program wrote.
 	ErrNewerBuild = errors.New("bolttable: a newer build wrote the file")
 	// ErrUpgradeBlocked is a file this program cannot bring into its form: a
@@ -142,6 +146,7 @@ const (
 	callbackIndex    = "index"    // an index's entries
 	callbackCounter  = "counter"  // a counter's weight
 	callbackEnded    = "ended"    // EndOptions.Ended
+	callbackRewrite  = "rewrite"  // Rewrite's function
 	callbackRestored = "restored" // Options.Restored
 	callbackPrefix   = "prefix"   // a cascade's prefix function
 )

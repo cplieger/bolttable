@@ -26,6 +26,8 @@ type opening struct {
 	source  *bbolt.DB    // a copy that is being restored, read instead of engine
 	restore *RestoreInfo // the last restore, this open's included
 	marked  bool         // the file read is a copy
+	keyID   string       // the number of its key that the file read holds
+	noCopy  bool         // the file that is replaced does not stay
 	ef      *os.File     // the descriptor the engine took
 	ws      *writeState
 	plan    *plan // the planning read's
@@ -341,7 +343,7 @@ func (op *opening) birth() (err error) {
 			err = errors.Join(err, pe)
 		}
 	}()
-	if err := guardFault("birth records", func() error { return birth{schema: op.schema}.records(tx) }); err != nil {
+	if err := guardFault("birth records", func() error { return birth{schema: op.schema, keyID: op.opts.Key.ID}.records(tx) }); err != nil {
 		return err
 	}
 	if _, cerr := commitEngine(tx); cerr != nil {
@@ -363,8 +365,14 @@ func (op *opening) planningRead() error {
 			op.marked = m != nil || op.source != nil
 		}
 		if err == nil {
+			err = op.checkKey(tx)
+		}
+		if err == nil {
 			op.fp = fileKey(tx)
 			p, err = compare(stored, raw, op.schema)
+			if err == nil && !p.rewrite && !op.marked && !op.opts.DropDamaged && op.hollow(tx) {
+				p.rewrite, op.noCopy = true, true // the same records, without the empty space
+			}
 		}
 		return err
 	})
@@ -375,9 +383,20 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
+	if op.opts.rewrite != nil {
+		p.rewrite, op.noCopy = true, true
+	}
+	if k := op.opts.Key.ID; k != "" && k != op.keyID && op.opts.rewrite == nil && op.keyID == "" {
+		p.rewrite = p.rewrite || !op.isNew // the number goes in with the first key
+	}
 	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
 		if err := op.update(p); err != nil {
 			return upgradeFailed(err)
+		}
+		if op.opts.rewrite != nil {
+			if err := op.afresh(p); err != nil {
+				return upgradeFailed(err)
+			}
 		}
 	}
 	return nil

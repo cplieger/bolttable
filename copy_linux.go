@@ -21,38 +21,38 @@ import (
 // back whole before its name appears. A damaged record answers ErrCorrupt and
 // leaves no copy. An open of a copy brings it into the build's form and calls
 // Options.Restored.
-func (db *DB) CopyTo(ctx context.Context, path string) (Contents, error) {
+func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 	if err := db.refuseNested(ctx, "CopyTo", false); err != nil {
-		return Contents{}, err
+		return StoreContents{}, err
 	}
 	abs, err := storePath(path, true)
 	if err != nil {
-		return Contents{}, err
+		return StoreContents{}, err
 	}
 	h, ok := db.admit(ctx, HolderCopy)
 	if !ok {
-		return Contents{}, closedError(db.name)
+		return StoreContents{}, closedError(db.name)
 	}
 	defer db.leave(h)
 	dir, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return Contents{}, fileError(FileCopy, filepath.Dir(abs), err)
+		return StoreContents{}, fileError(FileCopy, filepath.Dir(abs), err)
 	}
 	defer func() { _ = dir.Close() }()
 	root, base, part := dataDir(dir), filepath.Base(abs), filepath.Base(abs)+".part"
 	if _, err := root.Lstat(base); err == nil {
-		return Contents{}, fileError(FileCopy, abs, fs.ErrExist)
+		return StoreContents{}, fileError(FileCopy, abs, fs.ErrExist)
 	}
 	if err := root.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Contents{}, fileError(FileCopy, root.path(part), err)
+		return StoreContents{}, fileError(FileCopy, root.path(part), err)
 	}
 	defer func() { _ = root.Remove(part) }()
 	if err := db.writeCopy(ctx, root, part); err != nil {
-		return Contents{}, err
+		return StoreContents{}, err
 	}
 	c, err := look(ctx, root.path(part))
 	if err != nil {
-		return Contents{}, err
+		return StoreContents{}, err
 	}
 	if n := c.Damaged(); n > 0 {
 		return c, fmt.Errorf("%w: %s in the copy that were whole in the store", ErrCorrupt, plural(n, "record"))
@@ -136,10 +136,10 @@ func openSource(ctx context.Context, dir *os.Root, name string, lg *slog.Logger)
 	return startEngine(f, true, lg)
 }
 
-func look(ctx context.Context, path string) (c Contents, err error) {
+func look(ctx context.Context, path string) (c StoreContents, err error) {
 	e, err := openLook(ctx, path, quiet)
 	if err != nil {
-		return Contents{}, err
+		return StoreContents{}, err
 	}
 	defer func() { _ = engineClose(e.Close) }()
 	return c, readLibrary(e, func(tx *bbolt.Tx) (err error) { c, err = contentsOf(ctx, tx); return err })
@@ -158,8 +158,8 @@ func markOf(tx *bbolt.Tx) (*copyMark, error) {
 	return m, nil
 }
 
-func contentsOf(ctx context.Context, tx *bbolt.Tx) (Contents, error) {
-	c := Contents{Schema: string(tx.Bucket(libraryBucket).Get(schemaKeyName)), Tables: []TableContents{}}
+func contentsOf(ctx context.Context, tx *bbolt.Tx) (StoreContents, error) {
+	c := StoreContents{Schema: string(tx.Bucket(libraryBucket).Get(schemaKeyName)), Tables: []TableContents{}}
 	mark, err := markOf(tx)
 	if err != nil {
 		return c, err

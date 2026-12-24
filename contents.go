@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Contents is what a store file or a copy of one holds, as Look finds it.
-type Contents struct {
+// StoreContents is what a store file or a copy of one holds, as Look finds it.
+type StoreContents struct {
 	Schema string          `json:"schema"`        // the kind of file, NewSchema's name
 	Copy   bool            `json:"copy"`          // a copy, not a store in use
 	Made   time.Time       `json:"made,omitzero"` // when the copy was made
@@ -15,7 +15,7 @@ type Contents struct {
 	Tables []TableContents `json:"tables"`
 }
 
-// TableContents is one table of a Contents.
+// TableContents is one table of a StoreContents.
 type TableContents struct {
 	ID      string `json:"id"`
 	Group   string `json:"group"` // the namespace's ID
@@ -26,7 +26,7 @@ type TableContents struct {
 }
 
 // Damaged is how many damaged records c counts.
-func (c *Contents) Damaged() int {
+func (c *StoreContents) Damaged() int {
 	n := 0
 	for i := range c.Tables {
 		n += c.Tables[i].Damaged
@@ -37,7 +37,7 @@ func (c *Contents) Damaged() int {
 // Look reads the store file at path whole, every page and the checksum of
 // every record, and answers what is in it. It needs no schema and writes
 // nothing. A file a running program has open answers ErrLocked.
-func Look(ctx context.Context, path string) (Contents, error) { return look(ctx, path) }
+func Look(ctx context.Context, path string) (StoreContents, error) { return look(ctx, path) }
 
 // copyMark is the library bucket's record "copy": the file is a copy, which an
 // open never serves as it is.

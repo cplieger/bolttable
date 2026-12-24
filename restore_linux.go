@@ -27,10 +27,10 @@ const (
 // present file staying as Report.Copy. So the app calls it and restarts. A
 // copy that is damaged, of another kind of file or of a newer build is
 // refused, and nothing is laid ready.
-func (db *DB) PlaceRestore(ctx context.Context, from string) (Contents, error) {
+func (db *DB) PlaceRestore(ctx context.Context, from string) (StoreContents, error) {
 	h, ok := db.admit(ctx, HolderCopy)
 	if !ok {
-		return Contents{}, closedError(db.name)
+		return StoreContents{}, closedError(db.name)
 	}
 	defer db.leave(h)
 	db.restoring.Lock()
@@ -163,7 +163,7 @@ func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
 	})
 }
 
-func placeRestore(ctx context.Context, l *Lock, from string, s *Schema, lg *slog.Logger) (c Contents, err error) {
+func placeRestore(ctx context.Context, l *Lock, from string, s *Schema, lg *slog.Logger) (c StoreContents, err error) {
 	abs, err := storePath(from, false)
 	if err != nil {
 		return c, err

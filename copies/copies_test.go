@@ -155,7 +155,7 @@ func TestDaysKept(t *testing.T) {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := json.Marshal(copies.Copy{Name: name, App: app, Made: at, Files: []copies.File{{Name: "data.db"}}})
+		b, _ := json.Marshal(copies.Copy{Name: name, App: app, Made: at, Files: []copies.CopyFile{{Name: "data.db"}}})
 		if err := errors.Join(os.WriteFile(filepath.Join(dir, "data.db"), nil, 0o600), os.WriteFile(filepath.Join(dir, "copy.json"), b, 0o600)); err != nil {
 			t.Fatal(err)
 		}

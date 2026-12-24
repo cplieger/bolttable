@@ -62,19 +62,19 @@ type Set struct {
 
 // Copy is one complete copy.
 type Copy struct {
-	Name    string    `json:"name"` // its folder's name
-	App     string    `json:"app"`
-	Version string    `json:"version"`
-	Made    time.Time `json:"made"`
-	Files   []File    `json:"files"`
+	Name    string     `json:"name"` // its folder's name
+	App     string     `json:"app"`
+	Version string     `json:"version"`
+	Made    time.Time  `json:"made"`
+	Files   []CopyFile `json:"files"`
 }
 
-// File is one file of a copy.
-type File struct {
-	Name   string              `json:"name"`
-	Size   int64               `json:"size"`
-	SHA256 string              `json:"sha256"`
-	Store  *bolttable.Contents `json:"store,omitempty"` // what is in a store's copy
+// CopyFile is one file of a copy.
+type CopyFile struct {
+	Name   string                   `json:"name"`
+	Size   int64                    `json:"size"`
+	SHA256 string                   `json:"sha256"`
+	Store  *bolttable.StoreContents `json:"store,omitempty"` // what is in a store's copy
 }
 
 // Failure is a Make that failed.
@@ -180,10 +180,10 @@ func (s *Set) own(dir string, c *Copy) error {
 }
 
 // fileOf reads and syncs the file name of dir.
-func fileOf(dir, name string) (File, error) {
+func fileOf(dir, name string) (CopyFile, error) {
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
-		return File{}, err
+		return CopyFile{}, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
@@ -191,7 +191,7 @@ func fileOf(dir, name string) (File, error) {
 	if err == nil {
 		err = f.Sync()
 	}
-	return File{Name: name, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, err
+	return CopyFile{Name: name, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, err
 }
 
 func writeNote(dir string, c *Copy) error {

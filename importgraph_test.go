@@ -40,6 +40,7 @@ var packageImports = map[string][]string{
 	"./ordkey":             nil,
 	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
 	"./copies":             {"."},
+	"./settings":           {"."},
 	"./internal/seam":      nil,
 	"./internal/ownedfile": nil,
 }

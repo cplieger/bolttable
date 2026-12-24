@@ -260,7 +260,7 @@ func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, err
     a read-only open takes none. The Lock's calls write their events to logger,
     a nil one resolved to slog.Default when it is taken.
 
-func Look(ctx context.Context, path string) (Contents, error)
+func Look(ctx context.Context, path string) (StoreContents, error)
     Look reads the store file at path whole, every page and the checksum of
     every record, and answers what is in it. It needs no schema and writes
     nothing. A file a running program has open answers ErrLocked.
@@ -487,18 +487,6 @@ func (e *ConflictError) Error() string
 func (*ConflictError) Is(target error) bool
     Is reports whether target is ErrConflict.
 
-type Contents struct {
-	Schema string          `json:"schema"`        // the kind of file, NewSchema's name
-	Copy   bool            `json:"copy"`          // a copy, not a store in use
-	Made   time.Time       `json:"made,omitzero"` // when the copy was made
-	App    string          `json:"app,omitempty"` // the Options.App of the program that made it
-	Tables []TableContents `json:"tables"`
-}
-    Contents is what a store file or a copy of one holds, as Look finds it.
-
-func (c *Contents) Damaged() int
-    Damaged is how many damaged records c counts.
-
 type Copy struct {
 	Taken time.Time // the copy file's modification time, UTC
 	Path  string    // the copy's path, for OpenReadOnly
@@ -590,7 +578,7 @@ func (db *DB) Close(ctx context.Context) error
     joined with that error. A ctx of this open's transaction or callback answers
     ErrReentrant.
 
-func (db *DB) CopyTo(ctx context.Context, path string) (Contents, error)
+func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error)
     CopyTo writes a copy of the store to path, a new file, and answers what
     is in it. The copy is an ordinary store file for its owner alone, with the
     records and no lists; the groups a NamespaceOptions leaves out are empty in
@@ -607,7 +595,7 @@ func (db *DB) LastRestore() (*RestoreInfo, error)
     LastRestore answers the restore that waits, or how the last one ended;
     nil when there was none.
 
-func (db *DB) PlaceRestore(ctx context.Context, from string) (Contents, error)
+func (db *DB) PlaceRestore(ctx context.Context, from string) (StoreContents, error)
     PlaceRestore checks the copy at from and lays it ready: the next open brings
     it into the build's form and puts it in the store's place, the present file
     staying as Report.Copy. So the app calls it and restarts. A copy that is
@@ -1159,6 +1147,18 @@ func (*SpaceError) Is(target error) bool
 func (e *SpaceError) Unwrap() error
     Unwrap returns Err.
 
+type StoreContents struct {
+	Schema string          `json:"schema"`        // the kind of file, NewSchema's name
+	Copy   bool            `json:"copy"`          // a copy, not a store in use
+	Made   time.Time       `json:"made,omitzero"` // when the copy was made
+	App    string          `json:"app,omitempty"` // the Options.App of the program that made it
+	Tables []TableContents `json:"tables"`
+}
+    StoreContents is what a store file or a copy of one holds, as Look finds it.
+
+func (c *StoreContents) Damaged() int
+    Damaged is how many damaged records c counts.
+
 type StringKey struct{}
     StringKey encodes a string as one ordkey string component, so the empty
     string is a valid key. Format "bolttable.string", revision "1".
@@ -1266,7 +1266,7 @@ type TableContents struct {
 	Damaged int    `json:"damaged"`            // those whose checksum fails
 	LeftOut bool   `json:"left_out,omitempty"` // the copy leaves its records out
 }
-    TableContents is one table of a Contents.
+    TableContents is one table of a StoreContents.
 
 type TableInfo struct {
 	ID        string // its declaration ID
@@ -1532,27 +1532,27 @@ what is in it are for their owner alone where the disk knows owners.
 TYPES
 
 type Copy struct {
-	Name    string    `json:"name"` // its folder's name
-	App     string    `json:"app"`
-	Version string    `json:"version"`
-	Made    time.Time `json:"made"`
-	Files   []File    `json:"files"`
+	Name    string     `json:"name"` // its folder's name
+	App     string     `json:"app"`
+	Version string     `json:"version"`
+	Made    time.Time  `json:"made"`
+	Files   []CopyFile `json:"files"`
 }
     Copy is one complete copy.
+
+type CopyFile struct {
+	Name   string                   `json:"name"`
+	Size   int64                    `json:"size"`
+	SHA256 string                   `json:"sha256"`
+	Store  *bolttable.StoreContents `json:"store,omitempty"` // what is in a store's copy
+}
+    CopyFile is one file of a copy.
 
 type Failure struct {
 	At  time.Time
 	Err error
 }
     Failure is a Make that failed.
-
-type File struct {
-	Name   string              `json:"name"`
-	Size   int64               `json:"size"`
-	SHA256 string              `json:"sha256"`
-	Store  *bolttable.Contents `json:"store,omitempty"` // what is in a store's copy
-}
-    File is one file of a copy.
 
 type Set struct {
 	App     string // the app's name; copies of another app in the same folder are left alone
@@ -1816,5 +1816,232 @@ func (r *Reader) ReadUint64() (uint64, error)
 
 func (r *Reader) ReadUint64Desc() (uint64, error)
     ReadUint64Desc reads the next component, written by AppendUint64Desc.
+
+
+==> github.com/cplieger/bolttable/v2/settings
+package settings // import "github.com/cplieger/bolttable/v2/settings"
+
+Package settings keeps an app's settings in its store file, as typed Go values
+cut into sections.
+
+A section is a struct. Its fields carry everything that is known about them:
+json gives the name, min and max the limits (of a number, or the length of
+a text, list or map), a type with a Values method the allowed words, form a
+special kind ("address", "seconds", "minutes", "days"), restart:"true" that a
+change works only after a restart, and for:"url" on a Secret the fields that say
+where it is sent. A field added later has the section's default until somebody
+saves another value. A field that goes or changes its kind needs the next form
+and a Step.
+
+VARIABLES
+
+var ErrStale = errors.New("settings: the section was saved meanwhile")
+    ErrStale refuses a save of a section somebody else saved meanwhile. Nothing
+    was written; read again.
+
+
+FUNCTIONS
+
+func Step[Old, New, T any](sec *Section[T], from int, oldDefault Old, fn func(Old) (New, error)) error
+    Step says how a value Old of form from becomes one of the next form.
+    oldDefault is the section's default of that time.
+
+
+TYPES
+
+type Current[T any] struct {
+	Value T
+	Tag   string // of this content: it stays over a restart
+	At    time.Time
+	By    string   // empty for the default
+	Fixed []string // the paths of the fields the environment fixes
+}
+    Current is a section as it stands, with its secrets.
+
+func (c *Current[T]) Shown() T
+    Shown is the value without its secrets' texts, for an answer.
+
+type Enum interface{ Values() []string }
+    Enum is a text type with a fixed list of words.
+
+type Fault struct {
+	Path    string   `json:"path"`
+	Code    string   `json:"code"` // out_of_range, not_allowed, repeated, fixed, secret_needed, or the app's own
+	Min     *int64   `json:"min,omitempty"`
+	Max     *int64   `json:"max,omitempty"`
+	Allowed []string `json:"allowed,omitempty"`
+}
+    Fault is one field that was refused, in the form of api's Field.
+
+type Faults []Fault
+    Faults refuses a value, with every faulty field.
+
+func (f Faults) Error() string
+
+type Options[T any] struct {
+	About   string // one sentence
+	Read    string // the permission to read it
+	Edit    string // the permission to change it
+	Default T
+	// Form is the number of T's form, 1 when 0. A removed or changed field
+	// needs the next one and a Step.
+	Form int
+	// Check looks at a value whose limits hold, before the save and outside of
+	// it, so it may ask another server. old is what is stored. May be nil.
+	Check func(ctx context.Context, old, next *T) []Fault
+	// Within runs inside the save, for a rule over other tables of the file;
+	// its error refuses the save. May be nil.
+	Within func(tx *bolttable.Tx, old, next *T) error
+	// Saved hears of a save once it is on the disk. May be nil.
+	Saved func(ctx context.Context, old, next *T)
+	// Fix sets what the environment fixes and answers those fields' paths.
+	// They are shown and cannot be changed. May be nil.
+	Fix func(v *T) []string
+}
+    Options describes a section of values T.
+
+type Save struct {
+	By string // who saves, for the history
+	// Tag is the Current.Tag the caller read; another one now stored refuses
+	// the save as ErrStale. "" saves over whatever is there.
+	Tag string
+	// KeepSecrets lets a stored secret go to a changed address: for who may
+	// see to that. Without it such a secret must be sent again.
+	KeepSecrets bool
+}
+    Save is a save of a section, or a try of one.
+
+type Secret struct {
+	Set   bool    `json:"set,omitempty"`
+	Value *string `json:"value,omitempty"`
+	Clear bool    `json:"clear,omitempty"`
+}
+    Secret is a text that can be set and replaced, never read back.
+    An answer says {"set":true} or {}. What is sent back like that, or left out,
+    leaves it as it is; {"value":"..."} sets it and {"clear":true} removes it.
+    It prints and logs without its text.
+
+func NewSecret(s string) Secret
+    NewSecret is a Secret with the text s.
+
+func (s Secret) GoString() string
+    GoString is String, so no way of printing shows the text.
+
+func (s Secret) LogValue() slog.Value
+    LogValue is String.
+
+func (s Secret) String() string
+
+func (s Secret) Text() string
+    Text is the secret's text, "" when it is not set.
+
+type Section[T any] struct {
+	// Has unexported fields.
+}
+    Section is one section of settings.
+
+func Define[T any](s *Settings, name string, o Options[T]) (*Section[T], error)
+    Define declares the section name.
+
+func (s *Section[T]) About() SettingsSection
+    About describes the section.
+
+func (s *Section[T]) In(r *bolttable.ReadTx) (Current[T], error)
+    In reads the section in r.
+
+func (s *Section[T]) Read(ctx context.Context, db *bolttable.DB) (c Current[T], err error)
+    Read reads the section.
+
+func (s *Section[T]) Save(ctx context.Context, db *bolttable.DB, save Save, next T) (Current[T], error)
+    Save checks next whole and writes it as one save with its history entry.
+    A secret left out stays; Secret says how one is set or cleared. A refusal is
+    Faults, ErrStale or the error of Within, and nothing is written.
+
+func (s *Section[T]) Try(ctx context.Context, db *bolttable.DB, save Save, next T) (T, error)
+    Try checks next as Save does and answers it with the stored secrets filled
+    in, without a write: for "test this connection".
+
+type Settings struct {
+	// Has unexported fields.
+}
+    Settings is the sections of one store file and their history.
+
+func New(ns *bolttable.Namespace, prefix string) (*Settings, error)
+    New declares the settings in ns, which must keep its records. Their tables
+    are named by prefix, which starts with ns's ID's first part, such as
+    "app.settings".
+
+func (s *Settings) Export(ctx context.Context, db *bolttable.DB) (SettingsFile, error)
+    Export answers all sections, for a file a person can read.
+
+func (s *Settings) History(ctx context.Context, db *bolttable.DB) (out []SettingsEntry, err error)
+    History answers the last 200 saves, the newest first.
+
+func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f SettingsFile, dry bool) (SettingsImport, error)
+    Import brings in f, an export of this or an earlier version, as one save:
+    all or nothing. A section f leaves out stays. With dry it only answers what
+    it would change. A secret that is only marked as set stays when the store
+    has it for the same address, and is Missing else.
+
+func (s *Settings) Sections() []SettingsSection
+    Sections describes every section, in the order they were declared.
+
+type SettingsChange struct {
+	Path   string          `json:"path"`
+	Old    json.RawMessage `json:"old,omitempty"` // left out for something new
+	New    json.RawMessage `json:"new,omitempty"` // left out for something removed
+	Secret bool            `json:"secret,omitempty"`
+}
+    SettingsChange is one changed field. A secret's change says only that it
+    changed.
+
+type SettingsContent struct {
+	Form  int             `json:"form"`
+	Value json.RawMessage `json:"value"`
+}
+    SettingsContent is one section of a SettingsFile. A secret that is set reads
+    {"set":true}; add "value" to it by hand to bring it along.
+
+type SettingsEntry struct {
+	At      time.Time        `json:"at"`
+	By      string           `json:"by"`
+	Section string           `json:"section"`
+	Changes []SettingsChange `json:"changes"`
+}
+    SettingsEntry is one save in the history.
+
+type SettingsField struct {
+	Path    string          `json:"path"` // "sites[].url" for the entries of a list
+	Kind    string          `json:"kind"` // text, number, switch, choice, choices, secret, list, map, object, or the form tag's word
+	Min     *int64          `json:"min,omitempty"`
+	Max     *int64          `json:"max,omitempty"`
+	Allowed []string        `json:"allowed,omitempty"`
+	Default json.RawMessage `json:"default,omitempty"` // for a field outside of lists
+	For     []string        `json:"for,omitempty"`     // a secret's address fields, beside it
+	Restart bool            `json:"restart,omitempty"` // a change works only after a restart
+}
+    SettingsField is one field of a section.
+
+type SettingsFile struct {
+	Settings string                     `json:"settings"` // the prefix New was given
+	Made     time.Time                  `json:"made"`
+	Sections map[string]SettingsContent `json:"sections"`
+}
+    SettingsFile is an export: every section without the texts of its secrets.
+
+type SettingsImport struct {
+	Changes []SettingsChange `json:"changes"`         // each path begins with its section
+	Missing []string         `json:"missing_secrets"` // not in the file and not stored for that address: save them afterwards
+}
+    SettingsImport is what an import changes, or would change.
+
+type SettingsSection struct {
+	Name   string          `json:"name"`
+	About  string          `json:"about"`
+	Read   string          `json:"read"` // the permission
+	Edit   string          `json:"edit"` // the permission
+	Fields []SettingsField `json:"fields"`
+}
+    SettingsSection is what a section says about itself, without a file.
 
 

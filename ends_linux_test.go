@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ type leases struct {
 	mu    sync.Mutex
 	now   time.Time
 	ended []string
-	keep  error
+	keep  atomic.Pointer[error] // the cleaner reads it beside the test
 }
 
 func (l *leases) clock() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.now }
@@ -61,8 +62,8 @@ func newLeases(t *testing.T) *leases {
 	noErr(t, bolttable.DefineEnd(l.leases, bolttable.EndOptions[uint64, lease]{
 		Revision: "1", At: func(_ uint64, v *lease) time.Time { return v.Ends },
 		Ended: func(tx *bolttable.Tx, id uint64, v *lease) error {
-			if l.keep != nil {
-				return l.keep
+			if keep := l.keep.Load(); keep != nil {
+				return *keep
 			}
 			if _, err := l.files.Delete(tx, v.Held); err != nil {
 				return err
@@ -184,12 +185,13 @@ func TestEndedRecordIsNotInTheWay(t *testing.T) {
 	if err := l.take(t, 3, "ann", "f3", 0); !errors.Is(err, bolttable.ErrConflict) {
 		t.Errorf("a taken name = %v, want ErrConflict", err)
 	}
-	l.keep = errors.New("not yet") // the cleaner removes nothing
+	notYet := errors.New("not yet")
+	l.keep.Store(&notYet) // the cleaner removes nothing
 	l.pass(time.Minute)
-	if err := l.take(t, 3, "ann", "f3", 0); !errors.Is(err, l.keep) {
+	if err := l.take(t, 3, "ann", "f3", 0); !errors.Is(err, notYet) {
 		t.Errorf("the app's refusal = %v", err)
 	}
-	l.keep = nil
+	l.keep.Store(nil)
 	if err := l.take(t, 3, "ann", "f3", 0); err != nil {
 		t.Errorf("the name of an ended record = %v", err)
 	}

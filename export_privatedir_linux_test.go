@@ -19,9 +19,6 @@ func OpenPrivateDir(anchor *os.Root, base string) (*PrivateDir, error) {
 	return &PrivateDir{Root: p.root.Root, Work: p.work.Root, Copies: p.copies.Root, p: p}, nil
 }
 
-// Clean runs a writable open's clean-up.
-func (d *PrivateDir) Clean() error { return d.p.clean() }
-
 // Close closes the three roots.
 func (d *PrivateDir) Close() error { return d.p.close() }
 

@@ -6,7 +6,7 @@ Package `settings` keeps an app's settings in its store file. A section is a Go 
 type Site struct {
 	ID  string          `json:"id"`
 	URL string          `json:"url" form:"address"`
-	Key settings.Secret `json:"key" for:"url"`
+	Key settings.Secret `json:"key,omitempty" for:"url"`
 }
 
 type Search struct {
@@ -26,7 +26,7 @@ Declare the sections before the store is opened, like tables.
 
 - **Read:** `search.Read(ctx, db)` answers the value with its secrets and a tag. `Current.Shown` is the value for an answer: a secret says only `{"set":true}`.
 - **Save:** `search.Save(ctx, db, settings.Save{By: who, Tag: tag}, value)` checks everything, names every faulty field at once (`Faults`) and writes one save with its history entry. Another tag than the stored one is `ErrStale`.
-- **Secrets:** left out, or sent back as they were read, they stay. `{"value":"..."}` sets one, `{"clear":true}` removes it. When a field named in `for` changes, or the entry is new, a stored secret is never used: it has to be sent again, unless the caller may decide that (`KeepSecrets`).
+- **Secrets:** a `Secret` carries `omitempty` in its tag, so that it can be left out. Left out, or sent back as they were read, they stay. `{"value":"..."}` sets one, `{"clear":true}` removes it. When a field named in `for` changes, or the entry is new, a stored secret is never used: it has to be sent again, unless the caller may decide that (`KeepSecrets`).
 - **"Test this connection":** `search.Try` checks a value and fills in the stored secrets under the same rules, and writes nothing.
 - **On the disk** a secret is plain text, like the rest of the file, so a copy brings it along to a new machine. An app that wants one sealed seals the text before `Save` and opens it after `Read`; `Section.Rewrite` changes it with the key.
 - **Lists:** an entry with an `id` keeps its secrets when it moves; a new one gets an id.

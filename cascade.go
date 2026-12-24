@@ -260,7 +260,7 @@ func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) 
 		if v == nil && rows.Bucket(k) != nil {
 			return nil, d.undecodable(bytes.Clone(k), fp(k))
 		}
-		h, err := d.hit(bytes.Clone(k), bytes.Clone(d.headerPrefix(v)), fp)
+		h, err := d.hit(bytes.Clone(k), bytes.Clone(v), fp)
 		if err != nil {
 			return nil, err
 		}
@@ -335,7 +335,7 @@ func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, err
 	if err != nil {
 		return childHit{}, corrupt(CorruptRowKey)
 	}
-	v, err := d.readDerived(value, false)
+	v, err := d.value(key, value, false)
 	if err != nil {
 		return childHit{}, d.undecodable(key, fp(key))
 	}

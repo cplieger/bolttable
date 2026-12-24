@@ -191,7 +191,7 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 
 // Seal seals s once and answers that result at every call: s's first
 // refused declaration, else ErrMisuse naming each rule the declarations
-// break together (steps, cascades, blob tables) or a
+// break together (steps, cascades) or a
 // Schema not made by NewSchema, else nil.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
@@ -208,7 +208,6 @@ func (s *Schema) Seal() error {
 			refusals = append(refusals, d.stepRefusals()...)
 		}
 		refusals = append(refusals, s.cascadeRefusals()...)
-		refusals = append(refusals, s.headerOnlyRefusals()...)
 		if len(refusals) > 0 {
 			s.sealErr = fmt.Errorf("%w: schema %q does not seal: %s", ErrMisuse, s.name, strings.Join(refusals, "; "))
 		}

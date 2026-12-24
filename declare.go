@@ -20,7 +20,7 @@ type TableOptions struct {
 	Form int
 	// Silent tables record no change-feed subjects.
 	Silent bool
-	// MaxValue is the largest encoded value Put accepts, framing included,
+	// MaxValue is the largest encoded value Put accepts,
 	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
 	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
 	MaxValue int
@@ -74,7 +74,6 @@ type tableDef struct {
 	prefix        byte
 	silent        bool
 	copyValue     bool // the value codec is an app's: encoding copies its result
-	blobs         bool // the value codec is Blobs': every derived structure reads the header alone
 }
 
 func (d *tableDef) info() TableInfo {
@@ -118,18 +117,14 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
-	_, blobs := any(v).(blobCodec)
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name, prefix: prefix, silent: o.Silent,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
-		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), blobs: blobs, maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
+		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
 		form: cmp.Or(o.Form, 1), keyType: reflect.TypeFor[K](), valueType: reflect.TypeFor[V](),
 		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },
 		appendKey: func(key any) []byte { kk, _ := key.(K); return k.AppendKey(nil, kk) },
 		decode: func(b []byte) (any, error) {
-			if blobs && payloadReadHook != nil {
-				payloadReadHook(qualified(ns.name, name), len(b))
-			}
 			val := new(V)
 			return val, v.Decode(b, val)
 		},

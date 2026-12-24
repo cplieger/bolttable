@@ -38,7 +38,6 @@ type indexDef struct {
 	revision string
 	bucket   []byte // i:<name> in the table's bucket
 	unique   bool
-	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
 }
 
 // qualified is the index's name in library-built text.
@@ -93,7 +92,7 @@ func (ix *indexDef) kind() byte {
 func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 	entries func(k K, v *V) ([]Entry, error),
 ) (*Index[K, V], error) {
-	return defineIndex(t, name, o, false, entries == nil, func(k, v any) ([]Entry, error) {
+	return defineIndex(t, name, o, entries == nil, func(k, v any) ([]Entry, error) {
 		kk, _ := k.(K)
 		vv, _ := v.(*V)
 		return entries(kk, vv)
@@ -101,9 +100,8 @@ func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 }
 
 // defineIndex declares an index whose function fn takes the canonical key
-// and what the table's derived structures read: the decoded *V, or a
-// Blobs table's BlobHeader when onHeader is set.
-func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader, nilFn bool, fn func(k, v any) ([]Entry, error)) (*Index[K, V], error) {
+// and the decoded *V.
+func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, nilFn bool, fn func(k, v any) ([]Entry, error)) (*Index[K, V], error) {
 	d := t.table()
 	if d == nil {
 		return nil, fmt.Errorf("%w: index %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
@@ -115,7 +113,7 @@ func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader
 	if r := d.checkIndex(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: index %q of table %q: %s", ErrMisuse, name, d.id, r))
 	}
-	ix := &indexDef{table: d, name: name, revision: o.Revision, unique: o.Unique, bucket: []byte("i:" + name), fn: fn, onHeader: onHeader}
+	ix := &indexDef{table: d, name: name, revision: o.Revision, unique: o.Unique, bucket: []byte("i:" + name), fn: fn}
 	d.indexes = append(d.indexes, ix)
 	return &Index[K, V]{def: ix}, nil
 }

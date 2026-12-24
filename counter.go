@@ -30,7 +30,6 @@ type counterDef struct {
 	fn       func(k, v any) (int64, error) // the declared function over K and *V
 	name     string
 	revision string
-	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
 }
 
 func (c *counterDef) qualified() string { return qualified(c.table.ns.name, c.table.name, c.name) }
@@ -45,7 +44,7 @@ func (c *counterDef) qualified() string { return qualified(c.table.ns.name, c.ta
 func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 	weight func(k K, v *V) (int64, error),
 ) (*Counter[K, V], error) {
-	return defineCounter(t, name, o, false, weight == nil, func(k, v any) (int64, error) {
+	return defineCounter(t, name, o, weight == nil, func(k, v any) (int64, error) {
 		kk, _ := k.(K)
 		vv, _ := v.(*V)
 		return weight(kk, vv)
@@ -54,7 +53,7 @@ func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 
 // defineCounter declares a counter whose function fn takes what
 // defineIndex's does.
-func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHeader, nilFn bool, fn func(k, v any) (int64, error)) (*Counter[K, V], error) {
+func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, nilFn bool, fn func(k, v any) (int64, error)) (*Counter[K, V], error) {
 	d := t.table()
 	if d == nil {
 		return nil, fmt.Errorf("%w: counter %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
@@ -66,7 +65,7 @@ func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHe
 	if r := d.checkCounter(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: counter %q of table %q: %s", ErrMisuse, name, d.id, r))
 	}
-	c := &counterDef{table: d, name: name, revision: o.Revision, fn: fn, onHeader: onHeader}
+	c := &counterDef{table: d, name: name, revision: o.Revision, fn: fn}
 	d.counters = append(d.counters, c)
 	return &Counter[K, V]{def: c}, nil
 }
@@ -162,7 +161,7 @@ func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
 func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
 	d := c.table
 	var sum wide
-	cur := &cursor{r: r, header: d.blobs, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
+	cur := &cursor{r: r, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
 	for {
 		s, err := cur.next()
 		if err != nil {
@@ -176,7 +175,7 @@ func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
 		if err != nil {
 			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
 		}
-		val, err := d.readDerived(s.value, true)
+		val, err := d.value(s.key, s.value, true)
 		if err != nil || s.nested {
 			return 0, d.undecodable(s.key, fp())
 		}

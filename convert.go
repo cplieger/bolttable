@@ -191,6 +191,10 @@ func decodeWhole(b []byte, v any) error {
 // converted runs one stored record through steps and answers it encoded in
 // d's form; ok is false for a record a step drops.
 func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byte, ok bool, err error) {
+	value, err = d.unseal(key, value)
+	if err != nil {
+		return nil, nil, false, err
+	}
 	k, err := steps[0].parse(bytes.Clone(key))
 	if err != nil {
 		return nil, nil, false, errDamaged
@@ -217,8 +221,10 @@ func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byt
 	if len(nk) == 0 || len(nk) > bbolt.MaxKeySize {
 		return nil, nil, false, fmt.Errorf("%w: a converted key of %d bytes", ErrTooLarge, len(nk))
 	}
-	nv, err = d.encodeChecked(v)
-	return nk, nv, err == nil, err
+	if nv, err = d.encodeChecked(v); err != nil {
+		return nil, nil, false, err
+	}
+	return nk, d.seal(nk, nv), true, nil
 }
 
 var (
@@ -243,11 +249,11 @@ func (d *tableDef) mergeValues(key, a, b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	va, err := d.decode(bytes.Clone(a))
+	va, err := d.value(key, a, false)
 	if err != nil {
 		return nil, err
 	}
-	vb, err := d.decode(bytes.Clone(b))
+	vb, err := d.value(key, b, false)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +264,11 @@ func (d *tableDef) mergeValues(key, a, b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: the merge of table %s: %w", ErrUpgradeBlocked, d.qualified(), err)
 	}
-	return d.encodeChecked(m)
+	v, err := d.encodeChecked(m)
+	if err != nil {
+		return nil, err
+	}
+	return d.seal(key, v), nil
 }
 
 // highestKey answers the larger of seq and key read as a number, for a

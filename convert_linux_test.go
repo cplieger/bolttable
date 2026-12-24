@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
-	"go.etcd.io/bbolt"
 )
 
 // The three forms of an app's locks: form 1 keeps a note, form 2 a list of
@@ -197,14 +196,21 @@ func TestConversion(t *testing.T) {
 // A stored field the old type of a step has no place for is a forgotten
 // one: the update refuses.
 func TestConversionRefusesAFieldNobodyKnows(t *testing.T) {
-	path := oldLocks(t, false, map[string]string{"a": "x"})
-	writeEngine(t, path, func(tx *bbolt.Tx) error {
-		rows := tx.Bucket([]byte("app")).Bucket([]byte("app.locks")).Bucket([]byte("r"))
-		k, _ := rows.Cursor().First()
-		return rows.Put(bytes.Clone(k), []byte(`{"note":"x","colour":"red"}`))
+	type coloured struct {
+		Note   string `json:"note"`
+		Colour string `json:"colour,omitempty"`
+	}
+	s, ns := lockCase{form: 1}.namespace()
+	tb := bolttable.Must(bolttable.DefineTable(ns, 'l', "locks", bolttable.StringKey{}, bolttable.JSON[coloured](bolttable.JSONOptions{}), lockCase{form: 1}.options()))
+	path := filepath.Join(t.TempDir(), "x.db")
+	db, err := bolttable.Create(t.Context(), path, s, bolttable.Options{Name: "app"}, func(tx *bolttable.Tx) error {
+		return errors.Join(tb.Put(tx, "a", &coloured{Note: "x", Colour: "red"}), tb.Put(tx, "b", &coloured{Note: "y"}))
 	})
-	t.Cleanup(bolttable.SetSortBytes(1 << 20))
-	_, err := openLocks(t, path, lockCase{form: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeDB(t, db)
+	_, err = openLocks(t, path, lockCase{form: 2})
 	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 with a member") {
 		t.Fatalf("the open answers %v, want it blocked for one record", err)
 	}

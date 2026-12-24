@@ -277,7 +277,6 @@ const (
 	CorruptManifest      CorruptWhat = "manifest does not decode"
 	CorruptLog           CorruptWhat = "change log is damaged"
 	CorruptDerived       CorruptWhat = "derived structure disagrees with its rows"
-	CorruptPayload       CorruptWhat = "blob payload does not match its header"
 	CorruptPage          CorruptWhat = "page check failed"
 )
 

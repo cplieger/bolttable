@@ -34,26 +34,22 @@ const (
 
 // Removed is one row a library-started delete removed.
 type Removed struct {
-	Table  string // the row's qualified table name
-	Cause  RemoveCause
-	Root   string // the qualified table name of the delete or sweep root
-	Key    []byte // the stored key bytes
-	Old    []byte // the stored value bytes; only the header when Header is set
-	Header bool   // Old is a header-only table's header
+	Table string // the row's qualified table name
+	Cause RemoveCause
+	Root  string // the qualified table name of the delete or sweep root
+	Key   []byte // the stored key bytes
+	Old   []byte // the stored value bytes, checksum included; DecodeRemoved reads them
 }
 
 // DecodeRemoved decodes r into a fresh key and value. A Removed of
 // another table answers ErrMisuse; stored bytes that do not decode answer
-// a *CorruptError. A Removed with Header set answers ErrMisuse:
-// DecodeRemovedBlob reads it.
+// a *CorruptError.
 func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocritic // hugeParam: Removed is the exported signature
 	var zero K
 	d := t.table()
 	switch {
 	case d == nil:
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a nil table", ErrMisuse)
-	case r.Header:
-		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a header-only row of %s; DecodeRemovedBlob reads it", ErrMisuse, r.Table)
 	case r.Table != d.qualified():
 		return zero, nil, fmt.Errorf("%w: DecodeRemoved of a row of %s on table %s", ErrMisuse, r.Table, d.qualified())
 	}
@@ -61,7 +57,7 @@ func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocriti
 	if err != nil {
 		return zero, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptRowKey}
 	}
-	v, err := d.decode(bytes.Clone(r.Old))
+	v, err := d.value(r.Key, r.Old, false)
 	if err != nil {
 		return zero, nil, d.undecodable(r.Key, "")
 	}

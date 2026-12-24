@@ -177,8 +177,6 @@ func checkValueCodec[V any](v Codec[V]) string {
 	switch c := any(v).(type) {
 	case nil:
 		return "the value codec is nil"
-	case blobCodec:
-		return ""
 	case jsonCodec[V]:
 		if c.descErr != nil {
 			return c.descErr.Error()

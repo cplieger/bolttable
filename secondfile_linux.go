@@ -378,7 +378,7 @@ func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists 
 		var cv any
 		verr := kerr
 		if v != nil && kerr == nil {
-			cv, verr = d.readDerived(v, false)
+			cv, verr = d.value(key, v, false)
 		}
 		if v == nil || verr != nil {
 			if damaged++; first == nil {

@@ -36,7 +36,7 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 // writes into, whose result encoding does not copy.
 func libraryValueCodec[V any](v Codec[V]) bool {
 	switch any(v).(type) {
-	case jsonCodec[V], blobCodec:
+	case jsonCodec[V]:
 		return true
 	}
 	return false
@@ -74,7 +74,7 @@ func (t *Table[K, V]) put(tx *Tx, k K, v *V, cond condition) error {
 	if err != nil {
 		return err
 	}
-	w := &rowWrite{tx: tx, d: d, key: key, value: value, k: k, cond: cond}
+	w := &rowWrite{tx: tx, d: d, key: key, value: d.seal(key, value), k: k, cond: cond}
 	return w.run()
 }
 
@@ -317,7 +317,7 @@ func (w *rowWrite) run() error {
 	}
 	var oldValue any
 	if w.found {
-		val, err := d.readDerived(w.old, true)
+		val, err := d.value(w.key, w.old, false)
 		if err != nil || nested {
 			return d.undecodable(w.key, w.fingerprint())
 		}
@@ -377,12 +377,7 @@ func (w *rowWrite) canonicalRow() (ck, cv any, err error) {
 		ck, err = w.d.canonicalKey(w.key, w.k)
 		return ck, nil, err
 	}
-	if w.d.blobs {
-		ck, err = w.d.canonicalKey(w.key, w.k)
-		h, _ := parseBlobHeader(w.value) // Append wrote the header from the payload
-		return ck, h, err
-	}
-	return w.d.canonical(w.key, w.value, w.k)
+	return w.d.canonical(w.key, w.value[recordSum:], w.k)
 }
 
 // closure plans every row a delete of w's row cascades to, walked from a
@@ -625,8 +620,7 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 // holder judges the row a hit or a unique collision names: stored is the
 // row at rowKey, found false when none is stored. It answers the decoded
 // row when its entries for ix hold indexKey, else the *CorruptError of
-// the entry or the row, or the *CallbackError of ix's function; the row
-// answered is what derived structures read (a Blobs row's header). Index.Row
+// the entry or the row, or the *CallbackError of ix's function. Index.Row
 // and a write's collision share it, so a read and a write meeting one
 // entry give one answer.
 func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
@@ -644,7 +638,7 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 	if nested {
 		return nil, d.undecodable(rowKey, fp())
 	}
-	v, err := d.readDerived(stored, true)
+	v, err := d.value(rowKey, stored, true)
 	if err != nil {
 		return nil, d.undecodable(rowKey, fp())
 	}
@@ -707,7 +701,7 @@ func (w *rowWrite) record() {
 		r.touch(w.d.subject(w.key))
 	}
 	if w.root != nil && r.removals {
-		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Header: w.d.blobs, Cause: RemovedByCascade, Root: w.root.qualified()})
+		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Cause: RemovedByCascade, Root: w.root.qualified()})
 	}
 }
 

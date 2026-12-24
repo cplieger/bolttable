@@ -70,7 +70,6 @@ type member struct {
 func members(t reflect.Type) []member {
 	var out []member
 	for f := range t.Fields() {
-		f := f
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
 			for _, m := range members(f.Type) {
@@ -95,7 +94,7 @@ func declared[T any]() error {
 	return checkType(t, map[reflect.Type]bool{})
 }
 
-func checkType(t reflect.Type, seen map[reflect.Type]bool) error {
+func checkType(t reflect.Type, seen map[reflect.Type]bool) error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	switch t.Kind() {
 	case reflect.Slice, reflect.Map, reflect.Array, reflect.Pointer:
 		return checkType(t.Elem(), seen)
@@ -138,7 +137,7 @@ func checkType(t reflect.Type, seen map[reflect.Type]bool) error {
 }
 
 // targets are the fields beside the secret m that say where it is sent.
-func targets(m member) []string {
+func targets(m member) []string { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	return strings.FieldsFunc(m.Tag.Get("for"), func(r rune) bool { return r == ',' || r == ' ' })
 }
 
@@ -189,7 +188,7 @@ func (p *pass) merge(old, next any) {
 	p.value("", reflect.ValueOf(old).Elem(), reflect.ValueOf(next).Elem())
 }
 
-func (p *pass) value(path string, old, next reflect.Value) {
+func (p *pass) value(path string, old, next reflect.Value) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	if next.Type() == secretType { // in a list or a map
 		p.secret(path, old, next, !old.IsValid())
 		return
@@ -295,7 +294,7 @@ func (p *pass) fixed(old, next any, paths []string) {
 }
 
 // limits checks every field of *v against its tags and words.
-func limits(v any) (out Faults) {
+func limits(v any) (out Faults) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	var walk func(path string, v reflect.Value, tag reflect.StructTag)
 	walk = func(path string, v reflect.Value, tag reflect.StructTag) {
 		if v.Kind() == reflect.Pointer {
@@ -337,7 +336,7 @@ func limits(v any) (out Faults) {
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 			bounded(&out, path, v.Int(), tag)
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			bounded(&out, path, int64(min(v.Uint(), 1<<62)), tag) //nolint:gosec // G115: bounded above
+			bounded(&out, path, int64(min(v.Uint(), 1<<62)), tag)
 		case reflect.Float64:
 			lo, hi := bounds(tag)
 			if lo != nil && v.Float() < float64(*lo) || hi != nil && v.Float() > float64(*hi) {
@@ -368,7 +367,7 @@ func bounded(out *Faults, path string, n int64, tag reflect.StructTag) {
 
 // changes lists what differs between two values, field by field; the entries
 // of a list with ids are compared by id.
-func changes(old, next any) []SettingsChange {
+func changes(old, next any) []SettingsChange { //nolint:gocognit // one pass whose steps stand in the order they happen
 	out := []SettingsChange{}
 	var walk func(path string, a, b reflect.Value)
 	walk = func(path string, a, b reflect.Value) {
@@ -452,7 +451,7 @@ func masked[T any](v T) T {
 }
 
 // copied is v with every slice, map and pointer its own.
-func copied(v reflect.Value) reflect.Value {
+func copied(v reflect.Value) reflect.Value { //nolint:gocognit // one pass whose steps stand in the order they happen
 	out := reflect.New(v.Type()).Elem()
 	switch v.Kind() {
 	case reflect.Struct:
@@ -545,7 +544,7 @@ func each(v reflect.Value, fn func(reflect.Value)) {
 }
 
 // SettingsSection is what a section says about itself, without a file.
-type SettingsSection struct {
+type SettingsSection struct { //nolint:revive // the page code made from these types has all names in one space
 	Name   string          `json:"name"`
 	About  string          `json:"about"`
 	Read   string          `json:"read"` // the permission
@@ -554,7 +553,7 @@ type SettingsSection struct {
 }
 
 // SettingsField is one field of a section.
-type SettingsField struct {
+type SettingsField struct { //nolint:revive // the page code made from these types has all names in one space
 	Path    string          `json:"path"` // "sites[].url" for the entries of a list
 	Kind    string          `json:"kind"` // text, number, switch, choice, choices, secret, list, map, object, or the form tag's word
 	Min     *int64          `json:"min,omitempty"`
@@ -583,7 +582,7 @@ func (s *Section[T]) About() SettingsSection {
 	return d
 }
 
-func describe(out *[]SettingsField, path string, t reflect.Type, def reflect.Value, in map[reflect.Type]bool) {
+func describe(out *[]SettingsField, path string, t reflect.Type, def reflect.Value, in map[reflect.Type]bool) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	if in[t] {
 		return
 	}
@@ -611,7 +610,7 @@ func describe(out *[]SettingsField, path string, t reflect.Type, def reflect.Val
 		case mt.Kind() == reflect.String:
 			f.Kind = "text"
 		case mt.Kind() == reflect.Struct:
-			f.Kind = "object"
+			f.Kind = "object" //nolint:goconst // a word of the output
 		case mt.Kind() == reflect.Slice && mt.Elem().Implements(enumType):
 			f.Kind, f.Allowed = "choices", words(mt.Elem())
 		case mt.Kind() == reflect.Slice:

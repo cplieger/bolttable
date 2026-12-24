@@ -37,7 +37,7 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 const scanContextRows = 256
 
 // scanRows is Scan's walk of d's rows through c.
-func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error {
+func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
 			return err
@@ -91,7 +91,7 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 }
 
 // scanEntries is Index.Scan's walk of def's entries through c.
-func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error {
+func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
 			return err

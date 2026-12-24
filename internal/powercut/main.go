@@ -44,7 +44,7 @@ import (
 
 func main() {
 	cuts := flag.Int("cuts", 300, "power cuts to try for the update and for the restore")
-	seed := flag.Uint64("seed", uint64(time.Now().UnixNano()), "of the random moments") //nolint:gosec // G115: a seed
+	seed := flag.Uint64("seed", uint64(time.Now().UnixNano()), "of the random moments")
 	control := flag.Bool("without-file-syncs", false, "leave out the syncs of files; broken stores are then expected")
 	run := flag.String("run", "", "used by the program itself: open the store in this folder and end")
 	flag.Parse()
@@ -79,7 +79,7 @@ type after struct {
 const rows = 500
 
 // declare is the store of the program's version form.
-func declare(form int) (*bolttable.Schema, func(db *bolttable.DB) (string, error), func(tx *bolttable.Tx, id uint64, text string) error) {
+func declare(form int) (*bolttable.Schema, func(db *bolttable.DB) (string, error), func(tx *bolttable.Tx, id uint64, text string) error) { //nolint:gocritic // unnamedResult: the comment names them
 	s := bolttable.Must(bolttable.NewSchema("powercut"))
 	ns := bolttable.Must(s.Namespace("rows", bolttable.NamespaceOptions{ID: "powercut"}))
 	o := bolttable.TableOptions{ID: "powercut.rows", Form: form}
@@ -144,8 +144,8 @@ func fill(path, which string, then func(db *bolttable.DB) error) error {
 	}
 	err = db.Update(context.Background(), func(tx *bolttable.Tx) error {
 		for id := uint64(1); id <= rows; id++ {
-			if err = put(tx, id, fmt.Sprintf("row %d of %s", id, which)); err != nil {
-				return err
+			if fail := put(tx, id, fmt.Sprintf("row %d of %s", id, which)); fail != nil {
+				return fail
 			}
 		}
 		return nil
@@ -166,27 +166,27 @@ type event struct {
 	file int
 }
 
-func try(kind string, cuts int, r *rand.Rand, control bool) (broken int, err error) {
+func try(kind string, cuts int, r *rand.Rand, control bool) (broken int, err error) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	top, err := os.MkdirTemp("", "powercut-")
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(top)) }()
 	rec := filepath.Join(top, "rec")
-	if err = os.Mkdir(rec, 0o700); err != nil {
-		return 0, err
+	if fail := os.Mkdir(rec, 0o700); fail != nil {
+		return 0, fail
 	}
 	old := "the store"
 	var waiting func(db *bolttable.DB) error
 	if kind == "restore" {
 		cp := filepath.Join(top, "copy.db")
-		if err = fill(filepath.Join(top, "other.db"), "the copy", func(db *bolttable.DB) error { _, err := db.CopyTo(context.Background(), cp); return err }); err != nil {
-			return 0, err
+		if fail := fill(filepath.Join(top, "other.db"), "the copy", func(db *bolttable.DB) error { _, fail := db.CopyTo(context.Background(), cp); return fail }); fail != nil {
+			return 0, fail
 		}
-		waiting = func(db *bolttable.DB) error { _, err := db.PlaceRestore(context.Background(), cp); return err }
+		waiting = func(db *bolttable.DB) error { _, fail := db.PlaceRestore(context.Background(), cp); return fail }
 	}
-	if err = fill(filepath.Join(rec, "a.db"), old, waiting); err != nil {
-		return 0, err
+	if fail := fill(filepath.Join(rec, "a.db"), old, waiting); fail != nil {
+		return 0, fail
 	}
 	start, err := snapshot(rec)
 	if err != nil {
@@ -201,11 +201,11 @@ func try(kind string, cuts int, r *rand.Rand, control bool) (broken int, err err
 		return 0, err
 	}
 	if control {
-		events = slices.DeleteFunc(events, func(e event) bool { return e.kind == "sync" })
+		events = slices.DeleteFunc(events, func(e event) bool { return e.kind == "sync" }) //nolint:goconst // a word of the output
 	}
 	marks := []int{}
 	for i, e := range events {
-		if e.kind != "write" && e.kind != "size" {
+		if e.kind != "write" && e.kind != "size" { //nolint:goconst // a word of the output
 			marks = append(marks, i)
 		}
 	}
@@ -245,7 +245,7 @@ func judge(dir, want string, count map[string]int) error {
 		return err
 	}
 	for _, old := range copies {
-		if c, err := bolttable.Look(context.Background(), old.Path); err != nil || c.Damaged() > 0 {
+		if c, fail := bolttable.Look(context.Background(), old.Path); fail != nil || c.Damaged() > 0 {
 			return fmt.Errorf("the older file: %+v, %w", c.Tables, err)
 		}
 		count["older file whole"]++
@@ -283,7 +283,7 @@ func snapshot(root string) (disk, error) {
 		}
 		n := len(d.files)
 		d.names[name] = n
-		d.files[n], err = os.ReadFile(path)
+		d.files[n], err = os.ReadFile(path) //nolint:gosec // G122: a trial in its own folder
 		return err
 	})
 }
@@ -319,7 +319,7 @@ func (d disk) write(root string) error {
 
 // after is d as the disk could hold it when the power goes after events. With
 // ordered, names reach the disk in their order.
-func (d disk) after(events []event, r *rand.Rand, ordered bool) disk {
+func (d disk) after(events []event, r *rand.Rand, ordered bool) disk { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	out := disk{map[int][]byte{}, maps.Clone(d.names), maps.Clone(d.dirs)}
 	for n, b := range d.files {
 		out.files[n] = slices.Clone(b)
@@ -368,7 +368,7 @@ func (d disk) after(events []event, r *rand.Rand, ordered bool) disk {
 	return out
 }
 
-func (d disk) apply(e event) {
+func (d disk) apply(e event) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	switch e.kind {
 	case "write":
 		b := d.files[e.file]
@@ -386,9 +386,9 @@ func (d disk) apply(e event) {
 		}
 	case "dir":
 		d.dirs[e.name] = true
-	case "name":
+	case "name": //nolint:goconst // a word of the output
 		d.names[e.name] = e.file
-	case "gone":
+	case "gone": //nolint:goconst // a word of the output
 		delete(d.names, e.name)
 	}
 }
@@ -405,7 +405,7 @@ var (
 	syncCall   = regexp.MustCompile(`^f(?:data)?sync\(\d+<` + hexText + `>\)`)
 	twoCall    = regexp.MustCompile(`^(linkat|renameat2?)\([^<]*<` + hexText + `>, "` + hexText + `", [^<]*<` + hexText + `>, "` + hexText + `"`)
 	unlinkCall = regexp.MustCompile(`^unlinkat\([^<]*<` + hexText + `>, "` + hexText + `"`)
-	resumed    = regexp.MustCompile(`^<\.\.\. \w+ resumed>`)
+	resumed    = regexp.MustCompile(`^<\.{3} \w+ resumed>`)
 )
 
 func text(h string) string {
@@ -425,7 +425,7 @@ func record(dir, trace string, d disk) ([]event, error) {
 	}
 	cmd := exec.CommandContext(context.Background(), "strace", "-f", "-y", "-xx", "-s", "100000000", "-o", trace,
 		"-e", "trace=openat,mkdirat,pwrite64,write,ftruncate,fsync,fdatasync,linkat,renameat,renameat2,unlinkat", self, "-run", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, fail := cmd.CombinedOutput(); fail != nil {
 		return nil, fmt.Errorf("strace: %w: %s", err, out)
 	}
 	f, err := os.Open(trace)
@@ -475,9 +475,9 @@ func (t *tracer) name(path string) string {
 
 func (t *tracer) in(dir, name string) string { return t.name(filepath.Join(text(dir), text(name))) }
 
-func (t *tracer) add(e event) { t.events = append(t.events, e) }
+func (t *tracer) add(e event) { t.events = append(t.events, e) } //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 
-func (t *tracer) line(l string) {
+func (t *tracer) line(l string) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	if m := openCall.FindStringSubmatch(l); m != nil {
 		name := t.in(m[1], m[2])
 		if _, there := t.names[name]; name != "" && !there && strings.Contains(m[3], "O_CREAT") {

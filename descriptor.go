@@ -299,10 +299,9 @@ type jsonField struct {
 // of embedded structs among them. It refuses what encoding/json would write
 // and not read back, and two fields of one name, of which it would silently
 // choose one or none. in holds the structs t is embedded in.
-func jsonFields(t reflect.Type, in ...reflect.Type) (fields []jsonField, err error) {
+func jsonFields(t reflect.Type, in ...reflect.Type) (fields []jsonField, err error) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	seen := map[string]bool{}
 	for sf := range t.Fields() {
-		sf := sf
 		tag := sf.Tag.Get("json")
 		name, options, _ := strings.Cut(tag, ",")
 		et := sf.Type

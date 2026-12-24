@@ -43,7 +43,7 @@ func (s *sorter) add(key, value []byte) error {
 }
 
 func (s *sorter) sort() {
-	slices.SortFunc(s.entries, func(a, b entry) int { return compareEntries(a, b) })
+	slices.SortFunc(s.entries, compareEntries)
 }
 
 // compareEntries orders entries by key and those of one key by value, so the
@@ -79,7 +79,7 @@ func (s *sorter) spill() error {
 }
 
 // merge hands every entry to do, in key order.
-func (s *sorter) merge(do func(key, value []byte) error) error {
+func (s *sorter) merge(do func(key, value []byte) error) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	if s.f == nil {
 		s.sort()
 		for _, e := range s.entries {

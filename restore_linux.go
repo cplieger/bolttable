@@ -103,15 +103,15 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 // open. It passes over what restores replaced. What was written since the
 // update is not in it; the present file stays among the older ones. It
 // answers the file it took. lock may be nil.
-func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
+func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	if lock == nil {
 		if lock, err = TryLockPath(path); err != nil {
 			return Copy{}, err
 		}
 		defer func() { _ = lock.Release() }()
 	}
-	if err = lock.adopt(lock.path); err != nil {
-		return Copy{}, err
+	if fail := lock.adopt(lock.path); fail != nil {
+		return Copy{}, fail
 	}
 	defer lock.unadopt()
 	lg := quiet
@@ -120,9 +120,9 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		if err = op.dropAlias(); err != nil && !errors.Is(err, fs.ErrNotExist) { // an update that a kill ended before its rename
 			return err
 		}
-		all, err := listCopies(lock.path)
-		if err != nil {
-			return err
+		all, fail := listCopies(lock.path)
+		if fail != nil {
+			return fail
 		}
 		i := slices.IndexFunc(all, func(c Copy) bool { return !c.Replaced })
 		if i < 0 {
@@ -131,14 +131,14 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		c = all[i]
 		name := freshWorkName("back")
 		defer func() { _ = p.work.Remove(name) }()
-		if err := copyBytes(ctx, p.copies, filepath.Base(c.Path), p.work, name); err != nil {
-			return err
+		if fail := copyBytes(ctx, p.copies, filepath.Base(c.Path), p.work, name); fail != nil {
+			return fail
 		}
-		if err := markCopy(ctx, p.work, name, lock, lg); err != nil {
-			return err
+		if fail := markCopy(ctx, p.work, name, lock, lg); fail != nil {
+			return fail
 		}
-		if _, err := op.swapIn(name); err != nil {
-			return err
+		if _, fail := op.swapIn(name); fail != nil {
+			return fail
 		}
 		_ = prune(p.copies, time.Now()) // the next update tries again
 		return nil
@@ -194,7 +194,7 @@ func eachRows(tx *bbolt.Tx, fn func(id string, rows *bbolt.Bucket) error) error 
 	return err
 }
 
-func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c StoreContents, err error) {
+func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c StoreContents, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	abs, err := storePath(from, false)
 	if err != nil {
 		return c, err
@@ -204,14 +204,14 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c Store
 		return c, err
 	}
 	err = readLibrary(e, func(tx *bbolt.Tx) error {
-		stored, raw, err := checkLibrary(tx, s)
-		if err == nil {
-			_, err = compare(stored, raw, s)
+		stored, raw, fail := checkLibrary(tx, s)
+		if fail == nil {
+			_, fail = compare(stored, raw, s)
 		}
-		if err == nil {
-			c, err = contentsOf(ctx, tx)
+		if fail == nil {
+			c, fail = contentsOf(ctx, tx)
 		}
-		return err
+		return fail
 	})
 	_ = engineClose(e.Close)
 	if err != nil {

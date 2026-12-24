@@ -29,8 +29,8 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	}
 	defer r.state.exit()
 	def := ix.index()
-	if err = r.admitIndex(def, "Lookup"); err != nil {
-		return hit, false, err
+	if fail := r.admitIndex(def, "Lookup"); fail != nil {
+		return hit, false, fail
 	}
 	switch {
 	case !def.unique:
@@ -71,7 +71,7 @@ func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err err
 }
 
 // rowOf is Row's read of hit's entry and row in def, admitted.
-func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool, err error) {
+func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool, err error) { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	d := def.table
 	rowKey := d.appendKey(hit.RowKey)
 	if len(rowKey) == 0 || len(rowKey) > bbolt.MaxKeySize {

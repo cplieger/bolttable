@@ -31,11 +31,8 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 // libraryValueCodec reports whether v is a library codec no app encoder
 // writes into, whose result encoding does not copy.
 func libraryValueCodec[V any](v Codec[V]) bool {
-	switch any(v).(type) {
-	case jsonCodec[V]:
-		return true
-	}
-	return false
+	_, ok := any(v).(jsonCodec[V])
+	return ok
 }
 
 // Test seams, nil outside tests: bucketWriteHook sees the bucket of every
@@ -281,7 +278,7 @@ func (w *rowWrite) run() error {
 // attempt reads the stored row, decodes it and skips a write that changes
 // nothing; a delete plans its cascade closure whole before the first
 // write.
-func (w *rowWrite) attempt() error {
+func (w *rowWrite) attempt() error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
 	if cursorHook != nil {

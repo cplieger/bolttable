@@ -351,7 +351,7 @@ func (c *checkedPages) claim(id uint64, fl freelist, seen []uint64) error {
 
 // checkPage checks the branch or leaf page it names with its overflow span
 // and pushes what its elements reach.
-func (c *checkedPages) checkPage(it walkItem, fl freelist, seen []uint64, stack []walkItem) ([]walkItem, error) {
+func (c *checkedPages) checkPage(it walkItem, fl freelist, seen []uint64, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	id := it.id
 	if err := c.claim(id, fl, seen); err != nil {
 		return nil, err
@@ -387,7 +387,7 @@ func (c *checkedPages) checkPage(it walkItem, fl freelist, seen []uint64, stack 
 }
 
 // order notes keys that do not rise from it.low to below it.high.
-func (c *checkedPages) order(it walkItem, n int, key func(i int) []byte) {
+func (c *checkedPages) order(it walkItem, n int, key func(i int) []byte) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	if n == 0 {
 		return
 	}
@@ -440,7 +440,7 @@ func span(page []byte, at int, pos, n uint64, next *int) ([]byte, bool) {
 // branchChildren pushes every child of the branch page it names. A branch with
 // no elements is refused, because bbolt's cursor reads its first element
 // without checking the count (v1.5.1 cursor.go goToFirstElementOnTheStack).
-func (c *checkedPages) branchChildren(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) {
+func (c *checkedPages) branchChildren(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	n, err := elementCount(page)
 	if err != nil {
 		return nil, err
@@ -496,7 +496,7 @@ func leafElements(page []byte) ([]leafElement, error) {
 
 // leafBuckets pushes the root page or inline page of every sub-bucket
 // element of the leaf page.
-func (c *checkedPages) leafBuckets(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) {
+func (c *checkedPages) leafBuckets(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	elems, err := leafElements(page)
 	if err != nil {
 		return nil, err

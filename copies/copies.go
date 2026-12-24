@@ -114,9 +114,9 @@ func (s *Set) Make(ctx context.Context) (Copy, error) {
 	return c, err
 }
 
-func (s *Set) write(ctx context.Context) (c Copy, err error) {
-	if err = os.MkdirAll(s.Folder, 0o700); err != nil {
-		return c, err
+func (s *Set) write(ctx context.Context) (c Copy, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
+	if fail := os.MkdirAll(s.Folder, 0o700); fail != nil {
+		return c, fail
 	}
 	made := time.Now().UTC().Truncate(time.Second)
 	for range 3 { // one name a second: a copy right after another one waits for the next
@@ -132,8 +132,8 @@ func (s *Set) write(ctx context.Context) (c Copy, err error) {
 		return c, &fs.PathError{Op: "copy", Path: final, Err: fs.ErrExist}
 	}
 	dir := final + unready
-	if err = os.Mkdir(dir, 0o700); err != nil {
-		return c, err
+	if fail := os.Mkdir(dir, 0o700); fail != nil {
+		return c, fail
 	}
 	defer func() {
 		if err != nil {
@@ -286,7 +286,7 @@ func (s *Set) Path(name string) string { return filepath.Join(s.Folder, name) }
 func (s *Set) Check(ctx context.Context, name string) (Copy, error) {
 	c, ok := s.read(name)
 	if !ok {
-		return Copy{}, &fs.PathError{Op: "check", Path: s.Path(name), Err: errors.New("no complete copy of " + s.App)}
+		return Copy{}, &fs.PathError{Op: "check", Path: s.Path(name), Err: errors.New("no complete copy of " + s.App)} //nolint:goconst // a word of the output
 	}
 	for _, f := range c.Files {
 		if err := ctx.Err(); err != nil {
@@ -349,7 +349,7 @@ func (s *Set) TakeBack() (bool, error) {
 }
 
 func (s *Set) takeBack() (bool, error) {
-	var errs []error
+	errs := make([]error, 0, len(s.Stores))
 	was := false
 	for _, st := range s.Stores {
 		one, err := st.DB.CancelRestore()
@@ -359,7 +359,7 @@ func (s *Set) takeBack() (bool, error) {
 }
 
 // tidy removes the copies past Days and what a killed Make left.
-func (s *Set) tidy(now time.Time) error {
+func (s *Set) tidy(now time.Time) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	all, err := s.List()
 	if err != nil {
 		return err
@@ -371,8 +371,8 @@ func (s *Set) tidy(now time.Time) error {
 			days[day] = true
 			continue
 		}
-		if err = s.remove(c); err != nil {
-			return err
+		if fail := s.remove(c); fail != nil {
+			return fail
 		}
 	}
 	entries, err := os.ReadDir(s.Folder)
@@ -392,7 +392,7 @@ func (s *Set) tidy(now time.Time) error {
 
 // remove removes the files c lists and its folders. A file somebody else put
 // there stays, and its folder with it.
-func (s *Set) remove(c Copy) error {
+func (s *Set) remove(c Copy) error { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	dir := s.Path(c.Name)
 	folders := map[string]bool{}
 	for _, f := range c.Files {

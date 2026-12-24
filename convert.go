@@ -37,7 +37,7 @@ type formStep struct {
 // other error refuses the update and leaves the file as it was. A stored
 // JSON member the old value type does not have refuses it too, so nothing is
 // lost unseen.
-func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Codec[V1],
+func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Codec[V1], //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	fn func(k K1, v *V1) (K2, *V2, error),
 ) error {
 	var d *tableDef

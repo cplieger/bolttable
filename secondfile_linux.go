@@ -44,7 +44,7 @@ func (op *opening) update(p *plan) error {
 
 // groupFault is a fault of the records of ns, a refetchable group, which the
 // update then empties.
-type groupFault struct {
+type groupFault struct { //nolint:errname // the name an app reads
 	ns *Namespace
 	error
 }
@@ -56,7 +56,7 @@ func ofRecords(err error) bool {
 }
 
 // replace is one attempt of update.
-func (op *opening) replace(p *plan) error {
+func (op *opening) replace(p *plan) error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	name := freshWorkName("next")
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -96,17 +96,17 @@ func (op *opening) replace(p *plan) error {
 			op.kept = ""
 		}
 	}()
-	if err = op.fillSecond(p, e); err != nil {
-		return err
+	if fail := op.fillSecond(p, e); fail != nil {
+		return fail
 	}
 	if op.marked {
-		if err = op.runInSecond(e, op.opts.Restored, callbackRestored); err != nil {
-			return err
+		if fail := op.runInSecond(e, op.opts.Restored, callbackRestored); fail != nil {
+			return fail
 		}
 	}
 	if op.opts.rewrite != nil {
-		if err = op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
-			return err
+		if fail := op.runInSecond(e, op.opts.rewrite, callbackRewrite); fail != nil {
+			return fail
 		}
 	}
 	// What such a function replaced lies in free pages of e, an open secret or
@@ -227,7 +227,7 @@ func (op *opening) ofOlder() bool {
 // swapIn puts the finished work/ file name in the live file's place and
 // answers where the old one stays. Both names are durable in turn, so at
 // every moment the data path names a whole file, the old or the new.
-func (op *opening) swapIn(name string) (string, error) {
+func (op *opening) swapIn(name string) (string, error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	at := func(step string) error {
 		if swapHook != nil {
 			return swapHook(step)
@@ -312,7 +312,7 @@ func (op *opening) dropAlias() error {
 // gives it: rows as stored, every index and counter built from the rows.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
-type secondFile struct {
+type secondFile struct { //nolint:gocritic // typeDefFirst: it stands beside its writers
 	p      *plan
 	schema *Schema
 	read   *bbolt.Tx
@@ -369,7 +369,7 @@ func (s *Schema) declares(ns string) bool {
 
 // library writes the library bucket: its records as stored, but for
 // the description of each table and the groups to fill, which the plan gives.
-func (s *secondFile) library() error {
+func (s *secondFile) library() error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	src := s.read.Bucket(libraryBucket)
 	if err := s.w.create(nil, libraryBucket, src.Sequence()); err != nil {
 		return err
@@ -426,7 +426,7 @@ func (s *secondFile) library() error {
 
 // namespace writes ns: the tables this build declares, and as stored those
 // it does not know.
-func (s *secondFile) namespace(ns *Namespace) error {
+func (s *secondFile) namespace(ns *Namespace) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	if err := s.w.create(nil, []byte(ns.id), 0); err != nil {
 		return err
 	}
@@ -463,7 +463,7 @@ func (s *secondFile) namespace(ns *Namespace) error {
 // table writes d's rows and builds everything derived from them. The rows
 // bucket keeps its sequence, so no number is given out twice, a cleared
 // table's included.
-func (s *secondFile) table(d *tableDef) error {
+func (s *secondFile) table(d *tableDef) error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	path := [][]byte{[]byte(d.ns.id), []byte(d.id)}
 	if err := s.w.create(path[:1], path[1], 0); err != nil {
 		return err
@@ -496,7 +496,7 @@ func (s *secondFile) table(d *tableDef) error {
 	lists := make([]*sorter, len(d.indexes))
 	for i := range lists {
 		lists[i] = &sorter{create: s.sortFile}
-		defer lists[i].close()
+		defer lists[i].close() //nolint:gocritic // deferInLoop: one a list, closed together
 	}
 	sums := make([]wide, len(d.counters))
 	if rows != nil && !s.p.clears(d) {
@@ -544,7 +544,7 @@ func (p *plan) clears(d *tableDef) bool { return p.emptied[d.ns] != "" }
 
 // emptiedIDs answers the emptied groups, sorted.
 func (p *plan) emptiedIDs() []string {
-	var out []string
+	out := make([]string, 0, len(p.emptied))
 	for ns := range p.emptied {
 		out = append(out, ns.id)
 	}
@@ -555,7 +555,7 @@ func (p *plan) emptiedIDs() []string {
 // rows copies d's rows to path and collects their entries and weights. A
 // damaged row, and a whole one this build cannot read, refuse the update,
 // with how many there are; with drop set a damaged one is kept aside.
-func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists []*sorter, sums []wide) error {
+func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists []*sorter, sums []wide) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	unread := 0
 	first := s.lastNumber(d, rows)
 	seq := first

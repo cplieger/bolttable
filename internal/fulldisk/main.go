@@ -72,7 +72,7 @@ func free() int64 {
 	if err := unix.Statfs(filepath.Dir(disk), &st); err != nil {
 		panic(err)
 	}
-	return int64(st.Bavail) * int64(st.Bsize)
+	return int64(st.Bavail) * st.Bsize //nolint:gosec // G115: small and not negative
 }
 
 func fill(rest int64) {
@@ -84,7 +84,7 @@ func fill(rest int64) {
 	if err != nil {
 		panic(err)
 	}
-	f.Write(make([]byte, n))
+	_, _ = f.Write(make([]byte, n)) // until nothing more fits
 	f.Close()
 }
 func empty() { os.Remove(filepath.Join(disk, "ballast")) }
@@ -101,7 +101,7 @@ func cp(from, to string) {
 	if err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(to, b, 0o600); err != nil {
+	if err := os.WriteFile(to, b, 0o600); err != nil { //nolint:gosec // G703: a trial
 		panic(err)
 	}
 }
@@ -110,7 +110,7 @@ var wrong int
 
 func bad(f string, a ...any) { wrong++; fmt.Printf("WRONG "+f+"\n", a...) }
 
-func whole[V any](what string, a *app[V], p string, min int) {
+func whole[V any](what string, a *app[V], p string, least int) {
 	db, err := bolttable.Open(ctx, p, a.s, a.o)
 	if err != nil {
 		bad("%s: the store does not open with room again: %v", what, err)
@@ -120,7 +120,7 @@ func whole[V any](what string, a *app[V], p string, min int) {
 	n := 0
 	if err := db.View(ctx, func(r *bolttable.ReadTx) error {
 		return a.t.Scan(r, bolttable.Range{}, func(uint64, *V) (bool, error) { n++; return true, nil })
-	}); err != nil || n < min {
+	}); err != nil || n < least {
 		bad("%s: %d records, %v", what, n, err)
 	}
 }
@@ -140,7 +140,7 @@ func main() {
 	}
 }
 
-func run() int {
+func run() int { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	defer os.RemoveAll(disk)
 	base, _ := os.MkdirTemp("", "fulldisk-")
 	defer os.RemoveAll(base)
@@ -173,43 +173,43 @@ func run() int {
 	}
 	jobs := []job{
 		{"update", func(p string) error {
-			db, err := bolttable.Open(ctx, p, b.s, b.o)
+			st, err := bolttable.Open(ctx, p, b.s, b.o)
 			if err == nil {
-				err = db.Close(ctx)
+				err = st.Close(ctx)
 			}
 			return err
 		}, true},
 		{"copy", func(p string) error {
-			db, err := bolttable.Open(ctx, p, a.s, a.o)
+			st, err := bolttable.Open(ctx, p, a.s, a.o)
 			if err != nil {
 				return err
 			}
-			defer db.Close(ctx)
-			_, err = db.CopyTo(ctx, disk+"/c.db")
-			if _, serr := os.Stat(disk + "/c.db"); (serr == nil) != (err == nil) {
+			defer st.Close(ctx)
+			_, err = st.CopyTo(ctx, disk+"/c.st")
+			if _, serr := os.Stat(disk + "/c.st"); (serr == nil) != (err == nil) {
 				bad("copy: %v, the file: %v", err, serr)
 			}
-			os.Remove(disk + "/c.db")
+			os.Remove(disk + "/c.st")
 			return err
 		}, false},
 		{"restore", func(p string) error { _, err := bolttable.Restore(ctx, p, copied, a.s, a.o); return err }, false},
 		{"place and restart", func(p string) error {
-			db, err := bolttable.Open(ctx, p, a.s, a.o)
+			st, err := bolttable.Open(ctx, p, a.s, a.o)
 			if err != nil {
 				return err
 			}
-			_, err = db.PlaceRestore(ctx, copied)
-			db.Close(ctx)
+			_, err = st.PlaceRestore(ctx, copied)
+			st.Close(ctx)
 			if err != nil {
 				return err
 			}
-			db, err = bolttable.Open(ctx, p, a.s, a.o)
+			st, err = bolttable.Open(ctx, p, a.s, a.o)
 			if err != nil {
 				bad("the start with a copy that does not fit: %v", err)
 				return err
 			}
-			defer db.Close(ctx)
-			if r, _ := db.LastRestore(); r != nil && r.State == bolttable.RestoreFailed {
+			defer st.Close(ctx)
+			if r, _ := st.LastRestore(); r != nil && r.State == bolttable.RestoreFailed {
 				return errors.Join(bolttable.ErrNoSpace, errors.New(r.Problem))
 			}
 			return nil
@@ -231,11 +231,11 @@ func run() int {
 			sudden := i >= 12
 			stop := make(chan struct{})
 			if sudden { // the room goes while the work runs
-				at := time.Duration(rand.IntN(300)) * time.Millisecond
+				at := time.Duration(rand.IntN(300)) * time.Millisecond //nolint:gosec // G404: a trial
 				go func() {
 					defer close(stop)
 					time.Sleep(at)
-					fill(int64(rand.IntN(3)) << 12)
+					fill(int64(rand.IntN(3)) << 12) //nolint:gosec // G404: a trial
 				}()
 			} else {
 				fill(int64(i) * free() / 12)
@@ -279,17 +279,19 @@ func run() int {
 
 	// ordinary saves on a disk that fills and gets room again
 	os.RemoveAll(disk)
-	os.MkdirAll(disk, 0o700)
+	if err := os.MkdirAll(disk, 0o700); err != nil {
+		panic(err)
+	}
 	p := disk + "/s.db"
 	db = bolttable.Must(bolttable.Open(ctx, p, a.s, a.o))
 	stored, failed, healed := map[uint64]bool{}, 0, 0
 	id, down := uint64(0), false
 	for range 400 {
-		if rand.IntN(20) == 0 {
+		if rand.IntN(20) == 0 { //nolint:gosec // G404: a trial
 			empty()
 		}
-		if rand.IntN(12) == 0 {
-			fill(int64(rand.IntN(200)) << 12)
+		if rand.IntN(12) == 0 { //nolint:gosec // G404: a trial
+			fill(int64(rand.IntN(200)) << 12) //nolint:gosec // G404: a trial
 		}
 		from := id
 		err := db.Update(ctx, func(tx *bolttable.Tx) error {

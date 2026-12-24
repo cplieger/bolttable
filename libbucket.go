@@ -51,7 +51,7 @@ type entry struct{ key, value []byte }
 // checkLibrary is the open's planning read of the library bucket: the
 // schema name (ErrFormat for another), the fingerprint key
 // (corruptRecord) and every table's description. It writes nothing.
-func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) {
+func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) { //nolint:gocritic // unnamedResult: the comment names them
 	lib := tx.Bucket(libraryBucket)
 	if lib == nil {
 		return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}

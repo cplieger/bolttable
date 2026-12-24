@@ -47,8 +47,8 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 		return StoreContents{}, fileError(fileCopy, abs, fs.ErrExist)
 	}
 	defer func() { _ = root.Remove(part) }()
-	if err = db.writeCopy(ctx, root, part); err != nil {
-		return StoreContents{}, err
+	if fail := db.writeCopy(ctx, root, part); fail != nil {
+		return StoreContents{}, fail
 	}
 	c, err := look(ctx, root.path(part))
 	if err != nil {
@@ -64,7 +64,7 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 // Options.Copied it first writes a whole store without a name, runs the
 // function there, and writes the copy from that one, so nothing of what the
 // function replaced is left in the copy's empty pages.
-func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error {
+func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error { //nolint:gocognit // one pass whose steps stand in the order they happen
 	read, err := db.begin(false)
 	if err != nil {
 		return db.beginFailure("begin the copy's read", err)
@@ -228,37 +228,48 @@ func contentsOf(ctx context.Context, tx *bbolt.Tx) (StoreContents, error) {
 	for id, _ := names.First(); id != nil; id, _ = names.Next() {
 		f := forms[string(id)]
 		t := TableContents{ID: string(id), Group: f.Group, Form: f.Form, LeftOut: left[f.Group]}
-		d := &tableDef{id: t.ID}
-		rows := tx.Bucket([]byte(f.Group)).Bucket(id).Bucket(rowsBucket)
-		if rows == nil {
-			return c, &CorruptError{Namespace: f.GroupName, Table: f.Name, What: corruptMissing}
-		}
-		cur := rows.Cursor()
-		for k, v := cur.First(); k != nil; k, v = cur.Next() {
-			if t.Records++; t.Records%1000 == 0 && ctx.Err() != nil {
-				return c, ctx.Err()
-			}
-			if _, err := d.unseal(k, v); err != nil {
-				t.Damaged++
-			}
-		}
-		if mark == nil {
-			for _, lists := range []map[string]string{f.Unique, f.Lists} {
-				for _, name := range slices.Sorted(maps.Keys(lists)) {
-					if !soundList(tx.Bucket([]byte(f.Group)).Bucket(id), name, hasKey(f.Unique, name)) {
-						t.BadLists = append(t.BadLists, name)
-					}
-				}
-			}
-			for _, name := range slices.Sorted(maps.Keys(f.Counters)) {
-				if cb := tx.Bucket([]byte(f.Group)).Bucket(id).Bucket(countersBucket); cb == nil || !soundTotal(d, name, cb) {
-					t.BadLists = append(t.BadLists, name)
-				}
-			}
+		if err := t.count(ctx, tx.Bucket([]byte(f.Group)).Bucket(id), f, mark != nil); err != nil {
+			return c, err
 		}
 		c.Tables = append(c.Tables, t)
 	}
 	return c, nil
+}
+
+// count reads the table b, described by f, whole; bare is a copy, which has no
+// lists and no totals.
+func (t *TableContents) count(ctx context.Context, b *bbolt.Bucket, f *tableForm, bare bool) error { //nolint:gocognit // one pass whose steps stand in the order they happen
+	rows := b.Bucket(rowsBucket)
+	if rows == nil {
+		return &CorruptError{Namespace: f.GroupName, Table: f.Name, What: corruptMissing}
+	}
+	d := &tableDef{id: t.ID}
+	cur := rows.Cursor()
+	for k, v := cur.First(); k != nil; k, v = cur.Next() {
+		t.Records++
+		if t.Records%1000 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := d.unseal(k, v); err != nil {
+			t.Damaged++
+		}
+	}
+	if bare {
+		return nil
+	}
+	for _, lists := range []map[string]string{f.Unique, f.Lists} {
+		for _, name := range slices.Sorted(maps.Keys(lists)) {
+			if !soundList(b, name, hasKey(f.Unique, name)) {
+				t.BadLists = append(t.BadLists, name)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Counters)) {
+		if cb := b.Bucket(countersBucket); cb == nil || !soundTotal(d, name, cb) {
+			t.BadLists = append(t.BadLists, name)
+		}
+	}
+	return nil
 }
 
 func soundTotal(d *tableDef, name string, cb *bbolt.Bucket) bool {

@@ -231,7 +231,7 @@ func uniqueRowKey(v []byte) (rowKey []byte, ok bool) {
 // that does not split.
 func uniqueSplit(v []byte) (rowKey, projection []byte, ok bool) {
 	n, w := binary.Uvarint(v)
-	if w <= 0 || n > uint64(len(v)-w) {
+	if w <= 0 || n > uint64(len(v)-w) { //nolint:gosec // G115: small and not negative
 		return nil, nil, false
 	}
 	v = v[w:]

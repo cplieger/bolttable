@@ -49,7 +49,7 @@ type opening struct {
 
 // openStore runs the open's file steps, or a new store's, then the planning
 // read.
-func openStore(ctx context.Context, path string, s *Schema, o *Options) (db *DB, err error) {
+func openStore(ctx context.Context, path string, s *Schema, o *Options) (db *DB, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
@@ -360,29 +360,12 @@ func (op *opening) birth() (err error) {
 	return nil
 }
 
-// planningRead is the open's planning step: the library bucket and
-// the comparison in one read transaction, then the update.
+// planningRead reads what the file is and compares it with the build, in one
+// read transaction, and then writes the store anew where that is called for.
 func (op *opening) planningRead() error {
-	var p *plan
-	shrinks := false
-	err := readLibrary(op.from(), func(tx *bbolt.Tx) error {
-		stored, raw, err := checkLibrary(tx, op.schema)
-		if err == nil {
-			var m *copyMark
-			m, err = markOf(tx)
-			op.marked = m != nil || op.source != nil
-			op.noCopy = m != nil && m.Back && op.source == nil
-		}
-		if err == nil {
-			err = op.checkKey(tx)
-		}
-		if err == nil {
-			op.fp = fileKey(tx)
-			p, err = compare(stored, raw, op.schema)
-			if err == nil && !p.rewrite && !op.marked && !op.opts.DropDamaged && !op.disorder && op.hollow(tx) {
-				shrinks = true
-			}
-		}
+	hollow := false
+	err := readLibrary(op.from(), func(tx *bbolt.Tx) (err error) {
+		hollow, err = op.read(tx)
 		return err
 	})
 	if err != nil {
@@ -391,34 +374,61 @@ func (op *opening) planningRead() error {
 	if err := step(op.ctx, "library"); err != nil {
 		return err
 	}
-	op.plan = p
-	if op.opts.rewrite != nil {
-		p.rewrite, op.noCopy = true, true
-	}
-	if k := op.opts.Key.ID; k != "" && k != op.keyID && op.opts.rewrite == nil && op.keyID == "" {
-		p.rewrite = p.rewrite || !op.isNew // the number goes in with the first key
-	}
-	p.rewrite = p.rewrite || op.disorder && op.source == nil // an index is built anew; a damaged record says so
-	if shrinks && !p.rewrite {
+	switch {
+	case op.opts.rewrite != nil:
 		op.noCopy = true
-		if err := op.update(p); err != nil && (op.renamed || op.ctx.Err() != nil) {
+		if err := op.update(op.plan); err != nil {
 			return upgradeFailed(err)
-		} else if err != nil { // the store serves with its empty space
+		}
+		if err := op.removeOld(); err != nil {
+			return upgradeFailed(err)
+		}
+	case op.mustUpdate():
+		if err := op.update(op.plan); err != nil {
+			return upgradeFailed(err)
+		}
+	case hollow:
+		op.noCopy = true // the same records, without the empty space
+		err := op.update(op.plan)
+		if err != nil && (op.renamed || op.ctx.Err() != nil) {
+			return upgradeFailed(err)
+		}
+		if err != nil { // the store serves with its empty space
 			eventShrinkLeft.log(op.logger, "error", err.Error())
-		}
-		return nil
-	}
-	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
-		rewrites := op.opts.rewrite != nil
-		err := op.update(p)
-		if err == nil && rewrites {
-			err = op.removeOld()
-		}
-		if err != nil {
-			return upgradeFailed(err)
 		}
 	}
 	return nil
+}
+
+// read takes from tx what the file is and the plan for it; hollow reports
+// that most of it is empty space.
+func (op *opening) read(tx *bbolt.Tx) (hollow bool, err error) {
+	stored, raw, err := checkLibrary(tx, op.schema)
+	if err != nil {
+		return false, err
+	}
+	m, err := markOf(tx)
+	if err != nil {
+		return false, err
+	}
+	op.marked = m != nil || op.source != nil
+	op.noCopy = m != nil && m.Back && op.source == nil
+	if fail := op.checkKey(tx); fail != nil {
+		return false, fail
+	}
+	op.fp = fileKey(tx)
+	op.plan, err = compare(stored, raw, op.schema)
+	return err == nil && !op.marked && op.hollow(tx), err
+}
+
+// mustUpdate reports whether the store cannot be served as the file has it.
+func (op *opening) mustUpdate() bool {
+	if op.isNew {
+		return op.plan.changed
+	}
+	return op.plan.changed || op.marked || op.opts.DropDamaged ||
+		op.disorder && op.source == nil || // an index is built anew; a damaged record says so
+		op.keyID == "" && op.opts.Key.ID != "" // the number goes in with the first key
 }
 
 // upgradeFailed is err, a failure of the open's copy or commit point,

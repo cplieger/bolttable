@@ -43,7 +43,7 @@ type Fault struct {
 }
 
 // Faults refuses a value, with every faulty field.
-type Faults []Fault
+type Faults []Fault //nolint:errname // the name an app reads
 
 func (f Faults) Error() string {
 	var s strings.Builder
@@ -312,8 +312,8 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 		return nil
 	}
 	if s.o.Within != nil {
-		if err = s.o.Within(ctx, tx, &old.Value, &next); err != nil {
-			return err
+		if fail := s.o.Within(ctx, tx, &old.Value, &next); fail != nil {
+			return fail
 		}
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
@@ -366,7 +366,7 @@ func keepAt(path string, was, next reflect.Value, paths []string) {
 }
 
 // SettingsEntry is one save in the history.
-type SettingsEntry struct {
+type SettingsEntry struct { //nolint:revive // the page code made from these types has all names in one space
 	At      time.Time        `json:"at"`
 	By      string           `json:"by"`
 	Section string           `json:"section"`
@@ -374,20 +374,20 @@ type SettingsEntry struct {
 }
 
 // SettingsChange is one changed field. A secret's change says only that it changed.
-type SettingsChange struct {
+type SettingsChange struct { //nolint:revive // the page code made from these types has all names in one space
 	Path   string          `json:"path"`
 	Old    json.RawMessage `json:"old,omitempty"` // left out for something new
 	New    json.RawMessage `json:"new,omitempty"` // left out for something removed
 	Secret bool            `json:"secret,omitempty"`
 }
 
-func (s *Settings) note(tx *bolttable.Tx, e SettingsEntry) error {
+func (s *Settings) note(tx *bolttable.Tx, e SettingsEntry) error { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	id, err := s.history.NextID(tx)
 	if err != nil {
 		return err
 	}
-	if err = s.history.Put(tx, id, &e); err != nil {
-		return err
+	if fail := s.history.Put(tx, id, &e); fail != nil {
+		return fail
 	}
 	_, err = s.history.KeepNewest(tx, kept)
 	return err
@@ -408,7 +408,7 @@ func (s *Settings) History(ctx context.Context, db *bolttable.DB) (out []Setting
 // SettingsFile is an export: every section without the texts of its secrets.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
-type SettingsFile struct {
+type SettingsFile struct { //nolint:revive // the page code made from these types has all names in one space
 	Settings string                     `json:"settings"` // the prefix New was given
 	Made     time.Time                  `json:"made"`
 	Sections map[string]SettingsContent `json:"sections"`
@@ -418,7 +418,7 @@ type SettingsFile struct {
 // add "value" to it by hand to bring it along.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
-type SettingsContent struct {
+type SettingsContent struct { //nolint:revive // the page code made from these types has all names in one space
 	Form  int             `json:"form"`
 	Value json.RawMessage `json:"value"`
 }
@@ -440,7 +440,7 @@ func (s *Settings) Export(ctx context.Context, db *bolttable.DB) (SettingsFile, 
 }
 
 // SettingsImport is what an import changes, or would change.
-type SettingsImport struct {
+type SettingsImport struct { //nolint:revive // the page code made from these types has all names in one space
 	Changes []SettingsChange `json:"changes"`         // each path begins with its section
 	Missing []string         `json:"missing_secrets"` // not in the file and not stored for that address: save them afterwards
 }
@@ -449,7 +449,7 @@ type SettingsImport struct {
 // all or nothing. A section f leaves out stays. With dry it only answers what
 // it would change. A secret that is only marked as set stays when the store
 // has it for the same address, and is Missing else.
-func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f SettingsFile, dry bool) (SettingsImport, error) {
+func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f SettingsFile, dry bool) (SettingsImport, error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	out := SettingsImport{Changes: []SettingsChange{}, Missing: []string{}}
 	if f.Settings != s.prefix {
 		return out, fmt.Errorf("settings: the file is an export of %q, not of %q", f.Settings, s.prefix)

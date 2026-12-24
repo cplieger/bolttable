@@ -164,7 +164,7 @@ func (tx *Tx) removeEnded() (more bool, err error) {
 	left := endsPerSave
 	for _, d := range tx.read.schema.tables {
 		for d.ends != nil {
-			if left--; left < 0 {
+			if left--; left < 0 { //nolint:gocritic // initClause: counted where it is asked
 				return true, nil
 			}
 			found := false
@@ -216,23 +216,23 @@ func (tx *Tx) endFirst(d *tableDef) (bool, error) {
 
 // nextEnd answers the earliest end of any record, the zero time for none, and
 // whether it is over.
-func (db *DB) nextEnd(ctx context.Context) (next time.Time, due bool, err error) {
+func (db *DB) nextEnd(ctx context.Context) (next time.Time, due bool, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	err = db.View(ctx, func(r *ReadTx) error {
 		for _, d := range db.schema.tables {
 			if d.ends == nil {
 				continue
 			}
-			at, err := engineRead(func() (time.Time, error) {
-				entries, err := r.entries(d.ends.index)
-				if err != nil {
-					return time.Time{}, err
+			at, fail := engineRead(func() (time.Time, error) {
+				entries, missing := r.entries(d.ends.index)
+				if missing != nil {
+					return time.Time{}, missing
 				}
 				sk, _ := entries.Cursor().First()
 				key, _, _ := splitNonUnique(sk)
 				return endOf(key), nil
 			})
-			if err != nil {
-				return err
+			if fail != nil {
+				return fail
 			}
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at

@@ -106,8 +106,7 @@ type plan struct {
 	converts map[*tableDef][]*formStep // the steps each converted table runs through
 	emptied  map[*Namespace]string     // the groups written empty, each with the reason
 	refetch  map[*Namespace]bool       // the groups the file and this build both call refetchable
-	rewrite  bool
-	changed  bool // the file is of another program version: its description differs from this one's
+	changed  bool                      // the file is of another program version: its description differs from this one's
 }
 
 // compare decides from the tables stored in tx what an open under s does.
@@ -115,7 +114,7 @@ type plan struct {
 // older form of which has no step, and one whose records differ in the same
 // form refuse the open, but for a group that can be fetched again, which is
 // emptied.
-func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*plan, error) {
+func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*plan, error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	p := &plan{forms: maps.Clone(raw), converts: map[*tableDef][]*formStep{}, emptied: map[*Namespace]string{}, refetch: map[*Namespace]bool{}}
 	for _, ns := range s.namespaces {
 		p.refetch[ns] = ns.clearable
@@ -129,7 +128,7 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 		now := d.tableForm()
 		p.forms[d.id] = now.encode()
 		if !bytes.Equal(p.forms[d.id], raw[d.id]) {
-			p.rewrite, p.changed = true, true
+			p.changed = true
 		}
 		f := stored[d.id]
 		if f == nil {
@@ -167,7 +166,7 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 // storedForms reads the description of every table of the file, decoded and
 // as stored. It requires each to have its bucket and each bucket its
 // description, so no table is taken for a new one, or left, unseen.
-func storedForms(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) {
+func storedForms(tx *bbolt.Tx, s *Schema) (forms map[string]*tableForm, raw map[string][]byte, err error) { //nolint:gocognit // one pass whose steps stand in the order they happen
 	corrupt := func(id string) error {
 		return s.descriptionFault(id)
 	}
@@ -175,7 +174,7 @@ func storedForms(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]b
 	if tb == nil {
 		return nil, nil, corrupt("")
 	}
-	forms, raw := map[string]*tableForm{}, map[string][]byte{}
+	forms, raw = map[string]*tableForm{}, map[string][]byte{}
 	c := tb.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		id := string(k)

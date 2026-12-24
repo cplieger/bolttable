@@ -159,6 +159,9 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if err != nil {
 		return v, false, d.undecodable(key, r.fingerprint(key))
 	}
+	if d.over(k, val, r.now) {
+		return v, false, nil
+	}
 	pv, _ := val.(*V)
 	return *pv, true, nil
 }

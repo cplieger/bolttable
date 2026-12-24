@@ -63,6 +63,9 @@ type Options struct {
 	// App is the app's version, which its copies carry.
 	App string
 
+	// Now is the clock by which records end (DefineEnd); time.Now when nil.
+	Now func() time.Time
+
 	// Restored runs once in every file made from a copy, before that file
 	// takes the store's place: after a restore, after GoBack, and for a copy
 	// somebody put in place by hand. There the app ends what must not come

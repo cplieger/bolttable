@@ -32,6 +32,7 @@ func (db *DB) crash(wait time.Duration) error {
 	if err := db.crashDrain(wait); err != nil {
 		return err
 	}
+	close(db.done)
 	db.lock.unadopt()
 	_ = db.lock.Release()
 	return nil

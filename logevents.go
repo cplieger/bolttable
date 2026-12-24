@@ -17,6 +17,7 @@ const (
 	eventPanicHandlerPanicked
 	eventFenceCauseDropped
 	eventFileReadable
+	eventEndedLeft
 	eventCount
 )
 
@@ -42,6 +43,7 @@ var logEvents = [eventCount]logEventRow{
 	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
 	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
 	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
+	eventEndedLeft:            {name: "bolttable.ended.left", level: slog.LevelError, fields: []string{"error"}},
 	eventFileReadable:         {name: "bolttable.file.readable_by_all", level: slog.LevelWarn, fields: []string{"file"}},
 }
 

@@ -389,7 +389,7 @@ func (op *opening) runRestored(e *bbolt.DB) error {
 	p := &physical{tx: tx, panicked: func(*PanicError) { op.stuck = true }}
 	defer p.rollback()
 	t := newTx(mark(op.ctx, marker{open: &handle{}, path: op.abs}), p, op.schema)
-	t.read.fp = op.fp
+	t.read.fp, t.read.now = op.fp, time.Now()
 	var ferr error
 	pe := catch(func() { ferr = op.opts.Restored(t.Context(), t) })
 	t.read.end()

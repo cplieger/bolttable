@@ -332,18 +332,7 @@ func (s *Settings) note(tx *bolttable.Tx, e SettingsEntry) error {
 	if err := s.history.Put(tx, id, &e); err != nil {
 		return err
 	}
-	var gone []uint64
-	if id > kept {
-		err = s.history.Scan(tx.Read(), bolttable.Range{To: bolttable.Uint64Key{}.AppendKey(nil, id-kept+1)}, func(old uint64, _ *SettingsEntry) (bool, error) {
-			gone = append(gone, old)
-			return true, nil
-		})
-	}
-	for _, old := range gone {
-		if err == nil {
-			_, err = s.history.Delete(tx, old)
-		}
-	}
+	_, err = s.history.KeepNewest(tx, kept)
 	return err
 }
 

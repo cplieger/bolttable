@@ -42,10 +42,10 @@ func (tx *Tx) mutate(do func() error) error {
 	if tx.fault != nil {
 		return tx.fault
 	}
-	before := tx.phys.writes
+	before := tx.phys.writes - tx.phys.cleaned
 	err := guardFault("mutation", do)
 	if r, ok := errors.AsType[refusal](err); ok {
-		if refusalCheck && tx.phys.writes != before {
+		if refusalCheck && tx.phys.writes-tx.phys.cleaned != before {
 			panic("bolttable: a clean refusal followed a write")
 		}
 		return r.err

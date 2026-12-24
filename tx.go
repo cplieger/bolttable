@@ -3,6 +3,7 @@ package bolttable
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -28,6 +29,7 @@ type ReadTx struct {
 	tx     *bbolt.Tx
 	schema *Schema
 	state  *txState       // shared with the Tx it belongs to
+	now    time.Time      // when it began: a record that has ended by then is gone for it
 	fp     fingerprintKey // the file's, read once by the open or written by the birth
 }
 

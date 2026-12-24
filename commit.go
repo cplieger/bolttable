@@ -17,6 +17,7 @@ type physical struct {
 	rolled   *PanicError       // that panic: the call that owns p answers it, a DB's fence carries it
 	runs     []*Tx             // the runs that succeeded in this transaction, in join order
 	writes   int               // the engine writes its runs made
+	cleaned  int               // those of them that removed ended records
 	ended    bool
 	// interrupted: a fault or a panic ended the engine's Commit, which the
 	// meta check read as not committed.

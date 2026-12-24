@@ -236,6 +236,7 @@ type CallbackKind string
 const (
 	CallbackIndex    CallbackKind = "index"    // an index's entries
 	CallbackCounter  CallbackKind = "counter"  // a counter's weight
+	CallbackEnded    CallbackKind = "ended"    // EndOptions.Ended
 	CallbackRestored CallbackKind = "restored" // Options.Restored
 	CallbackPrefix   CallbackKind = "prefix"   // a cascade's prefix function
 )

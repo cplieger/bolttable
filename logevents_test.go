@@ -11,6 +11,7 @@ import (
 )
 
 var eventRows = map[string]bolttable.LogEventRow{
+	"bolttable.ended.left":           {Level: slog.LevelError, Fields: []string{"error"}},
 	"bolttable.file.readable_by_all": {Level: slog.LevelWarn, Fields: []string{"file"}},
 }
 

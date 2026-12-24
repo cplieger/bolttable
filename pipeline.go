@@ -257,6 +257,7 @@ type rowWrite struct {
 	cond   condition
 	found  bool
 	delete bool
+	ends   bool // the delete removes a record that has ended
 	hasFP  bool
 }
 
@@ -293,10 +294,25 @@ func (w *rowWrite) fingerprint() string {
 // fingerprint answers key's fingerprint under the file's fingerprint key.
 func (r *ReadTx) fingerprint(key []byte) string { return r.fp.of(key) }
 
-// run reads the stored row, decodes it and skips a write that changes
+// errAgain sends a write back to its beginning: a record in its way had
+// ended and is removed now.
+var errAgain = errors.New("an ended record was in the way")
+
+// run runs the write from its beginning until no ended record is in its way.
+func (w *rowWrite) run() error {
+	for {
+		try := *w
+		if err := try.attempt(); !errors.Is(err, errAgain) {
+			*w = try
+			return err
+		}
+	}
+}
+
+// attempt reads the stored row, decodes it and skips a write that changes
 // nothing; a delete plans its cascade closure whole before the first
 // write.
-func (w *rowWrite) run() error {
+func (w *rowWrite) attempt() error {
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
 	if cursorHook != nil {
@@ -304,6 +320,16 @@ func (w *rowWrite) run() error {
 	}
 	old, mapped, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), w.key)
 	w.found, w.old = found, old
+	if d.ends != nil && found && !nested && !w.ends {
+		k, kerr := d.parse(bytes.Clone(w.key))
+		v, verr := d.value(w.key, old, false)
+		if kerr == nil && verr == nil && d.over(k, v, w.tx.read.now) {
+			if err := w.tx.end(d, bytes.Clone(w.key), k, v); err != nil {
+				return err
+			}
+			return errAgain
+		}
+	}
 	if err := w.decide(); err != nil {
 		return err
 	}
@@ -601,8 +627,15 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	d := w.d
 	fp := func() string { return w.tx.read.fingerprint(holder) }
 	stored, _, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), holder)
-	if _, err := c.ix.holder(holder, stored, found, nested, c.key, fp); err != nil {
+	v, err := c.ix.holder(holder, stored, found, nested, c.key, fp)
+	if err != nil {
 		return err
+	}
+	if k, err := d.parse(bytes.Clone(holder)); err == nil && d.over(k, v, w.tx.read.now) {
+		if err := w.tx.end(d, holder, k, v); err != nil {
+			return err
+		}
+		return errAgain
 	}
 	return refused(&ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()})
 }

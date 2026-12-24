@@ -32,6 +32,7 @@ func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	db.startCleaner()
 	return db, nil
 }
 
@@ -82,11 +83,12 @@ func sealForOpen(s *Schema) error {
 type DB struct {
 	hooks       hooks
 	lock        *Lock
-	isNew       bool     // this open made the store
-	copy        string   // the file from before this open's update, or ""
-	emptied     []string // the namespaces the update emptied
-	damagedFile string   // where the damaged records the update left out are
-	app         string   // Options.App
+	isNew       bool          // this open made the store
+	copy        string        // the file from before this open's update, or ""
+	emptied     []string      // the namespaces the update emptied
+	damagedFile string        // where the damaged records the update left out are
+	app         string        // Options.App
+	done        chan struct{} // closed once the DB is
 	restore     *RestoreInfo
 	restoring   sync.Mutex // one PlaceRestore or CancelRestore at a time
 	damaged     int        // how many
@@ -126,6 +128,7 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
 // transaction or callback answers ErrReentrant.
 func (db *DB) Close(ctx context.Context) error {
 	return db.close(ctx, func() {
+		close(db.done)
 		if db.ownLock {
 			db.lock.unadopt()
 			if err := db.lock.Release(); err != nil {
@@ -157,14 +160,15 @@ type handle struct {
 	file     *os.File             // the data-file descriptor the engine took
 	path     string               // the data file's absolute path, which orders writes on two files
 	name     string
-	fp       fingerprintKey // the file's, read by the open's library read
+	clock    func() time.Time // Options.Now
+	fp       fingerprintKey   // the file's, read by the open's library read
 	mu       sync.Mutex
 	draining bool
 	closed   bool
 }
 
 func newHandle(engine *bbolt.DB, s *Schema, path, name string) handle {
-	return handle{engine: engine, schema: s, path: path, name: name, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
+	return handle{engine: engine, schema: s, path: path, name: name, clock: time.Now, closing: make(chan struct{}, 1), holders: map[*holder]struct{}{}}
 }
 
 // closedError is the package's one closed-handle constructor.
@@ -228,7 +232,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error) error {
 		return h.beginFailure("begin a read transaction", err)
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
-	r.fp = h.fp
+	r.fp, r.now = h.fp, h.clock()
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

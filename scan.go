@@ -57,6 +57,9 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 		if err != nil {
 			return d.undecodable(s.key, c.r.fingerprint(s.key))
 		}
+		if d.over(k, val, c.r.now) {
+			continue
+		}
 		kk, _ := k.(K)
 		pv, _ := val.(*V)
 		if more, err := fn(kk, pv); err != nil || !more {
@@ -106,6 +109,11 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 		hit, err := hitOf[K](c.r, def, s.key, s.value)
 		if err != nil {
 			return err
+		}
+		if hidden, err := c.r.hides(def.table, hit.RowKey, def.table.appendKey(hit.RowKey)); err != nil {
+			return err
+		} else if hidden {
+			continue
 		}
 		if more, err := fn(hit); err != nil || !more {
 			return err

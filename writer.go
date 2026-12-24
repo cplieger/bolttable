@@ -164,7 +164,7 @@ func (db *DB) commitFault(ctx context.Context) error {
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
-	t.read.fp = db.fp
+	t.read.fp, t.read.now = db.fp, db.clock()
 	t.run.caller = ctx
 	return t
 }

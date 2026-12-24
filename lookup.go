@@ -42,8 +42,14 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	if err != nil || !found {
 		return hit, false, err
 	}
-	hit, err = hitOf[K](r, def, key, v)
-	return hit, err == nil, err
+	if hit, err = hitOf[K](r, def, key, v); err != nil {
+		return hit, false, err
+	}
+	hidden, err := r.hides(def.table, hit.RowKey, def.table.appendKey(hit.RowKey))
+	if err != nil || hidden {
+		return IndexHit[K]{}, false, err
+	}
+	return hit, true, nil
 }
 
 // Row returns the row hit names, decoded as Get decodes it, only when hit's
@@ -97,6 +103,9 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 	val, err := def.holder(rowKey, got.value, got.found, got.nested, hit.IndexKey, func() string { return r.fingerprint(rowKey) })
 	if err != nil {
 		return v, false, err
+	}
+	if d.over(hit.RowKey, val, r.now) {
+		return v, false, nil
 	}
 	pv, _ := val.(*V)
 	return *pv, true, nil

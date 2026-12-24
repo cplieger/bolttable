@@ -61,6 +61,7 @@ type tableDef struct {
 	indexes       []*indexDef
 	counters      []*counterDef
 	cascades      []*cascadeDef // the cascades whose parent this table is
+	ends          *ending       // DefineEnd's, nil for none
 	desc          Descriptor
 	maxValue      int
 	form          int // TableOptions.Form, 1 or more

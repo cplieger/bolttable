@@ -101,9 +101,12 @@ func (op *opening) newDB() *DB {
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		hooks: hooks{onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		app:   o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
+		done:  make(chan struct{}), app: o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
+	if o.Now != nil {
+		db.clock = o.Now
+	}
 	return db
 }
 

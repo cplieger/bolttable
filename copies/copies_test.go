@@ -80,6 +80,9 @@ func TestMakeCheckPlace(t *testing.T) {
 	if all, err := a.set.List(); err != nil || len(all) != 1 || all[0].Version != "1.0" {
 		t.Errorf("List = %+v, %v", all, err)
 	}
+	if second, err := a.set.Make(t.Context()); err != nil || second.Name == c.Name { // within the same second
+		t.Errorf("a second copy at once = %q, %v; want one beside %q", second.Name, err, c.Name)
+	}
 	put(t, a.data.DB, a.notes, 1, "after")
 	put(t, a.accounts.DB, a.accounts2, 1, "after")
 	if _, err := a.set.Place(t.Context(), c.Name); err != nil {

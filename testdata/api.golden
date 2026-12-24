@@ -383,6 +383,16 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
     Like Open it never creates a file; it creates no lock file or private
     directory and never writes.
 
+func OutageClass(err error) (class Class, ok bool)
+    OutageClass names why a file does not serve, for an open's failure and
+    Live.Err(), so a recovery page or a log line can show it with no error text.
+    It tests err with errors.Is against each class's sentinels in the order
+    of the constants, so an error matching two classes takes the first,
+    and a *CallbackError takes the class of a sentinel its Err wraps.
+    ok is false for nil, the caller's own error, context errors, ErrLocked,
+    ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain answers,
+    misuse and input refusals.
+
 func ParseDigest(s string) ([32]byte, error)
     ParseDigest parses "sha256:" and 64 lowercase hex digits, the form
     FormatDigest prints; any other string answers ErrMisuse.
@@ -595,16 +605,6 @@ const (
 	ClassUnreadable     Class = "unreadable"
 )
     The outage classes.
-
-func OutageClass(err error) (class Class, ok bool)
-    OutageClass names why a file does not serve, for an open's failure and
-    Live.Err(), so a recovery page or a log line can show it with no error text.
-    It tests err with errors.Is against each class's sentinels in the order
-    of the constants, so an error matching two classes takes the first,
-    and a *CallbackError takes the class of a sentinel its Err wraps.
-    ok is false for nil, the caller's own error, context errors, ErrLocked,
-    ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain answers,
-    misuse and input refusals.
 
 func (Class) Values() []string
     Values lists the classes in the order OutageClass checks them, for a wire

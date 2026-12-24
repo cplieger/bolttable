@@ -30,6 +30,10 @@ type storedTable struct {
 	rec   *tableRecord
 }
 
+// secondFileUpdates makes an open that finds another form write a second
+// file and swap it in. It is off until the in-place upgrade is removed.
+var secondFileUpdates bool
+
 // plan is what the comparison leaves the commit point: each declared
 // namespace's manifest when it differs from the stored one, and the
 // tables and namespaces to create at generation.
@@ -47,6 +51,7 @@ type plan struct {
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
 	attempt       uint64
 	silentOff     bool // a stored Silent table is declared without it
+	rewrite       bool // the open writes a second file
 }
 
 func (p *plan) empty() bool {
@@ -636,7 +641,7 @@ func (c *comparison) refusal() error {
 	if ce := c.contractError(); ce != nil {
 		return ce
 	}
-	if len(c.blocked) > 0 {
+	if len(c.blocked) > 0 && !secondFileUpdates {
 		return c.s.blockedError(c.blocked)
 	}
 	return nil
@@ -702,6 +707,7 @@ func (c *comparison) plan(created []*tableDef) (*plan, error) {
 			p.manifests[ns.id], _ = m.encode()
 		}
 	}
+	p.rewrite = secondFileUpdates && (len(c.blocked) > 0 || !p.empty())
 	return p, nil
 }
 

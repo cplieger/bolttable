@@ -217,6 +217,9 @@ func (op *opening) existing() error {
 	if err := op.priv.clean(op.logger); err != nil {
 		return err
 	}
+	if err := op.dropAlias(); err != nil {
+		return err
+	}
 	if err := step(op.ctx, "clean-up"); err != nil {
 		return err
 	}
@@ -404,6 +407,12 @@ func (op *opening) planningRead() error {
 		return err
 	}
 	op.plan = p
+	if p.rewrite {
+		if err := op.update(p); err != nil {
+			return upgradeFailed(err)
+		}
+		return nil
+	}
 	op.retired = op.retired || len(p.cleared) > 0
 	if len(p.cleared) > 0 {
 		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)

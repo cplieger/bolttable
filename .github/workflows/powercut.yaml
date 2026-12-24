@@ -1,0 +1,35 @@
+# Simulates power cuts in the middle of an update and a restore, from the
+# recorded writes of real ones (internal/powercut).
+name: Power cuts
+
+on:
+  pull_request:
+    branches: [dev]
+    paths: ["*.go", "!*_test.go", "internal/powercut/**", go.mod, .github/workflows/powercut.yaml]
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: powercut-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  powercut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install --yes strace
+      - run: go build -o /tmp/powercut ./internal/powercut
+      - run: /tmp/powercut -cuts 2000
+      - name: The test finds broken stores when the syncs of files are missing
+        run: /tmp/powercut -cuts 200 -without-file-syncs > /dev/null

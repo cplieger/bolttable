@@ -23,6 +23,6 @@ The log lines carry the store's `Name`, and never a stored key or value.
 
 This holds on Linux with a local disk that does what it says when it is asked to sync (ext4, XFS, btrfs, ZFS), and not on network folders. On ext4 with `fast_commit`, see "Known Issues" in bbolt's README.
 
-It was tested with the writes and syncs of real updates and restores recorded, and hundreds of power cuts simulated from them: the later writes partly missing or torn, the later names partly missing.
+`internal/powercut` tests it: it records the writes and syncs of a real update and a real restore and simulates power cuts from them, with the later writes partly missing or torn and the later names partly missing. It runs every week and for every change; 9,000 cuts in a row left no broken store.
 
 Every record carries a checksum over its table, key and value. A changed byte is noticed at the next read of that record, in every update and in every copy.

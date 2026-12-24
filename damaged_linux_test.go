@@ -185,9 +185,7 @@ func listCached(entries func(string, *row) ([]bolttable.Entry, error)) func(*tes
 
 func stepCached(step func(string, *row) (string, *row, error)) func(*testing.T, *bolttable.Table[string, row]) {
 	return func(t *testing.T, tb *bolttable.Table[string, row]) {
-		if err := bolttable.DefineStep(tb, 1, bolttable.StringKey{}, rowCodec(), step); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, bolttable.DefineStep(tb, 1, bolttable.StringKey{}, rowCodec(), step))
 	}
 }
 
@@ -267,7 +265,7 @@ func TestDamagedRecordIsKeptOnceWhenTheUpdateStartsAgain(t *testing.T) {
 }
 
 // A table without its description, and a description without its table, are
-// damage of the file: neither open takes the table for a new one.
+// damage of the file: no open takes the table for a new one.
 func TestTableAndDescriptionStandTogether(t *testing.T) {
 	for name, spoil := range map[string]func(tx *bbolt.Tx) error{
 		"a table without its description": func(tx *bbolt.Tx) error {
@@ -290,16 +288,9 @@ func TestTableAndDescriptionStandTogether(t *testing.T) {
 				before := fileBytes(t, path)
 				db, err := bolttable.Open(t.Context(), path, c.schema(t), storeOptions())
 				closeIfOpen(t, db)
-				ro, rerr := bolttable.OpenReadOnly(t.Context(), path, c.schema(t), bolttable.ReadOptions{})
-				if ro != nil {
-					t.Error("OpenReadOnly answered a ReadDB")
-					_ = ro.Close(closeContext(t))
-				}
-				for call, err := range map[string]error{"Open": err, "OpenReadOnly": rerr} {
-					ce, ok := errors.AsType[*bolttable.CorruptError](err)
-					if !ok || ce.Namespace != c.want.Namespace || ce.Table != c.want.Table || ce.What != c.want.What || ce.Key != "" || ce.RowKey != nil {
-						t.Errorf("%s = %#v, want %#v", call, err, &c.want)
-					}
+				ce, ok := errors.AsType[*bolttable.CorruptError](err)
+				if !ok || ce.Namespace != c.want.Namespace || ce.Table != c.want.Table || ce.What != c.want.What || ce.Key != "" || ce.RowKey != nil {
+					t.Errorf("Open = %#v, want %#v", err, &c.want)
 				}
 				wantNoUpdate(t, path, before)
 			})

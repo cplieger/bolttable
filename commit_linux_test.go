@@ -1,40 +1,23 @@
 package bolttable_test
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
+	"github.com/cplieger/bolttable/v2/bolttabletest"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func init() {
 	childActions["commit-past-fsize"] = commitPastFileSizeLimit
-	outageClassCases = append(outageClassCases,
-		outageClassCase{"Update's own error", func(t *testing.T) error {
-			db := openStore(t, newStore(t))
-			return db.Update(t.Context(), func(*bolttable.Tx) error { return errors.New("app") })
-		}, ""},
-		outageClassCase{"memory fault in a commit's engine call", faultedCommit, unwritable},
-	)
-	writeOutcomeCases = append(writeOutcomeCases, writeOutcomeCase{
-		name: "memory fault in a commit's engine call", err: faultedCommit, want: writeFault,
-		check: func(t *testing.T, err error) {
-			if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrInvalidFile) || errors.Is(err, bolttable.ErrCommitUnknown) {
-				t.Errorf("%v: want ErrReadFault under ErrCommit, not ErrInvalidFile or ErrCommitUnknown", err)
-			}
-		},
-	})
 }
 
 // faultSink keeps memoryFault's load from being optimized away.
@@ -51,21 +34,10 @@ func memoryFault() {
 	faultSink = b[0]
 }
 
-// faultedCommit answers an Update whose engine Commit call faults before
-// it reaches the engine.
-func faultedCommit(t *testing.T) error {
-	db := openStore(t, newStore(t))
-	t.Cleanup(bolttable.SetCommitHook(func(func() error) error {
-		memoryFault()
-		return nil
-	}))
-	return db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
-}
-
 // commitPastFileSizeLimit runs in a child process: with RLIMIT_FSIZE at
-// the data file's size and SIGXFSZ ignored, a commit that grows the file
-// must fail as known, and once the limit is lifted the
-// next must commit.
+// the data file's size, a commit that grows the file must fail as known and
+// without a fence, and once the limit is lifted the next must commit. DB.Err
+// answers the failure until then, past a run that wrote nothing.
 func commitPastFileSizeLimit(path string) error {
 	ctx := context.Background()
 	s, err := newStoreSchema()
@@ -76,74 +48,114 @@ func commitPastFileSizeLimit(path string) error {
 	if err != nil {
 		return err
 	}
-	fi, err := os.Stat(path)
+	size, lift, err := limitToSize(path)
 	if err != nil {
 		return err
 	}
-	signal.Ignore(syscall.SIGXFSZ)
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-		return err
-	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: uint64(fi.Size()), Max: limit.Max}); err != nil {
-		return err
-	}
-	grow := func(tx *bolttable.Tx) error {
-		return bolttable.TxPut(tx, []byte("big"), make([]byte, fi.Size()+1<<20))
-	}
+	grow := func(tx *bolttable.Tx) error { return bolttable.TxPut(tx, []byte("big"), make([]byte, size+1<<20)) }
 	err = db.Update(ctx, grow)
 	if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) {
-		return fmt.Errorf("a commit past RLIMIT_FSIZE = %v, want ErrCommit and not ErrCommitUnknown", err)
+		return fmt.Errorf("a commit past RLIMIT_FSIZE = %w, want ErrCommit and not ErrCommitUnknown", err)
 	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+	if err := errors.Join(lift(), db.Update(ctx, noWrite)); err != nil {
 		return err
+	}
+	if err := db.Err(); !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrWriteFenced) {
+		return fmt.Errorf("DB.Err after the failure = %w, want ErrCommit and no fence", err)
 	}
 	if err := db.Update(ctx, grow); err != nil {
-		return fmt.Errorf("the commit once the file may grow = %v, want nil", err)
+		return fmt.Errorf("the commit once the file may grow = %w, want nil", err)
 	}
-	closeCtx, cancel := context.WithTimeout(ctx, watchdog)
-	defer cancel()
-	if err := db.Close(closeCtx); err != nil {
-		return err
-	}
-	holdUntilStdinCloses()
-	return nil
+	return errors.Join(db.Err(), db.Close(ctx))
 }
 
 func TestCommitFailureBeforeMetaDoesNotFence(t *testing.T) {
 	path := newStore(t)
-	cmd := exec.CommandContext(watchContext(t), os.Args[0])
-	cmd.Env = append(os.Environ(), childEnv+"=commit-past-fsize", childEnv+"_PATH="+path)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	line, _ := bufio.NewReader(stdout).ReadString('\n')
-	_ = stdin.Close()
-	if err := cmd.Wait(); err != nil || line != "ready\n" {
-		t.Fatalf("child: %v, %q: %s", err, line, stderr.String())
-	}
-	db := openStore(t, path)
-	var size int
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		v, _ := bolttable.TxGet(r, []byte("big"))
-		size = len(v)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if size == 0 {
+	runChildToEnd(t, "commit-past-fsize", path)
+	if !stored(t, openStore(t, path), "big") {
 		t.Error("the commit after the limit was lifted is not in the file")
 	}
+}
+
+// limitToSize limits the process's file size to path's size, which it
+// answers, with SIGXFSZ ignored; lift takes the limit away again.
+func limitToSize(path string) (size int64, lift func() error, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	signal.Ignore(syscall.SIGXFSZ)
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		return 0, nil, err
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: uint64(fi.Size()), Max: limit.Max}); err != nil {
+		return 0, nil, err
+	}
+	return fi.Size(), func() error { return syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit) }, nil
+}
+
+// TestErrIsTheLastSavesFailure: DB.Err is nil until a save fails, whatever
+// else a call answered, and nil again once one succeeded.
+func TestErrIsTheLastSavesFailure(t *testing.T) {
+	failing := true
+	faults := bolttabletest.Faults{Commit: func(ctx context.Context) error {
+		if ctx.Value(commitKey{}) != nil && failing {
+			return errors.New("commit fault")
+		}
+		return nil
+	}}
+	db, users := callbackStore(t, bolttabletest.WithFaults(storeOptions(), faults))
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, call := range map[string]func() error{
+		"fn's own error": func() error { return db.Update(t.Context(), func(*bolttable.Tx) error { return errors.New("app") }) },
+		"a nil fn":       func() error { return db.Update(t.Context(), nil) },
+		"a done context": func() error { return db.Update(done, putRow(users, 6, 1)) },
+		"a poisoned run": func() error {
+			return db.Update(t.Context(), func(tx *bolttable.Tx) error { return users.Put(tx, 7, nil) })
+		},
+	} {
+		if err := call(); err == nil || db.Err() != nil {
+			t.Errorf("%s = %v and then DB.Err = %v, want an error and nil", name, err, db.Err())
+		}
+	}
+	bad := context.WithValue(t.Context(), commitKey{}, true)
+	if err := db.Update(bad, putRow(users, 1, 1)); !errors.Is(err, bolttable.ErrCommit) || db.Err() != err { //nolint:errorlint // the save's own answer
+		t.Errorf("a failed save = %v and DB.Err = %v, want ErrCommit as both", err, db.Err())
+	}
+	failing = false
+	if err := db.Update(bad, putRow(users, 1, 1)); err != nil || db.Err() != nil {
+		t.Errorf("the next save = %v and DB.Err = %v, want nil as both", err, db.Err())
+	}
+}
+
+// TestLostMappingFences rests on two bbolt v1.5.1 facts a change of the pin
+// re-checks: beginTx answers ErrInvalidMapping when db.data is nil (db.go),
+// and a remap happens only before tx.write (tx.go), so a failed remap leaves
+// the meta check's read unable to begin.
+func TestLostMappingFences(t *testing.T) {
+	db, users, path := callbackStoreAt(t, storeOptions())
+	lost := false
+	t.Cleanup(bolttable.SetBeginHook(func() error {
+		if lost {
+			return bolterrors.ErrInvalidMapping
+		}
+		return nil
+	}))
+	restore := bolttable.SetCommitHook(func(func() error) error {
+		lost = true
+		return errors.New("remap failed")
+	})
+	t.Cleanup(restore)
+	wantUnknown(t, "the commit", db.Update(t.Context(), putRow(users, 1, 1)))
+	restore()
+	if err := db.View(t.Context(), viewNothing); err != db.Err() || errors.Is(err, bolttable.ErrInvalidFile) { //nolint:errorlint // the open's one fence
+		t.Errorf("View = %v, want the fence %v and never ErrInvalidFile", err, db.Err())
+	}
+	lost = false
+	wantFencedClose(t, db)
+	closeDB(t, openStore(t, path))
 }
 
 func TestMetaCheckClassifies(t *testing.T) {
@@ -183,78 +195,11 @@ func TestMetaCheckClassifies(t *testing.T) {
 			if !errors.Is(err, bolttable.ErrCommitUnknown) || errors.Is(err, bolttable.ErrCommit) {
 				t.Errorf("the commit = %v, want ErrCommitUnknown and not ErrCommit", err)
 			}
-			if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {
-				t.Errorf("OutageClass = %v, %v; want unwritable", class, ok)
-			}
 		})
 	}
-	t.Run("a lost mapping", testLostMapping)
-}
-
-// testLostMapping is TestMetaCheckClassifies' lost-mapping arm. It rests
-// on two bbolt v1.5.1 facts a change of the pin re-checks: beginTx
-// answers ErrInvalidMapping when db.data is nil (db.go), and a remap
-// happens only before tx.write (tx.go), so a failed remap leaves the meta
-// check's read unable to begin.
-func testLostMapping(t *testing.T) {
-	var seen changes
-	o := storeOptions()
-	o.OnCommit = seen.onCommit
-	db, users, path := callbackStoreAt(t, o)
-	lost := false
-	t.Cleanup(bolttable.SetBeginHook(func() error {
-		if lost {
-			return bolterrors.ErrInvalidMapping
-		}
-		return nil
-	}))
-	restore := bolttable.SetCommitHook(func(func() error) error {
-		lost = true
-		return errors.New("remap failed")
-	})
-	t.Cleanup(restore)
-	err := db.Update(t.Context(), putRow(users, 1, 1))
-	restore()
-	wantUnknown(t, "the commit", err)
-	fe := fenceOf(t, db)
-	if got := seen.all(); len(got) != 0 {
-		t.Errorf("OnCommit received %+v, want nothing for an unknown commit", got)
-	}
-	verr := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
-	if got, ok := errors.AsType[*bolttable.WriteFenceError](verr); !ok || got != fe || errors.Is(verr, bolttable.ErrInvalidFile) {
-		t.Errorf("View = %v, want the open's *WriteFenceError and never ErrInvalidFile", verr)
-	}
-	if class, ok := bolttable.OutageClass(verr); !ok || class != unwritable {
-		t.Errorf("OutageClass(View) = %v, %v; want unwritable", class, ok)
-	}
-	lost = false
-	cerr := db.Close(closeContext(t))
-	if got, ok := cerr.(*bolttable.WriteFenceError); !ok || got != fe { //nolint:errorlint // the fence alone is the answer
-		t.Errorf("Close = %v, want the *WriteFenceError alone", cerr)
-	}
-	reopened, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("Open after the close = %v, want the lease released", err)
-	}
-	closeDB(t, reopened)
 }
 
 func TestEnginePanicInCommitIsClassified(t *testing.T) {
-	t.Run("before the engine's Commit", func(t *testing.T) {
-		db := openStore(t, newStore(t))
-		restore := bolttable.SetCommitHook(func(func() error) error { panic("engine") })
-		t.Cleanup(restore)
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "x") })
-		restore()
-		pe, ok := errors.AsType[*bolttable.PanicError](err)
-		if !errors.Is(err, bolttable.ErrCommit) || errors.Is(err, bolttable.ErrCommitUnknown) || !ok || pe.Value != "engine" {
-			t.Errorf("Update = %v, want ErrCommit with the *PanicError and not ErrCommitUnknown", err)
-		}
-		if stored(t, db, "x") {
-			t.Error("the failed commit stored its key")
-		}
-		wantFenced(t, "the next Update", db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "y") }))
-	})
 	t.Run("after the engine's Commit", func(t *testing.T) {
 		db := openStore(t, newStore(t))
 		restore := bolttable.SetCommitHook(func(commit func() error) error {
@@ -270,15 +215,6 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 			t.Errorf("Update = %v, want ErrCommitUnknown and not ErrCommit", err)
 		}
 	})
-	t.Run("memory fault before the engine's Commit", func(t *testing.T) {
-		err := faultedCommit(t)
-		if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrCommitUnknown) {
-			t.Errorf("Update = %v, want ErrCommit and ErrReadFault and not ErrCommitUnknown", err)
-		}
-		if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {
-			t.Errorf("OutageClass = %v, %v; want unwritable", class, ok)
-		}
-	})
 	t.Run("memory fault after the engine's Commit", func(t *testing.T) {
 		db := openStore(t, newStore(t))
 		restore := bolttable.SetCommitHook(func(commit func() error) error {
@@ -292,12 +228,6 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		restore()
 		if !errors.Is(err, bolttable.ErrCommitUnknown) || !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrCommit) {
 			t.Errorf("Update = %v, want ErrCommitUnknown and ErrReadFault and not ErrCommit", err)
-		}
-		if class, ok := bolttable.OutageClass(err); !ok || class != unwritable {
-			t.Errorf("OutageClass = %v, %v; want unwritable", class, ok)
-		}
-		if got := bolttable.WriteOutcome(err); got != writeFault {
-			t.Errorf("WriteOutcome = %v, want OutcomeWriteFault", got)
 		}
 	})
 	t.Run("cursor panic in a View", func(t *testing.T) {
@@ -317,10 +247,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 // meta names, which the engine's cursor panics on.
 func breakRootPage(t *testing.T, path string) {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := fileBytes(t, path)
 	pageSize := int(binary.LittleEndian.Uint32(b[16+8:]))
 	meta := func(i int) (txid, root uint64) {
 		m := b[i*pageSize+16:]

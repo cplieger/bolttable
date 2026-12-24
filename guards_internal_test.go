@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"go.etcd.io/bbolt"
@@ -72,12 +73,12 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 			c := &counterDef{table: tb, name: "c", fn: func(any, any) (int64, error) { panic(nil) }}
 			_, err := c.weightOf(nil, nil, fp)
 			return err
-		}, ErrCallback},
+		}, errCallback},
 		{"cascade prefix", func(*testing.T) error {
 			cs := &cascadeDef{parent: tb, name: "c", prefix: func(any) []byte { panic(nil) }}
 			_, err := cs.prefixOf(nil, fp)
 			return err
-		}, ErrCallback},
+		}, errCallback},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.run(t)
@@ -85,5 +86,17 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 				t.Errorf("err = %v, want a failure matching %v", err, c.want)
 			}
 		})
+	}
+}
+
+// TestLogEventsAreTheTable: an event without a row of its own would log an
+// empty line.
+func TestLogEventsAreTheTable(t *testing.T) {
+	seen := map[string]bool{}
+	for i, e := range logEvents {
+		if !strings.HasPrefix(e.name, "bolttable.") || seen[e.name] {
+			t.Errorf("event %d is named %q, want a name of its own beginning with bolttable.", i, e.name)
+		}
+		seen[e.name] = true
 	}
 }

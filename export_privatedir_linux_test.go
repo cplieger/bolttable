@@ -28,20 +28,8 @@ func (d *PrivateDir) Close() error { return d.p.close() }
 // PrivateDirName names the private directory of the store base.
 var PrivateDirName = privateDirName
 
-// FreshWorkName answers a fresh work/ name of kind.
-var FreshWorkName = freshWorkName
-
 // SetPublishHook calls f with each new name just before it is linked.
-func SetPublishHook(f func(to string)) (restore func()) {
-	prev := publishHook
-	publishHook = f
-	return func() { publishHook = prev }
-}
-
-// OpenDataFile opens the data file name in dir for reading and writing.
-func OpenDataFile(dir *os.Root, name string) (*os.File, error) {
-	return openDataFile(dir, name, os.O_RDWR, openLogger(nil, ""))
-}
+func SetPublishHook(f func(to string)) (restore func()) { return swap(&publishHook, f) }
 
 // SetRemoveWorkEntry makes the clean-up's removal of each work/ entry call
 // f until restore is called.

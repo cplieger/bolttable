@@ -4,10 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,27 +12,30 @@ import (
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
 
-// appKey is an app key codec whose format and revision a case picks.
-type appKey struct{ format, revision string }
+// appKey is an app key codec whose format a case picks.
+type appKey struct{ format string }
 
-func (c appKey) Format() string                      { return c.format }
-func (c appKey) Revision() string                    { return c.revision }
+func (c appKey) Format() string { return c.format }
+
 func (appKey) AppendKey(dst []byte, k uint64) []byte { return binary.BigEndian.AppendUint64(dst, k) }
-func (appKey) ParseKey(b []byte) (uint64, error)     { return binary.BigEndian.Uint64(b), nil }
 
-// appValue is an app value codec whose format and revision a case picks.
-type appValue struct{ format, revision string }
+func (appKey) ParseKey(b []byte) (uint64, error) { return binary.BigEndian.Uint64(b), nil }
 
-func (c appValue) Format() string                          { return c.format }
-func (c appValue) Revision() string                        { return c.revision }
+// appValue is an app value codec whose format a case picks.
+type appValue struct{ format string }
+
+func (c appValue) Format() string { return c.format }
+
 func (appValue) Append(dst []byte, v *row) ([]byte, error) { return json.Marshal(v) }
-func (appValue) Decode(b []byte, v *row) error             { return json.Unmarshal(b, v) }
+
+func (appValue) Decode(b []byte, v *row) error { return json.Unmarshal(b, v) }
+
 func (appValue) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.row"))
 }
 
-func uint64Ordered(o bolttable.OrderedKeyOptions) bolttable.KeyCodec[uint64] {
-	return bolttable.OrderedKey(o, ordkey.AppendUint64, func(r *ordkey.Reader) (uint64, error) { return r.ReadUint64() })
+func uint64Ordered(format string) bolttable.KeyCodec[uint64] {
+	return bolttable.OrderedKey(format, ordkey.AppendUint64, (*ordkey.Reader).ReadUint64)
 }
 
 // codecNamespace is a fresh namespace for one DefineTable case.
@@ -56,110 +56,35 @@ func defineValue(t *testing.T, v bolttable.Codec[row]) error {
 	return err
 }
 
-var (
-	badFormats   = []string{"", "Upper", strings.Repeat("a", 129), "a b", "a+b", "bolttable.x", "bolttable."}
-	badRevisions = []string{"a+b", "a b", "é", strings.Repeat("r", 65), "a/b"}
-	goodRevision = strings.Repeat("Az09._-", 10)[:64]
-	// pasteRevision finds the fresh revision a refusal carries.
-	pasteRevision = regexp.MustCompile(`Revision: "([A-Za-z0-9._-]{1,64})"`)
-)
-
-func TestDeclarationRefusesBadFormatsAndRevisions(t *testing.T) {
-	for _, f := range badFormats {
+// TestCodecNames: an app's codec names its layout within the rules, and an
+// index or counter its revision, which may be empty.
+func TestCodecNames(t *testing.T) {
+	for _, f := range []string{"", "Upper", strings.Repeat("a", 129), "a b", "a+b", "bolttable.x", "bolttable.uint64"} {
 		wantMisuse(t, "app key format "+f, defineKey(t, appKey{format: f}), `"app.tasks"`, `"`+f+`"`)
 		wantMisuse(t, "app value format "+f, defineValue(t, appValue{format: f}), `"app.tasks"`, `"`+f+`"`)
-		if f != "" && !strings.HasPrefix(f, "bolttable.") {
-			continue
-		}
-		wantMisuse(t, "OrderedKey format "+f, defineKey(t, uint64Ordered(bolttable.OrderedKeyOptions{Format: f})), `"app.tasks"`, `"`+f+`"`)
+		wantMisuse(t, "OrderedKey format "+f, defineKey(t, uint64Ordered(f)), `"app.tasks"`, `"`+f+`"`)
 	}
-	wantMisuse(t, "OrderedKey with a library format",
-		defineKey(t, uint64Ordered(bolttable.OrderedKeyOptions{Format: "bolttable.uint64"})), `"app.tasks"`, `"bolttable.uint64"`)
-	for _, r := range badRevisions {
-		wantMisuse(t, "app key revision "+r, defineKey(t, appKey{format: "dev.app.key", revision: r}), `"app.tasks"`, `"`+r+`"`)
-		wantMisuse(t, "app value revision "+r, defineValue(t, appValue{format: "dev.app.row", revision: r}), `"app.tasks"`, `"`+r+`"`)
-		wantMisuse(t, "JSON revision "+r, defineValue(t, bolttable.JSON[row](bolttable.JSONOptions{Revision: r})), `"app.tasks"`, `"`+r+`"`)
-		wantMisuse(t, "OrderedKey revision "+r,
-			defineKey(t, uint64Ordered(bolttable.OrderedKeyOptions{Format: "dev.app.key", Revision: r})), `"app.tasks"`, `"`+r+`"`)
+	if err := errors.Join(defineKey(t, appKey{format: "dev.app.key"}), defineKey(t, uint64Ordered("dev.app.key")), defineValue(t, appValue{format: strings.Repeat("f", 128)})); err != nil {
+		t.Errorf("formats within the rules: %v", err)
 	}
-	for _, r := range []string{"", "1", goodRevision} {
-		if err := defineKey(t, appKey{format: "dev.app.key", revision: r}); err != nil {
-			t.Errorf("app key revision %q: %v", r, err)
-		}
-		if err := defineValue(t, appValue{format: strings.Repeat("f", 128), revision: r}); err != nil {
-			t.Errorf("app value revision %q: %v", r, err)
-		}
-	}
-	tasks := func(t *testing.T) *bolttable.Table[uint64, row] {
-		return mustTable(t, codecNamespace(t), "tasks", bolttable.TableOptions{ID: "app.tasks"})
-	}
-	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
-	var suggested []string
-	for range 2 {
-		_, err := bolttable.DefineIndex(tasks(t), "by_n", bolttable.IndexOptions{}, entries)
-		wantMisuse(t, "index with an empty Revision", err, `"app.tasks"`, `"by_n"`)
-		m := pasteRevision.FindStringSubmatch(fmt.Sprint(err))
-		if m == nil {
-			t.Fatalf("%v carries no revision to paste", err)
-		}
-		suggested = append(suggested, m[1])
-	}
-	if suggested[0] == suggested[1] {
-		t.Errorf("two refusals suggested the same revision %q", suggested[0])
-	}
-	if _, err := bolttable.DefineIndex(tasks(t), "by_n", bolttable.IndexOptions{Revision: suggested[0]}, entries); err != nil {
-		t.Errorf("the suggested revision %q: %v", suggested[0], err)
-	}
-	for _, r := range badRevisions {
-		_, err := bolttable.DefineIndex(tasks(t), "by_r", bolttable.IndexOptions{Revision: r}, entries)
-		wantMisuse(t, "index revision "+r, err, `"app.tasks"`, `"`+r+`"`)
-	}
-	weight := func(uint64, *row) (int64, error) { return 1, nil }
-	_, err := bolttable.DefineCounter(tasks(t), "count", bolttable.CounterOptions{}, weight)
-	wantMisuse(t, "counter with an empty Revision", err, `"app.tasks"`, `"count"`)
-	if pasteRevision.FindStringSubmatch(fmt.Sprint(err)) == nil {
-		t.Errorf("%v carries no revision to paste", err)
-	}
-	for _, r := range badRevisions {
-		_, err := bolttable.DefineCounter(tasks(t), "count", bolttable.CounterOptions{Revision: r}, weight)
-		wantMisuse(t, "counter revision "+r, err, `"app.tasks"`, `"`+r+`"`)
-	}
-	wantMisuse(t, "OrderedKey without appendKey", defineKey(t, bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.key"},
-		nil, func(r *ordkey.Reader) (uint64, error) { return r.ReadUint64() })), `"app.tasks"`)
-	wantMisuse(t, "OrderedKey without parseKey", defineKey(t, bolttable.OrderedKey[uint64](bolttable.OrderedKeyOptions{Format: "dev.app.key"},
-		ordkey.AppendUint64, nil)), `"app.tasks"`)
-}
+	wantMisuse(t, "OrderedKey without appendKey", defineKey(t, bolttable.OrderedKey("dev.app.key", nil, (*ordkey.Reader).ReadUint64)), `"app.tasks"`)
+	wantMisuse(t, "OrderedKey without parseKey", defineKey(t, bolttable.OrderedKey[uint64]("dev.app.key", ordkey.AppendUint64, nil)), `"app.tasks"`)
 
-func TestCompositeRevisions(t *testing.T) {
-	for _, c := range []struct {
-		name, got, want string
-	}{
-		{"JSON a", bolttable.JSON[row](bolttable.JSONOptions{Revision: "a"}).Revision(), "a+j1"},
-		{"JSON empty", bolttable.JSON[row](bolttable.JSONOptions{}).Revision(), "+j1"},
-		{"OrderedKey a", uint64Ordered(bolttable.OrderedKeyOptions{Format: "dev.app.key", Revision: "a"}).Revision(), "a+o1"},
-		{"OrderedKey empty", uint64Ordered(bolttable.OrderedKeyOptions{Format: "dev.app.key"}).Revision(), "+o1"},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s: Revision() = %q, want %q", c.name, c.got, c.want)
-		}
+	declare := func(r string) (index, counter error) {
+		tb := mustTable(t, codecNamespace(t), "tasks", bolttable.TableOptions{ID: "app.tasks"})
+		_, index = bolttable.DefineIndex(tb, "by_n", bolttable.IndexOptions{Revision: r}, func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil })
+		tb = mustTable(t, codecNamespace(t), "tasks", bolttable.TableOptions{ID: "app.tasks"})
+		_, counter = bolttable.DefineCounter(tb, "count", bolttable.CounterOptions{Revision: r}, func(uint64, *row) (int64, error) { return 1, nil })
+		return index, counter
 	}
-	if f := bolttable.JSON[row](bolttable.JSONOptions{}).Format(); f != "bolttable.json" {
-		t.Errorf("JSON Format() = %q", f)
+	for _, r := range []string{"a+b", "a b", "é", strings.Repeat("r", 65), "a/b"} {
+		index, counter := declare(r)
+		wantMisuse(t, "index revision "+r, index, `"app.tasks"`)
+		wantMisuse(t, "counter revision "+r, counter, `"app.tasks"`)
 	}
-	if f := uint64Ordered(bolttable.OrderedKeyOptions{Format: "dev.app.key"}).Format(); f != "dev.app.key" {
-		t.Errorf("OrderedKey Format() = %q", f)
-	}
-}
-
-func TestDefineTableAcceptsCompositeRevisions(t *testing.T) {
-	k := uint64Ordered(bolttable.OrderedKeyOptions{Format: "dev.app.key", Revision: goodRevision})
-	v := bolttable.JSON[row](bolttable.JSONOptions{Revision: goodRevision})
-	if _, err := bolttable.DefineTable(codecNamespace(t), "tasks", k, v, bolttable.TableOptions{ID: "app.tasks"}); err != nil {
-		t.Fatalf("DefineTable: %v", err)
-	}
-	for _, r := range []string{k.Revision(), v.Revision()} {
-		if len(r) != 67 || !strings.Contains(r, "+") {
-			t.Errorf("reported revision %q is not the 67-byte composite", r)
+	for _, r := range []string{"", "1", strings.Repeat("Az09._-", 10)[:64]} {
+		if err := errors.Join(declare(r)); err != nil {
+			t.Errorf("revision %q: %v", r, err)
 		}
 	}
 }
@@ -188,53 +113,7 @@ func (ownBytes) Format() string { return "dev.app.bytes" }
 
 type ownJSON struct{ embedsJSON }
 
-func (ownJSON) Format() string   { return "dev.app.json" }
-func (ownJSON) Revision() string { return "1" }
-
-// inheritedRevisionJSON keeps JSON's composite revision, which an app
-// codec may not report.
-type inheritedRevisionJSON struct{ embedsJSON }
-
-func (inheritedRevisionJSON) Format() string { return "dev.app.json" }
-
-func TestLibraryCodecClassIsByConcreteType(t *testing.T) {
-	ns := func() *bolttable.Namespace { return codecNamespace(t) }
-	jsonRow := bolttable.JSON[row](bolttable.JSONOptions{})
-	opts := bolttable.TableOptions{ID: "app.tasks"}
-
-	_, err := bolttable.DefineTable(ns(), "tasks", embedsUint64{}, jsonRow, opts)
-	wantMisuse(t, "Uint64Key embedder", err, `"app.tasks"`, `"bolttable.uint64"`)
-	_, err = bolttable.DefineTable(ns(), "tasks", embedsBytes{}, jsonRow, opts)
-	wantMisuse(t, "BytesKey embedder", err, `"app.tasks"`, `"bolttable.bytes"`)
-	_, err = bolttable.DefineTable(ns(), "tasks", bolttable.Uint64Key{}, embedsJSON{jsonRow}, opts)
-	wantMisuse(t, "JSON embedder", err, `"app.tasks"`, `"bolttable.json"`)
-	_, err = bolttable.DefineTable[uint64, row](ns(), "tasks", &bolttable.Uint64Key{}, jsonRow, opts)
-	wantMisuse(t, "pointer to Uint64Key", err, `"app.tasks"`, `"bolttable.uint64"`)
-	_, err = bolttable.DefineTable(ns(), "tasks", bolttable.Uint64Key{}, inheritedRevisionJSON{embedsJSON{jsonRow}}, opts)
-	wantMisuse(t, "JSON embedder reporting the composite revision", err, `"app.tasks"`, `"+j1"`)
-
-	if _, err := bolttable.DefineTable(ns(), "tasks", ownUint64{}, jsonRow, opts); err != nil {
-		t.Errorf("Uint64Key embedder with its own format: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", ownBytes{}, jsonRow, opts); err != nil {
-		t.Errorf("BytesKey embedder with its own format: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", bolttable.Uint64Key{}, ownJSON{embedsJSON{jsonRow}}, opts); err != nil {
-		t.Errorf("JSON embedder with its own format: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", bolttable.BytesKey{}, jsonRow, opts); err != nil {
-		t.Errorf("plain BytesKey and JSON: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", bolttable.StringKey{}, jsonRow, opts); err != nil {
-		t.Errorf("StringKey: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", bolttable.Int64Key{}, jsonRow, opts); err != nil {
-		t.Errorf("Int64Key: %v", err)
-	}
-	if _, err := bolttable.DefineTable(ns(), "tasks", bolttable.TimeKey{}, jsonRow, opts); err != nil {
-		t.Errorf("TimeKey: %v", err)
-	}
-}
+func (ownJSON) Format() string { return "dev.app.json" }
 
 type anyRow struct {
 	N   int64 `json:"n"`
@@ -242,7 +121,7 @@ type anyRow struct {
 }
 
 func TestJSONCodec(t *testing.T) {
-	c := bolttable.JSON[anyRow](bolttable.JSONOptions{})
+	c := bolttable.JSON[anyRow]()
 	v := anyRow{N: 9007199254740993, Any: map[string]any{"big": json.Number("9007199254740993")}}
 	b, err := c.Append([]byte("prefix"), &v)
 	if err != nil {
@@ -273,81 +152,8 @@ func TestJSONCodec(t *testing.T) {
 	if err := c.Decode([]byte(`{"n":1}`+"\n"), new(anyRow)); err != nil {
 		t.Errorf("Decode with trailing white space: %v", err)
 	}
-	if !errors.Is(defineValue(t, bolttable.JSON[row](bolttable.JSONOptions{Revision: "a+b"})), bolttable.ErrMisuse) {
-		t.Error("a JSON codec whose declared revision holds + was accepted")
-	}
-}
-
-// tagSet is a set held as a slice, so every order of its tags means the
-// same set.
-type tagSet struct {
-	Tags []string `json:"tags"`
-}
-
-func (s tagSet) Canonical() tagSet { return tagSet{Tags: slices.Sorted(slices.Values(s.Tags))} }
-
-type pointerSet struct {
-	Tags []string `json:"tags"`
-}
-
-func (s *pointerSet) Canonical() pointerSet {
-	return pointerSet{Tags: slices.Sorted(slices.Values(s.Tags))}
-}
-
-type tagRow struct {
-	Tags []string `json:"tags"`
-}
-
-type privateTags struct{ tags []string }
-
-func (s *privateTags) MarshalJSON() ([]byte, error) { return json.Marshal(s.tags) }
-
-func (s privateTags) Canonical() privateTags {
-	return privateTags{tags: slices.Sorted(slices.Values(s.tags))}
-}
-
-func (r tagRow) Canonical() *tagRow { return &tagRow{Tags: slices.Sorted(slices.Values(r.Tags))} }
-
-var (
-	_ bolttable.Canonical[tagSet]  = tagSet{}
-	_ bolttable.Canonical[*tagRow] = (*tagRow)(nil)
-)
-
-func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
-	var nilRow *tagRow
-	for _, c := range []struct {
-		name   string
-		append func() ([]byte, error)
-		want   string
-	}{
-		{"a value type", func() ([]byte, error) {
-			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, &tagSet{Tags: []string{"b", "a"}})
-		}, `{"tags":["a","b"]}`},
-		{"a value type whose pointer has the JSON form", func() ([]byte, error) {
-			return bolttable.JSON[privateTags](bolttable.JSONOptions{}).Append(nil, &privateTags{tags: []string{"b", "a"}})
-		}, `["a","b"]`},
-		{"a Canonical declared on the pointer", func() ([]byte, error) {
-			return bolttable.JSON[pointerSet](bolttable.JSONOptions{}).Append(nil, &pointerSet{Tags: []string{"b", "a"}})
-		}, `{"tags":["b","a"]}`},
-		{"a pointer type", func() ([]byte, error) {
-			v := &tagRow{Tags: []string{"b", "a"}}
-			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &v)
-		}, `{"tags":["b","a"]}`},
-		{"a nil value of a value type", func() ([]byte, error) {
-			return bolttable.JSON[tagSet](bolttable.JSONOptions{}).Append(nil, nil)
-		}, "null"},
-		{"a nil value of a plain type", func() ([]byte, error) {
-			return bolttable.JSON[row](bolttable.JSONOptions{}).Append(nil, nil)
-		}, "null"},
-		{"a nil row of a pointer type", func() ([]byte, error) {
-			return bolttable.JSON[*tagRow](bolttable.JSONOptions{}).Append(nil, &nilRow)
-		}, "null"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if b, err := c.append(); string(b) != c.want || err != nil {
-				t.Errorf("Append = %q, %v; want %s and no error", b, err, c.want)
-			}
-		})
+	if b, err := c.Append(nil, nil); string(b) != "null" || err != nil {
+		t.Errorf("Append of a nil value = %q, %v, want null", b, err)
 	}
 }
 
@@ -358,4 +164,21 @@ func (zeroDescriptor) Schema() bolttable.Descriptor { return bolttable.Descripto
 
 func TestDefineTableRefusesZeroDescriptor(t *testing.T) {
 	wantMisuse(t, "a zero Descriptor", defineValue(t, zeroDescriptor{appValue{format: "dev.app.row"}}), `"app.tasks"`, "zero Descriptor")
+}
+
+// TestLibraryCodecClassIsByConcreteType: an app type that embeds a library
+// codec is an app's codec, and needs a format of its own.
+func TestLibraryCodecClassIsByConcreteType(t *testing.T) {
+	jsonRow := bolttable.JSON[row]()
+	define := func(k bolttable.KeyCodec[[]byte]) error {
+		_, err := bolttable.DefineTable(codecNamespace(t), "tasks", k, jsonRow, bolttable.TableOptions{ID: "app.tasks"})
+		return err
+	}
+	wantMisuse(t, "Uint64Key embedder", defineKey(t, embedsUint64{}), `"app.tasks"`, `"bolttable.uint64"`)
+	wantMisuse(t, "pointer to Uint64Key", defineKey(t, &bolttable.Uint64Key{}), `"app.tasks"`, `"bolttable.uint64"`)
+	wantMisuse(t, "BytesKey embedder", define(embedsBytes{}), `"app.tasks"`, `"bolttable.bytes"`)
+	wantMisuse(t, "JSON embedder", defineValue(t, embedsJSON{jsonRow}), `"app.tasks"`, `"bolttable.json"`)
+	if err := errors.Join(defineKey(t, ownUint64{}), define(ownBytes{}), defineValue(t, ownJSON{embedsJSON{jsonRow}})); err != nil {
+		t.Errorf("embedders with formats of their own: %v", err)
+	}
 }

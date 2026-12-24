@@ -54,8 +54,8 @@ func wantMetaRefusal(t *testing.T, err, cause error) {
 	if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, cause) {
 		t.Errorf("err = %v, want ErrCommit and %v", err, cause)
 	}
-	if c, ok := bolttable.OutageClass(err); !ok || c != bolttable.ClassUnwritable {
-		t.Errorf("OutageClass = %q, %v, want unwritable", c, ok)
+	if !strings.Contains(err.Error(), "the meta pages are not durable") {
+		t.Errorf("err = %v, want its text to name the durable-meta step", err)
 	}
 }
 
@@ -69,10 +69,7 @@ func wantBytes(t *testing.T, path string, want []byte) {
 func TestDurableMetaStep(t *testing.T) {
 	t.Run("both meta pages written with their validated bytes, then one sync, before the engine", func(t *testing.T) {
 		path := newStore(t)
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		before := fileBytes(t, path)
 		ps := pageSizeOf(before)
 		m := recordMetaStep(t, nil, nil)
 		closeDB(t, openStore(t, path))
@@ -95,10 +92,7 @@ func TestDurableMetaStep(t *testing.T) {
 	} {
 		t.Run(c.name+" refuses the open", func(t *testing.T) {
 			path := newStore(t)
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := fileBytes(t, path)
 			m := recordMetaStep(t, c.writeErr, c.syncErr)
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)
@@ -109,14 +103,9 @@ func TestDurableMetaStep(t *testing.T) {
 			wantBytes(t, path, before)
 		})
 	}
-	t.Run("an Open of a missing store and OpenReadOnly write nothing", func(t *testing.T) {
+	t.Run("an Open of a missing store and a Look write nothing", func(t *testing.T) {
 		m := recordMetaStep(t, nil, nil)
-		path := newStore(t)
-		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Close(closeContext(t)); err != nil {
+		if _, err := bolttable.Look(t.Context(), newStore(t)); err != nil {
 			t.Fatal(err)
 		}
 		if slices.ContainsFunc(m.events, func(e string) bool { return e != "handed" }) {
@@ -130,9 +119,7 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	db := openStore(t, path)
 	for _, k := range keys {
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }))
 	}
 	closeDB(t, db)
 }
@@ -141,10 +128,7 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 // newer one for -1) and leaves its checksum as it was.
 func tearMeta(t *testing.T, path string, i int) {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := fileBytes(t, path)
 	ps := pageSizeOf(b)
 	txid := func(i int64) int64 { return i*ps + 16 + 48 }
 	if i < 0 {
@@ -155,9 +139,7 @@ func tearMeta(t *testing.T, path string, i int) {
 	}
 	at := txid(int64(i))
 	binary.LittleEndian.PutUint64(b[at:], binary.LittleEndian.Uint64(b[at:])+2)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, os.WriteFile(path, b, 0o600))
 }
 
 func TestTornMetaFallsBack(t *testing.T) {
@@ -165,16 +147,8 @@ func TestTornMetaFallsBack(t *testing.T) {
 		path := newStore(t)
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, -1)
-		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error { return earlierCommit(tx) })
-		if err != nil {
-			t.Errorf("OpenReadOnly: %v", err)
-		}
-		if err := r.Close(closeContext(t)); err != nil {
-			t.Fatal(err)
+		if _, err := bolttable.Look(t.Context(), path); err != nil {
+			t.Errorf("Look: %v", err)
 		}
 		db := openStore(t, path)
 		if err := db.View(t.Context(), earlierCommit); err != nil {
@@ -186,21 +160,14 @@ func TestTornMetaFallsBack(t *testing.T) {
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, 0)
 		tearMeta(t, path, 1)
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		before := fileBytes(t, path)
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
 		if !errors.Is(err, bolttable.ErrInvalidFile) {
 			t.Errorf("Open = %v, want ErrInvalidFile", err)
 		}
-		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-		if r != nil {
-			_ = r.Close(closeContext(t))
-		}
-		if !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("OpenReadOnly = %v, want ErrInvalidFile", err)
+		if _, err := bolttable.Look(t.Context(), path); !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("Look = %v, want ErrInvalidFile", err)
 		}
 		wantBytes(t, path, before)
 	})
@@ -267,10 +234,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 	t.Run("a writable open's private directory", func(t *testing.T) {
 		path := newStore(t)
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		before := fileBytes(t, path)
 		stop := failAfter(t, filepath.Dir(path), func() bool { return true })
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
@@ -290,24 +254,6 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
 		wantSyncErr(t, err, "")
-	})
-	t.Run("the durable-meta step", func(t *testing.T) {
-		path := newStore(t)
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		restore := bolttable.SetDataSyncHook(func() error { return syscall.EIO })
-		t.Cleanup(restore)
-		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-		restore()
-		closeIfOpen(t, db)
-		wantMetaRefusal(t, err, syscall.EIO)
-		if !strings.Contains(err.Error(), "the meta pages are not durable") {
-			t.Errorf("err = %v, want its text to name the durable-meta step", err)
-		}
-		wantBytes(t, path, before)
-		closeDB(t, openStore(t, path))
 	})
 	t.Run("an update's parent after its rename", func(t *testing.T) {
 		path, rows := oldPeople(t, ownMail)

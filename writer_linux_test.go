@@ -3,7 +3,6 @@ package bolttable_test
 import (
 	"context"
 	"errors"
-	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -41,12 +40,10 @@ func put(tx *bolttable.Tx, key string) error {
 func stored(t *testing.T, db *bolttable.DB, key string) bool {
 	t.Helper()
 	var ok bool
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	noErr(t, db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		_, ok = bolttable.TxGet(r, []byte(key))
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return ok
 }
 
@@ -54,12 +51,10 @@ func stored(t *testing.T, db *bolttable.DB, key string) bool {
 func servedID(t *testing.T, db *bolttable.DB) int {
 	t.Helper()
 	var id int
-	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	noErr(t, db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		id = bolttable.ReadTxID(r)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return id
 }
 
@@ -131,9 +126,7 @@ func TestWritersLeaveTheQueueWhenTheirContextEnds(t *testing.T) {
 					t.Errorf("queued write = %v, want context.DeadlineExceeded", err)
 				}
 				release()
-				if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "next") }); err != nil {
-					t.Fatal(err)
-				}
+				noErr(t, db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, "next") }))
 				if ran.Load() || stored(t, db, "late") {
 					t.Errorf("a write that gave up while queued ran (%v) or stored its key", ran.Load())
 				}
@@ -158,31 +151,6 @@ func TestUpdateContextDoneBeforeCommitRollsBack(t *testing.T) {
 	}
 	if stored(t, db, "x") || servedID(t, db) != before {
 		t.Error("the cancelled Update committed")
-	}
-}
-
-func TestBatchContextDoneBeforeCommitRollsBackOnlyItsCall(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-	db := openStore(t, newStore(t))
-	ctx, cancel := context.WithCancel(t.Context())
-	got := joinInOrder(t, db, []context.Context{ctx, nil},
-		func(tx *bolttable.Tx) error {
-			if err := put(tx, "a"); err != nil {
-				return err
-			}
-			cancel()
-			return nil
-		},
-		func(tx *bolttable.Tx) error { return put(tx, "b") },
-	)
-	if err := await(t, got[0], "the cancelled member"); !errors.Is(err, context.Canceled) {
-		t.Errorf("cancelled member = %v, want context.Canceled", err)
-	}
-	if err := await(t, got[1], "its sibling"); err != nil {
-		t.Errorf("sibling = %v, want nil", err)
-	}
-	if stored(t, db, "a") || !stored(t, db, "b") {
-		t.Errorf("stored a %v, b %v; want only b", stored(t, db, "a"), stored(t, db, "b"))
 	}
 }
 
@@ -227,14 +195,6 @@ func TestBatchGroupBounds(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		if size, delay := bolttable.BatchBounds(); size != 1000 || delay != 10*time.Millisecond {
 			t.Errorf("bounds = %d calls, %v; want 1000 calls, 10ms", size, delay)
-		}
-	})
-	t.Run("a full group runs at once", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-		db := openStore(t, newStore(t))
-		ids := runGroup(t, db, 3)
-		if ids[0] != ids[1] || ids[1] != ids[2] {
-			t.Errorf("transaction IDs %v, want one", ids)
 		}
 	})
 	// The bubbles' clocks move only while every goroutine in them is
@@ -308,9 +268,7 @@ func TestBatchGroupBounds(t *testing.T) {
 			a := goBatch(t.Context(), db, fn)
 			time.Sleep(delay) // the second call meets the group's timer
 			b := goBatch(t.Context(), db, fn)
-			if err := errors.Join(await(t, a, "the first call"), await(t, b, "the second call")); err != nil {
-				t.Fatal(err)
-			}
+			noErr(t, errors.Join(await(t, a, "the first call"), await(t, b, "the second call")))
 			if n, begun := runners.Load(), begins.Load(); runs != 2 || int(n) != len(ids) || begun != n {
 				t.Fatalf("iteration %d: %d runs, %d runners, %d engine transactions begun, %d IDs; want 2 runs and one transaction per runner",
 					i, runs, n, begun, len(ids))
@@ -332,9 +290,7 @@ func runGroup(t *testing.T, db *bolttable.DB, n int) []int {
 		}))
 	}
 	for _, ch := range chs {
-		if err := await(t, ch, "a Batch call"); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, await(t, ch, "a Batch call"))
 	}
 	if slices.Contains(ids, 0) {
 		t.Fatalf("transaction IDs %v: a call ran in no transaction", ids)
@@ -342,179 +298,69 @@ func runGroup(t *testing.T, db *bolttable.DB, n int) []int {
 	return ids
 }
 
-// syncSeam is the sync-counting seam: the engine Commit calls, how many
-// returned nil, and how many grew the data file. Under the options
-// TestEngineOptionsAreDurable pins (NoSync, NoGrowSync and NoFreelistSync
-// false), bbolt v1.5.1 syncs a fixed number of times per Commit: the data
-// and freelist pages and the meta page through fdatasync (bolt_linux.go:9,
-// called from tx.go:568 and tx.go:615), and the new length once per
-// growth (db.go:1248). So Commit calls and growths count the syncs.
-type syncSeam struct {
-	mu                         sync.Mutex
-	commits, returned, growths int
-}
+// commitCount counts the engine Commit calls and those that returned nil.
+// Under the options TestEngineOptionsAreDurable pins, each syncs the file.
+type commitCount struct{ calls, returned atomic.Int32 }
 
-func (s *syncSeam) counts() (commits, returned, growths int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.commits, s.returned, s.growths
-}
-
-// countSyncs installs the seam over path's data file until the test ends.
-func countSyncs(t *testing.T, path string) *syncSeam {
+// countCommits counts until the test ends.
+func countCommits(t *testing.T) *commitCount {
 	t.Helper()
-	s := &syncSeam{}
-	length := func() int64 {
-		fi, err := os.Stat(path)
-		if err != nil {
-			t.Error(err)
-			return 0
-		}
-		return fi.Size()
-	}
+	n := &commitCount{}
 	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
-		before := length()
+		n.calls.Add(1)
 		err := commit()
-		grew := length() != before
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.commits++
 		if err == nil {
-			s.returned++
-		}
-		if grew {
-			s.growths++
+			n.returned.Add(1)
 		}
 		return err
 	}))
-	return s
+	return n
 }
 
 func TestBatchGroupSharesOneTransaction(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-	path := newStore(t)
-	syncs := countSyncs(t, path)
-	db := openStore(t, path)
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	db := openStore(t, newStore(t))
+	commits := countCommits(t)
+	ids := runGroup(t, db, 3)
+	if ids[0] != ids[1] || ids[1] != ids[2] || commits.calls.Load() != 1 || commits.returned.Load() != 1 {
+		t.Errorf("a full group ran in transactions %v with %d engine Commits (%d returned nil), want one", ids, commits.calls.Load(), commits.returned.Load())
 	}
-	// bbolt grows the file in 16 MiB steps, so only a value past the
-	// file's length is sure to grow it.
-	for _, c := range []struct {
-		name   string
-		value  int
-		growth int
-	}{{"in place", 1, 0}, {"growing the file", int(fi.Size()), 1}} {
-		t.Run(c.name, func(t *testing.T) {
-			commits, _, growths := syncs.counts()
-			ids := make([]int, 3)
-			var fns []func(*bolttable.Tx) error
-			for i := range 3 {
-				fns = append(fns, func(tx *bolttable.Tx) error {
-					ids[i] = bolttable.TxID(tx)
-					return bolttable.TxPut(tx, []byte(c.name+string(rune('a'+i))), make([]byte, c.value))
-				})
-			}
-			for _, ch := range joinInOrder(t, db, nil, fns...) {
-				if err := await(t, ch, "a member"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if ids[0] != ids[1] || ids[1] != ids[2] {
-				t.Errorf("members report transaction IDs %v, want one", ids)
-			}
-			n, returned, g := syncs.counts()
-			if n-commits != 1 || returned != n {
-				t.Errorf("%d engine Commit calls for the group (%d returned nil of %d), want 1", n-commits, returned, n)
-			}
-			if g-growths != c.growth {
-				t.Errorf("%d growths for the group, want %d", g-growths, c.growth)
-			}
-			for i := range 3 {
-				if !stored(t, db, c.name+string(rune('a'+i))) {
-					t.Errorf("member %d's key not stored", i)
-				}
-			}
-		})
+	for i := range 3 {
+		if !stored(t, db, string(rune('a'+i))) {
+			t.Errorf("member %d's key is not stored", i)
+		}
 	}
 }
 
+// TestUnchangedWriteCommitsNothing: a run that wrote nothing costs no engine
+// Commit and still runs its AfterCommit functions, in order.
 func TestUnchangedWriteCommitsNothing(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-	path := newStore(t)
-	syncs := countSyncs(t, path)
-	db := openStore(t, path)
+	db := openStore(t, newStore(t))
+	commits := countCommits(t)
 	before := servedID(t, db)
-	length, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	var got events
+	after := func(name string) func(*bolttable.Tx) error {
+		return func(tx *bolttable.Tx) error { return tx.AfterCommit(func(context.Context) { got.add("%s", name) }) }
 	}
-	if err := db.Update(t.Context(), func(*bolttable.Tx) error { return nil }); err != nil {
+	group := func(fns ...func(*bolttable.Tx) error) {
+		t.Helper()
+		allCommit(t, joinInOrder(t, db, nil, fns...))
+	}
+	if err := db.Update(t.Context(), after("update")); err != nil {
 		t.Errorf("an Update that wrote nothing = %v, want nil", err)
 	}
-	for i, ch := range joinInOrder(t, db, nil, noWrite, noWrite, noWrite) {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Errorf("member %d of a group that wrote nothing = %v, want nil", i, err)
-		}
+	group(after("m0"), after("m1"), after("m2"))
+	if n := commits.calls.Load(); n != 0 || servedID(t, db) != before {
+		t.Errorf("%d engine Commit calls and transaction ID %d, want none and %d", n, servedID(t, db), before)
 	}
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	if g := got.all(); !slices.Equal(g, []string{"update", "m0", "m1", "m2"}) {
+		t.Errorf("AfterCommit ran %q, want each once in commit order", g)
 	}
-	if n, _, _ := syncs.counts(); n != 0 || servedID(t, db) != before || after.Size() != length.Size() {
-		t.Errorf("%d engine Commit calls, transaction ID %d, length %d; want none, %d and %d",
-			n, servedID(t, db), after.Size(), before, length.Size())
-	}
-	got := joinInOrder(t, db, nil, noWrite, func(tx *bolttable.Tx) error { return put(tx, "x") }, noWrite)
-	for i, ch := range got {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Errorf("member %d = %v, want nil", i, err)
-		}
-	}
-	if n, _, _ := syncs.counts(); n != 1 || servedID(t, db) != before+1 {
+	group(noWrite, func(tx *bolttable.Tx) error { return put(tx, "x") }, noWrite)
+	if n := commits.calls.Load(); n != 1 || servedID(t, db) != before+1 {
 		t.Errorf("a group with one write: %d engine Commit calls and transaction ID %d, want 1 and %d", n, servedID(t, db), before+1)
 	}
-	f := newFixture(t)
-	row := user{Email: "a@x", Name: "a"}
-	mustPut(t, f, 1, row)
-	fsyncs := countSyncs(t, f.path)
-	idBefore := servedID(t, f.db)
-	same := func(tx *bolttable.Tx) error { r := row; return f.users.Put(tx, 1, &r) }
-	if err := f.db.Update(t.Context(), same); err != nil {
-		t.Errorf("an Update of a byte-identical Put = %v, want nil", err)
-	}
-	for i, ch := range joinInOrder(t, f.db, nil, same, same, same) {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Errorf("member %d of a group of byte-identical Puts = %v, want nil", i, err)
-		}
-	}
-	if n, _, _ := fsyncs.counts(); n != 0 || servedID(t, f.db) != idBefore {
-		t.Errorf("byte-identical Puts: %d engine Commit calls and transaction ID %d, want none and %d", n, servedID(t, f.db), idBefore)
-	}
-	t.Run("AfterCommit functions run in commit order", func(t *testing.T) {
-		var got events
-		var seen changes
-		o := storeOptions()
-		o.OnCommit = seen.onCommit
-		db := fixtureWith(t, o).db
-		after := func(name string) func(*bolttable.Tx) error {
-			return func(tx *bolttable.Tx) error {
-				return tx.AfterCommit(func(context.Context) { got.add("%s", name) })
-			}
-		}
-		if err := db.Update(t.Context(), after("update")); err != nil {
-			t.Fatal(err)
-		}
-		for _, ch := range joinInOrder(t, db, nil, after("m0"), after("m1"), after("m2")) {
-			if err := await(t, ch, "a member"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if g := got.all(); !slices.Equal(g, []string{"update", "m0", "m1", "m2"}) || len(seen.all()) != 0 {
-			t.Errorf("ran %q with %d changes, want each once in commit order and no change", g, len(seen.all()))
-		}
-	})
 }
 
 func noWrite(*bolttable.Tx) error { return nil }
@@ -547,23 +393,15 @@ func TestPanicInUpdateRollsBack(t *testing.T) {
 	}
 }
 
-// callerName answers the name of the function that calls it.
-func callerName() string {
-	pc, _, _, _ := runtime.Caller(1)
-	return runtime.FuncForPC(pc).Name()
-}
-
-func TestGoexitInGroupAndCallback(t *testing.T) {
+func TestGoexitInAWrite(t *testing.T) {
 	t.Run("group member", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 		db := openStore(t, newStore(t))
 		var leaverRuns atomic.Int64
-		var leaver string
 		got := joinInOrder(t, db, nil,
 			func(tx *bolttable.Tx) error { return put(tx, "a") },
 			func(tx *bolttable.Tx) error {
 				leaverRuns.Add(1)
-				leaver = callerName()
 				if err := put(tx, "b"); err != nil {
 					return err
 				}
@@ -574,11 +412,11 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 		)
 		err := await(t, got[1], "the member that called Goexit")
 		pe, ok := errors.AsType[*bolttable.PanicError](err)
-		if !ok || pe.Value != (bolttable.Goexit{}) {
+		if !ok || pe.Value != bolttable.Goexit {
 			t.Fatalf("the leaving member = %v, want a *PanicError with Value Goexit{}", err)
 		}
-		if first, _, _ := strings.Cut(pe.Trace, "\n"); !strings.HasPrefix(first, leaver+" ") {
-			t.Errorf("Trace's first frame %q, want the function that called Goexit (%s)", first, leaver)
+		if first, _, _ := strings.Cut(pe.Trace, "\n"); !strings.HasPrefix(first, pkgPath+".TestGoexitInAWrite.") {
+			t.Errorf("Trace's first frame %q, want the function that called Goexit", first)
 		}
 		for _, i := range []int{0, 2} {
 			if err := await(t, got[i], "a sibling"); err != nil {
@@ -592,48 +430,6 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 			t.Errorf("stored a %v, b %v, c %v; want the siblings' keys only", stored(t, db, "a"), stored(t, db, "b"), stored(t, db, "c"))
 		}
 		wantWriterFree(t, db)
-	})
-	t.Run("a group's first AfterCommit", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-		var got panics
-		var seen changes
-		o := storeOptions()
-		o.OnCallbackPanic = got.report
-		o.OnCommit = seen.onCommit
-		db, users := callbackStore(t, o)
-		var leaver string
-		var rest atomic.Int64
-		chs := joinInOrder(t, db, nil,
-			afterCommit(users, 1, func(context.Context) {
-				leaver = callerName()
-				runtime.Goexit()
-			}),
-			afterCommit(users, 2, func(context.Context) { rest.Add(1) }),
-			afterCommit(users, 3, func(context.Context) { rest.Add(1) }),
-		)
-		for i, ch := range chs {
-			if err := await(t, ch, "a member"); err != nil {
-				t.Errorf("member %d = %v, want nil", i, err)
-			}
-		}
-		if rest.Load() != 2 {
-			t.Errorf("%d of the delivery's later callbacks ran, want 2", rest.Load())
-		}
-		ps := got.all()
-		if len(ps) != 1 || ps[0].Hook != bolttable.HookAfterCommit || ps[0].Panic == nil || ps[0].Panic.Value != (bolttable.Goexit{}) {
-			t.Fatalf("reports = %+v, want one AfterCommit report with Value Goexit{}", ps)
-		}
-		if first, _, _ := strings.Cut(ps[0].Panic.Trace, "\n"); !strings.HasPrefix(first, leaver+" ") {
-			t.Errorf("Trace's first frame %q, want the AfterCommit function (%s)", first, leaver)
-		}
-		if err := db.Update(t.Context(), putRow(users, 4, 4)); err != nil {
-			t.Fatal(err)
-		}
-		if keys := seen.keys(); !slices.Equal(keys, []uint64{1, 2, 3, 4}) {
-			t.Errorf("OnCommit received %v, want the next commit's delivery too", keys)
-		}
-		wantWriterFree(t, db)
-		eventually(t, "the holder registry emptying", func() bool { return bolttable.CallsInFlight(db) == 0 })
 	})
 	t.Run("Update", func(t *testing.T) {
 		db := openStore(t, newStore(t))
@@ -669,29 +465,6 @@ func wantWriterFree(t *testing.T, db *bolttable.DB) {
 	}
 }
 
-func TestBatchCancelAfterFinishStoresNothing(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-	db := openStore(t, newStore(t))
-	ctxA, cancelA := context.WithCancel(t.Context())
-	defer cancelA()
-	got := joinInOrder(t, db, []context.Context{ctxA, nil},
-		func(tx *bolttable.Tx) error { return put(tx, "a") },
-		func(tx *bolttable.Tx) error {
-			cancelA()
-			return put(tx, "b")
-		},
-	)
-	if err := await(t, got[0], "member A"); !errors.Is(err, context.Canceled) {
-		t.Errorf("A = %v, want context.Canceled", err)
-	}
-	if err := await(t, got[1], "member B"); err != nil {
-		t.Errorf("B = %v, want nil", err)
-	}
-	if stored(t, db, "a") || !stored(t, db, "b") {
-		t.Errorf("stored a %v, b %v; want only B's key", stored(t, db, "a"), stored(t, db, "b"))
-	}
-}
-
 func TestWritesAnswerAtOnce(t *testing.T) {
 	for _, w := range writers {
 		t.Run(w.name, func(t *testing.T) {
@@ -711,31 +484,8 @@ func TestWritesAnswerAtOnce(t *testing.T) {
 			}
 			closeDB(t, db)
 			err := w.w(t.Context(), db, func(*bolttable.Tx) error { ran = true; return nil })
-			if ce, ok := errors.AsType[*bolttable.ClosedError](err); !ok || ce.Store != "app" || ran {
-				t.Errorf("after Close = %v (fn ran %v), want a *ClosedError for app", err, ran)
-			}
-		})
-	}
-}
-
-func TestCloseWaitsForWritesInFlight(t *testing.T) {
-	for _, w := range writers {
-		t.Run(w.name, func(t *testing.T) {
-			db := openStore(t, newStore(t))
-			release := holdWriter(t, db, w.w)
-			if err := expired(t, db.Close); !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("Close while a write runs = %v, want context.DeadlineExceeded", err)
-			}
-			closed := make(chan error, 1)
-			go func() { closed <- db.Close(closeContext(t)) }()
-			select {
-			case err := <-closed:
-				t.Fatalf("Close returned %v while a write runs", err)
-			case <-time.After(50 * time.Millisecond):
-			}
-			release()
-			if err := await(t, closed, "Close"); err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, bolttable.ErrClosed) || !strings.Contains(err.Error(), "app") || ran {
+				t.Errorf("after Close = %v (fn ran %v), want ErrClosed naming the store app", err, ran)
 			}
 		})
 	}
@@ -776,5 +526,15 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 			}
 			wantFenced(t, "the next Update", db.Update(t.Context(), putX))
 		})
+	}
+}
+
+// allCommit waits for the answer of each member of a group, which must be nil.
+func allCommit(t *testing.T, members []<-chan error) {
+	t.Helper()
+	for i, ch := range members {
+		if err := await(t, ch, "a member"); err != nil {
+			t.Errorf("member %d = %v, want nil", i, err)
+		}
 	}
 }

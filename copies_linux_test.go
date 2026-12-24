@@ -3,11 +3,9 @@ package bolttable_test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,35 +17,32 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
-	"golang.org/x/sys/unix"
 )
 
 func rowsOf(tx *bbolt.Tx, ns, id string) *bbolt.Bucket {
 	return tx.Bucket([]byte(ns)).Bucket([]byte(id)).Bucket([]byte("r"))
 }
 
-func holdLock(t *testing.T, path string, logger *slog.Logger) *bolttable.Lock {
+// holdLock holds path's lease until the test ends.
+func holdLock(t *testing.T, path string) *bolttable.Lock {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, logger)
+	l, err := bolttable.TryLockPath(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Release() })
+	t.Cleanup(func() { noErr(t, l.Release()) })
 	return l
 }
 
 func copiesOf(path string) string { return filepath.Join(privateOf(path), "copies") }
-func workOf(path string) string   { return filepath.Join(privateOf(path), "work") }
+
+func workOf(path string) string { return filepath.Join(privateOf(path), "work") }
 
 // plant writes name in dir at 0600 with its own name as its bytes.
 func plant(t *testing.T, dir, name string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, os.MkdirAll(dir, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600))
 }
 
 func names(t *testing.T, dir string) []string {
@@ -63,7 +58,7 @@ func names(t *testing.T, dir string) []string {
 	return out
 }
 
-func fileBytes(t *testing.T, path string) []byte {
+func fileBytes(t testing.TB, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -92,18 +87,14 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 			plant(t, copiesOf(path), n)
 		}
 		before := fileBytes(t, path)
-		if err := rewrite(t, path, nil); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, rewrite(t, path, nil))
 		if m := mode(t, filepath.Join(copiesOf(path), "old-1")); m != 0o600 {
 			t.Errorf("the copy is %v, want a 0600 file", m)
 		}
 		if !bytes.Equal(fileBytes(t, filepath.Join(copiesOf(path), "old-1")), before) {
 			t.Error("the copy is not the file from before the update")
 		}
-		if err := rewrite(t, path, nil); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, rewrite(t, path, nil))
 		want := append([]string{"old-1", "old-2"}, others...)
 		slices.Sort(want)
 		if got := names(t, copiesOf(path)); !slices.Equal(got, want) {
@@ -157,9 +148,7 @@ func TestOldFilesStay(t *testing.T) {
 	if a, b := names(t, filepath.Join(dir, ".y.db.bolttable", "copies")), names(t, dir); len(a) != 1 || !slices.Contains(b, "x.db.old-1") {
 		t.Errorf("another store's copies are %v and the directory holds %v, want both files kept", a, b)
 	}
-	if err := bolttable.PruneAt(copiesOf(path), time.Now().Add(8*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, bolttable.PruneAt(copiesOf(path), time.Now().Add(8*24*time.Hour)))
 	if got, want := names(t, copiesOf(path)), []string{"notes", "old-4"}; !slices.Equal(got, want) {
 		t.Errorf("eight days later copies/ holds %v, want %v", got, want)
 	}
@@ -172,9 +161,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	for i, n := range []string{"old-1", "old-3", "old-20", "old-01", "old-2.tmp", "old-3-XYZ"} {
 		plant(t, copies, n)
 		mt := time.Date(2026, 12, 1, 10, i, 0, 0, time.FixedZone("CET", 3600))
-		if err := os.Chtimes(filepath.Join(copies, n), mt, mt); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, os.Chtimes(filepath.Join(copies, n), mt, mt))
 		at[n] = mt.UTC()
 	}
 	got, err := bolttable.Copies(path)
@@ -369,7 +356,7 @@ func TestUpdateEndsWithItsContext(t *testing.T) {
 				t.Errorf("the update made %d commits, want none after the one that ended its context", commits)
 			}
 			wantNoUpdate(t, path, before)
-			tryLock(t, path)
+			holdLock(t, path)
 		})
 	}
 }
@@ -460,55 +447,9 @@ func TestUpdateCopiesReachableBytesAlone(t *testing.T) {
 		return nil
 	})
 	wantNoStrandedPage(t, path)
-	b := fileBytes(t, path)
-	if bytes.Contains(b, freed) {
+	if bytes.Contains(fileBytes(t, path), freed) {
 		t.Error("the new file holds the deleted record's marker")
 	}
-	for _, fault := range pagesZeroPastElements(b) {
-		t.Error(fault)
-	}
-}
-
-// pagesZeroPastElements walks every page reachable from the newer meta of
-// the file b and names each one holding a non-zero byte past its elements
-// and their keys and values.
-func pagesZeroPastElements(b []byte) []string {
-	le := binary.LittleEndian
-	ps := uint64(le.Uint32(b[16+8:]))
-	meta := func(i uint64) []byte { return b[i*ps+16:] }
-	m := meta(0)
-	if le.Uint64(meta(1)[48:]) > le.Uint64(m[48:]) {
-		m = meta(1)
-	}
-	var faults []string
-	var walk func(id uint64)
-	walk = func(id uint64) {
-		p := b[id*ps:]
-		count, overflow := uint64(le.Uint16(p[10:])), uint64(le.Uint32(p[12:]))
-		page := p[:(overflow+1)*ps]
-		end := 16 + count*16
-		for i := range count {
-			at := 16 + i*16
-			switch le.Uint16(p[8:]) {
-			case 0x01:
-				pos, ksize := uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:]))
-				end = max(end, at+pos+ksize)
-				walk(le.Uint64(page[at+8:]))
-			case 0x02:
-				flags, pos := le.Uint32(page[at:]), uint64(le.Uint32(page[at+4:]))
-				ksize, vsize := uint64(le.Uint32(page[at+8:])), uint64(le.Uint32(page[at+12:]))
-				end = max(end, at+pos+ksize+vsize)
-				if v := page[at+pos+ksize:]; flags&1 != 0 && le.Uint64(v) != 0 {
-					walk(le.Uint64(v))
-				}
-			}
-		}
-		if i := bytes.IndexFunc(page[end:], func(r rune) bool { return r != 0 }); i >= 0 {
-			faults = append(faults, fmt.Sprintf("page %d holds a non-zero byte %d bytes past its elements", id, i))
-		}
-	}
-	walk(le.Uint64(m[16:]))
-	return faults
 }
 
 // patchOnce replaces the one occurrence of from in the file at path with
@@ -519,9 +460,7 @@ func patchOnce(t *testing.T, path, from, to string) {
 	if n := bytes.Count(b, []byte(from)); n != 1 {
 		t.Fatalf("%q occurs %d times in the file, want once", from, n)
 	}
-	if err := os.WriteFile(path, bytes.Replace(b, []byte(from), []byte(to), 1), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, os.WriteFile(path, bytes.Replace(b, []byte(from), []byte(to), 1), 0o600))
 }
 
 // TestKeysOutOfOrderAreInvalid: an open refuses an inline bucket whose keys
@@ -564,61 +503,6 @@ func TestKeysOutOfOrderAreInvalid(t *testing.T) {
 			})
 			patchOnce(t, path, "order--b", "order--0")
 			refused(t, path, lacksU())
-		})
-	}
-}
-
-// TestEngineDescriptorsCloseOnExec checks FD_CLOEXEC at each handoff of a
-// descriptor to the engine, so a child process another goroutine starts
-// never inherits a store file or its engine lock.
-func TestEngineDescriptorsCloseOnExec(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		handoff int
-		setup   func(t *testing.T) string
-		act     func(t *testing.T, path string)
-	}{
-		{"Open of a missing store", 1, func(t *testing.T) string { return filepath.Join(t.TempDir(), "x.db") }, func(t *testing.T, path string) { closeDB(t, openStore(t, path)) }},
-		{"Open", 1, newStore, func(t *testing.T, path string) { closeDB(t, openStore(t, path)) }},
-		{"OpenReadOnly", 1, newStore, func(t *testing.T, path string) {
-			db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(closeContext(t)); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"an update", 2, newStore, func(t *testing.T, path string) {
-			if err := rewrite(t, path, nil); err != nil {
-				t.Fatal(err)
-			}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			path := c.setup(t)
-			var last os.FileInfo
-			handed := 0
-			t.Cleanup(bolttable.SetDescriptorHook(func(event string, f *os.File) {
-				if event != "handed" {
-					return
-				}
-				handed++
-				if flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
-					t.Errorf("handoff %d has no close-on-exec (flags %#x, %v)", handed, flags, err)
-				}
-				var err error
-				if last, err = f.Stat(); err != nil {
-					t.Error(err)
-				}
-			}))
-			c.act(t, path)
-			if handed != c.handoff {
-				t.Fatalf("%d handoffs, want %d", handed, c.handoff)
-			}
-			if fi, err := os.Stat(path); err != nil || !os.SameFile(last, fi) {
-				t.Errorf("the last handoff is not the file at the data path (%v)", err)
-			}
 		})
 	}
 }

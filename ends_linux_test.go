@@ -48,8 +48,8 @@ func newLeases(t *testing.T) *leases {
 	t.Helper()
 	l := &leases{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), schema: bolttable.Must(bolttable.NewSchema("app")), path: filepath.Join(t.TempDir(), "x.db")}
 	ns := bolttable.Must(l.schema.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
-	l.leases = bolttable.Must(bolttable.DefineTable(ns, "leases", bolttable.Uint64Key{}, bolttable.JSON[lease](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.leases"}))
-	l.files = bolttable.Must(bolttable.DefineTable(ns, "files", bolttable.StringKey{}, bolttable.JSON[lease](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.files"}))
+	l.leases = bolttable.Must(bolttable.DefineTable(ns, "leases", bolttable.Uint64Key{}, bolttable.JSON[lease](), bolttable.TableOptions{ID: "app.leases"}))
+	l.files = bolttable.Must(bolttable.DefineTable(ns, "files", bolttable.StringKey{}, bolttable.JSON[lease](), bolttable.TableOptions{ID: "app.files"}))
 	one := func(f func(*lease) string) func(uint64, *lease) ([]bolttable.Entry, error) {
 		return func(_ uint64, v *lease) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte(f(v))}}, nil
@@ -58,7 +58,7 @@ func newLeases(t *testing.T) *leases {
 	l.byName = bolttable.Must(bolttable.DefineIndex(l.leases, "name", bolttable.IndexOptions{Unique: true, Revision: "1"}, one(func(v *lease) string { return v.Name })))
 	l.byHeld = bolttable.Must(bolttable.DefineIndex(l.leases, "held", bolttable.IndexOptions{Revision: "1"}, one(func(v *lease) string { return v.Held })))
 	l.count = bolttable.Must(bolttable.DefineCounter(l.leases, "all", bolttable.CounterOptions{Revision: "1"}, func(uint64, *lease) (int64, error) { return 1, nil }))
-	if err := bolttable.DefineEnd(l.leases, bolttable.EndOptions[uint64, lease]{
+	noErr(t, bolttable.DefineEnd(l.leases, bolttable.EndOptions[uint64, lease]{
 		Revision: "1", At: func(_ uint64, v *lease) time.Time { return v.Ends },
 		Ended: func(tx *bolttable.Tx, id uint64, v *lease) error {
 			if l.keep != nil {
@@ -73,9 +73,7 @@ func newLeases(t *testing.T) *leases {
 				l.ended = append(l.ended, fmt.Sprint(id, " ", v.Name))
 			})
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	l.o = storeOptions()
 	l.o.Now = l.clock
 	l.open(t)
@@ -112,7 +110,7 @@ func (l *leases) take(t *testing.T, id uint64, name, file string, d time.Duratio
 func (l *leases) seen(t *testing.T) []uint64 {
 	t.Helper()
 	var scanned, listed []uint64
-	if err := l.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	noErr(t, l.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		if err := l.leases.Scan(r, bolttable.Range{}, func(id uint64, v *lease) (bool, error) {
 			scanned = append(scanned, id)
 			if hit, found, err := l.byName.Lookup(r, []byte(v.Name)); err != nil || !found || hit.RowKey != id {
@@ -131,9 +129,7 @@ func (l *leases) seen(t *testing.T) []uint64 {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	slices.Sort(listed)
 	if !slices.Equal(scanned, listed) {
 		t.Errorf("Scan answers %v, the index %v", scanned, listed)
@@ -143,20 +139,16 @@ func (l *leases) seen(t *testing.T) []uint64 {
 
 func (l *leases) held(t *testing.T) (n int) {
 	t.Helper()
-	if err := l.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	noErr(t, l.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		return l.files.Scan(r, bolttable.Range{}, func(string, *lease) (bool, error) { n++; return true, nil })
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return n
 }
 
 func TestRecordsEnd(t *testing.T) {
 	l := newLeases(t)
 	for id, d := range map[uint64]time.Duration{1: time.Minute, 2: time.Hour, 3: 0} {
-		if err := l.take(t, id, fmt.Sprint("n", id), fmt.Sprint("f", id), d); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, l.take(t, id, fmt.Sprint("n", id), fmt.Sprint("f", id), d))
 	}
 	if got := l.seen(t); !slices.Equal(got, []uint64{1, 2, 3}) {
 		t.Fatalf("before any end = %v", got)
@@ -165,9 +157,7 @@ func TestRecordsEnd(t *testing.T) {
 	if got := l.seen(t); !slices.Equal(got, []uint64{2, 3}) {
 		t.Errorf("at the first one's end = %v, want it hidden at once", got)
 	}
-	if err := l.db.RemoveEnded(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, l.db.RemoveEnded(t.Context()))
 	if n := l.held(t); n != 2 {
 		t.Errorf("%d files held, want the ended lease's freed in the same save", n)
 	}
@@ -190,9 +180,7 @@ func TestRecordsEnd(t *testing.T) {
 // stored as if it were gone, at its key and under its unique name.
 func TestEndedRecordIsNotInTheWay(t *testing.T) {
 	l := newLeases(t)
-	if err := errors.Join(l.take(t, 1, "ann", "f1", time.Minute), l.take(t, 2, "bob", "f2", time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, errors.Join(l.take(t, 1, "ann", "f1", time.Minute), l.take(t, 2, "bob", "f2", time.Minute)))
 	if err := l.take(t, 3, "ann", "f3", 0); !errors.Is(err, bolttable.ErrConflict) {
 		t.Errorf("a taken name = %v, want ErrConflict", err)
 	}
@@ -226,16 +214,14 @@ func TestEndedRecordIsNotInTheWay(t *testing.T) {
 // off included.
 func TestCleaner(t *testing.T) {
 	l := newLeases(t)
-	if err := l.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+	noErr(t, l.db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		for id := uint64(1); id <= 500; id++ {
 			if err := l.leases.Put(tx, id, &lease{Name: fmt.Sprint(id), Held: "f", Ends: l.clock().Add(time.Hour)}); err != nil {
 				return err
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	closeDB(t, l.db)
 	l.pass(2 * time.Hour)
 	l.open(t)
@@ -252,11 +238,9 @@ func TestCleaner(t *testing.T) {
 func TestKeepNewestAndDeleteBefore(t *testing.T) {
 	l := newLeases(t)
 	for id := uint64(1); id <= 9; id++ {
-		if err := l.take(t, id, fmt.Sprint(id), fmt.Sprint("f", id), 0); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, l.take(t, id, fmt.Sprint(id), fmt.Sprint("f", id), 0))
 	}
-	if err := l.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+	noErr(t, l.db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		n, err := l.leases.KeepNewest(tx, 6)
 		if n != 3 {
 			t.Errorf("KeepNewest deleted %d, want 3", n)
@@ -268,9 +252,7 @@ func TestKeepNewestAndDeleteBefore(t *testing.T) {
 			t.Errorf("DeleteBefore deleted %d, want its bound 3", n)
 		}
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if got := l.seen(t); !slices.Equal(got, []uint64{7, 8, 9}) {
 		t.Errorf("left = %v", got)
 	}

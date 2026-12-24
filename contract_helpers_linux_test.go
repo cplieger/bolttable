@@ -23,12 +23,10 @@ type cns struct {
 	clearable bool
 }
 
-// ctable is a table of a contract; its name is its ID and rev its value
-// codec's revision.
+// ctable is a table of a contract; its name is its ID.
 type ctable struct {
-	ns  string
-	id  string
-	rev string
+	ns string
+	id string
 }
 
 // storedPair is the stored contract most cases change: app.t
@@ -36,7 +34,7 @@ type ctable struct {
 func storedPair() contract {
 	return contract{
 		namespaces: []cns{{id: "app"}},
-		tables:     []ctable{{ns: "app", id: "app.t", rev: "a"}, {ns: "app", id: "app.u", rev: "a"}},
+		tables:     []ctable{{ns: "app", id: "app.t"}, {ns: "app", id: "app.u"}},
 	}
 }
 
@@ -57,7 +55,7 @@ func (c contract) declare(t *testing.T) (*bolttable.Schema, map[string]*bolttabl
 	}
 	tables := map[string]*bolttable.Table[uint64, row]{}
 	for _, d := range c.tables {
-		tb, err := bolttable.DefineTable(nss[d.ns], d.id, bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: d.rev}), bolttable.TableOptions{ID: d.id})
+		tb, err := bolttable.DefineTable(nss[d.ns], d.id, bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: d.id})
 		if err != nil {
 			t.Fatalf("DefineTable(%q): %v", d.id, err)
 		}

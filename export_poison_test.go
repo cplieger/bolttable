@@ -12,19 +12,11 @@ func SetBucketWriteFault(n int, err error) (restore func()) {
 
 // SetCursorHook calls f inside each mutation's engine read of its stored
 // row, where a memory fault is the file's.
-func SetCursorHook(f func()) (restore func()) {
-	prev := cursorHook
-	cursorHook = f
-	return func() { cursorHook = prev }
-}
+func SetCursorHook(f func()) (restore func()) { return swap(&cursorHook, f) }
 
 // SetFaultHook runs f at the start of each guarded engine body with its
 // site's name.
-func SetFaultHook(f func(site string)) (restore func()) {
-	prev := faultHook
-	faultHook = f
-	return func() { faultHook = prev }
-}
+func SetFaultHook(f func(site string)) (restore func()) { return swap(&faultHook, f) }
 
 // RefusalCheckOn reports whether this build checks that no clean refusal
 // follows a write.

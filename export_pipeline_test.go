@@ -215,19 +215,7 @@ func Fingerprint(r *ReadTx, key []byte) string { return r.fingerprint(key) }
 
 // SetBucketWriteRecorder calls f with the bucket name of every write the
 // pipeline makes: "r" for a row, an index's bucket name for an entry.
-func SetBucketWriteRecorder(f func(bucket string)) (restore func()) {
-	prev := bucketWriteHook
-	bucketWriteHook = f
-	return func() { bucketWriteHook = prev }
-}
-
-// SetCodecCopyRecorder calls f with "key" or "value" each time the
-// pipeline copies an app encoder's result.
-func SetCodecCopyRecorder(f func(which string)) (restore func()) {
-	prev := codecCopyHook
-	codecCopyHook = f
-	return func() { codecCopyHook = prev }
-}
+func SetBucketWriteRecorder(f func(bucket string)) (restore func()) { return swap(&bucketWriteHook, f) }
 
 // CounterBucketName is the name of a table's counters bucket, as
 // SetBucketWriteRecorder reports its writes.
@@ -253,11 +241,7 @@ func DeleteCounterBucket[K, V any](tx *Tx, c *Counter[K, V]) error {
 
 // SetEngineReadFault makes f run inside every read's engine access, where
 // a panic stands for the engine meeting a page it cannot read.
-func SetEngineReadFault(f func()) (restore func()) {
-	prev := readFaultHook
-	readFaultHook = f
-	return func() { readFaultHook = prev }
-}
+func SetEngineReadFault(f func()) (restore func()) { return swap(&readFaultHook, f) }
 
 // PutNestedBucket creates a nested bucket at the encoded key in t's rows
 // bucket, in place of any row stored there, which no table holds.

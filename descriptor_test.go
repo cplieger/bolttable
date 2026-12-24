@@ -25,9 +25,11 @@ type descEmbedded struct{ Promoted int32 }
 // descDescribed has its own JSON form and names it.
 type descDescribed struct{ v string }
 
-func (d descDescribed) MarshalJSON() ([]byte, error)  { return json.Marshal(d.v) }
+func (d descDescribed) MarshalJSON() ([]byte, error) { return json.Marshal(d.v) }
+
 func (d *descDescribed) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &d.v) }
-func (descDescribed) SchemaDescriptor() string        { return "dev.app.described" }
+
+func (descDescribed) SchemaDescriptor() string { return "dev.app.described" }
 
 type descNode struct {
 	Next *descNode `json:"next"`
@@ -133,7 +135,7 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		`tree.val int64`,
 		`zero opaque:time`,
 	}
-	if got := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, want) {
+	if got := descriptorLines(t, bolttable.JSON[descAll]().Schema()); !slices.Equal(got, want) {
 		t.Errorf("descAll:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
@@ -146,17 +148,17 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	}
 
 	root := []string{`(root) object`, `next ?object`, `next.^1 a level above`, `val int64`}
-	if got := descriptorLines(t, bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, root) {
+	if got := descriptorLines(t, bolttable.JSON[descNode]().Schema()); !slices.Equal(got, root) {
 		t.Errorf("descNode: %q, want %q", got, root)
 	}
-	if got := descriptorLines(t, bolttable.JSON[*[]time.Time](bolttable.JSONOptions{}).Schema()); !slices.Equal(got,
+	if got := descriptorLines(t, bolttable.JSON[*[]time.Time]().Schema()); !slices.Equal(got,
 		[]string{`(root) ?array`, `[] opaque:time`}) {
 		t.Errorf("*[]time.Time: %q", got)
 	}
 
 	// A slice and a zero-length array differ: one holds elements, the other
 	// none, and encoding/json reads [1] into [0]int as an empty array.
-	slice, empty := bolttable.JSON[*[]int](bolttable.JSONOptions{}).Schema(), bolttable.JSON[*[0]int](bolttable.JSONOptions{}).Schema()
+	slice, empty := bolttable.JSON[*[]int]().Schema(), bolttable.JSON[*[0]int]().Schema()
 	if got := descriptorLines(t, empty); !slices.Equal(got, []string{`(root) ?array[0]`, `[] int64`}) {
 		t.Errorf("*[0]int: %q", got)
 	}
@@ -165,15 +167,13 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	}
 
 	// encoding/json is the oracle for which names a struct's members take.
-	got := descriptorLines(t, bolttable.JSON[dupHolder](bolttable.JSONOptions{}).Schema())
+	got := descriptorLines(t, bolttable.JSON[dupHolder]().Schema())
 	enc, err = json.Marshal(dupHolder{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var members map[string]any
-	if err := json.Unmarshal(enc, &members); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, json.Unmarshal(enc, &members))
 	var wantDup []string
 	for _, name := range slices.Sorted(maps.Keys(members)) {
 		wantDup = append(wantDup, name+" int64")
@@ -233,12 +233,10 @@ func testNamesMatch[V any](t *testing.T, v V) {
 		t.Fatal(err)
 	}
 	var members map[string]any
-	if err := json.Unmarshal(enc, &members); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, json.Unmarshal(enc, &members))
 	want := slices.Sorted(maps.Keys(members))
 	var got []string
-	for _, line := range descriptorLines(t, bolttable.JSON[V](bolttable.JSONOptions{}).Schema())[1:] {
+	for _, line := range descriptorLines(t, bolttable.JSON[V]().Schema())[1:] {
 		if name, _, _ := strings.Cut(line, " "); !strings.Contains(name, ".") {
 			got = append(got, name)
 		}
@@ -251,9 +249,11 @@ func testNamesMatch[V any](t *testing.T, v V) {
 type withChan struct {
 	C chan int `json:"c"`
 }
+
 type withFunc struct {
 	F func() `json:"f"`
 }
+
 type withComplex struct {
 	Z complex128 `json:"z"`
 }
@@ -275,9 +275,11 @@ func (*undescribedText) UnmarshalText([]byte) error { return nil }
 type withText struct {
 	T undescribedText `json:"t"`
 }
+
 type withStringOption struct {
 	N int64 `json:"n,string"`
 }
+
 type withDeepChan struct {
 	Items []struct {
 		C chan int
@@ -292,9 +294,11 @@ func (badName) SchemaDescriptor() string { return "Bad Name" }
 type withBadName struct {
 	B badName `json:"b"`
 }
+
 type withStructKey struct {
 	M map[struct{ A int }]int `json:"m"`
 }
+
 type withInterface struct {
 	S fmt.Stringer `json:"s"`
 }
@@ -326,6 +330,7 @@ type withDeepHiddenPtr struct {
 type textKey string
 
 func (k textKey) MarshalText() ([]byte, error) { return []byte(strings.ToUpper(string(k))), nil }
+
 func (k *textKey) UnmarshalText(b []byte) error {
 	*k = textKey(strings.ToLower(string(b)))
 	return nil
@@ -340,7 +345,8 @@ type withTextKey struct {
 type jsonOnlyKey struct{ v int }
 
 func (k jsonOnlyKey) MarshalJSON() ([]byte, error) { return json.Marshal(k.v) }
-func (jsonOnlyKey) SchemaDescriptor() string       { return "dev.app.json-only" }
+
+func (jsonOnlyKey) SchemaDescriptor() string { return "dev.app.json-only" }
 
 type withJSONOnlyKey struct {
 	M map[jsonOnlyKey]int `json:"m"`
@@ -351,10 +357,12 @@ type withJSONOnlyKey struct {
 type pointerTextKey struct{ v string }
 
 func (k *pointerTextKey) MarshalText() ([]byte, error) { return []byte(k.v), nil }
+
 func (k *pointerTextKey) UnmarshalText(b []byte) error {
 	k.v = string(b)
 	return nil
 }
+
 func (*pointerTextKey) SchemaDescriptor() string { return "dev.app.pointer-text" }
 
 type withPointerTextKey struct {
@@ -423,6 +431,7 @@ func (k *describedKey) UnmarshalText(b []byte) error {
 	*k = describedKey(n)
 	return err
 }
+
 func (describedKey) SchemaDescriptor() string { return "dev.app.described-key" }
 
 // valueTextKey is a string key with MarshalText on the value only, which
@@ -456,7 +465,7 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 		`by_value_text ?map by string`,
 		`by_value_text.{} int64`,
 	}
-	if got := descriptorLines(t, bolttable.JSON[mapKeys](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, want) {
+	if got := descriptorLines(t, bolttable.JSON[mapKeys]().Schema()); !slices.Equal(got, want) {
 		t.Errorf("mapKeys:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if err := defineJSON[mapKeys](t); err != nil {
@@ -477,9 +486,7 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out mapKeys
-	if err := json.Unmarshal(enc, &out); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, json.Unmarshal(enc, &out))
 	if again, err := json.Marshal(out); err != nil || string(again) != string(enc) {
 		t.Errorf("encoding/json does not read the keys back: %s, then %s (%v)", enc, again, err)
 	}
@@ -489,19 +496,10 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 func defineJSON[V any](t *testing.T) error {
 	t.Helper()
 	_, err := bolttable.DefineTable(codecNamespace(t), "tasks", bolttable.Uint64Key{},
-		bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
+		bolttable.JSON[V](), bolttable.TableOptions{ID: "app.tasks"})
 	return err
 }
 
-func TestDescriptorNamesTheType(t *testing.T) {
-	all := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{}).Schema())
-	if again := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{Revision: "other"}).Schema()); !slices.Equal(all, again) {
-		t.Errorf("two JSON calls gave %q and %q", all, again)
-	}
-	if other := descriptorLines(t, bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema()); slices.Equal(all, other) {
-		t.Error("two types gave one descriptor")
-	}
-}
 func TestOpaqueDescriptorRules(t *testing.T) {
 	for _, name := range []string{"", "Bad", "a b", strings.Repeat("a", 129), "a+b"} {
 		if _, err := bolttable.OpaqueDescriptor(name); !errors.Is(err, bolttable.ErrMisuse) {

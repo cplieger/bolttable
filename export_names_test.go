@@ -1,11 +1,16 @@
 package bolttable
 
+// Goexit is a PanicError's Value after runtime.Goexit.
+var Goexit = goexit{}
+
+// Seal ends s's declarations, as an open does.
+func (s *Schema) Seal() error { return s.seal() }
+
 // The names the tests know that are not part of the API.
 var (
 	ErrTxDone            = errTxDone
 	ErrReentrant         = errReentrant
 	ErrEmptyKey          = errEmptyKey
-	ErrCallback          = errCallback
 	ErrInternal          = errInternal
 	ErrCloseFailed       = errCloseFailed
 	ErrSequenceExhausted = errSequenceExhausted
@@ -22,21 +27,14 @@ const (
 	CorruptIndexDangling = corruptIndexDangling
 	CorruptIndexStale    = corruptIndexStale
 	CorruptTotal         = corruptTotal
-	CorruptRecord        = corruptRecord
 	CorruptMissing       = corruptMissing
 	CorruptManifest      = corruptManifest
-	CorruptDerived       = corruptDerived
-	CorruptPage          = corruptPage
 	CallbackIndex        = callbackIndex
 	CallbackCounter      = callbackCounter
-	CallbackEnded        = callbackEnded
-	CallbackRestored     = callbackRestored
 	CallbackPrefix       = callbackPrefix
 	FileLock             = fileLock
 	FilePrivateDir       = filePrivateDir
 	FileData             = fileData
-	FileCopy             = fileCopy
 	FileSync             = fileSync
 	FileCleanup          = fileCleanup
-	FileReplace          = fileReplace
 )

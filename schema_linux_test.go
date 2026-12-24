@@ -137,14 +137,6 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 			closeIfOpen(t, db)
 			return err
 		}},
-		{"OpenReadOnly", func() error {
-			read, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{})
-			if read != nil {
-				t.Error("OpenReadOnly answered a ReadDB")
-				_ = read.Close(closeContext(t))
-			}
-			return err
-		}},
 		{"Seal", s.Seal},
 	}
 }
@@ -183,9 +175,7 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 	for i, c := range newPoisonFixture(t).refusals() {
 		t.Run("after the seal, "+c.name+" keeps nothing", func(t *testing.T) {
 			f := newPoisonFixture(t)
-			if err := f.s.Seal(); err != nil {
-				t.Fatal(err)
-			}
+			noErr(t, f.s.Seal())
 			first := f.refusals()[i].declare()
 			if !errors.Is(first, bolttable.ErrMisuse) {
 				t.Fatalf("%s after the seal: %v, want ErrMisuse", c.name, first)
@@ -198,7 +188,7 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 		})
 	}
 	for i, c := range newPoisonFixture(t).refusals() {
-		for j, first := range poisonOpens(t, nil, "") {
+		for j, first := range poisonOpens(t, new(bolttable.Schema), "") {
 			t.Run(c.name+", "+first.name+" first", func(t *testing.T) {
 				f := newPoisonFixture(t)
 				refusals := f.refusals()

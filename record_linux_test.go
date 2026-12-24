@@ -3,7 +3,6 @@ package bolttable_test
 import (
 	"bytes"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -49,20 +48,14 @@ func TestChangedBitInARecordIsNoticed(t *testing.T) {
 		if bit%16 != 0 {
 			continue // an update reads the record the same way
 		}
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		before := fileBytes(t, path)
 		if db, err := newPeople(true).open(t, path); !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 damaged record;") {
 			if err == nil {
 				closeDB(t, db)
 			}
 			t.Fatalf("bit %d: the update answers %v, want it refused for one damaged record", bit, err)
 		}
-		after, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		after := fileBytes(t, path)
 		if !bytes.Equal(before, after) {
 			t.Fatalf("bit %d: the refused update changed the file", bit)
 		}

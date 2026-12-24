@@ -42,14 +42,13 @@ func declareThings[V any](t *testing.T, st thingStructures) (*bolttable.Schema, 
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
-	things := bolttable.Must(bolttable.DefineTable(ns, "things", bolttable.StringKey{}, bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.things"}))
+	things := bolttable.Must(bolttable.DefineTable(ns, "things", bolttable.StringKey{}, bolttable.JSON[V](), bolttable.TableOptions{ID: "app.things"}))
 	parts := bolttable.Must(bolttable.DefineTable(ns, "parts", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "app.parts"}))
 	if st.unique {
 		defineIndex(t, things, "by_key", true, func(k string, _ *V) ([]bolttable.Entry, error) { return []bolttable.Entry{{Key: []byte(k)}}, nil })
 	}
 	if st.cascade {
-		err := bolttable.DefineCascadePrefix(things, parts, "parts", itemPrefix)
-		mustCascade(t, err)
+		noErr(t, bolttable.DefineCascadePrefix(things, parts, "parts", itemPrefix))
 	}
 	return s, things
 }
@@ -131,7 +130,7 @@ func init() {
 			path := createContract(t, storedPair())
 			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":"` + marker + `","` + marker})
 			grown := storedPair()
-			grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", rev: "a"})
+			grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v"})
 			return refusedOpen(t, path, grown.schema(t), logger)
 		}},
 	)
@@ -219,7 +218,7 @@ func TestUpdateKeepsATableTheBuildLacks(t *testing.T) {
 	putRows(t, path, "app", "app.u", rows)
 	before := bolttable.DeclaredForms(storedPair().schema(t))["app.u"]
 	build := storedPair()
-	build.tables[1] = ctable{ns: "app", id: "app.v", rev: "a"}
+	build.tables[1] = ctable{ns: "app", id: "app.v"}
 	db, _ := openUnder(t, path, build, storeOptions())
 	view(t, db, func(r *bolttable.ReadTx) {
 		if after := bolttable.StoredForms(r)["app.u"]; after != before {
@@ -239,10 +238,10 @@ func TestUpdateKeepsATableTheBuildLacks(t *testing.T) {
 }
 
 func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
-	declare := func(rev string) (*bolttable.Schema, *bolttable.Namespace, []*bolttable.Table[uint64, row]) {
+	declare := func(format string) (*bolttable.Schema, *bolttable.Namespace, []*bolttable.Table[uint64, row]) {
 		s := mustSchema(t, "app")
 		ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
-		changed := bolttable.Must(bolttable.DefineTable(ns, "changed", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: rev}), bolttable.TableOptions{ID: "app.changed"}))
+		changed := bolttable.Must(bolttable.DefineTable(ns, "changed", bolttable.Uint64Key{}, otherFormat{rowCodec(), format}, bolttable.TableOptions{ID: "app.changed"}))
 		return s, ns, []*bolttable.Table[uint64, row]{changed, mustTable(t, ns, "same", bolttable.TableOptions{ID: "app.same"})}
 	}
 	ids := []string{"app.cache"}
@@ -254,7 +253,7 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), "x.db")
-	s, _, tables := declare("a")
+	s, _, tables := declare("dev.app.first")
 	db, err := createStore(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
 		return errors.Join(tables[0].Put(tx, 9, &row{N: 1}), tables[1].Put(tx, 9, &row{N: 1}))
 	})
@@ -263,7 +262,7 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 	}
 	closeDB(t, db)
 
-	s, _, tables = declare("b")
+	s, _, tables = declare("dev.app.second")
 	db = openSchema(t, path, s)
 	wantReport("the update", db, ids, ids)
 	for _, tb := range tables {
@@ -273,24 +272,31 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 	}
 	closeDB(t, db)
 
-	s, ns, tables := declare("b")
+	s, ns, tables := declare("dev.app.second")
 	db = openSchema(t, path, s)
 	wantReport("the next open", db, nil, ids)
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
+	noErr(t, db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		for _, tb := range tables {
 			if id, err := tb.NextID(tx); err != nil || id != 10 {
 				t.Errorf("the first number after the update is %d, %v, want 10", id, err)
 			}
 		}
 		return tx.Filled(ns)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	wantReport("after Filled", db, nil, nil)
 	closeDB(t, db)
-	s, _, _ = declare("b")
+	s, _, _ = declare("dev.app.second")
 	wantReport("the open after Filled", openSchema(t, path, s), nil, nil)
 }
 
 // itemPrefix and itemOwns key an item's blob by the item's own key.
 func itemPrefix(k string) []byte { return bolttable.StringKey{}.AppendKey(nil, k) }
+
+// otherFormat is a codec under another name, as an app declares when it
+// changes a layout.
+type otherFormat struct {
+	bolttable.Codec[row]
+	format string
+}
+
+func (f otherFormat) Format() string { return f.format }

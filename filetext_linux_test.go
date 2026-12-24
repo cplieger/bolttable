@@ -18,10 +18,8 @@ import (
 func TestOpenSaysWhatIsWrong(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
-	if err := errors.Join(os.Mkdir(at("folder.db"), 0o700), os.WriteFile(at("text.db"), []byte("hello"), 0o600), os.Symlink("text.db", at("link.db")),
-		os.MkdirAll(at(".lost.db.bolttable/copies"), 0o700), os.WriteFile(at(".lost.db.bolttable/copies/old-3"), nil, 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, errors.Join(os.Mkdir(at("folder.db"), 0o700), os.WriteFile(at("text.db"), []byte("hello"), 0o600), os.Symlink("text.db", at("link.db")),
+		os.MkdirAll(at(".lost.db.bolttable/copies"), 0o700), os.WriteFile(at(".lost.db.bolttable/copies/old-3"), nil, 0o600)))
 	open := openStore(t, at("open.db"))
 	defer closeDB(t, open)
 	for _, c := range []struct {
@@ -45,22 +43,6 @@ func TestOpenSaysWhatIsWrong(t *testing.T) {
 			if !strings.Contains(err.Error(), w) {
 				t.Errorf("%s: %q does not say %q", c.name, err, w)
 			}
-		}
-	}
-}
-
-// eachInTree calls fn on err and on every error errors.As reaches below it.
-func eachInTree(err error, fn func(error)) {
-	if err == nil {
-		return
-	}
-	fn(err)
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		eachInTree(u.Unwrap(), fn)
-	case interface{ Unwrap() []error }:
-		for _, e := range u.Unwrap() {
-			eachInTree(e, fn)
 		}
 	}
 }

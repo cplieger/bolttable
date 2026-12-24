@@ -53,14 +53,10 @@ func joinNotes(_ string, a, b *lock2) (*lock2, error) {
 func (c lockCase) steps(t *testing.T, tb bolttable.TableRef) {
 	t.Helper()
 	if c.form > 1 && c.skipStep != 1 {
-		if err := bolttable.DefineStep(tb, 1, bolttable.StringKey{}, bolttable.JSON[lock1](bolttable.JSONOptions{}), noteToNotes); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, bolttable.DefineStep(tb, 1, bolttable.StringKey{}, bolttable.JSON[lock1](), noteToNotes))
 	}
 	if c.form > 2 && c.skipStep != 2 {
-		if err := bolttable.DefineStep(tb, 2, bolttable.StringKey{}, bolttable.JSON[lock2](bolttable.JSONOptions{}), moToRo); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, bolttable.DefineStep(tb, 2, bolttable.StringKey{}, bolttable.JSON[lock2](), moToRo))
 	}
 }
 
@@ -77,7 +73,7 @@ func (c lockCase) namespace() (*bolttable.Schema, *bolttable.Namespace) {
 func oldLocks(t *testing.T, clearable bool, rows map[string]string) string {
 	t.Helper()
 	s, ns := lockCase{form: 1, clearable: clearable}.namespace()
-	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock1](bolttable.JSONOptions{}), lockCase{form: 1}.options()))
+	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock1](), lockCase{form: 1}.options()))
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := createStore(t.Context(), path, s, bolttable.Options{Name: "app"}, func(tx *bolttable.Tx) error {
 		for k, note := range rows {
@@ -99,7 +95,7 @@ func oldLocks(t *testing.T, clearable bool, rows map[string]string) string {
 func openLocks(t *testing.T, path string, c lockCase) (map[string]string, error) {
 	t.Helper()
 	s, ns := c.namespace()
-	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock2](bolttable.JSONOptions{}), c.options()))
+	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock2](), c.options()))
 	byNote := bolttable.Must(bolttable.DefineIndex(tb, "note", bolttable.IndexOptions{Revision: "a"}, func(_ string, v *lock2) (out []bolttable.Entry, _ error) {
 		for _, n := range v.Notes {
 			out = append(out, bolttable.Entry{Key: []byte(n)})
@@ -108,9 +104,7 @@ func openLocks(t *testing.T, path string, c lockCase) (map[string]string, error)
 	}))
 	c.steps(t, tb)
 	if c.merge {
-		if err := bolttable.DefineMerge(tb, joinNotes); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, bolttable.DefineMerge(tb, joinNotes))
 	}
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if err != nil {
@@ -161,10 +155,7 @@ func TestConversion(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := oldLocks(t, c.clearable, c.rows)
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := fileBytes(t, path)
 			t.Cleanup(bolttable.SetSortBytes(1))
 			got, err := openLocks(t, path, c.lockCase)
 			if c.want != nil {
@@ -201,7 +192,7 @@ func TestConversionRefusesAFieldNobodyKnows(t *testing.T) {
 		Colour string `json:"colour,omitempty"`
 	}
 	s, ns := lockCase{form: 1}.namespace()
-	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[coloured](bolttable.JSONOptions{}), lockCase{form: 1}.options()))
+	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[coloured](), lockCase{form: 1}.options()))
 	path := filepath.Join(t.TempDir(), "x.db")
 	db, err := createStore(t.Context(), path, s, bolttable.Options{Name: "app"}, func(tx *bolttable.Tx) error {
 		return errors.Join(tb.Put(tx, "a", &coloured{Note: "x", Colour: "red"}), tb.Put(tx, "b", &coloured{Note: "y"}))
@@ -222,10 +213,7 @@ func TestOlderProgramRefusesANewerForm(t *testing.T) {
 	if _, err := openLocks(t, path, lockCase{form: 3}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := fileBytes(t, path)
 	got, err := openLocks(t, path, lockCase{form: 2})
 	if err == nil {
 		t.Fatalf("form 2 opened a file of form 3 with %v", got)
@@ -233,10 +221,7 @@ func TestOlderProgramRefusesANewerForm(t *testing.T) {
 	if !errors.Is(err, bolttable.ErrNewerBuild) || !strings.Contains(err.Error(), "form 3") {
 		t.Errorf("the open answers %v, want ErrNewerBuild naming form 3", err)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := fileBytes(t, path)
 	if !bytes.Equal(before, after) {
 		t.Error("the refused open changed the file")
 	}
@@ -244,14 +229,14 @@ func TestOlderProgramRefusesANewerForm(t *testing.T) {
 
 func TestStepDeclarations(t *testing.T) {
 	s, ns := lockCase{form: 3}.namespace()
-	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock2](bolttable.JSONOptions{}), lockCase{form: 3}.options()))
+	tb := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock2](), lockCase{form: 3}.options()))
 	lockCase{form: 3, skipStep: 2}.steps(t, tb)
 	if err := s.Seal(); !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "form 2 has none") {
 		t.Errorf("a gap in the steps seals with %v", err)
 	}
 
 	s, ns = lockCase{form: 2}.namespace()
-	tb1 := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock1](bolttable.JSONOptions{}), lockCase{form: 2}.options()))
+	tb1 := bolttable.Must(bolttable.DefineTable(ns, "locks", bolttable.StringKey{}, bolttable.JSON[lock1](), lockCase{form: 2}.options()))
 	lockCase{form: 2}.steps(t, tb1)
 	if err := s.Seal(); !errors.Is(err, bolttable.ErrMisuse) || !strings.Contains(err.Error(), "lock2") {
 		t.Errorf("a step to another type than the table's seals with %v", err)

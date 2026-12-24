@@ -78,7 +78,7 @@ func rows(t *testing.T, db *bolttable.DB, items *bolttable.Table[uint64, item], 
 // wantLeaseFree checks that the crash released the path's lease.
 func wantLeaseFree(t *testing.T, path string) {
 	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
+	l, err := bolttable.TryLockPath(path)
 	if err != nil {
 		t.Fatalf("TryLockPath after the crash: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestCrashPastItsWaitFails(t *testing.T) {
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	viewed := make(chan error, 1)
 	go func() {
-		viewed <- db.View(bolttable.WithLabel(deadline(t), "held-view"), func(*bolttable.ReadTx) error {
+		viewed <- db.View(deadline(t), func(*bolttable.ReadTx) error {
 			close(entered)
 			<-unblock
 			return nil
@@ -186,7 +186,7 @@ func TestCrashPastItsWaitFails(t *testing.T) {
 	if err := <-viewed; err != nil {
 		t.Errorf("the held View: %v", err)
 	}
-	wantFail(t, "Crash past its wait", r, "held-view", "view")
+	wantFail(t, "Crash past its wait", r, "View from", "TestCrashPastItsWaitFails")
 }
 
 // waitFor polls cond, failing the test at the watchdog.
@@ -223,7 +223,7 @@ func TestStoreRestartAndCrashOpenAgain(t *testing.T) {
 		if r, err := st.DB.Report(deadline(t)); err != nil || r.New {
 			t.Errorf("%s: Report = %+v, %v, want the store found", name, r, err)
 		}
-		if _, err := bolttable.TryLockPath(st.Path, nil); !errors.Is(err, bolttable.ErrLocked) {
+		if _, err := bolttable.TryLockPath(st.Path); !errors.Is(err, bolttable.ErrLocked) {
 			t.Errorf("%s: TryLockPath while the fresh handle serves answered %v, want ErrLocked", name, err)
 		}
 		if got := rows(t, st.DB, items, 1); len(got) != 1 {

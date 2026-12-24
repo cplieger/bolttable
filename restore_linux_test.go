@@ -16,16 +16,10 @@ import (
 	"github.com/cplieger/bolttable/v2"
 )
 
-func noErr(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 type note1 struct {
 	Text string `json:"text"`
 }
+
 type note2 struct {
 	Words []string `json:"words"`
 }
@@ -49,7 +43,7 @@ func declareNotes[V any](t *testing.T, path, version string, form int) *noteApp[
 	open := bolttable.Must(a.s.Namespace("open", bolttable.NamespaceOptions{ID: "app.open", NotCopied: true}))
 	scan := bolttable.Must(a.s.Namespace("scan", bolttable.NamespaceOptions{ID: "app.scan", Clearable: true}))
 	table := func(ns *bolttable.Namespace, name string) *bolttable.Table[uint64, V] {
-		return bolttable.Must(bolttable.DefineTable(ns, name, bolttable.Uint64Key{}, bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app." + name, Form: form}))
+		return bolttable.Must(bolttable.DefineTable(ns, name, bolttable.Uint64Key{}, bolttable.JSON[V](), bolttable.TableOptions{ID: "app." + name, Form: form}))
 	}
 	a.notes, a.tabs, a.titles = table(kept, "notes"), table(open, "tabs"), table(scan, "titles")
 	bolttable.Must(bolttable.DefineIndex(a.notes, "all", bolttable.IndexOptions{Revision: "1"}, func(uint64, *V) ([]bolttable.Entry, error) { return []bolttable.Entry{{Key: []byte("x")}}, nil }))
@@ -65,11 +59,13 @@ func (a *noteApp[V]) open() bolttable.Report {
 	a.db = bolttable.Must(bolttable.Open(a.t.Context(), a.path, a.s, a.o))
 	return bolttable.Must(a.db.Report(a.t.Context()))
 }
+
 func (a *noteApp[V]) close() {
 	c, f := context.WithTimeout(context.Background(), time.Minute)
 	defer f()
 	noErr(a.t, a.db.Close(c))
 }
+
 func (a *noteApp[V]) add(t *bolttable.Table[uint64, V], v V) (id uint64) {
 	noErr(a.t, a.db.Update(a.t.Context(), func(tx *bolttable.Tx) (err error) {
 		if id, err = t.NextID(tx); err != nil {
@@ -79,6 +75,7 @@ func (a *noteApp[V]) add(t *bolttable.Table[uint64, V], v V) (id uint64) {
 	}))
 	return id
 }
+
 func (a *noteApp[V]) count(t *bolttable.Table[uint64, V]) (n int) {
 	noErr(a.t, a.db.View(a.t.Context(), func(r *bolttable.ReadTx) error {
 		return t.Scan(r, bolttable.Range{}, func(uint64, *V) (bool, error) { n++; return true, nil })
@@ -170,8 +167,8 @@ func TestCopyRestoreGoBack(t *testing.T) {
 
 	// an update, then back
 	v2 := declareNotes[note2](t, path, "2.0", 2)
-	noErr(t, bolttable.DefineStep(v2.notes, 1, bolttable.Uint64Key{}, bolttable.JSON[note1](bolttable.JSONOptions{}), func(k uint64, r *note1) (uint64, *note2, error) { return k, &note2{strings.Fields(r.Text)}, nil }))
-	noErr(t, bolttable.DefineStep(v2.tabs, 1, bolttable.Uint64Key{}, bolttable.JSON[note1](bolttable.JSONOptions{}), func(k uint64, r *note1) (uint64, *note2, error) { return k, &note2{strings.Fields(r.Text)}, nil }))
+	noErr(t, bolttable.DefineStep(v2.notes, 1, bolttable.Uint64Key{}, bolttable.JSON[note1](), func(k uint64, r *note1) (uint64, *note2, error) { return k, &note2{strings.Fields(r.Text)}, nil }))
+	noErr(t, bolttable.DefineStep(v2.tabs, 1, bolttable.Uint64Key{}, bolttable.JSON[note1](), func(k uint64, r *note1) (uint64, *note2, error) { return k, &note2{strings.Fields(r.Text)}, nil }))
 	v2.open()
 	v2.add(v2.notes, note2{})
 	want("updated", v2.count(v2.notes) == 6 && v2.hook == 0)

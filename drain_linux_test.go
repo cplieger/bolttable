@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,100 +15,69 @@ import (
 	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
-// wantDrainError answers err's *DrainError of op, failing the test unless
-// err is one matching context.DeadlineExceeded.
-func wantDrainError(t *testing.T, err error, op string) *bolttable.DrainError {
+// wantStillRunning fails the test unless err is a Close's that ran out of
+// time and names each of held, the oldest first.
+func wantStillRunning(t *testing.T, err error, held ...string) {
 	t.Helper()
-	de, ok := errors.AsType[*bolttable.DrainError](err)
-	if !ok || de.Op != op || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("%v, want a *DrainError of %s matching context.DeadlineExceeded", err, op)
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bolttable.ErrClosed) {
+		t.Fatalf("Close = %v, want context.DeadlineExceeded and not ErrClosed", err)
 	}
-	return de
-}
-
-// holderOf answers de's holder of kind, failing the test when it names none.
-func holderOf(t *testing.T, de *bolttable.DrainError, kind bolttable.HolderKind) bolttable.Holder {
-	t.Helper()
-	for _, h := range de.Holders {
-		if h.Kind == kind {
-			return h
+	rest := err.Error()
+	for _, h := range held {
+		_, after, ok := strings.Cut(rest, h)
+		if !ok {
+			t.Errorf("Close = %q, want it to name %q in this order", err, held)
+			return
 		}
+		rest = after
 	}
-	t.Errorf("holders %+v name no %s", de.Holders, kind)
-	return bolttable.Holder{}
 }
 
-func TestDrainNamesHolders(t *testing.T) {
+// TestCloseNamesWhatStillRuns: a Close that runs out of time says what it
+// waited for and leaves the store open, and the next one waits for it all.
+func TestCloseNamesWhatStillRuns(t *testing.T) {
 	var blockCommit atomic.Bool
-	inCommit, leaveCommit := make(chan struct{}), make(chan struct{})
+	inCommit, leave := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	o := storeOptions()
 	o.OnCommit = func(context.Context, []bolttable.Change) {
 		if blockCommit.Load() {
-			once.Do(func() { close(inCommit); <-leaveCommit })
+			once.Do(func() { close(inCommit); <-leave })
 		}
 	}
 	db, users := callbackStore(t, o)
-	if err := db.Update(t.Context(), putRow(users, 1, 1)); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	inScan, leaveScan := make(chan struct{}), make(chan struct{})
-	scanned := make(chan error, 1)
-	go func() {
-		scanned <- db.View(bolttable.WithLabel(t.Context(), "scan"), func(r *bolttable.ReadTx) error {
-			return users.Scan(r, bolttable.Range{}, func(uint64, *row) (bool, error) {
-				close(inScan)
-				<-leaveScan
-				return false, nil
-			})
-		})
-	}()
-	<-inScan
+	inView := make(chan struct{})
+	ended := make(chan error, 3)
+	go func() { ended <- viewUntil(t.Context(), db, inView, leave) }()
+	<-inView
 	blockCommit.Store(true)
-	written := make(chan error, 1)
-	go func() { written <- db.Update(bolttable.WithLabel(t.Context(), "write"), putRow(users, 2, 2)) }()
+	go func() { ended <- db.Update(t.Context(), putRow(users, 2, 2)) }()
 	<-inCommit
-	de := wantDrainError(t, expired(t, db.Close), "close")
-	for kind, label := range map[bolttable.HolderKind]string{bolttable.HolderView: "scan", bolttable.HolderUpdate: "write"} {
-		if h := holderOf(t, de, kind); h.Label != label || h.Started.Before(start) || h.Started.After(time.Now()) {
-			t.Errorf("the %s holder = %+v, want label %q and a start since the test began", kind, h, label)
-		}
-	}
-	holderOf(t, de, bolttable.HolderDelivery)
-	if !slices.IsSortedFunc(de.Holders, func(a, b bolttable.Holder) int { return a.Started.Compare(b.Started) }) {
-		t.Errorf("holders %+v, want oldest first", de.Holders)
-	}
+	batched := make(chan struct{})
+	go func() {
+		ended <- db.Batch(t.Context(), func(*bolttable.Tx) error { close(batched); <-leave; return nil })
+	}()
+	<-batched
+	wantStillRunning(t, expired(t, db.Close), "View from "+pkgPath+".viewUntil", "Update from "+pkgPath, "commit callback", "Batch from "+pkgPath)
 	if err := db.View(t.Context(), viewNothing); err != nil {
 		t.Errorf("a View after the expired Close = %v, want admission reopened", err)
 	}
-	close(leaveScan)
-	close(leaveCommit)
-	if err := <-scanned; err != nil {
-		t.Error(err)
+	closed := make(chan error, 1)
+	go func() { closed <- db.Close(closeContext(t)) }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned %v while calls run", err)
+	case <-time.After(50 * time.Millisecond):
 	}
-	if err := <-written; err != nil {
-		t.Error(err)
-	}
-	if err := db.Close(closeContext(t)); err != nil {
-		t.Errorf("a second Close = %v, want it to proceed", err)
-	}
-	t.Run("a Close behind another", drainNamesMaintenance)
-	t.Run("an unlabelled holder names its caller", func(t *testing.T) {
-		db := openStore(t, newStore(t))
-		inView, leave := make(chan struct{}), make(chan struct{})
-		viewed := make(chan error, 1)
-		go func() { viewed <- viewUntil(t.Context(), db, inView, leave) }()
-		<-inView
-		de := wantDrainError(t, expired(t, db.Close), "close")
-		if h := holderOf(t, de, bolttable.HolderView); !strings.Contains(h.Label, "viewUntil") {
-			t.Errorf("the unlabelled View's label = %q, want its caller's function name", h.Label)
-		}
-		close(leave)
-		if err := <-viewed; err != nil {
+	close(leave)
+	for range 3 {
+		if err := await(t, ended, "a call's answer"); err != nil {
 			t.Error(err)
 		}
-	})
+	}
+	if err := await(t, closed, "Close"); err != nil {
+		t.Errorf("Close once the calls ended = %v, want nil", err)
+	}
 }
 
 // viewUntil holds a View of db from entered, which it closes, to leave.
@@ -123,10 +89,9 @@ func viewUntil(ctx context.Context, db *bolttable.DB, entered chan<- struct{}, l
 	})
 }
 
-// drainNamesMaintenance is TestDrainNamesHolders' arm over a Close whose
-// engine close blocks: a Close behind it names a maintenance holder, and a
-// call answers ErrClosed at once.
-func drainNamesMaintenance(t *testing.T) {
+// TestCloseBehindAnother blocks the engine's close of one Close: a second
+// one names it when it runs out of time, and a call answers ErrClosed at once.
+func TestCloseBehindAnother(t *testing.T) {
 	db := openStore(t, newStore(t))
 	closing, leave := make(chan struct{}), make(chan struct{})
 	restore := bolttable.SetEngineClose(func(closeEngine func() error) error {
@@ -138,15 +103,12 @@ func drainNamesMaintenance(t *testing.T) {
 	first := make(chan error, 1)
 	go func() { first <- db.Close(closeContext(t)) }()
 	<-closing
-	de := wantDrainError(t, expired(t, db.Close), "close")
-	holderOf(t, de, bolttable.HolderMaintenance)
+	wantStillRunning(t, expired(t, db.Close), "Close")
 	if err := db.View(t.Context(), viewNothing); !errors.Is(err, bolttable.ErrClosed) {
 		t.Errorf("a View during the Close = %v, want ErrClosed", err)
 	}
 	close(leave)
-	if err := <-first; err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, <-first)
 	restore()
 	if err := db.Close(closeContext(t)); err != nil {
 		t.Errorf("Close after the first returned = %v", err)
@@ -200,12 +162,8 @@ func TestCloseReleasesLockOnEveryPath(t *testing.T) {
 			if n := descriptorsOn(t, path); n != 0 {
 				t.Errorf("the process holds %d descriptors of the data file after Close", n)
 			}
-			cmd := exec.CommandContext(watchContext(t), os.Args[0])
-			cmd.Env = append(os.Environ(), childEnv+"=flock", childEnv+"_PATH="+path)
-			if out, err := cmd.Output(); err != nil || string(out) != "ready\n" {
-				t.Errorf("another process's flock of the file answered %q, %v", out, err)
-			}
-			tryLock(t, path)
+			runChildToEnd(t, "flock", path)
+			holdLock(t, path)
 		})
 	}
 }
@@ -215,7 +173,7 @@ func TestCloseReleasesLockOnEveryPath(t *testing.T) {
 // included, and leaves it held afterwards.
 func TestLockOutlivesTheOpenItBacks(t *testing.T) {
 	path := newStore(t)
-	lock := holdLock(t, path, nil)
+	lock := holdLock(t, path)
 	o := storeOptions()
 	o.Lock = lock
 	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
@@ -233,13 +191,11 @@ func TestLockOutlivesTheOpenItBacks(t *testing.T) {
 		}
 	}
 	stillHeld("while the DB serves")
-	wantDrainError(t, expired(t, db.Close), "close")
+	wantStillRunning(t, expired(t, db.Close), "View")
 	stillHeld("after an expired Close")
 	close(leave)
-	if err := errors.Join(<-viewed, db.Close(closeContext(t))); err != nil {
-		t.Fatal(err)
-	}
-	if other, err := bolttable.TryLockPath(path, nil); !errors.Is(err, bolttable.ErrLocked) {
+	noErr(t, errors.Join(<-viewed, db.Close(closeContext(t))))
+	if other, err := bolttable.TryLockPath(path); !errors.Is(err, bolttable.ErrLocked) {
 		releaseIfHeld(t, other)
 		t.Errorf("TryLockPath after the Close = %v, want ErrLocked until the caller's Release", err)
 	}
@@ -248,44 +204,5 @@ func TestLockOutlivesTheOpenItBacks(t *testing.T) {
 			t.Errorf("Release after the Close = %v, want nil", err)
 		}
 	}
-	tryLock(t, path)
-}
-
-func TestLabelReachesHolders(t *testing.T) {
-	db := openStore(t, newStore(t))
-	long := strings.Repeat("abcdefgh", 12)
-	for _, c := range []struct{ label, want string }{
-		{"sync", "sync"}, {long, long[:64]}, {long[:62] + "€tail", long[:62]},
-	} {
-		ctx := bolttable.WithLabel(t.Context(), c.label)
-		var inUpdate, inView []string
-		if err := errors.Join(
-			db.Update(ctx, func(*bolttable.Tx) error { inUpdate = bolttable.HolderLabels(db); return nil }),
-			db.View(ctx, func(*bolttable.ReadTx) error { inView = bolttable.HolderLabels(db); return nil }),
-		); err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{c.want}; !slices.Equal(inUpdate, want) || !slices.Equal(inView, want) {
-			t.Errorf("label %q: the registry holds %q in an Update and %q in a View, want %q", c.label, inUpdate, inView, want)
-		}
-	}
-}
-
-func TestDrainErrorUnwrapsItsContextError(t *testing.T) {
-	err := error(&bolttable.DrainError{Op: "close", Err: context.Canceled})
-	if !errors.Is(err, context.Canceled) || errors.Is(err, bolttable.ErrClosed) {
-		t.Errorf("%v, want it to match context.Canceled and not ErrClosed", err)
-	}
-}
-
-func init() {
-	typedErrors = append(typedErrors, typedRow{
-		name: "DrainError", match: context.DeadlineExceeded, outcome: refused,
-		err: &bolttable.DrainError{
-			Op:      "close",
-			Holders: []bolttable.Holder{{Kind: bolttable.HolderView, Label: "export", Started: time.Unix(1, 0)}},
-			Err:     context.DeadlineExceeded,
-		},
-		parts: []string{"close", "view", "export", context.DeadlineExceeded.Error()},
-	})
+	holdLock(t, path)
 }

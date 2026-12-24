@@ -36,24 +36,6 @@ func (e *events) all() []string {
 	return slices.Clone(e.list)
 }
 
-// panics records every CallbackPanic an OnCallbackPanic received.
-type panics struct {
-	mu   sync.Mutex
-	list []bolttable.CallbackPanic
-}
-
-func (p *panics) report(_ context.Context, cp bolttable.CallbackPanic) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.list = append(p.list, cp)
-}
-
-func (p *panics) all() []bolttable.CallbackPanic {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.list)
-}
-
 // changes records what each OnCommit call received.
 type changes struct {
 	mu   sync.Mutex
@@ -121,101 +103,54 @@ func afterCommit(users *bolttable.Table[uint64, row], k uint64, fn func(context.
 	}
 }
 
+// TestCallbackPanicIsIsolated: a callback that panics or ends its goroutine
+// is logged without its value, and changes neither the answers nor what the
+// delivery still has to run.
 func TestCallbackPanicIsIsolated(t *testing.T) {
-	labelled := func(t *testing.T, labels ...string) []context.Context {
-		out := make([]context.Context, 0, len(labels))
-		for _, l := range labels {
-			out = append(out, bolttable.WithLabel(t.Context(), l))
+	const marked = "row-marker"
+	for _, c := range []struct {
+		end  func()
+		name string
+	}{{func() { panic(errors.New(marked)) }, "a panic"}, {runtime.Goexit, "Goexit"}} {
+		for _, hook := range []string{"OnCommit", "AfterCommit"} {
+			t.Run(c.name+" in "+hook, func(t *testing.T) {
+				t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
+				rec, logger := newRecorder()
+				var got events
+				failIn := func(in string, k uint64) {
+					if hook == in && k == 1 {
+						c.end()
+					}
+					got.add("%s %d", in, k)
+				}
+				o := storeOptions()
+				o.Logger = logger
+				o.OnCommit = func(_ context.Context, c []bolttable.Change) { failIn("OnCommit", keyOf(c[0])) }
+				db, users := callbackStore(t, o)
+				write := func(k uint64) func(*bolttable.Tx) error {
+					return afterCommit(users, k, func(context.Context) { failIn("AfterCommit", k) })
+				}
+				allCommit(t, joinInOrder(t, db, nil, write(1), write(2)))
+				if err := db.Update(t.Context(), write(3)); err != nil {
+					t.Fatalf("the next commit: %v", err)
+				}
+				want := []string{"OnCommit 1", "AfterCommit 1", "OnCommit 2", "AfterCommit 2", "OnCommit 3", "AfterCommit 3"}
+				want = slices.DeleteFunc(want, func(s string) bool { return s == hook+" 1" })
+				if g := got.all(); !slices.Equal(g, want) {
+					t.Errorf("returned %q, want %q", g, want)
+				}
+				lines := panicked(rec)
+				if len(lines) != 1 || lines[0]["code"] != hook || !strings.HasPrefix(lines[0]["trace"], pkgPath+".TestCallbackPanicIsIsolated") {
+					t.Errorf("logged %v, want one line of code %s that begins where it failed", lines, hook)
+				}
+				if s := fmt.Sprint(lines); strings.Contains(s, marked) {
+					t.Errorf("the log holds the panic's value: %s", s)
+				}
+				eventually(t, "the holder registry emptying", func() bool { return bolttable.CallsInFlight(db) == 0 })
+				wantWriterFree(t, db)
+			})
 		}
-		return out
 	}
-	t.Run("an AfterCommit of a group's first call", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-		var got panics
-		o := storeOptions()
-		o.OnCallbackPanic = got.report
-		db, users := callbackStore(t, o)
-		var ran atomic.Bool
-		chs := joinInOrder(t, db, labelled(t, "first", "second"),
-			afterCommit(users, 1, func(context.Context) { panic("boom") }),
-			afterCommit(users, 2, func(context.Context) { ran.Store(true) }),
-		)
-		for i, ch := range chs {
-			if err := await(t, ch, "a member"); err != nil {
-				t.Errorf("member %d = %v, want nil", i, err)
-			}
-		}
-		if !ran.Load() {
-			t.Error("the second call's AfterCommit never ran")
-		}
-		ps := got.all()
-		if len(ps) != 1 {
-			t.Fatalf("OnCallbackPanic received %d reports, want 1", len(ps))
-		}
-		p := ps[0]
-		if p.Hook != bolttable.HookAfterCommit || p.Label != "first" || p.Panic == nil || p.Panic.Value != "boom" || p.Panic.Trace == "" {
-			t.Errorf("report = %+v, want AfterCommit, label first and the panic with a trace", p)
-		}
-	})
-	t.Run("an OnCommit for the first change", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-		var got panics
-		var seen changes
-		var afters atomic.Int64
-		o := storeOptions()
-		o.OnCallbackPanic = got.report
-		o.OnCommit = func(ctx context.Context, c []bolttable.Change) {
-			if keyOf(c[0]) == 1 {
-				panic("first")
-			}
-			seen.onCommit(ctx, c)
-		}
-		db, users := callbackStore(t, o)
-		count := func(context.Context) { afters.Add(1) }
-		chs := joinInOrder(t, db, labelled(t, "a", "b"), afterCommit(users, 1, count), afterCommit(users, 2, count))
-		for i, ch := range chs {
-			if err := await(t, ch, "a member"); err != nil {
-				t.Errorf("member %d = %v, want nil", i, err)
-			}
-		}
-		if keys := seen.keys(); !slices.Equal(keys, []uint64{2}) || afters.Load() != 2 {
-			t.Errorf("OnCommit returned for keys %v and %d AfterCommit functions ran, want [2] and both", keys, afters.Load())
-		}
-		if ps := got.all(); len(ps) != 1 || ps[0].Hook != bolttable.HookOnCommit || ps[0].Label != "a" {
-			t.Errorf("reports = %+v, want one OnCommit report labelled a", ps)
-		}
-	})
-	t.Run("an OnCommit calling Goexit for the first change", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-		var got panics
-		var seen changes
-		o := storeOptions()
-		o.OnCallbackPanic = got.report
-		o.OnCommit = func(ctx context.Context, c []bolttable.Change) {
-			if keyOf(c[0]) == 1 {
-				runtime.Goexit()
-			}
-			seen.onCommit(ctx, c)
-		}
-		db, users := callbackStore(t, o)
-		chs := joinInOrder(t, db, nil, putRow(users, 1, 1), putRow(users, 2, 2))
-		for i, ch := range chs {
-			if err := await(t, ch, "a member"); err != nil {
-				t.Errorf("member %d = %v, want nil", i, err)
-			}
-		}
-		if err := db.Update(t.Context(), putRow(users, 3, 3)); err != nil {
-			t.Fatalf("the next commit: %v", err)
-		}
-		if keys := seen.keys(); !slices.Equal(keys, []uint64{2, 3}) {
-			t.Errorf("OnCommit returned for keys %v, want [2 3]", keys)
-		}
-		ps := got.all()
-		if len(ps) != 1 || ps[0].Hook != bolttable.HookOnCommit || ps[0].Panic == nil || ps[0].Panic.Value != (bolttable.Goexit{}) {
-			t.Fatalf("reports = %+v, want one OnCommit report with Value Goexit{}", ps)
-		}
-		wantWriterFree(t, db)
-	})
 }
 
 func TestAfterCommitGoexitWhoseDeferPanicsIsReported(t *testing.T) {
@@ -240,130 +175,14 @@ func TestAfterCommitGoexitWhoseDeferPanicsIsReported(t *testing.T) {
 	eventually(t, "the callback's report", func() bool { return len(panicked(rec)) == 1 })
 }
 
-func TestPanicInOnCallbackPanicIsLogged(t *testing.T) {
-	rec, logger := newRecorder()
-	o := storeOptions()
-	o.Logger = logger
-	o.OnCallbackPanic = func(context.Context, bolttable.CallbackPanic) { panic("handler " + storedMarker) }
-	db, users := callbackStore(t, o)
-	var next atomic.Bool
-	err := db.Update(bolttable.WithLabel(t.Context(), "lbl"), func(tx *bolttable.Tx) error {
-		if err := users.Put(tx, 1, &row{N: 1}); err != nil {
-			return err
-		}
-		if err := tx.AfterCommit(func(context.Context) { panic("callback " + storedMarker) }); err != nil {
-			return err
-		}
-		return tx.AfterCommit(func(context.Context) { next.Store(true) })
-	})
-	if err != nil {
-		t.Fatalf("Update = %v, want nil", err)
-	}
-	if !next.Load() {
-		t.Error("the callback after the panicking one never ran")
-	}
-	var lines []map[string]string
-	for _, r := range rec.all() {
-		if r.Message == "bolttable.callback.panicked" {
-			t.Errorf("a callback.panicked line was logged beside the handler's: %v", attrs(r))
-		}
-		if r.Message != "bolttable.panic_handler.panicked" {
-			continue
-		}
-		line := map[string]string{}
-		for k, v := range attrs(r) {
-			line[k] = v.String()
-			if strings.Contains(v.String(), storedMarker) {
-				t.Errorf("attribute %s holds a panic's value: %q", k, v.String())
-			}
-		}
-		lines = append(lines, line)
-	}
-	if len(lines) != 1 {
-		t.Fatalf("%d panic_handler.panicked lines, want 1", len(lines))
-	}
-	if l := lines[0]; l["code"] != "AfterCommit" || l["label"] != "lbl" || l["trace"] == "" {
-		t.Errorf("line = %v, want code AfterCommit, label lbl and a trace", l)
-	}
-}
-
-func TestPanicReporterReentrance(t *testing.T) {
-	var db *bolttable.DB
-	var users *bolttable.Table[uint64, row]
-	inner := make(chan error, 1)
-	o := storeOptions()
-	o.OnCallbackPanic = func(ctx context.Context, _ bolttable.CallbackPanic) {
-		inner <- db.Update(ctx, putRow(users, 9, 9))
-	}
-	db, users = callbackStore(t, o)
-	var next atomic.Bool
-	returnsWithin(t, "the delivery with a reentrant reporter", func() {
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := users.Put(tx, 1, &row{N: 1}); err != nil {
-				return err
-			}
-			if err := tx.AfterCommit(func(context.Context) { panic("boom") }); err != nil {
-				return err
-			}
-			return tx.AfterCommit(func(context.Context) { next.Store(true) })
-		})
-		if err != nil {
-			t.Errorf("Update = %v, want nil", err)
-		}
-	})
-	wantReentrant(t, <-inner, "Update")
-	if !next.Load() {
-		t.Error("the delivery did not finish")
-	}
-}
-
-func TestCallbacksRunOnceInOrder(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-	var got events
-	o := storeOptions()
-	o.OnCommit = func(_ context.Context, c []bolttable.Change) { got.add("commit %d", keyOf(c[0])) }
-	db, users := callbackStore(t, o)
-	after := func(name string) func(context.Context) { return func(context.Context) { got.add("after %s", name) } }
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		if err := afterCommit(users, 1, after("1.0"))(tx); err != nil {
-			return err
-		}
-		return tx.AfterCommit(after("1.1"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, ch := range joinInOrder(t, db, nil, afterCommit(users, 2, after("2")), afterCommit(users, 3, after("3"))) {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		if err := bolttable.TxPut(tx, []byte("raw"), []byte("v")); err != nil {
-			return err
-		}
-		return tx.AfterCommit(after("raw"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Update(t.Context(), afterCommit(users, 4, after("4"))); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"commit 1", "after 1.0", "after 1.1", "commit 2", "after 2", "commit 3", "after 3", "after raw", "commit 4", "after 4"}
-	if g := got.all(); !slices.Equal(g, want) {
-		t.Errorf("callbacks ran %q, want %q", g, want)
-	}
-}
-
 type ctxKey struct{}
 
 func TestCallbackContextOutlivesCaller(t *testing.T) {
-	var got panics
 	var commitCtx atomic.Value
 	o := storeOptions()
-	o.OnCallbackPanic = got.report
 	o.OnCommit = func(ctx context.Context, _ []bolttable.Change) { commitCtx.Store(ctx) }
 	db, users := callbackStore(t, o)
-	ctx, cancel := context.WithCancel(context.WithValue(bolttable.WithLabel(t.Context(), "caller"), ctxKey{}, "v"))
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), ctxKey{}, "v"))
 	defer cancel()
 	t.Cleanup(bolttable.SetCommitHook(func(commit func() error) error {
 		err := commit()
@@ -375,10 +194,7 @@ func TestCallbackContextOutlivesCaller(t *testing.T) {
 		if err := users.Put(tx, 1, &row{N: 1}); err != nil {
 			return err
 		}
-		if err := tx.AfterCommit(func(ctx context.Context) { afterCtx = ctx }); err != nil {
-			return err
-		}
-		return tx.AfterCommit(func(context.Context) { panic("label") })
+		return tx.AfterCommit(func(ctx context.Context) { afterCtx = ctx })
 	})
 	if err != nil {
 		t.Fatalf("Update = %v, want nil: its commit preceded the cancellation", err)
@@ -387,9 +203,6 @@ func TestCallbackContextOutlivesCaller(t *testing.T) {
 		if c == nil || c.Err() != nil || c.Value(ctxKey{}) != "v" {
 			t.Errorf("%s's context: err %v, value %v; want live and carrying the caller's value", name, c.Err(), c.Value(ctxKey{}))
 		}
-	}
-	if ps := got.all(); len(ps) != 1 || ps[0].Label != "caller" {
-		t.Errorf("reports = %+v, want one carrying the caller's label", ps)
 	}
 }
 
@@ -424,11 +237,7 @@ func TestNoCallbacksForFailedRuns(t *testing.T) {
 			}
 			return afterCommit(users, 4, count)(tx)
 		})
-	for i, ch := range chs {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Errorf("member %d = %v, want nil", i, err)
-		}
-	}
+	allCommit(t, chs)
 	if n := afters.Load(); n != 2 {
 		t.Errorf("%d AfterCommit functions ran after the group, want 2: the discarded run's never runs", n)
 	}
@@ -474,66 +283,6 @@ func hasRow[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V],
 		found = ok
 	})
 	return found
-}
-
-func TestCloseWaitsForDelivery(t *testing.T) {
-	var ran atomic.Int64
-	o := storeOptions()
-	o.OnCommit = func(context.Context, []bolttable.Change) { ran.Add(1) }
-	db, users := callbackStore(t, o)
-	started, release := make(chan struct{}), make(chan struct{})
-	updated := make(chan error, 1)
-	go func() {
-		updated <- db.Update(t.Context(), afterCommit(users, 1, func(context.Context) {
-			close(started)
-			<-release
-		}))
-	}()
-	await(t, started, "the blocking AfterCommit")
-	closed := make(chan error, 1)
-	go func() { closed <- db.Close(closeContext(t)) }()
-	select {
-	case err := <-closed:
-		t.Fatalf("Close returned %v while a delivery ran", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	if err := await(t, closed, "Close"); err != nil {
-		t.Errorf("Close = %v, want nil", err)
-	}
-	if err := await(t, updated, "Update"); err != nil {
-		t.Errorf("Update = %v, want nil", err)
-	}
-	n := ran.Load()
-	if err := db.Update(t.Context(), putRow(users, 2, 2)); !errors.Is(err, bolttable.ErrClosed) {
-		t.Errorf("Update after Close = %v, want ErrClosed", err)
-	}
-	if ran.Load() != n {
-		t.Error("a callback ran after Close returned")
-	}
-}
-
-func TestBatchLargerThanAnyQueueDeliversOnce(t *testing.T) {
-	size, _ := bolttable.BatchBounds()
-	t.Cleanup(bolttable.SetBatchBounds(size, time.Hour))
-	var seen changes
-	o := storeOptions()
-	o.OnCommit = seen.onCommit
-	db, users := callbackStore(t, o)
-	chs := make([]<-chan error, size)
-	for i := range size {
-		chs[i] = goBatch(t.Context(), db, putRow(users, uint64(i+1), i))
-	}
-	for _, ch := range chs {
-		if err := await(t, ch, "a member"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	keys := seen.keys()
-	slices.Sort(keys)
-	if len(keys) != size || len(slices.Compact(keys)) != size {
-		t.Fatalf("%d changes delivered, want each of %d once", len(keys), size)
-	}
 }
 
 func TestSlowCallbackDoesNotHoldTheWriter(t *testing.T) {
@@ -627,50 +376,6 @@ func TestWriteFromCallbackIsReentrant(t *testing.T) {
 	}
 }
 
-func init() {
-	txDoneCases = append(txDoneCases,
-		txDoneCase{name: "Tx.AfterCommit", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-			return tx.AfterCommit(func(context.Context) {})
-		}},
-	)
-	laterMutations = append(laterMutations,
-		laterMutation{name: "AfterCommit", call: func(_ *poisonStore, tx *bolttable.Tx) error {
-			return tx.AfterCommit(func(context.Context) {})
-		}},
-	)
-	poisonCases = append(poisonCases,
-		poisonCase{name: "ErrMisuse from a nil AfterCommit", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, _ *poisonStore, tx *bolttable.Tx) error {
-			return tx.AfterCommit(nil)
-		}},
-	)
-	diagnosticsCases = append(diagnosticsCases,
-		diagnosticsCase{"an AfterCommit and an OnCommit panic logged", func(t *testing.T) ([]error, []string) {
-			rec, logger := newRecorder()
-			o := storeOptions()
-			o.Logger = logger
-			o.OnCommit = func(context.Context, []bolttable.Change) { panic("change " + storedMarker) }
-			db, users := callbackStore(t, o)
-			err := db.Update(t.Context(), afterCommit(users, 1, func(context.Context) { panic(errors.New("row " + storedMarker)) }))
-			var logged []string
-			for _, r := range rec.all() {
-				if r.Message != "bolttable.callback.panicked" {
-					continue
-				}
-				for _, v := range attrs(r) {
-					logged = append(logged, v.String())
-				}
-			}
-			if err != nil {
-				t.Errorf("Update = %v, want nil: a callback panic never changes the answer", err)
-			}
-			if len(logged) != 6 {
-				t.Errorf("logged %q, want two callback.panicked lines", logged)
-			}
-			return nil, logged
-		}},
-	)
-}
-
 // TestDeliveryOrderMatchesCommitOrder mixes Update and Batch calls from 64
 // goroutines. Each call's AfterCommit appends its row's NextID value, which
 // rises in commit order, and the key OnCommit received just before it.
@@ -737,12 +442,15 @@ func TestOnCommitNamesEachRecordOnce(t *testing.T) {
 	}{
 		{"two puts of one record around another", func(tx *bolttable.Tx) error {
 			return errors.Join(
-				f.users.Put(tx, 1, &user{Name: "a"}), f.notes.Put(tx, note, &user{Name: "n"}), f.users.Put(tx, 1, &user{Name: "b"}))
+				f.users.Put(tx, 1, &user{Name: "a"}), f.notes.Put(tx, note, &user{Name: "n"}), f.users.Put(tx, 1, &user{Name: "b"}),
+			)
 		}, []bolttable.Change{{Table: "app.users", Key: u64(1)}, {Table: "app.notes", Key: note}}},
 		{"an unchanged put", func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "b"}) }, nil},
 		{"a delete of no record", func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 9); return err }, nil},
-		{"a delete that cascades", func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err },
-			[]bolttable.Change{{Table: "app.users", Key: u64(1)}, {Table: "app.notes", Key: note}}},
+		{
+			"a delete that cascades", func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err },
+			[]bolttable.Change{{Table: "app.users", Key: u64(1)}, {Table: "app.notes", Key: note}},
+		},
 		{"a put and a delete of one record", func(tx *bolttable.Tx) error {
 			_, err := f.users.Delete(tx, 2)
 			return errors.Join(err, f.users.Put(tx, 2, &user{Name: "c"}), func() error { _, err := f.users.Delete(tx, 2); return err }())
@@ -750,9 +458,7 @@ func TestOnCommitNamesEachRecordOnce(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := len(seen.all())
-			if err := f.db.Update(t.Context(), c.run); err != nil {
-				t.Fatal(err)
-			}
+			noErr(t, f.db.Update(t.Context(), c.run))
 			got := seen.all()[before:]
 			if c.want == nil {
 				if len(got) != 0 {
@@ -760,7 +466,7 @@ func TestOnCommitNamesEachRecordOnce(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || !slices.EqualFunc(got[0], c.want, sameChange) {
+			if len(got) != 1 || !slices.EqualFunc(got[0], c.want, func(a, b bolttable.Change) bool { return a.Table == b.Table && bytes.Equal(a.Key, b.Key) }) {
 				t.Errorf("OnCommit received %+v, want one call with %+v", got, c.want)
 			}
 		})
@@ -777,24 +483,24 @@ func TestOnCommitNamesEachRecordOnce(t *testing.T) {
 	}
 }
 
-func sameChange(a, b bolttable.Change) bool { return a.Table == b.Table && bytes.Equal(a.Key, b.Key) }
-
 // TestOnCommitRunsPerRunOnceDurable: each run of a group gets its own call,
 // after the engine's Commit returned and before the run's AfterCommit, in
 // join order, and a member that ran alone comes after its group.
 func TestOnCommitRunsPerRunOnceDurable(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 	var got events
-	var syncs *syncSeam
+	var commits *commitCount
 	o := storeOptions()
 	o.OnCommit = func(_ context.Context, c []bolttable.Change) {
-		_, returned, _ := syncs.counts()
-		got.add("%d after %d Commits", keyOf(c[0]), returned)
+		got.add("%d after %d Commits", keyOf(c[0]), commits.returned.Load())
 	}
-	db, users, path := callbackStoreAt(t, o)
-	syncs = countSyncs(t, path)
+	db, users := callbackStore(t, o)
+	commits = countCommits(t)
 	after := func(k uint64) func(*bolttable.Tx) error {
-		return afterCommit(users, k, func(context.Context) { got.add("after %d", k) })
+		return func(tx *bolttable.Tx) error {
+			return errors.Join(afterCommit(users, k, func(context.Context) { got.add("after %d", k) })(tx),
+				tx.AfterCommit(func(context.Context) { got.add("and %d", k) }))
+		}
 	}
 	var failed atomic.Bool
 	for i, ch := range joinInOrder(t, db, nil, after(10), func(tx *bolttable.Tx) error {
@@ -807,40 +513,20 @@ func TestOnCommitRunsPerRunOnceDurable(t *testing.T) {
 			t.Errorf("member %d = %v, want nil", i, err)
 		}
 	}
-	if err := db.Update(t.Context(), after(13)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, db.Update(t.Context(), after(13)))
 	want := []string{
-		"10 after 1 Commits", "after 10", "12 after 1 Commits", "after 12",
-		"11 after 2 Commits", "after 11", "13 after 3 Commits", "after 13",
+		"10 after 1 Commits", "after 10", "and 10", "12 after 1 Commits", "after 12", "and 12",
+		"11 after 2 Commits", "after 11", "and 11", "13 after 3 Commits", "after 13", "and 13",
 	}
 	if g := got.all(); !slices.Equal(g, want) {
 		t.Errorf("delivery %q, want %q", g, want)
 	}
 }
 
-// TestTableKeyRoundTrip: ParseKey answers the key each library codec stored,
-// and refuses bytes that are no key with a *CorruptError.
-func TestTableKeyRoundTrip(t *testing.T) {
-	when := time.Unix(1, 5).UTC()
-	keyRoundTrip(t, bolttable.Uint64Key{}, 7, eq[uint64])
-	keyRoundTrip(t, bolttable.Int64Key{}, -7, eq[int64])
-	keyRoundTrip(t, bolttable.StringKey{}, "a\x00b", eq[string])
-	keyRoundTrip(t, bolttable.BytesKey{}, []byte{0, 1}, bytes.Equal)
-	keyRoundTrip(t, bolttable.TimeKey{}, when, time.Time.Equal)
-	users := newFixture(t).users
-	_, err := users.ParseKey([]byte{1, 2, 3})
+func TestParseKeyRefusesOtherBytes(t *testing.T) {
+	_, err := newFixture(t).users.ParseKey([]byte{1, 2, 3})
 	wantCorrupt(t, "ParseKey of three bytes", err, bolttable.CorruptRowKey, "", "")
 	if _, err := (*bolttable.Table[uint64, user])(nil).ParseKey(u64(1)); !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("ParseKey of a nil table = %v, want ErrMisuse", err)
-	}
-}
-
-func keyRoundTrip[K any](t *testing.T, kc bolttable.KeyCodec[K], k K, equal func(a, b K) bool) {
-	t.Helper()
-	tb := bolttable.Must(bolttable.DefineTable(codecNamespace(t), "keys", kc, rowCodec(), bolttable.TableOptions{ID: "app.keys"}))
-	stored := kc.AppendKey(nil, k)
-	if got, err := tb.ParseKey(stored); err != nil || !equal(got, k) {
-		t.Errorf("%T: ParseKey(%x) = %v, %v, want %v", kc, stored, got, err, k)
 	}
 }

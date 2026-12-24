@@ -2,80 +2,84 @@ package bolttable_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 )
 
-// callbackErrorCase is one arm of TestCallbackErrorWrapsAndRecovers: run
-// makes the library call a declared function that fails, and answers the
-// call's error with what it expects of it. A unit that calls a kind of
-// declared function appends its arms from its own test file's init
-// function.
-type callbackErrorCase struct {
-	run  func(t *testing.T) (want callbackWant, err error)
-	name string
-}
-
-// callbackWant is what a *CallbackError must hold.
-type callbackWant struct {
-	cause     error  // errors.Is must reach it; nil for a panic
-	value     any    // the *PanicError's Value; nil for a returned error
-	firstLine string // the function Trace's first line starts with
-	kind      bolttable.CallbackKind
-	name      string // the declaration's qualified name
-	key       string // the key's fingerprint
-}
-
-var callbackErrorCases []callbackErrorCase
-
-func TestCallbackErrorWrapsAndRecovers(t *testing.T) {
-	for _, c := range callbackErrorCases {
+// TestCallbackErrorNamesTheFunction fails each kind of declared function:
+// the write answers a *CallbackError that names the declaration and the row,
+// reaches the function's own error or panic, and leaves the row as it was.
+func TestCallbackErrorNamesTheFunction(t *testing.T) {
+	appErr := errors.New("app refuses")
+	refuse := func() error { return fmt.Errorf("wrapped: %w", appErr) }
+	boom := func() error { panic("boom") }
+	for _, c := range []struct {
+		name, kind, decl string
+		fail             func() error
+		define           func(ns *bolttable.Namespace, users *bolttable.Table[uint64, user], fail func() error)
+	}{
+		{"an index that refuses", bolttable.CallbackIndex, "app.users.x", refuse, defineFailingIndex(t)},
+		{"an index that panics", bolttable.CallbackIndex, "app.users.x", boom, defineFailingIndex(t)},
+		{"a counter that refuses", bolttable.CallbackCounter, "app.users.x", refuse, defineFailingCounter(t)},
+		{"a counter that panics", bolttable.CallbackCounter, "app.users.x", boom, defineFailingCounter(t)},
+		{"a prefix cascade that panics", bolttable.CallbackPrefix, "app.items", boom, func(ns *bolttable.Namespace, users *bolttable.Table[uint64, user], fail func() error) {
+			noErr(t, bolttable.DefineCascadePrefix(users, weightedTable(t, ns, "items", bolttable.BytesKey{}), "items", failingPrefix(fail)))
+		}},
+		{"an index cascade that panics", bolttable.CallbackPrefix, "app.items", boom, func(ns *bolttable.Namespace, users *bolttable.Table[uint64, user], fail func() error) {
+			byOwner := defineIndex(t, weightedTable(t, ns, "items", bolttable.BytesKey{}), "by_owner", false, func(k []byte, _ *weighted) ([]bolttable.Entry, error) {
+				return []bolttable.Entry{{Key: k[:8]}}, nil
+			})
+			noErr(t, bolttable.DefineCascadeIndex(users, byOwner, "items", failingPrefix(fail)))
+		}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			want, err := c.run(t)
+			failing := false
+			var users *bolttable.Table[uint64, user]
+			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+				users = usersTable(t, ns)
+				c.define(ns, users, func() error {
+					if failing {
+						return c.fail()
+					}
+					return nil
+				})
+			})
+			mustPutIn(t, db, users, 7, user{Name: "n"})
+			failing = true
+			err := update(t, db, func(tx *bolttable.Tx) error { _, err := users.Delete(tx, 7); return err })
+			fp := fingerprintIn(t, db, u64(7))
 			ce, ok := errors.AsType[*bolttable.CallbackError](err)
-			if !ok {
-				t.Fatalf("%v, want a *CallbackError", err)
+			if !ok || ce.Kind != c.kind || ce.Name != c.decl || ce.Key != fp {
+				t.Fatalf("Delete = %#v, want a *CallbackError of kind %s naming %s and key %s", err, c.kind, c.decl, fp)
 			}
-			if ce.Kind != want.kind || ce.Name != want.name || ce.Key != want.key {
-				t.Errorf("CallbackError{%s %s %s}, want {%s %s %s}", ce.Kind, ce.Name, ce.Key, want.kind, want.name, want.key)
+			if pe, panicked := errors.AsType[*bolttable.PanicError](err); errors.Is(err, appErr) == panicked || panicked && pe.Value != "boom" {
+				t.Errorf("%v reaches neither the function's error nor its panic", err)
 			}
-			msg := ce.Error()
-			for _, part := range []string{string(want.kind), want.name, want.key} {
-				if !strings.Contains(msg, part) {
-					t.Errorf("Error() %q does not name %q", msg, part)
-				}
+			if msg := ce.Error(); !strings.Contains(msg, c.decl) || !strings.Contains(msg, fp) || strings.Contains(msg, "refuses") || strings.Contains(msg, "panic at") {
+				t.Errorf("Error() %q, want the declaration and the key, and nothing of the function's", msg)
 			}
-			if strings.Contains(msg, "panic at") || strings.Contains(msg, ".go:") {
-				t.Errorf("Error() %q names a panic site", msg)
-			}
-			if want.cause != nil {
-				if !errors.Is(err, want.cause) {
-					t.Errorf("errors.Is does not reach the function's error through %v", err)
-				}
-				return
-			}
-			pe, ok := errors.AsType[*bolttable.PanicError](err)
-			if !ok {
-				t.Fatalf("%v holds no *PanicError", err)
-			}
-			first, _, _ := strings.Cut(pe.Trace, "\n")
-			if !strings.HasPrefix(first, want.firstLine+" ") {
-				t.Errorf("Trace starts %q, want the function %s", first, want.firstLine)
-			}
-			if pe.Error() != "panic at "+first {
-				t.Errorf("PanicError.Error() = %q, want %q", pe.Error(), "panic at "+first)
-			}
-			if want.value != nil && !errors.Is(asError(pe.Value), asError(want.value)) && pe.Value != want.value {
-				t.Errorf("Value = %v, want %v", pe.Value, want.value)
+			if _, ok := storedRow(t, db, users, u64(7)); !ok {
+				t.Error("the refused Delete removed the row")
 			}
 		})
 	}
 }
 
-// asError answers v when it is an error, else nil.
-func asError(v any) error {
-	err, _ := v.(error)
-	return err
+func defineFailingIndex(t *testing.T) func(*bolttable.Namespace, *bolttable.Table[uint64, user], func() error) {
+	return func(_ *bolttable.Namespace, users *bolttable.Table[uint64, user], fail func() error) {
+		defineIndex(t, users, "x", false, func(uint64, *user) ([]bolttable.Entry, error) { return nil, fail() })
+	}
+}
+
+func defineFailingCounter(t *testing.T) func(*bolttable.Namespace, *bolttable.Table[uint64, user], func() error) {
+	return func(_ *bolttable.Namespace, users *bolttable.Table[uint64, user], fail func() error) {
+		defineCounter(t, users, "x", func(uint64, *user) (int64, error) { return 1, fail() })
+	}
+}
+
+func failingPrefix(fail func() error) func(uint64) []byte {
+	return func(k uint64) []byte { _ = fail(); return u64(k) }
 }

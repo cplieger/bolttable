@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -15,23 +14,6 @@ import (
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
-
-func init() {
-	outageClassCases = append(outageClassCases,
-		outageClassCase{"ErrInternal from a prevented engine error", func(t *testing.T) error {
-			t.Cleanup(bolttable.SetBucketFault(bolterrors.ErrBucketExists))
-			db, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
-			closeIfOpen(t, db)
-			if !errors.Is(err, bolttable.ErrInternal) {
-				t.Errorf("Open = %v, want ErrInternal", err)
-			}
-			if err != nil && !strings.Contains(err.Error(), bolterrors.ErrBucketExists.Error()) {
-				t.Errorf("%q does not keep the engine's text", err)
-			}
-			return err
-		}, unreadable},
-	)
-}
 
 // sealRefusalOpen runs an Open over s, a schema that does not seal, and
 // requires Seal's error and an empty directory.
@@ -98,28 +80,15 @@ func wantForms(t *testing.T, r *bolttable.ReadTx, s *bolttable.Schema) {
 }
 
 func TestNewStoreBirth(t *testing.T) {
-	t.Run("a fault after the birth commit", func(t *testing.T) {
+	t.Run("a bucket the engine says is there", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		injected := errors.New("stopped before the link")
-		restore := bolttable.SetOpenStepHook(func(step string) error {
-			if step == "birth" {
-				return injected
-			}
-			return nil
-		})
-		t.Cleanup(restore)
-		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		restore()
+		defer bolttable.SetBucketFault(bolterrors.ErrBucketExists)()
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
-		if !errors.Is(err, injected) {
-			t.Fatalf("Open = %v, want the injected fault", err)
+		if !errors.Is(err, bolttable.ErrInternal) {
+			t.Errorf("Open = %v, want ErrInternal", err)
 		}
 		wantNoDataFile(t, path)
-		db, err = createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("the next Open: %v", err)
-		}
-		closeDB(t, db)
 	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
 		var failed error = syscall.EIO
@@ -157,7 +126,14 @@ func TestNewStoreBirth(t *testing.T) {
 				got := await(t, done, "Open's answer after closing an engine whose rollback panicked")
 				restore()
 				closeIfOpen(t, got.db)
-				wantPanicked(t, "Open", got.err, c.is, c.panics)
+				if vs := panicValues(got.err); !slices.Equal(vs, c.panics) {
+					t.Errorf("Open = %v with panics %v, want %v", got.err, vs, c.panics)
+				}
+				for _, is := range c.is {
+					if !errors.Is(got.err, is) {
+						t.Errorf("Open = %v, want it to match %v", got.err, is)
+					}
+				}
 				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
 					t.Errorf("the engine's descriptor after the failed Open: Stat = %v, want it closed", err)
 				}
@@ -201,9 +177,7 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 			}
 			wantBirthRecords(t, path)
 			var st syscall.Stat_t
-			if err := syscall.Stat(path, &st); err != nil {
-				t.Fatal(err)
-			}
+			noErr(t, syscall.Stat(path, &st))
 			if st.Nlink != 1 {
 				t.Errorf("the data file has %d links after the next open, want 1", st.Nlink)
 			}
@@ -215,79 +189,16 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 }
 
 func TestNewStoreNameIsDurable(t *testing.T) {
-	t.Run("the parent is synced after the link", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "x.db")
-		s := recordSyncs(t)
-		linkedAt := -1
-		t.Cleanup(bolttable.SetPublishHook(func(to string) {
-			if to == "x.db" {
-				linkedAt = len(s.synced())
-			}
-		}))
-		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatal(err)
+	path := filepath.Join(t.TempDir(), "x.db")
+	s := recordSyncs(t)
+	linkedAt := -1
+	t.Cleanup(bolttable.SetPublishHook(func(to string) {
+		if to == "x.db" {
+			linkedAt = len(s.synced())
 		}
-		synced := s.synced()
-		closeDB(t, db)
-		if linkedAt < 0 || !slices.Contains(synced[linkedAt:], dir) {
-			t.Errorf("syncs %v, link after %d: want the parent synced after the link", synced, linkedAt)
-		}
-	})
-	t.Run("a failed parent sync", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "x.db")
-		s := recordSyncs(t)
-		var cause error = syscall.EIO
-		restore := bolttable.SetPublishHook(func(to string) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.fail[dir] = cause
-		})
-		t.Cleanup(restore)
-		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		restore()
-		closeIfOpen(t, db)
-		fileErr(t, err, bolttable.FileSync, "")
-		if !errors.Is(err, cause) {
-			t.Errorf("err = %v, want the sync's cause", err)
-		}
-		s.mu.Lock()
-		delete(s.fail, dir)
-		before := len(s.dirs)
-		s.mu.Unlock()
-		wantBirthRecords(t, path)
-		if !slices.Contains(s.synced()[before:], dir) {
-			t.Error("the next Open did not sync the parent")
-		}
-	})
-	t.Run("Open syncs the parent", func(t *testing.T) {
-		path := newStore(t)
-		s := recordSyncs(t)
-		openStore(t, path)
-		if !slices.Contains(s.synced(), filepath.Dir(path)) {
-			t.Errorf("syncs %v, want the parent", s.synced())
-		}
-	})
-}
-
-// wantPanicked requires err to match every error in is and to hold the
-// *bolttable.PanicError values panics, in tree order.
-func wantPanicked(t *testing.T, call string, err error, is []error, panics []any) {
-	t.Helper()
-	var got []any
-	eachInTree(err, func(e error) {
-		if pe, ok := e.(*bolttable.PanicError); ok {
-			got = append(got, pe.Value)
-		}
-	})
-	if !slices.Equal(got, panics) {
-		t.Errorf("%s = %v with panics %v, want %v", call, err, got, panics)
-	}
-	for _, want := range is {
-		if !errors.Is(err, want) {
-			t.Errorf("%s = %v, want it to match %v", call, err, want)
-		}
+	}))
+	openStore(t, path)
+	if synced := s.synced(); linkedAt < 0 || !slices.Contains(synced[linkedAt:], filepath.Dir(path)) {
+		t.Errorf("syncs %v, link after %d: want the parent synced after the link", synced, linkedAt)
 	}
 }

@@ -17,10 +17,3 @@ func defineIndex[K, V any](t *testing.T, tb *bolttable.Table[K, V], name string,
 }
 
 func u64(k uint64) []byte { return binary.BigEndian.AppendUint64(nil, k) }
-
-func mustCascade(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}

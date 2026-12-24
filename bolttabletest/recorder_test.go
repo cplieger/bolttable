@@ -24,16 +24,26 @@ func (r *recorder) note(failed bool, s string) {
 	r.text = append(r.text, s)
 }
 
-func (*recorder) Helper()                     {}
-func (r *recorder) Log(a ...any)              { r.note(false, fmt.Sprint(a...)) }
-func (r *recorder) Logf(f string, a ...any)   { r.note(false, fmt.Sprintf(f, a...)) }
-func (r *recorder) Error(a ...any)            { r.note(true, fmt.Sprint(a...)) }
+func (*recorder) Helper() {}
+
+func (r *recorder) Log(a ...any) { r.note(false, fmt.Sprint(a...)) }
+
+func (r *recorder) Logf(f string, a ...any) { r.note(false, fmt.Sprintf(f, a...)) }
+
+func (r *recorder) Error(a ...any) { r.note(true, fmt.Sprint(a...)) }
+
 func (r *recorder) Errorf(f string, a ...any) { r.note(true, fmt.Sprintf(f, a...)) }
-func (r *recorder) Fail()                     { r.note(true, "") }
-func (r *recorder) FailNow()                  { r.Fail(); runtime.Goexit() }
-func (r *recorder) Fatal(a ...any)            { r.Error(a...); runtime.Goexit() }
+
+func (r *recorder) Fail() { r.note(true, "") }
+
+func (r *recorder) FailNow() { r.Fail(); runtime.Goexit() }
+
+func (r *recorder) Fatal(a ...any) { r.Error(a...); runtime.Goexit() }
+
 func (r *recorder) Fatalf(f string, a ...any) { r.Errorf(f, a...); runtime.Goexit() }
-func (r *recorder) Failed() bool              { r.mu.Lock(); defer r.mu.Unlock(); return r.failed }
+
+func (r *recorder) Failed() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.failed }
+
 func (r *recorder) output() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -53,15 +63,7 @@ func record(t *testing.T, fn func(tb testing.TB)) *recorder {
 	return r
 }
 
-// wantPass and wantFail check a recorded run, and wantFail that its output
-// holds each of parts.
-func wantPass(t *testing.T, what string, r *recorder) {
-	t.Helper()
-	if r.Failed() {
-		t.Errorf("%s failed:\n%s", what, r.output())
-	}
-}
-
+// wantFail requires a recorded run to fail with each of parts in its output.
 func wantFail(t *testing.T, what string, r *recorder, parts ...string) {
 	t.Helper()
 	if !r.Failed() {

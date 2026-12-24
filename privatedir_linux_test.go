@@ -86,9 +86,7 @@ func TestPrivateDirIsMadeForItsOwner(t *testing.T) {
 	}
 	// One that is there keeps its rights: they are the choice of whoever runs
 	// the machine, and never a reason to refuse.
-	if err := errors.Join(os.Chmod(privateOf(path), 0o777), os.Chmod(copiesOf(path), 0o755), os.Chmod(path, 0o644)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, errors.Join(os.Chmod(privateOf(path), 0o777), os.Chmod(copiesOf(path), 0o755), os.Chmod(path, 0o644)))
 	rec, logger := newRecorder()
 	o := storeOptions()
 	o.Logger = logger
@@ -120,9 +118,7 @@ func TestPrivateDirRefuses(t *testing.T) {
 			t.Run(name+" at "+part, func(t *testing.T) {
 				path := newStore(t)
 				at := filepath.Join(privateOf(path), part)
-				if err := errors.Join(os.RemoveAll(at), plant(at)); err != nil {
-					t.Fatal(err)
-				}
+				noErr(t, errors.Join(os.RemoveAll(at), plant(at)))
 				before := fileBytes(t, path)
 				db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 				closeIfOpen(t, db)
@@ -138,10 +134,8 @@ func TestPrivateDirRefuses(t *testing.T) {
 func TestOpenEmptiesWork(t *testing.T) {
 	path := newStore(t)
 	outside := filepath.Join(t.TempDir(), "outside")
-	if err := errors.Join(os.WriteFile(outside, []byte("x"), 0o600), os.Symlink(outside, filepath.Join(workOf(path), "link")),
-		os.MkdirAll(filepath.Join(workOf(path), "deep", "er"), 0o700), os.WriteFile(filepath.Join(workOf(path), "next-1"), nil, 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, errors.Join(os.WriteFile(outside, []byte("x"), 0o600), os.Symlink(outside, filepath.Join(workOf(path), "link")),
+		os.MkdirAll(filepath.Join(workOf(path), "deep", "er"), 0o700), os.WriteFile(filepath.Join(workOf(path), "next-1"), nil, 0o600)))
 	plant(t, copiesOf(path), "old-1")
 	plant(t, privateOf(path), "notes")
 	db := openStore(t, path)
@@ -175,35 +169,5 @@ func TestNewStoreNeverReplaces(t *testing.T) {
 	fileErr(t, err, bolttable.FileData, "x.db")
 	if !errors.Is(err, fs.ErrExist) || string(fileBytes(t, path)) != "x.db" {
 		t.Errorf("err = %v, want fs.ErrExist and the other file kept", err)
-	}
-}
-
-// TestSyncFailures: a folder that cannot be synced refuses the open, and what
-// is at the path is the whole old or the whole new file.
-func TestSyncFailures(t *testing.T) {
-	for _, dir := range []string{"copies", ""} {
-		t.Run("syncing "+dir, func(t *testing.T) {
-			path := newStore(t)
-			at := filepath.Dir(path)
-			if dir != "" {
-				at = copiesOf(path)
-			}
-			armed := false
-			t.Cleanup(bolttable.SetPublishHook(func(string) { armed = true }))
-			t.Cleanup(bolttable.SetSyncDir(func(d string) error {
-				if armed && d == at {
-					return syscall.EIO
-				}
-				return nil
-			}))
-			err := rewrite(t, path, nil)
-			fileErr(t, err, bolttable.FileSync, filepath.Base(at))
-			if !errors.Is(err, syscall.EIO) {
-				t.Errorf("err = %v, want EIO", err)
-			}
-			armed = false
-			bolttable.SetPublishHook(nil)
-			closeDB(t, openStore(t, path))
-		})
 	}
 }

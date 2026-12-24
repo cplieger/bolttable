@@ -32,7 +32,7 @@ func newPeople(grown bool) people {
 	p.schema = bolttable.Must(bolttable.NewSchema("app"))
 	ns := bolttable.Must(p.schema.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
 	p.table = bolttable.Must(bolttable.DefineTable(ns, "people", bolttable.Uint64Key{},
-		bolttable.JSON[person](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.people"}))
+		bolttable.JSON[person](), bolttable.TableOptions{ID: "app.people"}))
 	if !grown {
 		return p
 	}
@@ -102,9 +102,7 @@ func oldPeople(t *testing.T, mail func(n int) string) (path string, rows map[uin
 	for n := 1; n <= 5; n++ {
 		p.add(t, db, person{Name: fmt.Sprintf("name %d", (6-n)/2), Mail: mail(n)})
 	}
-	if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { _, err := p.table.Delete(tx, 5); return err }); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, db.Update(t.Context(), func(tx *bolttable.Tx) error { _, err := p.table.Delete(tx, 5); return err }))
 	rows = p.rows(t, db)
 	closeDB(t, db)
 	if len(rows) != 4 {
@@ -188,14 +186,9 @@ func TestSecondFileAddsListsAndKeepsNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(copies[0].Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := fileBytes(t, copies[0].Path)
 	back := filepath.Join(t.TempDir(), "x.db")
-	if err := os.WriteFile(back, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, os.WriteFile(back, b, 0o600))
 	old := newPeople(false)
 	db, err = old.open(t, back)
 	if err != nil {
@@ -209,10 +202,7 @@ func TestSecondFileAddsListsAndKeepsNumbers(t *testing.T) {
 
 func TestSecondFileRefusesRepeatedKeys(t *testing.T) {
 	path, _ := oldPeople(t, func(n int) string { return fmt.Sprintf("%d@example.com", n/3) })
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := fileBytes(t, path)
 	t.Cleanup(bolttable.SetSortBytes(1 << 20))
 	db, err := newPeople(true).open(t, path)
 	if err == nil {
@@ -222,10 +212,7 @@ func TestSecondFileRefusesRepeatedKeys(t *testing.T) {
 		t.Fatalf("the open answers %v, want ErrUpgradeBlocked", err)
 	}
 	t.Log(err)
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := fileBytes(t, path)
 	if !bytes.Equal(before, after) {
 		t.Error("the refused update changed the live file")
 	}

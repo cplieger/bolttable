@@ -15,8 +15,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/cplieger/bolttable/v2"
 )
 
 // watchdog bounds each wait a test puts it on, which a correct run ends
@@ -51,24 +49,11 @@ func watchContext(t testing.TB) context.Context {
 	return ctx
 }
 
-// join answers what wait answers for db's worker, failing the test when
-// the watchdog ended the wait, since that worker may still run.
-func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) error, db *bolttable.DB) error {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), watchdog)
-	defer cancel()
-	err := wait(ctx, db)
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		t.Fatalf("%s never ended", what)
-	}
-	return err
-}
-
 // closeAtEnd closes c when the test ends and fails the test when a worker
 // outlived that Close.
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {
 	t.Cleanup(func() {
-		if _, ok := errors.AsType[*bolttable.DrainError](c.Close(closeContext(t))); ok {
+		if err := c.Close(closeContext(t)); errors.Is(err, context.DeadlineExceeded) {
 			t.Error("a worker outlived the store's Close")
 		}
 	})
@@ -83,9 +68,12 @@ type expiring struct {
 }
 
 func (c *expiring) Deadline() (time.Time, bool) { return c.deadline, true }
-func (c *expiring) Done() <-chan struct{}       { return c.done }
-func (*expiring) Value(any) any                 { return nil }
-func (c *expiring) expire()                     { c.once.Do(func() { close(c.done) }) }
+
+func (c *expiring) Done() <-chan struct{} { return c.done }
+
+func (*expiring) Value(any) any { return nil }
+
+func (c *expiring) expire() { c.once.Do(func() { close(c.done) }) }
 
 func (c *expiring) Err() error {
 	select {
@@ -125,11 +113,6 @@ func expired(t testing.TB, call func(context.Context) error) error {
 	return await(t, answer, "the call's answer after its deadline")
 }
 
-func blockedIn(t testing.TB, wait, top, caller string) {
-	t.Helper()
-	eventually(t, "a goroutine in "+caller+" parked in "+top, func() bool { return parked(wait, top, caller) })
-}
-
 // parked reports whether a goroutine whose stack holds caller is parked
 // in wait (its header's reason, such as "select"; empty for any) with top,
 // when set, as its first frame: one that only passes through top may not
@@ -166,7 +149,8 @@ func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
 }
 
 func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-func (r *recorder) WithGroup(string) slog.Handler      { return r }
+
+func (r *recorder) WithGroup(string) slog.Handler { return r }
 
 // all answers a copy of the records handled so far.
 func (r *recorder) all() []slog.Record {
@@ -253,9 +237,7 @@ func startChild(t *testing.T, action, path string) {
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, cmd.Start())
 	// A child that never reports ready is killed at the watchdog, which
 	// ends the read; a ready line read as it fires is not taken.
 	kill := time.AfterFunc(watchdog, func() { _ = cmd.Process.Kill() })
@@ -318,5 +300,23 @@ func sameTree(t *testing.T, dir string, before map[string]string) {
 		if _, ok := before[k]; !ok {
 			t.Errorf("%s appeared", k)
 		}
+	}
+}
+
+// runChildToEnd runs action on path in a child process, which must end well.
+func runChildToEnd(t *testing.T, action, path string, env ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(watchContext(t), os.Args[0])
+	cmd.Env = append(append(os.Environ(), childEnv+"="+action, childEnv+"_PATH="+path), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child %s: %v: %s", action, err, out)
+	}
+}
+
+// noErr ends the test when err is not nil.
+func noErr(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

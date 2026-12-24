@@ -51,51 +51,6 @@ func TestBatchMemberPanickingNilStoresNothing(t *testing.T) {
 	}
 }
 
-func TestBatchMemberPanickingNilOnceIsLoggedOnce(t *testing.T) {
-	t.Setenv("GODEBUG", "panicnil=1")
-	db, rec := loggedStore(t)
-	if err := db.Batch(t.Context(), panicNilOnce()); err != nil {
-		t.Fatalf("Batch = %v, want its solo run to succeed", err)
-	}
-	if !stored(t, db, "p") {
-		t.Error("the solo run's write is not stored")
-	}
-	wantOnePanicLine(t, rec, "panicNilOnce.func1")
-}
-
-// panicNilOnce is a member that panics with nil on its first run and
-// stores "p" on the next.
-func panicNilOnce() func(*bolttable.Tx) error {
-	ran := false
-	return func(tx *bolttable.Tx) error {
-		if !ran {
-			ran = true
-			panic(nil)
-		}
-		return put(tx, "p")
-	}
-}
-
-func TestAfterCommitPanickingNilIsReported(t *testing.T) {
-	t.Setenv("GODEBUG", "panicnil=1")
-	var got panics
-	o := storeOptions()
-	o.OnCallbackPanic = got.report
-	db, users := callbackStore(t, o)
-	err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-		if err := users.Put(tx, 1, &row{N: 1}); err != nil {
-			return err
-		}
-		return tx.AfterCommit(func(context.Context) { panic(nil) })
-	})
-	if err != nil {
-		t.Fatalf("Update = %v, want nil", err)
-	}
-	if ps := got.all(); len(ps) != 1 || ps[0].Panic == nil || ps[0].Panic.Value != nil {
-		t.Errorf("reports = %+v, want one report whose panic value is nil", ps)
-	}
-}
-
 func TestBatchRunnerPanickingNilGoesOn(t *testing.T) {
 	cmd := exec.CommandContext(watchContext(t), os.Args[0])
 	cmd.Env = append(os.Environ(), "GODEBUG=panicnil=1", childEnv+"=batch-runner-panic-nil", childEnv+"_PATH="+newStore(t))

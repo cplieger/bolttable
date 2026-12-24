@@ -124,15 +124,12 @@ func (w *walker) walk(path, gopath string, t reflect.Type) error {
 
 // walkFields walks each JSON field of the struct type t at path.
 func (w *walker) walkFields(path, gopath string, t reflect.Type) error {
-	fields, bad := jsonFields(t)
-	if bad != nil {
-		return fmt.Errorf("JSON cannot describe %s.%s: %s", gopath, bad.goName, bad.reason)
+	fields, err := jsonFields(t)
+	if err != nil {
+		return fmt.Errorf("JSON cannot describe %s.%w", gopath, err)
 	}
 	for _, f := range fields {
 		fpath := gopath + "." + f.goName
-		if f.quoted {
-			return fmt.Errorf("JSON cannot describe %s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", fpath)
-		}
 		if err := w.walk(memberPath(path, f.name), fpath, f.typ); err != nil {
 			return err
 		}
@@ -292,151 +289,56 @@ func mapKeyKind(t reflect.Type) (string, error) {
 	}
 }
 
-// jsonField is one member encoding/json resolves for a struct.
+// jsonField is one member encoding/json writes for a struct.
 type jsonField struct {
-	typ       reflect.Type
-	name      string
-	goName    string
-	hiddenPtr string // the unexported embedded pointer it is promoted through, if any
-	index     []int
-	tagged    bool
-	quoted    bool // the string option
-	badName   bool // a tag name outside validTagName's rule
+	typ          reflect.Type
+	name, goName string
 }
 
-// fieldRefusal names a field of a struct the walk cannot describe.
-type fieldRefusal struct{ goName, reason string }
-
-// jsonFields resolves t's members by encoding/json's documented rules: tag
-// names, embedded structs promoted breadth first, a name held at one depth
-// by two untagged fields or two tagged ones dropped.
-// It refuses a field whose tag name is outside validTagName's rule, and a
-// member promoted through an embedded pointer to an unexported struct,
-// which encoding/json writes and cannot allocate to read back.
-func jsonFields(t reflect.Type) ([]jsonField, *fieldRefusal) {
-	c := fieldCollector{next: []jsonField{{typ: t}}, visited: map[reflect.Type]bool{}}
-	for len(c.next) > 0 {
-		current := c.next
-		c.next, c.nextCount = nil, map[reflect.Type]int{}
-		for i := range current {
-			if !c.visited[current[i].typ] {
-				c.visited[current[i].typ] = true
-				c.visit(&current[i])
-			}
-		}
-		c.count = c.nextCount
-	}
-	if c.badName != "" {
-		return nil, &fieldRefusal{c.badName, "its tag name holds a character outside letters, digits and the punctuation encoding/json documents"}
-	}
-	fields := dominantFields(c.fields)
-	for _, f := range fields {
-		if f.hiddenPtr != "" {
-			return nil, &fieldRefusal{f.hiddenPtr, fmt.Sprintf("encoding/json cannot set an embedded pointer to an unexported struct, so it cannot read back the promoted member %q", f.name)}
-		}
-	}
-	return fields, nil
-}
-
-// fieldCollector holds one breadth-first walk of embedded structs.
-type fieldCollector struct {
-	count, nextCount map[reflect.Type]int // how often each struct of this, and the next, depth is embedded
-	visited          map[reflect.Type]bool
-	badName          string // the first field whose tag name is outside validTagName
-	fields, next     []jsonField
-}
-
-func (c *fieldCollector) visit(f *jsonField) {
-	for i := range f.typ.NumField() {
-		sf := f.typ.Field(i)
-		jf, embedded, ok := fieldOf(&sf, append(slices.Clone(f.index), i))
-		switch {
-		case !ok:
-		case embedded != nil:
-			c.nextCount[embedded]++
-			if c.nextCount[embedded] == 1 {
-				c.next = append(c.next, jsonField{
-					name: embedded.Name(), index: jf.index, typ: embedded, hiddenPtr: cmp.Or(f.hiddenPtr, jf.hiddenPtr),
-				})
-			}
-		case jf.badName:
-			c.badName = cmp.Or(c.badName, jf.goName)
-		default:
-			jf.hiddenPtr = f.hiddenPtr
-			c.fields = append(c.fields, jf)
-			// A struct embedded twice at one depth yields each field twice,
-			// so dominantFields drops the name as encoding/json does.
-			if c.count[f.typ] > 1 {
-				c.fields = append(c.fields, jf)
-			}
-		}
-	}
-}
-
-// fieldOf answers sf's member, or the struct to explore for an untagged
-// embedded struct, and false for a field encoding/json skips.
-func fieldOf(sf *reflect.StructField, index []int) (jsonField, reflect.Type, bool) {
-	if !sf.IsExported() {
+// jsonFields answers the members encoding/json writes for the struct t, those
+// of embedded structs among them. It refuses what encoding/json would write
+// and not read back, and two fields of one name, of which it would silently
+// choose one or none. in holds the structs t is embedded in.
+func jsonFields(t reflect.Type, in ...reflect.Type) (fields []jsonField, err error) {
+	seen := map[string]bool{}
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		tag := sf.Tag.Get("json")
+		name, options, _ := strings.Cut(tag, ",")
 		et := sf.Type
 		if et.Kind() == reflect.Pointer {
 			et = et.Elem()
 		}
-		if !sf.Anonymous || et.Kind() != reflect.Struct {
-			return jsonField{}, nil, false
+		embedded := sf.Anonymous && et.Kind() == reflect.Struct
+		var members []jsonField
+		switch {
+		case tag == "-" || !sf.IsExported() && !embedded:
+			continue
+		case name != "" && !validTagName(name):
+			return nil, fmt.Errorf("%s: its tag name holds a character outside letters, digits and the punctuation encoding/json documents", sf.Name)
+		case embedded && !sf.IsExported() && sf.Type.Kind() == reflect.Pointer:
+			return nil, fmt.Errorf("%s: encoding/json cannot set an embedded pointer to an unexported struct", sf.Name)
+		case embedded && name == "":
+			if et == t || slices.Contains(in, et) {
+				return nil, fmt.Errorf("%s: a struct embedded in itself", sf.Name)
+			}
+			if members, err = jsonFields(et, append(in, t)...); err != nil {
+				return nil, fmt.Errorf("%s.%w", sf.Name, err)
+			}
+		case slices.Contains(strings.Split(options, ","), "string"):
+			return nil, fmt.Errorf("%s: the string option stores a value inside a JSON string, so its stored kind is not its Go kind", sf.Name)
+		default:
+			members = []jsonField{{typ: sf.Type, name: cmp.Or(name, sf.Name), goName: sf.Name}}
+		}
+		for _, m := range members {
+			if seen[m.name] {
+				return nil, fmt.Errorf("%s: two fields are stored as %q", m.goName, m.name)
+			}
+			seen[m.name] = true
+			fields = append(fields, m)
 		}
 	}
-	tag := sf.Tag.Get("json")
-	if tag == "-" {
-		return jsonField{}, nil, false
-	}
-	name, opts, _ := strings.Cut(tag, ",")
-	if name != "" && !validTagName(name) {
-		return jsonField{goName: sf.Name, badName: true}, nil, true
-	}
-	ft := sf.Type
-	if ft.Name() == "" && ft.Kind() == reflect.Pointer {
-		ft = ft.Elem()
-	}
-	if name == "" && sf.Anonymous && ft.Kind() == reflect.Struct {
-		return jsonField{index: index, hiddenPtr: unexportedPointer(sf)}, ft, true
-	}
-	options := strings.Split(opts, ",")
-	return jsonField{
-		typ: sf.Type, name: cmp.Or(name, sf.Name), goName: sf.Name, index: index, tagged: name != "",
-		quoted: slices.Contains(options, "string"),
-	}, nil, true
-}
-
-// unexportedPointer answers sf's name when sf is an unexported pointer,
-// which encoding/json cannot allocate, else "".
-func unexportedPointer(sf *reflect.StructField) string {
-	if sf.IsExported() || sf.Type.Kind() != reflect.Pointer {
-		return ""
-	}
-	return sf.Name
-}
-
-// dominantFields keeps, per name, the field encoding/json's dominance rule
-// picks: the shallowest, a tagged one before an untagged one at its depth,
-// none when two tie.
-func dominantFields(fields []jsonField) []jsonField {
-	slices.SortFunc(fields, func(a, b jsonField) int {
-		return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(len(a.index), len(b.index)),
-			taggedFirst(a.tagged, b.tagged), slices.Compare(a.index, b.index))
-	})
-	out := fields[:0]
-	for i := 0; i < len(fields); {
-		j := i + 1
-		for j < len(fields) && fields[j].name == fields[i].name {
-			j++
-		}
-		if j-i == 1 || len(fields[i].index) < len(fields[i+1].index) || fields[i].tagged != fields[i+1].tagged {
-			out = append(out, fields[i])
-		}
-		i = j
-	}
-	slices.SortFunc(out, func(a, b jsonField) int { return slices.Compare(a.index, b.index) })
-	return out
+	return fields, nil
 }
 
 // validTagName is encoding/json's documented name rule: Unicode letters,
@@ -454,14 +356,4 @@ func validTagName(s string) bool {
 		}
 	}
 	return true
-}
-
-func taggedFirst(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case a:
-		return -1
-	}
-	return 1
 }

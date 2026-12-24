@@ -158,9 +158,6 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 	if err := t.finish(db.hooks.before); err != nil {
 		return err
 	}
-	if err := t.clearAcknowledged(); err != nil {
-		return err
-	}
 	if db.ws.faults.Commit == nil {
 		return nil
 	}

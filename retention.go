@@ -204,3 +204,19 @@ func (c *logTrimTx) trim(tx *bbolt.Tx, keep uint64) error {
 	}
 	return nil
 }
+
+// maintenanceStop answers why a maintenance goroutine (the retired
+// area's deletion, the change log's trim) must stop before its next
+// transaction: the handle draining or closed, or the open's fence.
+func (db *DB) maintenanceStop() error {
+	db.mu.Lock()
+	closing := db.draining || db.closed
+	db.mu.Unlock()
+	if closing {
+		return closedError(db.name)
+	}
+	if f := db.fenced(); f != nil {
+		return f.err
+	}
+	return nil
+}

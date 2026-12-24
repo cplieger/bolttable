@@ -253,33 +253,6 @@ func publishCopy(p *privateDir, work, generation string, lg *slog.Logger) (Copy,
 
 // upgradeCopyHook, when set by a test, runs with the path an open's copy
 // is about to be published at, after its number is taken.
-var upgradeCopyHook func(name string)
-
-// oldCopy is the copy an open whose plan deletes rows takes before its
-// commit point: the copy routine writes e's live tables into work/, the
-// copy is published as the next copies/old-<n>, and copies/ is pruned to
-// keep. It answers the published copy's path.
-func oldCopy(ctx context.Context, e *bbolt.DB, p *privateDir, keep int, lg *slog.Logger) (string, error) {
-	work, err := copyStore(ctx, e, p.work, "copy", "upgrade", lg)
-	if err != nil {
-		return "", err
-	}
-	n, err := nextCopyNumber(p.copies)
-	if err != nil {
-		return "", err
-	}
-	name := fmt.Sprintf("old-%d", n)
-	if upgradeCopyHook != nil {
-		upgradeCopyHook(joinRoot(p.copies.Root, name))
-	}
-	if err := publishNew(p.root, filepath.Join(workDir, work), filepath.Join(copiesDir, name), p.copies, p.work, lg); err != nil {
-		return "", err
-	}
-	if err := prune(p.copies, keep); err != nil {
-		return "", err
-	}
-	return joinRoot(p.copies.Root, name), nil
-}
 
 // nextCopyNumber is 1 plus the highest number among copies' names, 1 when
 // there is none: one sequence across both copy kinds.

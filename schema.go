@@ -50,10 +50,10 @@ type NamespaceOptions struct {
 	// ID is the namespace's declaration ID (NewSchema gives the rules). It
 	// never changes; the name may.
 	ID string
-	// Clearable declares the rows rebuildable or disposable: a format
-	// change of a table clears its group and cascade closure. The default,
-	// durable, refuses the open instead. Every table takes the namespace's
-	// kind, which is stored and compared at every open.
+	// Clearable declares that the rows can be fetched again, or lost: when
+	// one of its tables is stored in a form this build cannot convert, the
+	// open empties the whole namespace and Report.ToFill names it until
+	// Tx.Filled. Without it, such an open is refused.
 	Clearable bool
 }
 
@@ -156,14 +156,12 @@ func (s *Schema) idTaken(id string) string {
 
 // TableInfo describes one declared table of a schema.
 type TableInfo struct {
-	ID         string // its declaration ID
-	Name       string
-	Namespace  string // the namespace ID
-	ClearGroup string // empty when the table is its own group
-	Prefix     byte
-	Silent     bool
-	Clearable  bool // the namespace's kind
-	Sealed     bool // TableOptions.Sealed
+	ID        string // its declaration ID
+	Name      string
+	Namespace string // the namespace ID
+	Prefix    byte
+	Silent    bool
+	Clearable bool // the namespace's kind
 }
 
 // Tables answers every declared table of s in declaration order. Called
@@ -193,7 +191,7 @@ func (s *Schema) Table(t TableRef) (TableInfo, bool) {
 
 // Seal seals s once and answers that result at every call: s's first
 // refused declaration, else ErrMisuse naming each rule the declarations
-// break together (clear groups, cascades, removals, blob tables) or a
+// break together (steps, cascades, blob tables) or a
 // Schema not made by NewSchema, else nil.
 func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
@@ -207,15 +205,7 @@ func (s *Schema) Seal() error {
 		}
 		var refusals []string
 		for _, d := range s.tables {
-			refusals = append(refusals, d.repeatedRemovals()...)
 			refusals = append(refusals, d.stepRefusals()...)
-			switch {
-			case d.clearGroup == "":
-			case checkID(d.clearGroup) != "":
-				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group name follows the declaration ID rules", d.id, d.clearGroup))
-			case !d.ns.clearable:
-				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group holds only tables of clearable namespaces", d.id, d.clearGroup))
-			}
 		}
 		refusals = append(refusals, s.cascadeRefusals()...)
 		refusals = append(refusals, s.headerOnlyRefusals()...)

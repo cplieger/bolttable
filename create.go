@@ -72,19 +72,16 @@ func (b *birth) records(tx *bbolt.Tx) error {
 	if err := b.libraryRecords(lib); err != nil {
 		return err
 	}
-	manifests, err := createBucket(lib, manifestBucket)
+	tables, err := createBucket(lib, tablesBucket)
 	if err != nil {
 		return err
 	}
-	generations := map[string]uint64{}
 	for _, d := range b.schema.tables {
-		generations[d.id] = 1
+		if err := tables.Put([]byte(d.id), d.tableForm().encode()); err != nil {
+			return engineFault("describe a table", err)
+		}
 	}
 	for _, ns := range b.schema.namespaces {
-		m, _ := b.schema.manifestOf(ns, generations).encode()
-		if err := manifests.Put([]byte(ns.id), m); err != nil {
-			return engineFault("write a manifest", err)
-		}
 		if err := b.namespaceBuckets(tx, ns); err != nil {
 			return err
 		}
@@ -92,14 +89,11 @@ func (b *birth) records(tx *bbolt.Tx) error {
 	return nil
 }
 
-// libraryRecords writes the file-wide generation counter at 1, the
-// generation of every table the birth creates, so no stored table has
-// generation zero.
+// libraryRecords writes the layout and the schema's name.
 func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	for _, r := range []struct{ key, value []byte }{
 		{layoutKeyName, binary.BigEndian.AppendUint32(nil, servedLayout)},
 		{schemaKeyName, []byte(b.schema.name)},
-		{generationKeyName, binary.BigEndian.AppendUint64(nil, 1)},
 	} {
 		if err := lib.Put(r.key, r.value); err != nil {
 			return engineFault("write a library record", err)

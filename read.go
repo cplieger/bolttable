@@ -78,8 +78,6 @@ func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	switch {
 	case d == nil || d.ns.schema != r.schema:
 		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
-	case r.refused != nil:
-		return r.refused(d)
 	}
 	return false, nil
 }

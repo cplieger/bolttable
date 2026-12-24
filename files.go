@@ -95,7 +95,7 @@ var freeSentinels = []error{
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
 	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
 	ErrLocked, ErrInvalidFile, ErrReadFault, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
-	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace, ErrClearUnacknowledged,
+	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace,
 	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, errFileAskedAgain,
 	ownedfile.ErrRefused,
 }
@@ -407,4 +407,15 @@ func (k *fingerprintKey) of(key []byte) string {
 	mac := hmac.New(sha256.New, k[:])
 	mac.Write(key)
 	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
+
+// fileKey is the fingerprint key the file of tx stores.
+func fileKey(tx *bbolt.Tx) fingerprintKey {
+	var k fingerprintKey
+	if tx != nil {
+		if lib := tx.Bucket(libraryBucket); lib != nil {
+			copy(k[:], lib.Get(fpKeyName))
+		}
+	}
+	return k
 }

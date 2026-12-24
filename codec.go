@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"slices"
 	"strings"
 )
 
@@ -53,13 +52,6 @@ type JSONOptions struct {
 	// Revision is this value joined to "j1", the library's revision of its
 	// JSON encoding: "a" reports "a+j1". Empty is a valid first revision.
 	Revision string
-	// Dropped lists the members removed for good from the table's values.
-	// DefineTable answers ErrMisuse for the root Path, an empty name
-	// segment or Revision, a repeated Dropped, and, under the codec's own
-	// Revision, a path the type declares (names folded as encoding/json
-	// folds them) or one whose prefix is neither an object, slice or map of
-	// the type nor another Dropped of that revision.
-	Dropped []Dropped
 }
 
 // JSON returns a Codec over encoding/json with format "bolttable.json".
@@ -74,9 +66,8 @@ func JSON[V any](o JSONOptions) Codec[V] {
 	t := reflect.TypeFor[V]()
 	w, err := walkJSON(t)
 	_, canonical := any(*new(V)).(Canonical[V])
-	c := jsonCodec[V]{revision: o.Revision, descErr: err, dropped: slices.Clone(o.Dropped), canonical: canonical && t.Kind() != reflect.Pointer}
+	c := jsonCodec[V]{revision: o.Revision, descErr: err, canonical: canonical && t.Kind() != reflect.Pointer}
 	if err == nil {
-		c.built = w.built()
 		c.desc = newDescriptor(w.members)
 	}
 	return c
@@ -94,10 +85,8 @@ type Canonical[V any] interface {
 // jsonCodec is JSON's codec; revision is the app's part of its revision.
 type jsonCodec[V any] struct {
 	descErr   error
-	built     map[string]builtMember
 	revision  string
 	desc      Descriptor
-	dropped   []Dropped
 	canonical bool
 }
 
@@ -197,8 +186,7 @@ func checkValueCodec[V any](v Codec[V]) string {
 		if r := checkRevision(c.revision); r != "" {
 			return fmt.Sprintf("value codec revision %q: %s", c.revision, r)
 		}
-		members, _ := decodeD1([]byte(c.desc.bytes))
-		return checkDropped(members, c.Revision(), c.dropped)
+		return ""
 	}
 	if v.Schema() == (Descriptor{}) {
 		return "the value codec's Schema answers the zero Descriptor, which describes nothing"

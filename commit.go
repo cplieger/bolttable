@@ -29,7 +29,6 @@ type physical struct {
 	// interrupted: a fault or a panic ended the engine's Commit, which the
 	// meta check read as not committed.
 	interrupted bool
-	cleared     bool // a run's Tx.Clear moved buckets into the retired area
 	stamped     bool
 	headRead    bool
 }
@@ -103,9 +102,6 @@ func (db *DB) commit(p *physical) (*delivery, error) {
 	}
 	if p.stamped {
 		db.writer.last = lastStamp{ms: p.stamp, ok: true}
-	}
-	if p.cleared {
-		db.startRetired()
 	}
 	return db.appendDelivery(p.runs), nil
 }

@@ -27,10 +27,9 @@ type opening struct {
 	engine  *bbolt.DB
 	ef      *os.File // the descriptor the engine took
 	ws      *writeState
-	plan    *plan          // the planning read's
-	cleared []JournalEntry // the entries its commit point wrote, read back
-	reach   []PathReach    // Report.Reach's entries
-	live    *Live          // the Live the open serves, whose lease it runs under
+	plan    *plan       // the planning read's
+	reach   []PathReach // Report.Reach's entries
+	live    *Live       // the Live the open serves, whose lease it runs under
 	abs     string
 	base    string
 	copy    string // the path of the copy the open took, if any
@@ -39,7 +38,6 @@ type opening struct {
 	fp      fingerprintKey // the file's, which the planning step read
 	pgSize  int            // the engine's page size
 	owned   bool
-	retired bool // retired/ holds something after the commit point
 	logTrim bool // the log holds an entry at or below head − retention after the commit point
 }
 
@@ -110,24 +108,13 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 	if as.live != nil {
 		db.cause = as.cause
 	}
-	if op.plan != nil {
-		db.upgrade.Damaged, db.sealed = op.plan.damaged, op.plan.sealed
-		for i := range op.cleared {
-			copy(op.cleared[i].Generation[:16], epoch[:])
-		}
-		db.upgrade.Attempt, db.upgrade.Cleared = op.plan.attempt, op.cleared
-		db.upgrade.Copy = op.copy
-	}
+	db.copy, db.emptied = op.copy, op.plan.emptiedIDs()
 	db.writer.last = op.last
 	db.ws, db.file, db.live = op.ws, op.ef, as.live
 	db.damage = &logDamage{logger: op.logger}
-	db.retired.left, db.logTrim.left = op.retired, op.logTrim
-	db.resume = func() {
-		db.resumeRetired()
-		db.resumeLogTrim()
-	}
+	db.logTrim.left = op.logTrim
+	db.resume = db.resumeLogTrim
 	if as.live == nil {
-		db.admitRetired()
 		db.admitLogTrim()
 	}
 	db.data = &dataFile{f: op.ef, path: op.abs, pageSize: op.pgSize}
@@ -388,12 +375,11 @@ func (op *opening) planningRead() error {
 	var p *plan
 	stampWell := true
 	err := readLibrary(op.engine, func(tx *bbolt.Tx) error {
-		manifests, err := checkLibrary(tx, op.schema)
+		stored, raw, err := checkLibrary(tx, op.schema)
 		if err == nil {
 			op.fp = fileKey(tx)
 			op.last, stampWell = readStampRecord(tx.Bucket(libraryBucket))
-			op.retired = tx.Bucket(libraryBucket).Bucket(retiredBucket) != nil
-			p, err = compare(tx, op.schema, manifests)
+			p, err = compare(stored, raw, op.schema)
 		}
 		return err
 	})
@@ -411,47 +397,11 @@ func (op *opening) planningRead() error {
 		if err := op.update(p); err != nil {
 			return upgradeFailed(err)
 		}
-		return nil
 	}
-	op.retired = op.retired || len(p.cleared) > 0
-	if len(p.cleared) > 0 {
-		c, err := oldCopy(op.ctx, op.engine, op.priv, op.opts.Reset.keep(), op.logger)
-		if err != nil {
-			return upgradeFailed(err)
-		}
-		op.copy = c
-	}
-	h := newHandle(op.engine, op.schema, op.abs, op.opts.Name, op.opts.retention())
-	h.ws, h.file = op.ws, op.ef
-	cpErr := commitPoint(&h, p)
-	if errors.Is(cpErr, ErrCommitUnknown) && !op.ws.abandoned.Load() {
-		// unwind would drop the close's error.
-		if cerr := h.closeEngine(); cerr != nil {
-			cpErr = errors.Join(cpErr, cerr)
-		}
-		op.engine = nil
-	}
-	if cpErr != nil {
-		return upgradeFailed(cpErr)
-	}
-	return op.readBack(p)
-}
-
-func (op *opening) readBack(p *plan) error {
-	var pending [][2]string
-	err := readLibrary(op.engine, func(tx *bbolt.Tx) (derr error) {
-		pending = pendingResets(tx, op.schema)
-		if op.cleared, derr = p.clearedEntries(tx, op.schema); derr != nil {
-			return derr
-		}
-		op.logTrim, derr = logTrimDue(tx, op.opts.retention())
-		return derr
-	})
-	if err != nil {
+	return readLibrary(op.engine, func(tx *bbolt.Tx) (err error) {
+		op.logTrim, err = logTrimDue(tx, op.opts.retention())
 		return err
-	}
-	logPending(op.logger, pending)
-	return nil
+	})
 }
 
 // upgradeFailed is err, a failure of the open's copy or commit point,
@@ -545,29 +495,27 @@ func serveReadOnly(ctx context.Context, e *bbolt.DB, data *dataFile, s *Schema, 
 	if serr := step(ctx, "engine"); serr != nil {
 		return nil, serr
 	}
-	var refused func(*tableDef) (bool, error)
 	var fp fingerprintKey
-	var pending [][2]string
 	err = readLibrary(e, func(tx *bbolt.Tx) error {
-		manifests, cerr := checkLibrary(tx, s)
-		if cerr == nil {
-			fp = fileKey(tx)
-			refused, cerr = readOnlyRefusals(tx, s, manifests)
+		stored, raw, cerr := checkLibrary(tx, s)
+		if cerr != nil {
+			return cerr
 		}
-		if cerr == nil {
-			pending = pendingResets(tx, s)
+		fp = fileKey(tx)
+		p, cerr := compare(stored, raw, s)
+		if cerr == nil && p.rewrite {
+			cerr = fmt.Errorf("%w: a writable open of this build has to update the file first", ErrUpgradePending)
 		}
 		return cerr
 	})
 	if err != nil {
 		return nil, err
 	}
-	logPending(logger, pending)
 	if serr := step(ctx, "library"); serr != nil {
 		return nil, serr
 	}
 	r := &ReadDB{handle: newHandle(e, s, data.path, "", 0)}
-	r.refused, r.damage, r.fp = refused, &logDamage{logger: logger}, fp
+	r.damage, r.fp = &logDamage{logger: logger}, fp
 	r.data = data
 	_, _ = rand.Read(r.epoch[:])
 	return r, nil

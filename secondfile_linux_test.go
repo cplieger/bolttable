@@ -148,7 +148,7 @@ func checkGrown(t *testing.T, p people, db *bolttable.DB, rows map[uint64]person
 
 func TestSecondFileAddsListsAndKeepsNumbers(t *testing.T) {
 	path, rows := oldPeople(t, ownMail)
-	t.Cleanup(bolttable.SetSecondFile(1)) // every entry is a run of its own
+	t.Cleanup(bolttable.SetSortBytes(1)) // every entry is a run of its own
 	p := newPeople(true)
 	db, err := p.open(t, path)
 	if err != nil {
@@ -198,7 +198,7 @@ func TestSecondFileRefusesRepeatedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(bolttable.SetSecondFile(1 << 20))
+	t.Cleanup(bolttable.SetSortBytes(1 << 20))
 	db, err := newPeople(true).open(t, path)
 	if err == nil {
 		closeDB(t, db)
@@ -223,7 +223,7 @@ func TestSecondFileEndedInTheSwap(t *testing.T) {
 	for _, at := range []string{"link", "rename", "serve"} {
 		t.Run(at, func(t *testing.T) {
 			path, rows := oldPeople(t, ownMail)
-			t.Cleanup(bolttable.SetSecondFile(1 << 20))
+			t.Cleanup(bolttable.SetSortBytes(1 << 20))
 			cut := errors.New("cut")
 			bolttable.SetSwapHook(func(step string) error {
 				if step == at {
@@ -275,7 +275,7 @@ func TestSecondFileEndedInTheSwap(t *testing.T) {
 // before its rename: the second name must go, or its writes change the copy.
 func TestSecondFileAliasGoesWithTheOlderProgram(t *testing.T) {
 	path, rows := oldPeople(t, ownMail)
-	t.Cleanup(bolttable.SetSecondFile(1 << 20))
+	t.Cleanup(bolttable.SetSortBytes(1 << 20))
 	cut := errors.New("cut")
 	bolttable.SetSwapHook(func(step string) error {
 		if step == "rename" {

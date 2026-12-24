@@ -14,20 +14,12 @@ type TableOptions struct {
 	// ID is the table's declaration ID, starting with its namespace ID's
 	// first segment and a dot. It never changes; the name may.
 	ID string
-	// ClearGroup, a declaration ID, names tables always cleared together,
-	// which may sit in two namespaces, each clearable. Empty means the
-	// table is its own group.
-	ClearGroup string
 	// Form is the number of the form this build stores the table's records
 	// in: 1 when zero, and one more whenever a stored record has to change.
 	// DefineStep says how; a clearable table without a step is emptied.
 	Form int
 	// Silent tables record no change-feed subjects.
 	Silent bool
-	// Sealed declares that the values hold values sealed with sealed;
-	// stored beside Silent, outside every digest. The library cannot read
-	// a codec's bytes, so every table holding a sealed value declares it.
-	Sealed bool
 	// MaxValue is the largest encoded value Put accepts, framing included,
 	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
 	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
@@ -40,8 +32,8 @@ const defaultMaxValue = 16 << 20
 // Table is a declared table whose keys are K and values V.
 type Table[K, V any] struct{ def *tableDef }
 
-// TableRef is any declared table: *Table[K, V] implements it. Calls that
-// take tables of several types (Tx.Clear, TableGeneration) take it.
+// TableRef is any declared table: *Table[K, V] implements it. DefineStep
+// takes it.
 type TableRef interface {
 	table() *tableDef
 }
@@ -58,7 +50,6 @@ type tableDef struct {
 	ns            *Namespace
 	id            string
 	name          string
-	clearGroup    string
 	keyFormat     string
 	keyRevision   string // as the codec reports it
 	valueFormat   string
@@ -72,9 +63,6 @@ type tableDef struct {
 	indexes       []*indexDef
 	counters      []*counterDef
 	cascades      []*cascadeDef // the cascades whose parent this table is
-	removals      []Removal
-	dropped       []Dropped              // the value codec's, every revision
-	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
 	desc          Descriptor
 	maxValue      int
 	form          int // TableOptions.Form, 1 or more
@@ -85,15 +73,14 @@ type tableDef struct {
 	keyPath       keyPath
 	prefix        byte
 	silent        bool
-	sealed        bool
 	copyValue     bool // the value codec is an app's: encoding copies its result
 	blobs         bool // the value codec is Blobs': every derived structure reads the header alone
 }
 
 func (d *tableDef) info() TableInfo {
 	return TableInfo{
-		ID: d.id, Name: d.name, Namespace: d.ns.id, ClearGroup: d.clearGroup, Prefix: d.prefix,
-		Silent: d.silent, Clearable: d.ns.clearable, Sealed: d.sealed,
+		ID: d.id, Name: d.name, Namespace: d.ns.id, Prefix: d.prefix,
+		Silent: d.silent, Clearable: d.ns.clearable,
 	}
 }
 
@@ -133,7 +120,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	}
 	_, blobs := any(v).(blobCodec)
 	d := &tableDef{
-		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
+		ns: ns, id: o.ID, name: name, prefix: prefix, silent: o.Silent,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
 		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), blobs: blobs, maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
 		form: cmp.Or(o.Form, 1), keyType: reflect.TypeFor[K](), valueType: reflect.TypeFor[V](),
@@ -147,9 +134,6 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 			return val, v.Decode(b, val)
 		},
 		encode: func(val any) ([]byte, error) { vv, _ := val.(*V); return v.Append(nil, vv) },
-	}
-	if c, ok := any(v).(jsonCodec[V]); ok {
-		d.dropped, d.built = c.dropped, c.built
 	}
 	s.tables = append(s.tables, d)
 	s.ids[d.id] = fmt.Sprintf("table %q of namespace %q", name, ns.id)

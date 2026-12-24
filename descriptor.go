@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -687,4 +688,60 @@ func omitZeroMode(t reflect.Type, set bool) byte {
 		return omitIsZero
 	}
 	return omitPlain
+}
+
+// decodeD1 reads d1's encoding (newDescriptor's), every path strictly
+// ascending; ok is false for bytes that do not split.
+func decodeD1(b []byte) ([]member, bool) {
+	r := byteReader{b: b}
+	n := r.count()
+	out := make([]member, 0, n)
+	for range n {
+		segs := r.bytes()
+		m := member{kind: r.str(), fixed: r.flag()}
+		length := r.uvarint()
+		m.key, m.omitEmpty, m.omitZero = r.str(), r.flag(), r.byte1()
+		if r.bad || !validDescriptorPath(segs) || length > math.MaxInt32 || m.omitZero > omitIsZero {
+			return nil, false
+		}
+		m.path, m.length = Path{segs: string(segs)}, int(length)
+		if len(out) > 0 && slices.Compare(out[len(out)-1].path.segments(), m.path.segments()) >= 0 {
+			return nil, false
+		}
+		if s := m.path.segments(); len(s) > 0 && s[len(s)-1][0] == segCycle && m != (member{path: m.path}) {
+			return nil, false // a cycle marker carries no member fields
+		}
+		out = append(out, m)
+	}
+	return out, r.end()
+}
+
+// validDescriptorPath reports whether segs split into a descriptor's
+// segments: a name, an element, a map value or, last, a cycle level.
+func validDescriptorPath(segs []byte) bool {
+	r := byteReader{b: segs}
+	cycled := false
+	for len(r.b) > 0 {
+		seg := r.bytes()
+		if r.bad || len(seg) == 0 || cycled {
+			return false
+		}
+		cycled = seg[0] == segCycle
+		switch seg[0] {
+		case segName:
+		case segElem, segMap:
+			if len(seg) > 1 {
+				return false
+			}
+		case segCycle:
+			level := byteReader{b: seg[1:]}
+			level.uvarint()
+			if !level.end() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return !r.bad
 }

@@ -166,7 +166,7 @@ func TestConversion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(bolttable.SetSecondFile(1))
+			t.Cleanup(bolttable.SetSortBytes(1))
 			got, err := openLocks(t, path, c.lockCase)
 			if c.want != nil {
 				if err != nil {
@@ -203,7 +203,7 @@ func TestConversionRefusesAFieldNobodyKnows(t *testing.T) {
 		k, _ := rows.Cursor().First()
 		return rows.Put(bytes.Clone(k), []byte(`{"note":"x","colour":"red"}`))
 	})
-	t.Cleanup(bolttable.SetSecondFile(1 << 20))
+	t.Cleanup(bolttable.SetSortBytes(1 << 20))
 	_, err := openLocks(t, path, lockCase{form: 2})
 	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 with a member") {
 		t.Fatalf("the open answers %v, want it blocked for one record", err)
@@ -212,7 +212,7 @@ func TestConversionRefusesAFieldNobodyKnows(t *testing.T) {
 
 func TestOlderProgramRefusesANewerForm(t *testing.T) {
 	path := oldLocks(t, false, map[string]string{"mo/a": "x"})
-	t.Cleanup(bolttable.SetSecondFile(1 << 20))
+	t.Cleanup(bolttable.SetSortBytes(1 << 20))
 	if _, err := openLocks(t, path, lockCase{form: 3}); err != nil {
 		t.Fatal(err)
 	}

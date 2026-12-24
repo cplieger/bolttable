@@ -23,13 +23,6 @@ func SetCopyCommitHook(f func(n int) error) (restore func()) {
 	return func() { copyCommitHook = prev }
 }
 
-// SetUpgradeCopyHook makes f run with the path of each open's copy just
-// before it is published, until restore.
-func SetUpgradeCopyHook(f func(name string)) (restore func()) {
-	upgradeCopyHook = f
-	return func() { upgradeCopyHook = nil }
-}
-
 // SetCommitPending makes a copy's pending-file commit answer f's error in
 // place of committing, f given the pending file, until restore.
 func SetCommitPending(f func(pending *os.File) error) (restore func()) {

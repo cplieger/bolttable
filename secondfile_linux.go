@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 
 	"go.etcd.io/bbolt"
@@ -21,6 +22,9 @@ var swapHook func(step string) error
 // file beside the live one, links the live one under copies/ and renames the
 // second over it. The live file is never written, so it is the copy.
 func (op *opening) update(p *plan) error {
+	// One update holds little but makes much garbage, which a small computer
+	// has no room for.
+	defer debug.SetGCPercent(debug.SetGCPercent(25))
 	name := freshWorkName("next")
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -214,26 +218,25 @@ func (s *Schema) declares(ns string) bool {
 	return slices.ContainsFunc(s.namespaces, func(n *Namespace) bool { return n.id == ns })
 }
 
-// library writes the library bucket: its records as stored, but for the
-// plan's manifests and generation and the records of an upgrade in place.
+// library writes the library bucket: its records as stored, but for
+// the description of each table and the groups to fill, which the plan gives.
 func (s *secondFile) library() error {
 	src := s.read.Bucket(libraryBucket)
 	if err := s.w.create(nil, libraryBucket, src.Sequence()); err != nil {
 		return err
 	}
 	path := [][]byte{libraryBucket}
-	manifests := map[string][]byte{}
+	fill := map[string]string{}
 	c := src.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		var err error
 		switch {
 		case isLeftOut(k):
-		case bytes.Equal(k, manifestBucket):
-			err = src.Bucket(k).ForEach(func(ns, m []byte) error { manifests[string(ns)] = m; return nil })
+		case bytes.Equal(k, tablesBucket):
+		case bytes.Equal(k, toFillBucket):
+			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why); return nil })
 		case v == nil:
 			err = s.w.bucket(path, bytes.Clone(k), src.Bucket(k), false)
-		case bytes.Equal(k, generationKeyName) && s.p.generation != 0:
-			err = s.w.put(path, k, binary.BigEndian.AppendUint64(nil, s.p.generation))
 		default:
 			err = s.w.put(path, k, v)
 		}
@@ -241,12 +244,22 @@ func (s *secondFile) library() error {
 			return err
 		}
 	}
-	maps.Copy(manifests, s.p.manifests)
-	if err := s.w.create(path, manifestBucket, 0); err != nil {
+	for ns, why := range s.p.emptied {
+		fill[ns.id] = why
+	}
+	if err := s.w.create(path, tablesBucket, 0); err != nil {
 		return err
 	}
-	for _, ns := range slices.Sorted(maps.Keys(manifests)) {
-		if err := s.w.put([][]byte{libraryBucket, manifestBucket}, []byte(ns), manifests[ns]); err != nil {
+	for _, id := range slices.Sorted(maps.Keys(s.p.forms)) {
+		if err := s.w.put([][]byte{libraryBucket, tablesBucket}, []byte(id), s.p.forms[id]); err != nil {
+			return err
+		}
+	}
+	if err := s.w.create(path, toFillBucket, 0); err != nil {
+		return err
+	}
+	for _, ns := range slices.Sorted(maps.Keys(fill)) {
+		if err := s.w.put([][]byte{libraryBucket, toFillBucket}, []byte(ns), []byte(fill[ns])); err != nil {
 			return err
 		}
 	}
@@ -339,8 +352,16 @@ func (s *secondFile) table(d *tableDef) error {
 }
 
 // clears reports whether the plan empties d.
-func (p *plan) clears(d *tableDef) bool {
-	return slices.ContainsFunc(p.cleared, func(c clearedTable) bool { return c.d == d })
+func (p *plan) clears(d *tableDef) bool { return p.emptied[d.ns] != "" }
+
+// emptiedIDs answers the emptied groups, sorted.
+func (p *plan) emptiedIDs() []string {
+	var out []string
+	for ns := range p.emptied {
+		out = append(out, ns.id)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // rows copies d's rows to path and collects their entries and weights. A row

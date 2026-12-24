@@ -27,8 +27,8 @@ func Example_compareAndSet() {
 	defer os.RemoveAll(dir)
 	s := bolttable.Must(bolttable.NewSchema("app"))
 	ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
-	repos := bolttable.Must(bolttable.DefineTable(ns, 'r', "repos", bolttable.Uint64Key{}, bolttable.JSON[polledRepo](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.repos"}))
-	db, err := bolttable.Create(ctx, filepath.Join(dir, "app.db"), s, bolttable.Options{Name: "app"}, nil)
+	repos := bolttable.Must(bolttable.DefineTable(ns, "repos", bolttable.Uint64Key{}, bolttable.JSON[polledRepo](), bolttable.TableOptions{ID: "app.repos"}))
+	db, err := createStore(ctx, filepath.Join(dir, "app.db"), s, bolttable.Options{Name: "app"}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -43,7 +43,7 @@ const (
 	faultPageID       = "page id"
 	faultPageType     = "page type"
 	faultElement      = "element past its page"
-	faultKeyOrder     = "key order"
+	faultKeyOrder     = "keys out of order"
 	maxMetaPageSearch = 15 // bbolt's getPageSize tries 1 KiB to 16 MiB
 )
 
@@ -54,14 +54,17 @@ func invalidFile(check, format string, args ...any) error {
 // fileMeta is the meta page bbolt opens a file with.
 type fileMeta struct {
 	pageSize, root, freelist, pgid uint64
+
+	lone bool // the other meta page is damaged: by a power cut within a save, or later, and then the newest save may be gone
 }
 
 // checkedPages is a file whose pages passed every check, read through the
 // same descriptor.
 type checkedPages struct {
-	r     io.ReaderAt
-	metas [2]metaRead // what validation read of both meta pages
-	meta  fileMeta
+	r        io.ReaderAt
+	metas    [2]metaRead // what validation read of both meta pages
+	meta     fileMeta
+	disorder bool // keys are out of order somewhere
 }
 
 // metaRead is the bytes of one meta page that validation read, at off.
@@ -74,7 +77,9 @@ type metaRead struct {
 // the meta page bbolt would choose, the length it records, the freelist
 // page, and every page reachable from the chosen meta. A file that fails
 // a check answers ErrInvalidFile naming it, and a read that fails
-// ErrReadFault; r is only read.
+// errReadFault; r is only read. A search among keys that are out of order
+// misses records without a word, so a file with some is only good for reading
+// it from end to end; the answer's disorder says so.
 func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 	if size < 0 {
 		return nil, invalidFile(checkLength, "negative size")
@@ -98,10 +103,10 @@ func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 }
 
 // readAt reads len(buf) bytes at off, which a check has kept inside the
-// file; a failed read answers its projection, without the file's path.
+// file; a failed read answers its error.
 func readAt(r io.ReaderAt, buf []byte, off uint64) error {
 	_, err := r.ReadAt(buf, int64(off)) //nolint:gosec // off lies inside the file, whose size fits an int64
-	return free(err)
+	return err
 }
 
 // chosenMeta follows bbolt's open: the page size from the first valid meta
@@ -138,9 +143,9 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	}
 	switch {
 	case okA:
-		return fileMeta{pageSize: ps, root: a.root, freelist: a.freelist, pgid: a.pgid}, reads, nil
+		return fileMeta{pageSize: ps, root: a.root, freelist: a.freelist, pgid: a.pgid, lone: !okB}, reads, nil
 	case okB:
-		return fileMeta{pageSize: ps, root: b.root, freelist: b.freelist, pgid: b.pgid}, reads, nil
+		return fileMeta{pageSize: ps, root: b.root, freelist: b.freelist, pgid: b.pgid, lone: true}, reads, nil
 	}
 	return fileMeta{}, reads, invalidFile(checkMeta, "no valid meta page at page size %d", ps)
 }
@@ -175,11 +180,11 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 }
 
 func metaReadError(what string, off uint64, err error) error {
-	return fmt.Errorf("%w: %s: %s at byte %d: %w", ErrReadFault, checkRead, what, off, err)
+	return fmt.Errorf("%w: %s: %s at byte %d: %w", errReadFault, checkRead, what, off, err)
 }
 
 func pageReadError(id uint64, err error) error {
-	return fmt.Errorf("%w: %s: page %d: %w", ErrReadFault, checkRead, id, err)
+	return fmt.Errorf("%w: %s: page %d: %w", errReadFault, checkRead, id, err)
 }
 
 type rawMeta struct {
@@ -291,10 +296,12 @@ func (fl freelist) checkIDs(pgid uint64) error {
 }
 
 // walkItem is one page the walk has still to check: a page by ID, or an
-// inline bucket's page held in its parent's value.
+// inline bucket's page held in its parent's value. Its keys lie from low on
+// and below high, nil for no bound.
 type walkItem struct {
-	inline []byte
-	id     uint64
+	inline    []byte
+	low, high []byte
+	id        uint64
 }
 
 // walk checks every page reachable from the chosen meta: the root
@@ -312,9 +319,9 @@ func (c *checkedPages) walk(fl freelist) error {
 		stack = stack[:len(stack)-1]
 		var err error
 		if it.inline != nil {
-			stack, err = checkInline(it.inline, stack)
+			stack, err = c.checkInline(it.inline, stack)
 		} else {
-			stack, err = c.checkPage(it.id, fl, seen, stack)
+			stack, err = c.checkPage(it, fl, seen, stack)
 		}
 		if err != nil {
 			return err
@@ -342,9 +349,10 @@ func (c *checkedPages) claim(id uint64, fl freelist, seen []uint64) error {
 	return nil
 }
 
-// checkPage checks the branch or leaf page id with its overflow span and
-// pushes what its elements reach.
-func (c *checkedPages) checkPage(id uint64, fl freelist, seen []uint64, stack []walkItem) ([]walkItem, error) {
+// checkPage checks the branch or leaf page it names with its overflow span
+// and pushes what its elements reach.
+func (c *checkedPages) checkPage(it walkItem, fl freelist, seen []uint64, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
+	id := it.id
 	if err := c.claim(id, fl, seen); err != nil {
 		return nil, err
 	}
@@ -373,14 +381,28 @@ func (c *checkedPages) checkPage(id uint64, fl freelist, seen []uint64, stack []
 		return nil, err
 	}
 	if flags == branchPageFlag {
-		return branchChildren(id, page, stack)
+		return c.branchChildren(it, page, stack)
 	}
-	return leafBuckets(page, stack, false)
+	return c.leafBuckets(it, page, stack)
+}
+
+// order notes keys that do not rise from it.low to below it.high.
+func (c *checkedPages) order(it walkItem, n int, key func(i int) []byte) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
+	if n == 0 {
+		return
+	}
+	last := key(0)
+	bad := it.low != nil && bytes.Compare(last, it.low) < 0
+	for i := 1; i < n && !bad; i++ {
+		k := key(i)
+		bad, last = bytes.Compare(last, k) >= 0, k
+	}
+	if bad || it.high != nil && bytes.Compare(last, it.high) >= 0 {
+		c.disorder = true
+	}
 }
 
 func (c *checkedPages) readPage(id uint64) ([]byte, error) { return c.readSpan(id, 0) }
-
-func (c *checkedPages) pageSize() int { return int(c.meta.pageSize) } //nolint:gosec // G115: a meta page records it in 32 bits, which an int holds on the 64-bit Linux this library targets
 
 // readSpan reads page id and its overflow pages, which lie below the
 // high-water mark and so inside the file.
@@ -401,33 +423,45 @@ func elementCount(page []byte) (int, error) {
 	return n, nil
 }
 
-// span answers page[at+pos : at+pos+n], or false when it leaves the page.
-func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
-	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
-	if start > uint64(len(page)) || n > uint64(len(page))-start {
+// span answers page[at+pos : at+pos+n], or false when it leaves the page or
+// does not begin at next, which it moves on: the engine writes the elements'
+// bytes one after the other behind the last element (bbolt v1.5.1
+// internal/common/inode.go, WriteInodeToPage), so a changed count, place or
+// length shows, and no element is missed without a word.
+func span(page []byte, at int, pos, n uint64, next *int) ([]byte, bool) {
+	start := uint64(at) + pos                                                               //nolint:gosec // at is an element's offset inside page
+	if start != uint64(*next) || start > uint64(len(page)) || n > uint64(len(page))-start { //nolint:gosec // next lies inside page
 		return nil, false
 	}
+	*next = int(start + n) //nolint:gosec // inside page
 	return page[start : start+n], true
 }
 
-// branchChildren pushes every child of the branch page id. A branch with
+// branchChildren pushes every child of the branch page it names. A branch with
 // no elements is refused, because bbolt's cursor reads its first element
 // without checking the count (v1.5.1 cursor.go goToFirstElementOnTheStack).
-func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error) {
+func (c *checkedPages) branchChildren(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
 	n, err := elementCount(page)
 	if err != nil {
 		return nil, err
 	}
 	if n == 0 {
-		return nil, invalidFile(faultElement, "branch page %d has no elements", id)
+		return nil, invalidFile(faultElement, "branch page %d has no elements", it.id)
 	}
+	first := len(stack)
+	next := pageHeaderSize + n*elementSize
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		if _, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:]))); !ok {
-			return nil, invalidFile(faultElement, "page %d element %d", id, i)
+		key, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])), &next)
+		if !ok {
+			return nil, invalidFile(faultElement, "page %d element %d", it.id, i)
 		}
-		stack = append(stack, walkItem{id: le.Uint64(page[at+8:])})
+		if i > 0 {
+			stack[first+i-1].high = key
+		}
+		stack = append(stack, walkItem{id: le.Uint64(page[at+8:]), low: key, high: it.high})
 	}
+	c.order(it, n, func(i int) []byte { return stack[first+i].low })
 	return stack, nil
 }
 
@@ -437,36 +471,37 @@ type leafElement struct {
 	flags      uint32
 }
 
-// leafElements answers page's elements once each lies inside it, its keys
-// strictly increasing when ordered is set.
-func leafElements(page []byte, ordered bool) ([]leafElement, error) {
+// leafElements answers page's elements once each lies inside it.
+func leafElements(page []byte) ([]leafElement, error) {
 	n, err := elementCount(page)
 	if err != nil {
 		return nil, err
 	}
 	elems := make([]leafElement, n)
+	next := pageHeaderSize + n*elementSize
 	for i := range elems {
 		at := pageHeaderSize + i*elementSize
 		pos, ksize, vsize := uint64(le.Uint32(page[at+4:])), uint64(le.Uint32(page[at+8:])), uint64(le.Uint32(page[at+12:]))
-		kv, ok := span(page, at, pos, ksize+vsize)
-		if !ok {
+		kv, ok := span(page, at, pos, ksize+vsize, &next)
+		if !ok || ksize == 0 {
 			return nil, invalidFile(faultElement, "leaf element %d", i)
 		}
 		elems[i] = leafElement{key: kv[:ksize], value: kv[ksize:], flags: le.Uint32(page[at:])}
-		if ordered && i > 0 && bytes.Compare(elems[i-1].key, elems[i].key) >= 0 {
-			return nil, invalidFile(faultKeyOrder, "inline page keys %d and %d", i-1, i)
-		}
+	}
+	if n == 0 && bytes.ContainsFunc(page[next:], func(r rune) bool { return r != 0 }) {
+		return nil, invalidFile(faultElement, "an empty page holds something")
 	}
 	return elems, nil
 }
 
 // leafBuckets pushes the root page or inline page of every sub-bucket
 // element of the leaf page.
-func leafBuckets(page []byte, stack []walkItem, ordered bool) ([]walkItem, error) {
-	elems, err := leafElements(page, ordered)
+func (c *checkedPages) leafBuckets(it walkItem, page []byte, stack []walkItem) ([]walkItem, error) { //nolint:gocritic // hugeParam: a copy a call is cheap beside the reading
+	elems, err := leafElements(page)
 	if err != nil {
 		return nil, err
 	}
+	c.order(it, len(elems), func(i int) []byte { return elems[i].key })
 	for i, e := range elems {
 		if e.flags&bucketLeafFlag == 0 {
 			continue
@@ -484,16 +519,15 @@ func leafBuckets(page []byte, stack []walkItem, ordered bool) ([]walkItem, error
 }
 
 // checkInline checks an inline bucket's page as a leaf page held in its
-// parent's value, which bbolt's own check skips: its header and elements
-// inside the value, its keys strictly increasing.
-func checkInline(page []byte, stack []walkItem) ([]walkItem, error) {
+// parent's value, which bbolt's own check skips.
+func (c *checkedPages) checkInline(page []byte, stack []walkItem) ([]walkItem, error) {
 	if len(page) < pageHeaderSize {
 		return nil, invalidFile(faultElement, "inline page of %d bytes", len(page))
 	}
 	if flags := le.Uint16(page[8:]); flags != leafPageFlag {
 		return nil, invalidFile(faultPageType, "inline page has type flags %#x", flags)
 	}
-	return leafBuckets(page, stack, true)
+	return c.leafBuckets(walkItem{}, page, stack)
 }
 
 // layout answers the library bucket's layout record, read through the
@@ -533,7 +567,7 @@ func (c *checkedPages) find(root uint64, inline, key []byte) (flags uint32, valu
 			return 0, nil, false, nil
 		}
 	}
-	elems, err := leafElements(page, false)
+	elems, err := leafElements(page)
 	if err != nil {
 		return 0, nil, false, err
 	}
@@ -555,7 +589,7 @@ func branchChild(page, key []byte) (child uint64, ok bool) {
 	child = le.Uint64(page[pageHeaderSize+8:])
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		k, _ := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])))
+		k := page[at+int(le.Uint32(page[at:])):][:le.Uint32(page[at+4:])]
 		if bytes.Compare(k, key) > 0 {
 			break
 		}

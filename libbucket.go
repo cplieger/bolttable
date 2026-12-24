@@ -1,11 +1,8 @@
 package bolttable
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
-	"slices"
-	"strconv"
 
 	"go.etcd.io/bbolt"
 )
@@ -13,40 +10,23 @@ import (
 // servedLayout is the one value of the file-wide layout marker this build
 // writes and serves; a tag that adds file-wide state no manifest guards
 // serves a higher one. Tests set it to play another tag.
-var servedLayout uint32 = 3
-
-// LayoutError is every open's answer for a file whose layout key is above
-// the layout this build serves. errors.Is(err, ErrNewerBuild) holds; class
-// newer.
-type LayoutError struct {
-	Stored uint32 // the file's layout
-	Served uint32 // the highest layout this build serves
-}
-
-// Error names both layouts.
-func (e *LayoutError) Error() string {
-	return ErrNewerBuild.Error() + ": file layout " + strconv.FormatUint(uint64(e.Stored), 10) +
-		", this build serves " + strconv.FormatUint(uint64(e.Served), 10)
-}
-
-// Is reports whether target is ErrNewerBuild.
-func (*LayoutError) Is(target error) bool { return target == ErrNewerBuild }
+var servedLayout uint32 = 5
 
 // checkLayout judges the layout record an open read, ok false when the
-// key is absent: ErrFormat for none or one below the build's, a
-// *LayoutError above it, CorruptRecord for a value not 4 bytes wide.
+// key is absent: ErrFormat for none or one below the build's, ErrNewerBuild
+// above it, corruptRecord for a value not 4 bytes wide.
 func checkLayout(value []byte, ok bool) error {
 	if !ok {
 		return fmt.Errorf("%w: no layout record", ErrFormat)
 	}
 	if len(value) != 4 {
-		return &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
 	switch stored := binary.BigEndian.Uint32(value); {
 	case stored < servedLayout:
 		return fmt.Errorf("%w: layout %d is earlier than this build's %d", ErrFormat, stored, servedLayout)
 	case stored > servedLayout:
-		return &LayoutError{Stored: stored, Served: servedLayout}
+		return fmt.Errorf("%w: its layout is %d, this build knows %d", ErrNewerBuild, stored, servedLayout)
 	}
 	return nil
 }
@@ -58,132 +38,51 @@ func checkLayout(value []byte, ok bool) error {
 const libraryName = "bolttable"
 
 var (
-	schemaKeyName     = []byte("schema")
-	generationKeyName = []byte("generation")
-	manifestBucket    = []byte("manifest")
-	rowsBucket        = []byte("r")
+	schemaKeyName = []byte("schema")
+	tablesBucket  = []byte("tables") // each table's tableForm by its ID
+	toFillBucket  = []byte("tofill") // the groups an update emptied, each with the reason
+	rowsBucket    = []byte("r")
 )
-
-// storedManifests decodes every manifest the file stores, by namespace
-// ID, a fault named as s declares its place.
-func storedManifests(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
-	entries, err := manifestEntries(tx)
-	if err != nil {
-		return nil, err
-	}
-	return decodeManifests(s, entries)
-}
 
 // entry is one key and value read from a bucket, copied; value is nil for
 // a nested bucket.
 type entry struct{ key, value []byte }
 
-// manifestEntries copies every entry of the manifest bucket. It makes
-// only engine calls and copies, so guardRead reads any panic in it as the
-// file's.
-func manifestEntries(tx *bbolt.Tx) ([]entry, error) {
-	lib := tx.Bucket(libraryBucket)
-	if lib == nil {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
-	}
-	mb := lib.Bucket(manifestBucket)
-	if mb == nil {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptManifest}
-	}
-	var out []entry
-	c := mb.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		out = append(out, entry{bytes.Clone(k), bytes.Clone(v)})
-	}
-	return out, nil
-}
-
-// decodeManifests decodes the manifest entries, one namespace each. A
-// table ID that names one of their namespaces is a CorruptManifest at the
-// table's manifest, and one that an earlier manifest stores is one at the
-// later: no build declares one ID twice.
-func decodeManifests(s *Schema, entries []entry) ([]*manifest, error) {
-	out := make([]*manifest, 0, len(entries))
-	held := map[string]bool{}
-	for _, e := range entries {
-		held[string(e.key)] = true
-	}
-	for _, e := range entries {
-		if e.value == nil {
-			return nil, s.manifestFault(string(e.key), "")
-		}
-		m, err := decodeManifest(s, string(e.key), e.value)
-		if err != nil {
-			return nil, err
-		}
-		for i := range m.tables {
-			id := m.tables[i].id
-			if held[id] {
-				return nil, s.manifestFault(m.namespace, id)
-			}
-			held[id] = true
-		}
-		out = append(out, m)
-	}
-	return out, nil
-}
-
 // checkLibrary is the open's planning read of the library bucket: the
-// schema name (ErrFormat for another), the fixed-width records
-// (CorruptRecord) and every manifest, cross-checked against the buckets
-// (CorruptManifest naming the namespace and table), and answers the
-// manifests. It writes nothing.
-func checkLibrary(tx *bbolt.Tx, s *Schema) ([]*manifest, error) {
+// schema name (ErrFormat for another), the fingerprint key
+// (corruptRecord) and every table's description. It writes nothing.
+func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) { //nolint:gocritic // unnamedResult: the comment names them
 	lib := tx.Bucket(libraryBucket)
 	if lib == nil {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
 	if name := lib.Get(schemaKeyName); string(name) != s.name {
-		return nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
+		return nil, nil, fmt.Errorf("%w: the file records another schema than this build's %s", ErrFormat, s.name)
 	}
-	if a := lib.Get(attemptsKeyName); len(lib.Get(fpKeyName)) != len(fingerprintKey{}) || len(lib.Get(generationKeyName)) != 8 || a != nil && len(a) != 8 {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) {
+		return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
-	if _, err := checkedHead(tx); err != nil {
-		return nil, err
-	}
-	manifests, err := storedManifests(tx, s)
-	if err != nil {
-		return nil, err
-	}
-	recorded := map[string]*manifest{}
-	for _, m := range manifests {
-		recorded[m.namespace] = m
-		if cerr := crossCheck(tx.Bucket([]byte(m.namespace)), m, s); cerr != nil {
-			return nil, cerr
+	if b := lib.Bucket(toFillBucket); b != nil {
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if _, err := unsealed(libraryName, k, v); err != nil {
+				return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
+			}
 		}
 	}
-	c := tx.Cursor()
-	for name, _ := c.First(); name != nil; name, _ = c.Next() {
-		if _, ok := recorded[string(name)]; !ok && !bytes.Equal(name, libraryBucket) {
-			return nil, s.manifestFault(string(name), "")
-		}
-	}
-	return manifests, nil
+	return storedForms(tx, s)
 }
 
-// crossCheck requires ns, the namespace bucket of m, to hold a bucket for
-// each table m records and nothing else, a fault named as s declares its
-// place.
-func crossCheck(ns *bbolt.Bucket, m *manifest, s *Schema) error {
-	if ns == nil {
-		return s.manifestFault(m.namespace, "")
+// libraryRecord answers the library's own record name of tx's file, nil for
+// none.
+func libraryRecord(tx *bbolt.Tx, name []byte) ([]byte, error) {
+	v := tx.Bucket(libraryBucket).Get(name)
+	if v == nil {
+		return nil, nil
 	}
-	for i := range m.tables {
-		if id := m.tables[i].id; ns.Bucket([]byte(id)) == nil {
-			return s.manifestFault(m.namespace, id)
-		}
+	v, err := unsealed(libraryName, name, v)
+	if err != nil {
+		return nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
-	c := ns.Cursor()
-	for k, _ := c.First(); k != nil; k, _ = c.Next() {
-		if !slices.ContainsFunc(m.tables, func(t tableEntry) bool { return t.id == string(k) }) {
-			return s.manifestFault(m.namespace, string(k))
-		}
-	}
-	return nil
+	return v, nil
 }

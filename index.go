@@ -24,7 +24,7 @@ type Entry struct {
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type IndexOptions struct {
 	Unique   bool   // each index key names at most one row
-	Revision string // never empty; changes whenever entries changes what it returns for a stored row
+	Revision string // changes whenever entries changes what it returns for a stored row
 }
 
 // Index is a declared index of a table whose keys are K and values V.
@@ -38,7 +38,6 @@ type indexDef struct {
 	revision string
 	bucket   []byte // i:<name> in the table's bucket
 	unique   bool
-	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
 }
 
 // qualified is the index's name in library-built text.
@@ -58,42 +57,33 @@ func (d *tableDef) bucketNames() [][]byte {
 	return names
 }
 
-// requireBuckets answers a *CorruptError CorruptMissing naming the first
+// requireBuckets answers a *CorruptError corruptMissing naming the first
 // bucket d records that its table bucket tb lacks, tb included.
 func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
 	if tb == nil || tb.Bucket(rowsBucket) == nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
 	}
 	for _, ix := range d.indexes {
 		if tb.Bucket(ix.bucket) == nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptMissing}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: corruptMissing}
 		}
 	}
 	if len(d.counters) > 0 && tb.Bucket(countersBucket) == nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: d.counters[0].name, What: CorruptMissing}
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: d.counters[0].name, What: corruptMissing}
 	}
 	return nil
-}
-
-// kind is the index's identity kind byte in the manifest.
-func (ix *indexDef) kind() byte {
-	if ix.unique {
-		return 'u'
-	}
-	return 'i'
 }
 
 // DefineIndex declares an index whose entries are computed from each row.
 // entries may return no entry (the row is not indexed) or several. name
 // follows the ID character rules and is unique among t's indexes. It
 // answers ErrMisuse, naming the index and the rule, for a nil table or
-// function, a name outside the rules or taken, a Revision outside the
-// declared-revision rules, an empty Revision (the message carries a fresh
-// random one to paste), or a sealed schema.
+// function, a name outside the rules or taken, a Revision that
+// is not up to 64 letters, digits, '.', '-' and '_', or a sealed schema.
 func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 	entries func(k K, v *V) ([]Entry, error),
 ) (*Index[K, V], error) {
-	return defineIndex(t, name, o, false, entries == nil, func(k, v any) ([]Entry, error) {
+	return defineIndex(t, name, o, entries == nil, func(k, v any) ([]Entry, error) {
 		kk, _ := k.(K)
 		vv, _ := v.(*V)
 		return entries(kk, vv)
@@ -101,9 +91,8 @@ func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 }
 
 // defineIndex declares an index whose function fn takes the canonical key
-// and what the table's derived structures read: the decoded *V, or a
-// Blobs table's BlobHeader when onHeader is set.
-func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader, nilFn bool, fn func(k, v any) ([]Entry, error)) (*Index[K, V], error) {
+// and the decoded *V.
+func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, nilFn bool, fn func(k, v any) ([]Entry, error)) (*Index[K, V], error) {
 	d := t.table()
 	if d == nil {
 		return nil, fmt.Errorf("%w: index %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
@@ -115,7 +104,7 @@ func defineIndex[K, V any](t *Table[K, V], name string, o IndexOptions, onHeader
 	if r := d.checkIndex(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: index %q of table %q: %s", ErrMisuse, name, d.id, r))
 	}
-	ix := &indexDef{table: d, name: name, revision: o.Revision, unique: o.Unique, bucket: []byte("i:" + name), fn: fn, onHeader: onHeader}
+	ix := &indexDef{table: d, name: name, revision: o.Revision, unique: o.Unique, bucket: []byte("i:" + name), fn: fn}
 	d.indexes = append(d.indexes, ix)
 	return &Index[K, V]{def: ix}, nil
 }
@@ -131,7 +120,7 @@ func (d *tableDef) checkIndex(name, revision string, nilFn bool) string {
 	case slices.ContainsFunc(d.indexes, func(ix *indexDef) bool { return ix.name == name }):
 		return "the name is taken by another index of the table"
 	}
-	return persistedRevision(revision, "IndexOptions")
+	return checkRevision(revision)
 }
 
 // errTwoProjections is the canonical entry path's refusal of one index
@@ -158,10 +147,10 @@ func (ix *indexDef) canonicalEntries(raw []Entry, rowKey []byte, fp func() strin
 		case i > 0 && bytes.Equal(e.Key, out[i-1].Key):
 			refusal = errTwoProjections
 		case ix.unique && len(e.Key) == 0:
-			refusal = ErrEmptyKey
+			refusal = errEmptyKey
 		}
 		if refusal != nil {
-			return nil, &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: refusal}
+			return nil, &CallbackError{Kind: callbackIndex, Name: ix.qualified(), Key: fp(), Err: refusal}
 		}
 		if n := len(ix.storedKey(e.Key, rowKey)); n > bbolt.MaxKeySize {
 			return nil, fmt.Errorf("%w: %s: a stored index key of %d bytes, over %d", ErrTooLarge, ix.qualified(), n, bbolt.MaxKeySize)
@@ -241,10 +230,10 @@ func uniqueRowKey(v []byte) (rowKey []byte, ok bool) {
 // names and its projection, each a subslice of v; ok is false for a value
 // that does not split.
 func uniqueSplit(v []byte) (rowKey, projection []byte, ok bool) {
-	r := byteReader{b: v}
-	n := r.count()
-	if r.bad {
+	n, w := binary.Uvarint(v)
+	if w <= 0 || n > uint64(len(v)-w) { //nolint:gosec // G115: small and not negative
 		return nil, nil, false
 	}
-	return r.b[:n], r.b[n:], true
+	v = v[w:]
+	return v[:n], v[n:], true
 }

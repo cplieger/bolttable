@@ -5,139 +5,67 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
-// CascadeOptions configures a cascade.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
-type CascadeOptions[PK, CK, CV any] struct {
-	// Revision is never empty. It changes whenever prefix, Owner or
-	// OwnerKey changes which children a parent owns, and when Owner or
-	// OwnerKey is added, removed or switched.
-	Revision string
-	// Owner names a child's owner from the child row; OwnerKey from the
-	// child's key alone. At most one; with neither, a check cannot count
-	// orphans. ok false means the child has no owner and is never an
-	// orphan.
-	Owner    func(ck CK, cv *CV) (pk PK, ok bool, err error)
-	OwnerKey func(ck CK) (pk PK, ok bool, err error)
-}
-
-// Cascade is a declared cascade: deleting a parent row deletes the child
-// rows it names, in the same transaction.
-type Cascade struct{ def *cascadeDef }
-
-// The owner kinds of a cascade's stored identity.
-const (
-	ownerNone byte = iota
-	ownerRow
-	ownerKey
-)
-
 // cascadeDef is a cascade's declaration, shared by every open of its
-// schema.
+// schema: deleting a parent row deletes the child rows it names, in the same
+// transaction.
 type cascadeDef struct {
 	parent, child *tableDef
 	via           *indexDef // the child index a via cascade reads; nil for a prefix cascade
 	prefix        func(pk any) []byte
-	owner         func(ck, cv any) (pk any, ok bool, err error)
-	ownerKey      func(ck any) (pk any, ok bool, err error)
-	childTable    any // the *Table[CK, CV] of child
-	parentTable   any // the *Table[PK, PV] of parent
 	name          string
-	revision      string
 }
 
 func (cs *cascadeDef) qualified() string { return qualified(cs.parent.ns.name, cs.name) }
-
-func (cs *cascadeDef) ownerKind() byte {
-	switch {
-	case cs.owner != nil:
-		return ownerRow
-	case cs.ownerKey != nil:
-		return ownerKey
-	}
-	return ownerNone
-}
-
-// identity is the cascade's stored identity: its name, parent and child
-// table IDs, backing index (the child table ID, index name and revision;
-// empty for a prefix cascade), owner kind and revision.
-func (cs *cascadeDef) identity() []byte {
-	var backing []byte
-	if cs.via != nil {
-		backing = appendString(appendString(appendString(nil, cs.child.id), cs.via.name), cs.via.revision)
-	}
-	b := appendString(appendString(appendString(nil, cs.name), cs.parent.id), cs.child.id)
-	b = append(appendBytes(b, backing), cs.ownerKind())
-	return appendString(b, cs.revision)
-}
 
 // DefineCascadePrefix declares that deleting a parent row deletes every
 // child row whose key starts with prefix(parent key). name follows the ID
 // character rules and is unique among the cascades of the parent's
 // namespace. It answers ErrMisuse, naming the cascade and the rule, for a
-// nil table or prefix, tables of two schemas, both Owner and OwnerKey, a
-// Revision outside the declared-revision rules, an empty Revision (the
-// message carries a fresh random one to paste), or a sealed schema.
-func DefineCascadePrefix[PK, PV, CK, CV any](parent *Table[PK, PV],
-	child *Table[CK, CV], name string, prefix func(PK) []byte,
-	o CascadeOptions[PK, CK, CV],
-) (*Cascade, error) {
-	return defineCascade(parent.table(), child.table(), nil, parent, child, name, prefix, o)
+// nil table or prefix, tables of two schemas, or a sealed schema.
+func DefineCascadePrefix[PK, PV any](parent *Table[PK, PV], child TableRef, name string, prefix func(PK) []byte) error {
+	var c *tableDef
+	if child != nil {
+		c = child.table()
+	}
+	return defineCascade(parent.table(), c, nil, name, prefix)
 }
 
 // DefineCascadeIndex declares that deleting a parent row deletes every
 // row of via's table whose via entry starts with prefix(parent key). It
 // answers DefineCascadePrefix's refusals, and ErrMisuse for a nil or
 // unique via index.
-func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV],
-	via *Index[CK, CV], name string, prefix func(PK) []byte,
-	o CascadeOptions[PK, CK, CV],
-) (*Cascade, error) {
+func DefineCascadeIndex[PK, PV, CK, CV any](parent *Table[PK, PV], via *Index[CK, CV], name string, prefix func(PK) []byte) error {
 	if via == nil || via.def == nil {
-		return nil, declined(parent.table(), fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name))
+		return declined(parent.table(), fmt.Errorf("%w: cascade %q: the via index is nil or was not made by DefineIndex", ErrMisuse, name))
 	}
-	return defineCascade(parent.table(), via.def.table, via.def, parent, &Table[CK, CV]{def: via.def.table}, name, prefix, o)
+	return defineCascade(parent.table(), via.def.table, via.def, name, prefix)
 }
 
-func defineCascade[PK, CK, CV any](parent, child *tableDef, via *indexDef, parentTable TableRef, childTable *Table[CK, CV], name string,
-	prefix func(PK) []byte, o CascadeOptions[PK, CK, CV],
-) (*Cascade, error) {
+func defineCascade[PK any](parent, child *tableDef, via *indexDef, name string, prefix func(PK) []byte) error {
 	if parent == nil {
-		return nil, declined(child, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name))
+		return declined(child, fmt.Errorf("%w: cascade %q: the parent table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
 	s := parent.ns.schema
 	if err := s.refuse(nil); err != nil {
-		return nil, err
+		return err
 	}
 	if child == nil {
-		return nil, s.refuse(fmt.Errorf("%w: cascade %q: the child table is nil or was not made by DefineTable", ErrMisuse, name))
+		return s.refuse(fmt.Errorf("%w: cascade %q: the child table is nil or was not made by DefineTable", ErrMisuse, name))
 	}
-	if r := checkCascade(parent, child, via, name, o.Revision, prefix == nil, o.Owner != nil && o.OwnerKey != nil); r != "" {
-		return nil, s.refuse(fmt.Errorf("%w: cascade %q of table %q: %s", ErrMisuse, name, parent.id, r))
+	if r := checkCascade(parent, child, via, name, prefix == nil); r != "" {
+		return s.refuse(fmt.Errorf("%w: cascade %q of table %q: %s", ErrMisuse, name, parent.id, r))
 	}
-	cs := &cascadeDef{
-		parent: parent, child: child, via: via, parentTable: parentTable, childTable: childTable, name: name, revision: o.Revision,
+	parent.cascades = append(parent.cascades, &cascadeDef{
+		parent: parent, child: child, via: via, name: name,
 		prefix: func(pk any) []byte { k, _ := pk.(PK); return prefix(k) },
-	}
-	if o.Owner != nil {
-		cs.owner = func(ck, cv any) (any, bool, error) {
-			k, _ := ck.(CK)
-			v, _ := cv.(*CV)
-			return o.Owner(k, v)
-		}
-	}
-	if o.OwnerKey != nil {
-		cs.ownerKey = func(ck any) (any, bool, error) { k, _ := ck.(CK); return o.OwnerKey(k) }
-	}
-	parent.cascades = append(parent.cascades, cs)
-	return &Cascade{def: cs}, nil
+	})
+	return nil
 }
 
-func checkCascade(parent, child *tableDef, via *indexDef, name, revision string, nilPrefix, bothOwners bool) string {
+func checkCascade(parent, child *tableDef, via *indexDef, name string, nilPrefix bool) string {
 	s := parent.ns.schema
 	switch {
 	case child.ns.schema != s:
@@ -150,12 +78,10 @@ func checkCascade(parent, child *tableDef, via *indexDef, name, revision string,
 		return "a name " + idChars
 	case s.cascadeNamed(parent.ns, name):
 		return "the name is taken by another cascade of the parent's namespace"
-	case bothOwners:
-		return "Owner and OwnerKey are both set; a cascade names its owner by at most one"
 	case via != nil && via.unique:
 		return fmt.Sprintf("the via index %q is unique; a cascade reads a non-unique index", via.name)
 	}
-	return persistedRevision(revision, "CascadeOptions")
+	return ""
 }
 
 func (s *Schema) cascadeNamed(ns *Namespace, name string) bool {
@@ -244,7 +170,7 @@ func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []by
 func (cs *cascadeDef) prefixOf(pk any, fp func() string) ([]byte, error) {
 	var p []byte
 	if pe := catch(func() { p = cs.prefix(pk) }); pe != nil {
-		return nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: pe}
+		return nil, &CallbackError{Kind: callbackPrefix, Name: cs.qualified(), Key: fp(), Err: pe}
 	}
 	return p, nil
 }
@@ -260,7 +186,7 @@ func (d *tableDef) prefixChildren(rows *bbolt.Bucket, p []byte, fp func([]byte) 
 		if v == nil && rows.Bucket(k) != nil {
 			return nil, d.undecodable(bytes.Clone(k), fp(k))
 		}
-		h, err := d.hit(bytes.Clone(k), bytes.Clone(d.headerPrefix(v)), fp)
+		h, err := d.hit(bytes.Clone(k), bytes.Clone(v), fp)
 		if err != nil {
 			return nil, err
 		}
@@ -284,7 +210,7 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 	for sk, _ := c.Seek(start); sk != nil && bytes.HasPrefix(sk, start); sk, _ = c.Next() {
 		indexKey, rowKey, ok := splitNonUnique(sk)
 		if !ok {
-			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: CorruptIndexEntry}
+			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: corruptIndexEntry}
 		}
 		entries, judged := derived[string(rowKey)]
 		var h childHit
@@ -296,7 +222,7 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 			derived[string(rowKey)] = entries
 		}
 		if !slices.ContainsFunc(entries, func(e Entry) bool { return bytes.Equal(e.Key, indexKey) }) {
-			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexStale}
+			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: corruptIndexStale}
 		}
 		if judged || seen(d, rowKey) {
 			continue
@@ -310,12 +236,9 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 // derives for the via index.
 func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) string) (childHit, []Entry, error) {
 	d := cs.child
-	stored, _, ok, nested := d.rowAt(rows, rowKey)
+	stored, ok := seekExact(rows, rowKey)
 	if !ok {
-		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexDangling}
-	}
-	if nested {
-		return childHit{}, nil, d.undecodable(rowKey, fp(rowKey))
+		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: corruptIndexDangling}
 	}
 	h, err := d.hit(rowKey, stored, fp)
 	if err != nil {
@@ -328,96 +251,16 @@ func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) 
 // hit reads one child row of d: its key parsed and what its derived
 // structures read decoded afresh, each refusal its *CorruptError.
 func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, error) {
-	corrupt := func(what CorruptWhat) error {
+	corrupt := func(what string) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(key), What: what}
 	}
 	k, err := d.parse(bytes.Clone(key))
 	if err != nil {
-		return childHit{}, corrupt(CorruptRowKey)
+		return childHit{}, corrupt(corruptRowKey)
 	}
-	v, err := d.readDerived(value, false)
+	v, err := d.value(key, value, false)
 	if err != nil {
 		return childHit{}, d.undecodable(key, fp(key))
 	}
 	return childHit{k: k, v: v, key: key, value: value}, nil
-}
-
-func init() {
-	seam.DescribeCascade = func(c any) (seam.Declaration, bool) {
-		cs, ok := c.(*Cascade)
-		if !ok || cs == nil || cs.def == nil {
-			return seam.Declaration{}, false
-		}
-		d := cs.def
-		return seam.Declaration{
-			Schema: d.parent.ns.schema, Table: d.childTable, Parent: d.parentTable, Key: d.child.appendKey,
-			Name: d.qualified(), Revision: d.revision,
-		}, true
-	}
-	seam.CascadeOwner = func(c, k, v any) ([]byte, bool, error) {
-		cs, ok := c.(*Cascade)
-		if !ok || cs == nil || cs.def == nil {
-			return nil, false, fmt.Errorf("%w: %T is not a cascade", ErrMisuse, c)
-		}
-		return cs.def.ownerOf(k, v)
-	}
-	seam.CascadeChildren = func(r, c any, parent []byte) ([][]byte, error) {
-		cs, ok := c.(*Cascade)
-		rt, isRead := r.(*ReadTx)
-		if !ok || cs == nil || cs.def == nil || !isRead {
-			return nil, fmt.Errorf("%w: %T and %T are not a read transaction and a cascade", ErrMisuse, r, c)
-		}
-		return cs.def.childKeys(rt, parent)
-	}
-}
-
-// ownerOf calls the cascade's owner function for a child row and answers
-// the parent key it names, encoded; nil when it answers ok false, and
-// declared false when the cascade has no owner function.
-func (cs *cascadeDef) ownerOf(k, v any) (parent []byte, declared bool, err error) {
-	if cs.owner == nil && cs.ownerKey == nil {
-		return nil, false, nil
-	}
-	pe := catch(func() {
-		var pk any
-		var ok bool
-		if cs.owner != nil {
-			pk, ok, err = cs.owner(k, v)
-		} else {
-			pk, ok, err = cs.ownerKey(k)
-		}
-		if err == nil && ok {
-			parent = cs.parent.appendKey(pk)
-		}
-	})
-	switch {
-	case pe != nil:
-		return nil, false, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: pe}
-	case err != nil:
-		return nil, true, &CallbackError{Kind: CallbackOwner, Name: cs.qualified(), Err: err}
-	}
-	return parent, true, nil
-}
-
-// childKeys answers the encoded keys of the children the walk's first
-// level reaches from the encoded parent key in r.
-func (cs *cascadeDef) childKeys(r *ReadTx, parent []byte) ([][]byte, error) {
-	pk, err := cs.parent.parse(bytes.Clone(parent))
-	if err != nil {
-		return nil, fmt.Errorf("%w: cascade %s: the parent key does not parse", ErrMisuse, cs.qualified())
-	}
-	seen := map[string]bool{}
-	hits, err := cs.children(r.tx, r.fingerprint, parent, pk, func(_ *tableDef, key []byte) bool {
-		was := seen[string(key)]
-		seen[string(key)] = true
-		return was
-	})
-	if err != nil {
-		return nil, err
-	}
-	keys := make([][]byte, len(hits))
-	for i, h := range hits {
-		keys[i] = h.key
-	}
-	return keys, nil
 }

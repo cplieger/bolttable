@@ -1,3 +1,0 @@
-package sealedfree
-
-import _ "github.com/cplieger/bolttable/v2/internal/pathfree"

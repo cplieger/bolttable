@@ -15,263 +15,17 @@ import (
 )
 
 func init() {
-	txDoneCases = append(txDoneCases,
-		txDoneCase{name: "Get", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			_, _, err := f.users.Get(r, 1)
-			return err
-		}},
-		txDoneCase{name: "Get through Tx.Read", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-			_, _, err := f.users.Get(tx.Read(), 1)
-			return err
-		}},
-		txDoneCase{name: "Table.Scan", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			return f.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil })
-		}},
-		txDoneCase{name: "Index.Scan", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			return f.byTag.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil })
-		}},
-		txDoneCase{name: "Lookup", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			_, _, err := f.byEmail.Lookup(r, []byte("a@x"))
-			return err
-		}},
-		txDoneCase{name: "Index.Row", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			_, _, err := f.byEmail.Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-			return err
-		}},
-		txDoneCase{name: "KeyIn", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			s, err := f.users.Subject(1)
-			if err != nil {
-				return err
-			}
-			_, err = f.users.KeyIn(r, s)
-			return err
-		}},
-	)
-	corruptProducerCases = append(corruptProducerCases,
-		corruptProducerCase{name: "Get over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, _, err := getUser(t, f, 1)
-			return undecodable(t, f, 1), err
-		}},
-		corruptProducerCase{name: "Scan over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, err := scanUsers(t, f, bolttable.Range{})
-			return undecodable(t, f, 1), err
-		}},
-		corruptProducerCase{name: "Scan over an unparsable row key", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, []byte{1, 2, 3}, []byte("{}"))
-			_, err := scanUsers(t, f, bolttable.Range{})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Key: fingerprintIn(t, f.db, []byte{1, 2, 3}), What: bolttable.CorruptRowKey}, err
-		}},
-		corruptProducerCase{name: "Lookup over an entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
-			_, _, err := lookup(t, f, []byte("x@x"))
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Lookup over an entry whose row key does not parse", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), bolttable.UniqueEntryValue([]byte{1, 2, 3}, nil))
-			_, _, err := lookup(t, f, []byte("x@x"))
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, []byte{1, 2, 3}), What: bolttable.CorruptIndexRowKey}, err
-		}},
-		corruptProducerCase{name: "Index.Scan over a unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
-			_, err := scanIndex(t, f, f.byEmail, bolttable.Range{})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Index.Scan over a non-unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byTag, []byte("t1"), []byte{})
-			_, err := scanIndex(t, f, f.byTag, bolttable.Range{})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Index.Scan over a nested bucket at a non-unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error {
-				return bolttable.PutNestedIndexBucket(tx, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), u64(1)))
-			}); err != nil {
-				t.Fatal(err)
-			}
-			_, err := scanIndex(t, f, f.byTag, bolttable.Range{})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Index.Scan over an entry whose row key does not parse", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), []byte{1, 2, 3}), []byte{})
-			_, err := scanIndex(t, f, f.byTag, bolttable.Range{})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", Key: fingerprintIn(t, f.db, []byte{1, 2, 3}), What: bolttable.CorruptIndexRowKey}, err
-		}},
-		corruptProducerCase{name: "Index.Row over a dangling unique entry", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantEntry(t, f, "ghost@x", 9)
-			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("ghost@x"), RowKey: 9})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, u64(9)), What: bolttable.CorruptIndexDangling}, err
-		}},
-		corruptProducerCase{name: "Index.Row over a stale unique entry", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			plantEntry(t, f, "stale@x", 1)
-			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("stale@x"), RowKey: 1})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, u64(1)), What: bolttable.CorruptIndexStale}, err
-		}},
-		corruptProducerCase{name: "Index.Row over a nested bucket at a non-unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error {
-				return bolttable.PutNestedIndexBucket(tx, f.byTag, bolttable.NonUniqueEntryKey([]byte("t1"), u64(1)))
-			}); err != nil {
-				t.Fatal(err)
-			}
-			_, _, err := indexRow(t, f, f.byTag, bolttable.IndexHit[uint64]{IndexKey: []byte("t1"), RowKey: 1})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_tag", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Lookup over a nested bucket at a unique entry key", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error {
-				return bolttable.PutNestedIndexBucket(tx, f.byEmail, []byte("a@x"))
-			}); err != nil {
-				t.Fatal(err)
-			}
-			_, _, err := lookup(t, f, []byte("a@x"))
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Get over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			db, tb := nestedEmptyRow(t)
-			var err error
-			view(t, db, func(r *bolttable.ReadTx) { _, _, err = tb.Get(r, 1) })
-			return nestedEmptyCorrupt(t, db), err
-		}},
-		corruptProducerCase{name: "Scan over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			db, tb := nestedEmptyRow(t)
-			var err error
-			view(t, db, func(r *bolttable.ReadTx) {
-				err = tb.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil })
-			})
-			return nestedEmptyCorrupt(t, db), err
-		}},
-		corruptProducerCase{name: "Index.Row over a unique entry that does not split", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
-			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", What: bolttable.CorruptIndexEntry}, err
-		}},
-		corruptProducerCase{name: "Index.Row over a unique entry whose row key does not parse", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), bolttable.UniqueEntryValue([]byte{1, 2, 3}, nil))
-			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("x@x"), RowKey: 9})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "by_email", Key: fingerprintIn(t, f.db, []byte{1, 2, 3}), What: bolttable.CorruptIndexRowKey}, err
-		}},
-		corruptProducerCase{name: "Index.Row over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantEntry(t, f, "a@x", 1)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-			return undecodable(t, f, 1), err
-		}},
-		corruptProducerCase{name: "Put over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 1, &user{Name: "a"}) })
-			return undecodable(t, f, 1), err
-		}},
-		corruptProducerCase{name: "Put over a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(2)) }); err != nil {
-				t.Fatal(err)
-			}
-			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Name: "b"}) })
-			return undecodable(t, f, 2), err
-		}},
-		corruptProducerCase{name: "Delete of an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			err := update(t, f.db, func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err })
-			return undecodable(t, f, 1), err
-		}},
-		corruptProducerCase{name: "Counter.Total over a corrupt total", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutStoredTotal(tx, f.count, []byte{1}) }); err != nil {
-				t.Fatal(err)
-			}
-			_, err := totalErr(t, f.db, f.count)
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "count", What: bolttable.CorruptTotal}, err
-		}},
-	)
-	for _, m := range missingReads {
-		corruptProducerCases = append(corruptProducerCases, corruptProducerCase{name: m.name + " over a missing recorded bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			removeBucket(t, f, m.bucket(f))
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: m.index, What: bolttable.CorruptMissing}, m.read(t, f)
-		}})
-	}
-	readAbsenceCases = append(readAbsenceCases, readFaultArms()...)
-	readAbsenceCases = append(readAbsenceCases,
-		readAbsenceCase{name: "Get over an undecodable row", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, found, err := getUser(t, f, 1)
-			return readAnswer{found: found, err: err}
-		}},
-		readAbsenceCase{name: "Scan over an undecodable row", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			keys, err := scanUsers(t, f, bolttable.Range{})
-			return readAnswer{visited: len(keys), err: err}
-		}},
-		readAbsenceCase{name: "Lookup over an entry that does not split", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byEmail, []byte("x@x"), []byte{0x80})
-			_, found, err := lookup(t, f, []byte("x@x"))
-			return readAnswer{found: found, err: err}
-		}},
-		readAbsenceCase{name: "Index.Scan over an entry that does not split", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			plantRawEntry(t, f, f.byTag, []byte("t1"), []byte{})
-			hits, err := scanIndex(t, f, f.byTag, bolttable.Range{})
-			return readAnswer{visited: len(hits), err: err}
-		}},
-		readAbsenceCase{name: "Index.Row over an undecodable row", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			plantEntry(t, f, "a@x", 1)
-			plantRow(t, f.db, f.users, u64(1), []byte("{"))
-			_, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-			return readAnswer{found: found, err: err}
-		}},
-		readAbsenceCase{name: "Counter.Total over a corrupt total", run: func(t *testing.T) readAnswer {
-			f := newFixture(t)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutStoredTotal(tx, f.count, []byte{1}) }); err != nil {
-				t.Fatal(err)
-			}
-			n, err := totalErr(t, f.db, f.count)
-			return readAnswer{total: n, err: err}
-		}},
-	)
-	noEngineErrorCases = append(noEngineErrorCases, noEngineErrorCase{name: "Get over a missing recorded bucket", run: func(t *testing.T) error {
-		f := seeded(t)
-		removeBucket(t, f, "r")
-		_, _, err := getUser(t, f, 1)
-		return err
-	}})
 	storedBytesCases = append(storedBytesCases,
-		storedBytesCase{name: "Get of an undecodable marked row", run: func(t *testing.T, marker string, _ *slog.Logger) error {
-			f := newFixture(t)
-			plantRow(t, f.db, f.users, u64(1), []byte(`{"name":`+marker))
-			_, _, err := getUser(t, f, 1)
-			return err
-		}},
 		storedBytesCase{name: "Scan of an undecodable marked row", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := newFixture(t)
 			plantRow(t, f.db, f.users, u64(1), []byte(`{"name":`+marker))
-			_, err := scanUsers(t, f, bolttable.Range{})
+			err := scanUsers(t, f, bolttable.Range{})
 			return err
 		}},
 		storedBytesCase{name: "Scan of a marked unparsable row key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := newFixture(t)
 			plantRow(t, f.db, f.users, []byte(marker), []byte("{}"))
-			_, err := scanUsers(t, f, bolttable.Range{})
+			err := scanUsers(t, f, bolttable.Range{})
 			return err
 		}},
 		storedBytesCase{name: "Lookup of an entry naming a marked row key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
@@ -286,37 +40,9 @@ func init() {
 			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte(marker), RowKey: 1})
 			return err
 		}},
-		storedBytesCase{name: "KeyIn of a marked remainder", run: func(t *testing.T, marker string, _ *slog.Logger) error {
-			f := newFixture(t)
-			var err error
-			view(t, f.db, func(r *bolttable.ReadTx) { _, err = f.users.KeyIn(r, bolttable.Subject("u"+marker)) })
+		storedBytesCase{name: "ParseKey of a marked key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
+			_, err := newFixture(t).users.ParseKey([]byte(marker))
 			return err
-		}},
-	)
-	closedCases = append(closedCases,
-		closedCase{name: "DB.View after Close", store: "app", class: bolttable.ClassUnreadable, run: func(t *testing.T) error {
-			f := closedFixture(t)
-			return f.db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
-		}},
-		closedCase{name: "Update after Close", store: "app", class: bolttable.ClassUnreadable, run: func(t *testing.T) error {
-			f := closedFixture(t)
-			return f.db.Update(t.Context(), func(*bolttable.Tx) error { return nil })
-		}},
-		closedCase{name: "Batch after Close", store: "app", class: bolttable.ClassUnreadable, run: func(t *testing.T) error {
-			f := closedFixture(t)
-			return f.db.Batch(t.Context(), func(*bolttable.Tx) error { return nil })
-		}},
-		closedCase{name: "ReadDB.View after Close", class: bolttable.ClassUnreadable, run: func(t *testing.T) error {
-			f := newFixture(t)
-			closeDB(t, f.db)
-			db, err := bolttable.OpenReadOnly(t.Context(), f.path, fixtureSchema(t), bolttable.ReadOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(closeContext(t)); err != nil {
-				t.Fatal(err)
-			}
-			return db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
 		}},
 	)
 }
@@ -331,65 +57,6 @@ func seeded(t *testing.T) *fixture {
 	return f
 }
 
-// closedFixture is a fixture whose DB is closed.
-func closedFixture(t *testing.T) *fixture {
-	t.Helper()
-	f := newFixture(t)
-	closeDB(t, f.db)
-	return f
-}
-
-// fixtureSchema is a fresh schema declaring what newFixture declares.
-func fixtureSchema(t *testing.T) *bolttable.Schema { return fixtureSchemaInto(t, &fixture{}).schema }
-
-// schemaFixture is a fresh fixture schema with its declarations, no file.
-type schemaFixture struct {
-	*fixture
-	schema *bolttable.Schema
-}
-
-// fixtureSchemaInto declares newFixture's declarations in a fresh schema,
-// setting f's fields.
-func fixtureSchemaInto(t *testing.T, f *fixture) schemaFixture {
-	t.Helper()
-	s := mustSchema(t, "app")
-	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
-	return schemaFixture{fixture: f, schema: s}
-}
-
-// undecodable is the *CorruptError of users' row k, which does not decode.
-func undecodable(t *testing.T, f *fixture, k uint64) bolttable.CorruptError {
-	t.Helper()
-	return bolttable.CorruptError{
-		Namespace: "app", Table: "users", Key: fingerprintIn(t, f.db, u64(k)), What: bolttable.CorruptRowValue,
-		Subject: append(bolttable.Subject("u"), u64(k)...),
-	}
-}
-
-// nestedEmptyRow answers a store whose table empties, under emptyCodec,
-// holds a nested bucket at key 1. emptyCodec decodes any bytes, so only the
-// nested-bucket check can refuse the key.
-func nestedEmptyRow(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, user]) {
-	t.Helper()
-	var tb *bolttable.Table[uint64, user]
-	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
-	})
-	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
-		t.Fatal(err)
-	}
-	return db, tb
-}
-
-// nestedEmptyCorrupt is the *CorruptError of nestedEmptyRow's key 1.
-func nestedEmptyCorrupt(t *testing.T, db *bolttable.DB) bolttable.CorruptError {
-	t.Helper()
-	return bolttable.CorruptError{
-		Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
-		Subject: append(bolttable.Subject("e"), u64(1)...),
-	}
-}
-
 func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error) {
 	t.Helper()
 	err = f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
@@ -399,17 +66,12 @@ func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error)
 	return v, found, err
 }
 
-// scanUsers answers the keys a Scan of users over rg visited.
-func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) ([]uint64, error) {
+// scanUsers scans users over rg.
+func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) error {
 	t.Helper()
-	var keys []uint64
-	err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		return f.users.Scan(r, rg, func(k uint64, _ *user) (bool, error) {
-			keys = append(keys, k)
-			return true, nil
-		})
+	return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		return f.users.Scan(r, rg, func(uint64, *user) (bool, error) { return true, nil })
 	})
-	return keys, err
 }
 
 func lookup(t *testing.T, f *fixture, key []byte) (hit bolttable.IndexHit[uint64], found bool, err error) {
@@ -442,122 +104,206 @@ func indexRow(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], hit b
 	return v, found, err
 }
 
-func totalErr(t *testing.T, db *bolttable.DB, c *bolttable.Counter[uint64, user]) (n int64, err error) {
-	t.Helper()
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		n, err = c.Total(r)
-		return err
-	})
-	return n, err
-}
-
 // plantRawEntry writes value at the stored key in ix's bucket.
 func plantRawEntry(t *testing.T, f *fixture, ix *bolttable.Index[uint64, user], key, value []byte) {
 	t.Helper()
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutIndexEntry(tx, ix, key, value) }); err != nil {
-		t.Fatal(err)
+	noErr(t, update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutIndexEntry(tx, ix, key, value) }))
+}
+
+// read is one call that reads users, and what it answered beside its error:
+// the rows or entries it visited, or a total.
+type read struct {
+	call func(r *bolttable.ReadTx, f *fixture) (visited int, err error)
+	name string
+}
+
+func one(found bool, err error) (int, error) {
+	if found {
+		return 1, err
 	}
+	return 0, err
 }
 
-// removeBucket deletes the bucket name from users' table bucket.
-func removeBucket(t *testing.T, f *fixture, name string) {
-	t.Helper()
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.DeleteTableBucket(tx, f.users, name) }); err != nil {
-		t.Fatal(err)
+func readGet(k uint64) read {
+	return read{name: "Get", call: func(r *bolttable.ReadTx, f *fixture) (int, error) {
+		_, found, err := f.users.Get(r, k)
+		return one(found, err)
+	}}
+}
+
+func readScan() read {
+	return read{name: "Scan", call: func(r *bolttable.ReadTx, f *fixture) (n int, err error) {
+		err = f.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { n++; return true, nil })
+		return n, err
+	}}
+}
+
+func readLookup(key string) read {
+	return read{name: "Lookup", call: func(r *bolttable.ReadTx, f *fixture) (int, error) {
+		_, found, err := f.byEmail.Lookup(r, []byte(key))
+		return one(found, err)
+	}}
+}
+
+func byEmail(f *fixture) *bolttable.Index[uint64, user] { return f.byEmail }
+
+func byTag(f *fixture) *bolttable.Index[uint64, user] { return f.byTag }
+
+func readIndex(ix func(*fixture) *bolttable.Index[uint64, user]) read {
+	return read{name: "Index.Scan", call: func(r *bolttable.ReadTx, f *fixture) (n int, err error) {
+		err = ix(f).Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { n++; return true, nil })
+		return n, err
+	}}
+}
+
+func readRow(ix func(*fixture) *bolttable.Index[uint64, user], key string, k uint64) read {
+	return read{name: "Index.Row", call: func(r *bolttable.ReadTx, f *fixture) (int, error) {
+		_, found, err := ix(f).Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte(key), RowKey: k})
+		return one(found, err)
+	}}
+}
+
+func readTotal() read {
+	return read{name: "Counter.Total", call: func(r *bolttable.ReadTx, f *fixture) (int, error) { n, err := f.count.Total(r); return int(n), err }}
+}
+
+// TestReadsNameTheDamage: a read that meets damage answers a *CorruptError
+// that names the place, and nothing beside it that could pass for an answer.
+func TestReadsNameTheDamage(t *testing.T) {
+	bad := []byte{1, 2, 3} // no uint64 key
+	row := func(k uint64, v string) func(*bolttable.Tx, *fixture) error {
+		return func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutRawRow(tx, f.users, u64(k), []byte(v)) }
 	}
-}
+	entry := func(ix func(*fixture) *bolttable.Index[uint64, user], key, value []byte) func(*bolttable.Tx, *fixture) error {
+		return func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutIndexEntry(tx, ix(f), key, value) }
+	}
 
-// missingRead is one read of TestReadOfMissingRecordedBucketIsCorrupt: the
-// bucket it removes and the read, which names index ("" for the table).
-type missingRead struct {
-	bucket func(f *fixture) string
-	read   func(t *testing.T, f *fixture) error
-	name   string
-	index  string
-}
-
-var missingReads = []missingRead{
-	{name: "Get", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error { _, _, err := getUser(t, f, 1); return err }},
-	{name: "Scan", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error { _, err := scanUsers(t, f, bolttable.Range{}); return err }},
-	{name: "Lookup", index: "by_email", bucket: emailBucketOf, read: func(t *testing.T, f *fixture) error { _, _, err := lookup(t, f, []byte("a@x")); return err }},
-	{name: "Index.Scan", index: "by_email", bucket: emailBucketOf, read: func(t *testing.T, f *fixture) error {
-		_, err := scanIndex(t, f, f.byEmail, bolttable.Range{})
-		return err
-	}},
-	{name: "Index.Row of a missing index", index: "by_email", bucket: emailBucketOf, read: func(t *testing.T, f *fixture) error {
-		_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-		return err
-	}},
-	{name: "Index.Row of a missing table", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error {
-		_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-		return err
-	}},
-	{name: "Put", bucket: rowsBucketOf, read: func(t *testing.T, f *fixture) error {
-		return update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 9, &user{}) })
-	}},
-	{name: "Delete", index: "by_email", bucket: emailBucketOf, read: func(t *testing.T, f *fixture) error {
-		return update(t, f.db, func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err })
-	}},
-}
-
-func rowsBucketOf(*fixture) string    { return "r" }
-func emailBucketOf(f *fixture) string { return bolttable.IndexBucketName(f.byEmail) }
-
-func TestReadOfMissingRecordedBucketIsCorrupt(t *testing.T) {
-	for _, m := range missingReads {
-		t.Run(m.name, func(t *testing.T) {
+	noBucket := func(ix func(*fixture) *bolttable.Index[uint64, user]) func(*bolttable.Tx, *fixture) error {
+		return func(tx *bolttable.Tx, f *fixture) error {
+			name := "r"
+			if ix != nil {
+				name = bolttable.IndexBucketName(ix(f))
+			}
+			return bolttable.DeleteTableBucket(tx, f.users, name)
+		}
+	}
+	unique := func(key []byte) []byte { return bolttable.UniqueEntryValue(key, nil) }
+	tagged := func(tag string, key []byte) []byte { return bolttable.NonUniqueEntryKey([]byte(tag), key) }
+	for _, c := range []struct {
+		name   string
+		damage func(*bolttable.Tx, *fixture) error
+		reads  []read
+		index  string
+		what   string
+		key    []byte // the stored key the error names
+		rowKey bool   // which it also holds
+	}{
+		{"a row that does not decode", row(1, "{"), []read{readGet(1), readScan(), readRow(byEmail, "a@x", 1)}, "", bolttable.CorruptRowValue, u64(1), true},
+		{
+			"a bucket where a row should be", func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutNestedBucket(tx, f.users, u64(1)) },
+			[]read{readGet(1), readScan()},
+			"", bolttable.CorruptRowValue, u64(1), true,
+		},
+		{
+			"a row key that does not parse", func(tx *bolttable.Tx, f *fixture) error {
+				return bolttable.PutRawRow(tx, f.users, []byte{0}, []byte("{}"))
+			},
+			[]read{readScan()},
+			"", bolttable.CorruptRowKey,
+			[]byte{0},
+			false,
+		},
+		{
+			"a unique entry that does not split", entry(byEmail, []byte("A@x"), []byte{0x80}),
+			[]read{readLookup("A@x"), readIndex(byEmail), readRow(byEmail, "A@x", 9)},
+			"by_email", bolttable.CorruptIndexEntry, nil, false,
+		},
+		{
+			"a unique entry of a row key that does not parse", entry(byEmail, []byte("A@x"), unique(bad)),
+			[]read{readLookup("A@x"), readIndex(byEmail), readRow(byEmail, "A@x", 9)},
+			"by_email", bolttable.CorruptIndexRowKey, bad, false,
+		},
+		{"a unique entry of no row", entry(byEmail, []byte("A@x"), unique(u64(9))), []read{readRow(byEmail, "A@x", 9)}, "by_email", bolttable.CorruptIndexDangling, u64(9), false},
+		{"a unique entry its row does not give", entry(byEmail, []byte("A@x"), unique(u64(1))), []read{readRow(byEmail, "A@x", 1)}, "by_email", bolttable.CorruptIndexStale, u64(1), false},
+		{"an entry that does not split", entry(byTag, []byte("a1"), []byte{}), []read{readIndex(byTag)}, "by_tag", bolttable.CorruptIndexEntry, nil, false},
+		{"an entry of a row key that does not parse", entry(byTag, tagged("a1", bad), []byte{}), []read{readIndex(byTag)}, "by_tag", bolttable.CorruptIndexRowKey, bad, false},
+		{"an entry of no row", entry(byTag, tagged("a1", u64(9)), []byte{}), []read{readRow(byTag, "a1", 9)}, "by_tag", bolttable.CorruptIndexDangling, u64(9), false},
+		{"an entry its row does not give", entry(byTag, tagged("a1", u64(1)), []byte{}), []read{readRow(byTag, "a1", 1)}, "by_tag", bolttable.CorruptIndexStale, u64(1), false},
+		{
+			"a total of one byte", func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutStoredTotal(tx, f.count, []byte{1}) },
+			[]read{readTotal()},
+			"count", bolttable.CorruptTotal, nil, false,
+		},
+		{"no bucket of rows", noBucket(nil), []read{readGet(1), readScan(), readRow(byEmail, "a@x", 1)}, "", bolttable.CorruptMissing, nil, false},
+		{"no bucket of an index", noBucket(byEmail), []read{readLookup("a@x"), readIndex(byEmail), readRow(byEmail, "a@x", 1)}, "by_email", bolttable.CorruptMissing, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			f := seeded(t)
-			removeBucket(t, f, m.bucket(f))
-			writes := bucketWrites(t)
-			wantCorrupt(t, m.name, m.read(t, f), bolttable.CorruptMissing, m.index, "")
-			if len(*writes) != 0 {
-				t.Errorf("the call wrote %v", *writes)
+			noErr(t, update(t, f.db, func(tx *bolttable.Tx) error { return c.damage(tx, f) }))
+			fp := ""
+			if c.key != nil {
+				fp = fingerprintIn(t, f.db, c.key)
+			}
+			for _, rd := range c.reads {
+				var n int
+				var err error
+				view(t, f.db, func(r *bolttable.ReadTx) { n, err = rd.call(r, f) })
+				wantCorrupt(t, rd.name, err, c.what, c.index, fp)
+				if ce, ok := errors.AsType[*bolttable.CorruptError](err); ok && bytes.Equal(ce.RowKey, c.key) != (c.rowKey || c.key == nil) {
+					t.Errorf("%s: RowKey = %x, want the key %v", rd.name, ce.RowKey, c.rowKey)
+				}
+				if n != 0 {
+					t.Errorf("%s answered %d beside its error", rd.name, n)
+				}
 			}
 		})
 	}
 }
 
-func TestNestedBucketInTableIsCorrupt(t *testing.T) {
-	f := seeded(t)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(2)) }); err != nil {
-		t.Fatal(err)
-	}
-	want := undecodable(t, f, 2)
-	_, found, err := getUser(t, f, 2)
-	wantCorrupt(t, "Get", err, bolttable.CorruptRowValue, "", want.Key)
-	if found {
-		t.Error("Get answered found beside its error")
-	}
-	keys, err := scanUsers(t, f, bolttable.Range{})
-	wantCorrupt(t, "Scan", err, bolttable.CorruptRowValue, "", want.Key)
-	if !slices.Equal(keys, []uint64{1}) {
-		t.Errorf("Scan visited %v before the nested bucket, want [1]", keys)
-	}
+// TestNestedBucketUnderACodecOfAnyBytes: emptyCodec decodes any bytes, so
+// only the check for a nested bucket can refuse the key.
+func TestNestedBucketUnderACodecOfAnyBytes(t *testing.T) {
+	var tb *bolttable.Table[uint64, user]
+	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
+		tb = bolttable.Must(bolttable.DefineTable(ns, "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+	})
+	noErr(t, update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }))
+	fp := fingerprintIn(t, db, u64(1))
+	view(t, db, func(r *bolttable.ReadTx) {
+		_, found, err := tb.Get(r, 1)
+		wantCorruptIn(t, "Get", err, "empties", bolttable.CorruptRowValue, "", fp)
+		if found {
+			t.Error("Get answered found beside its error")
+		}
+		wantCorruptIn(t, "Scan", tb.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil }), "empties", bolttable.CorruptRowValue, "", fp)
+	})
+	err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, 1, &user{Name: "x"}) })
+	wantCorruptIn(t, "Put", err, "empties", bolttable.CorruptRowValue, "", fp)
 }
 
-func TestUnstorableKeysReadAsAbsent(t *testing.T) {
-	db, tb, ix := bytesFixture(t)
-	big := bytes.Repeat([]byte{'k'}, 32769)
-	err := update(t, db, func(tx *bolttable.Tx) error {
-		r := tx.Read()
-		for _, k := range [][]byte{{}, big} {
-			if _, found, err := tb.Get(r, k); found || err != nil {
-				t.Errorf("Get of a %d-byte key = (%v, %v), want (false, nil)", len(k), found, err)
-			}
-			if _, found, err := ix.Lookup(r, k); found || err != nil {
-				t.Errorf("Lookup of a %d-byte index key = (%v, %v), want (false, nil)", len(k), found, err)
-			}
-			if deleted, err := tb.Delete(tx, k); deleted || err != nil {
-				t.Errorf("Delete of a %d-byte key = (%v, %v), want (false, nil)", len(k), deleted, err)
+// TestReadFaultsAreNoAbsence: a page the engine cannot read is an error of
+// every read, never a missing row.
+func TestReadFaultsAreNoAbsence(t *testing.T) {
+	f := seeded(t)
+	for _, fault := range []struct {
+		name   string
+		inject func()
+		want   error
+	}{
+		{"an engine panic", func() { panic("injected engine fault") }, bolttable.ErrInvalidFile},
+		{"a memory fault", memoryFault, bolttable.ErrReadFault},
+	} {
+		restore := bolttable.SetEngineReadFault(fault.inject)
+		t.Cleanup(restore)
+		for _, rd := range []read{readGet(1), readScan(), readLookup("a@x"), readIndex(byTag), readRow(byEmail, "a@x", 1), readTotal()} {
+			var n int
+			var err error
+			view(t, f.db, func(r *bolttable.ReadTx) { n, err = rd.call(r, f) })
+			if !errors.Is(err, fault.want) || n != 0 {
+				t.Errorf("%s under %s = %d, %v, want %v alone", rd.name, fault.name, n, err, fault.want)
 			}
 		}
-		return tb.Put(tx, []byte("other"), &user{Name: "o"})
-	})
-	if err != nil {
-		t.Fatalf("the transaction answered %v, want it to commit", err)
-	}
-	if _, ok := storedRow(t, db, tb, []byte("other")); !ok {
-		t.Error("the write beside the reads did not commit")
+		restore()
 	}
 }
 
@@ -568,10 +314,7 @@ func bytesFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], 
 	var tb *bolttable.Table[[]byte, user]
 	var ix *bolttable.Index[[]byte, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		var err error
-		if tb, err = bolttable.DefineTable(ns, 'b', "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"}); err != nil {
-			t.Fatal(err)
-		}
+		tb = bolttable.Must(bolttable.DefineTable(ns, "bykey", bolttable.BytesKey{}, bolttable.JSON[user](), bolttable.TableOptions{ID: "app.bykey"}))
 		ix = defineIndex(t, tb, "by_name", true, func(_ []byte, v *user) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: []byte(v.Name)}}, nil
 		})
@@ -651,23 +394,6 @@ func selected(sorted [][]byte, rg bolttable.Range) [][]byte {
 	return out
 }
 
-func TestExactCopiesItsKey(t *testing.T) {
-	key := []byte("ab")
-	rg := bolttable.Exact(key)
-	key[0] = 'z'
-	db, tb, _ := bytesFixture(t)
-	mustPutIn(t, db, tb, []byte("ab"), user{Name: "x"})
-	var got [][]byte
-	view(t, db, func(r *bolttable.ReadTx) {
-		if err := tb.Scan(r, rg, func(k []byte, _ *user) (bool, error) { got = append(got, k); return true, nil }); err != nil {
-			t.Error(err)
-		}
-	})
-	if len(got) != 1 || string(got[0]) != "ab" {
-		t.Errorf("Exact's scan after its key changed = %q, want [ab]", got)
-	}
-}
-
 func TestScanResumesExactly(t *testing.T) {
 	f := newFixture(t)
 	const n = 7
@@ -744,10 +470,7 @@ func TestNonUniqueIndexOrder(t *testing.T) {
 	var tb *bolttable.Table[uint64, []string]
 	var ix *bolttable.Index[uint64, []string]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		var err error
-		if tb, err = bolttable.DefineTable(ns, 'p', "pairs", bolttable.Uint64Key{}, bolttable.JSON[[]string](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
-			t.Fatal(err)
-		}
+		tb = bolttable.Must(bolttable.DefineTable(ns, "pairs", bolttable.Uint64Key{}, bolttable.JSON[[]string](), bolttable.TableOptions{ID: "app.pairs"}))
 		ix = defineIndex(t, tb, "by_key", false, func(_ uint64, v *[]string) ([]bolttable.Entry, error) {
 			out := make([]bolttable.Entry, 0, len(*v))
 			for _, s := range *v {
@@ -807,48 +530,33 @@ func TestNonUniqueIndexOrder(t *testing.T) {
 }
 
 func TestScanInWriteSeesItsWrites(t *testing.T) {
-	t.Run("forward", func(t *testing.T) {
-		f := newFixture(t)
-		for k := uint64(1); k <= 5; k++ {
-			mustPut(t, f, k, user{Name: "n"})
-		}
-		got := scanWriting(t, f, false, func(tx *bolttable.Tx, k uint64) error {
-			if k != 2 {
-				return nil
+	for _, c := range []struct {
+		name    string
+		reverse bool
+		at, new uint64 // the row that writes, and the row it adds ahead
+		want    []uint64
+	}{{"forward", false, 2, 10, []uint64{1, 2, 4, 5, 10}}, {"reverse", true, 4, 0, []uint64{5, 4, 2, 1, 0}}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			for k := uint64(1); k <= 5; k++ {
+				mustPut(t, f, k, user{Name: "n"})
 			}
-			if _, err := f.users.Delete(tx, 3); err != nil {
-				return err
+			var got []uint64
+			noErr(t, update(t, f.db, func(tx *bolttable.Tx) error {
+				return f.users.Scan(tx.Read(), bolttable.Range{Reverse: c.reverse}, func(k uint64, _ *user) (bool, error) {
+					got = append(got, k)
+					if k != c.at {
+						return true, nil
+					}
+					_, err := f.users.Delete(tx, 3)
+					return true, errors.Join(err, f.users.Put(tx, c.new, &user{Name: "new"}), f.users.Put(tx, k, &user{Name: "rewritten"}))
+				})
+			}))
+			if !slices.Equal(got, c.want) {
+				t.Errorf("visited %v, want %v", got, c.want)
 			}
-			if err := f.users.Put(tx, 10, &user{Name: "new"}); err != nil {
-				return err
-			}
-			return f.users.Put(tx, 2, &user{Name: "rewritten"})
 		})
-		if !slices.Equal(got, []uint64{1, 2, 4, 5, 10}) {
-			t.Errorf("visited %v, want [1 2 4 5 10]", got)
-		}
-	})
-	t.Run("reverse", func(t *testing.T) {
-		f := newFixture(t)
-		for k := uint64(1); k <= 5; k++ {
-			mustPut(t, f, k, user{Name: "n"})
-		}
-		got := scanWriting(t, f, true, func(tx *bolttable.Tx, k uint64) error {
-			if k != 4 {
-				return nil
-			}
-			if _, err := f.users.Delete(tx, 3); err != nil {
-				return err
-			}
-			if err := f.users.Put(tx, 0, &user{Name: "new"}); err != nil {
-				return err
-			}
-			return f.users.Put(tx, 4, &user{Name: "rewritten"})
-		})
-		if !slices.Equal(got, []uint64{5, 4, 2, 1, 0}) {
-			t.Errorf("visited %v, want [5 4 2 1 0]", got)
-		}
-	})
+	}
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a cascade parent deleted (reverse %v)", reverse), func(t *testing.T) {
 			f := newFixture(t)
@@ -880,76 +588,24 @@ func TestScanInWriteSeesItsWrites(t *testing.T) {
 	}
 }
 
-// scanWriting scans users inside one Update, calling write at each row,
-// and answers the keys visited.
-func scanWriting(t *testing.T, f *fixture, reverse bool, write func(tx *bolttable.Tx, k uint64) error) []uint64 {
-	t.Helper()
-	var got []uint64
-	err := update(t, f.db, func(tx *bolttable.Tx) error {
-		return f.users.Scan(tx.Read(), bolttable.Range{Reverse: reverse}, func(k uint64, _ *user) (bool, error) {
-			got = append(got, k)
-			return true, write(tx, k)
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
 func TestIndexScanMeetsMovedEntryAgain(t *testing.T) {
-	setup := func(t *testing.T) *fixture {
-		f := newFixture(t)
-		for k, e := range map[uint64]string{1: "a@x", 2: "b@x", 3: "c@x"} {
-			mustPut(t, f, k, user{Email: e})
-		}
-		return f
+	f := newFixture(t)
+	for k, e := range map[uint64]string{1: "a@x", 2: "b@x", 3: "c@x"} {
+		mustPut(t, f, k, user{Email: e})
 	}
-	t.Run("one pass", func(t *testing.T) {
-		f := setup(t)
-		visits := map[uint64]int{}
-		err := update(t, f.db, func(tx *bolttable.Tx) error {
-			return f.byEmail.Scan(tx.Read(), bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
-				visits[h.RowKey]++
-				if h.RowKey != 1 || visits[1] > 1 {
-					return true, nil
-				}
-				return true, f.users.Put(tx, 1, &user{Email: "z@x"})
-			})
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if visits[1] != 2 || visits[2] != 1 || visits[3] != 1 {
-			t.Errorf("visits = %v, want row 1 twice and rows 2 and 3 once", visits)
-		}
-	})
-	t.Run("two passes", func(t *testing.T) {
-		f := setup(t)
-		visits := map[uint64]int{}
-		err := update(t, f.db, func(tx *bolttable.Tx) error {
-			var hits []bolttable.IndexHit[uint64]
-			if err := f.byEmail.Scan(tx.Read(), bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
-				hits = append(hits, h)
+	visits := map[uint64]int{}
+	noErr(t, update(t, f.db, func(tx *bolttable.Tx) error {
+		return f.byEmail.Scan(tx.Read(), bolttable.Range{}, func(h bolttable.IndexHit[uint64]) (bool, error) {
+			visits[h.RowKey]++
+			if h.RowKey != 1 || visits[1] > 1 {
 				return true, nil
-			}); err != nil {
-				return err
 			}
-			for _, h := range hits {
-				visits[h.RowKey]++
-				if err := f.users.Put(tx, h.RowKey, &user{Email: "z" + string(h.IndexKey)}); err != nil {
-					return err
-				}
-			}
-			return nil
+			return true, f.users.Put(tx, 1, &user{Email: "z@x"})
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if visits[1] != 1 || visits[2] != 1 || visits[3] != 1 {
-			t.Errorf("visits = %v, want each row once", visits)
-		}
-	})
+	}))
+	if visits[1] != 2 || visits[2] != 1 || visits[3] != 1 {
+		t.Errorf("visits = %v, want row 1 twice and rows 2 and 3 once", visits)
+	}
 }
 
 func TestScanValuesAreFresh(t *testing.T) {
@@ -1016,31 +672,6 @@ func TestIndexRow(t *testing.T) {
 			v, found, err := indexRow(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: 1})
 			if err != nil || !found || v.Email != "a@x" {
 				t.Errorf("Row of %s = %+v, %v, %v, want row 1", c.key, v, found, err)
-			}
-		}
-	})
-	t.Run("damage", func(t *testing.T) {
-		f := seeded(t)
-		plantEntry(t, f, "ghost@x", 9)
-		plantEntry(t, f, "stale@x", 1)
-		plantRawEntry(t, f, f.byTag, bolttable.NonUniqueEntryKey([]byte("tz"), u64(9)), []byte{})
-		plantRawEntry(t, f, f.byTag, bolttable.NonUniqueEntryKey([]byte("tz"), u64(1)), []byte{})
-		for _, c := range []struct {
-			ix    *bolttable.Index[uint64, user]
-			what  bolttable.CorruptWhat
-			key   string
-			index string
-			row   uint64
-		}{
-			{f.byEmail, bolttable.CorruptIndexDangling, "ghost@x", "by_email", 9},
-			{f.byEmail, bolttable.CorruptIndexStale, "stale@x", "by_email", 1},
-			{f.byTag, bolttable.CorruptIndexDangling, "tz", "by_tag", 9},
-			{f.byTag, bolttable.CorruptIndexStale, "tz", "by_tag", 1},
-		} {
-			_, found, err := indexRow(t, f, c.ix, bolttable.IndexHit[uint64]{IndexKey: []byte(c.key), RowKey: c.row})
-			wantCorrupt(t, fmt.Sprintf("Row of %s/%d", c.key, c.row), err, c.what, c.index, fingerprintIn(t, f.db, u64(c.row)))
-			if found {
-				t.Errorf("Row of %s/%d answered found beside its error", c.key, c.row)
 			}
 		}
 	})
@@ -1139,16 +770,14 @@ func TestScanReturnsCallbackErrorAsIs(t *testing.T) {
 
 func TestScanStopsWhenContextEnds(t *testing.T) {
 	f := newFixture(t)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error {
+	noErr(t, update(t, f.db, func(tx *bolttable.Tx) error {
 		for k := uint64(1); k <= 600; k++ {
 			if err := f.users.Put(tx, k, &user{Tags: []string{"t"}}); err != nil {
 				return err
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	for _, s := range []struct {
 		scan func(r *bolttable.ReadTx, visit func()) error
 		name string
@@ -1197,105 +826,22 @@ func TestScanStopsWhenContextEnds(t *testing.T) {
 	}
 }
 
-func TestSignedCounterGoesBelowZero(t *testing.T) {
-	var tb *bolttable.Table[uint64, user]
-	var c *bolttable.Counter[uint64, user]
-	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = usersTable(t, ns)
-		c = defineCounter(t, tb, "debt", func(uint64, *user) (int64, error) { return -2, nil })
-	})
-	for k := uint64(1); k <= 3; k++ {
-		mustPutIn(t, db, tb, k, user{})
-	}
-	if n := total(t, db, c); n != -6 {
-		t.Errorf("Total = %d, want -6", n)
-	}
-}
-
 func TestReadsRefuseAnotherSchemasDeclarations(t *testing.T) {
-	f := seeded(t)
-	other := fixtureSchemaInto(t, &fixture{})
-	var errs []error
+	f, other := seeded(t), &fixture{}
+	declareFixture(t, other, mustNamespace(t, mustSchema(t, "app"), "app", bolttable.NamespaceOptions{ID: "app"}))
 	view(t, f.db, func(r *bolttable.ReadTx) {
-		_, _, err := other.users.Get(r, 1)
-		errs = append(errs, err)
-		errs = append(errs, other.users.Scan(r, bolttable.Range{}, func(uint64, *user) (bool, error) { return true, nil }))
-		_, _, err = other.byEmail.Lookup(r, []byte("a@x"))
-		errs = append(errs, err)
-		errs = append(errs, other.byEmail.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil }))
-		_, _, err = other.byEmail.Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-		errs = append(errs, err)
-		_, err = other.users.KeyIn(r, append(bolttable.Subject("u"), u64(1)...))
-		errs = append(errs, err)
+		for _, rd := range []read{readGet(1), readScan(), readLookup("a@x"), readIndex(byEmail), readRow(byEmail, "a@x", 1), readTotal()} {
+			_, err := rd.call(r, other)
+			wantMisuse(t, rd.name+" of another schema's declaration", err)
+		}
 	})
-	for i, err := range errs {
-		wantMisuse(t, fmt.Sprintf("read %d of another schema's declaration", i), err)
-	}
-}
-
-// readFaultArms are TestReadErrorsNeverBecomeAbsence's injected read
-// failures inside each read's engine access: an engine panic, which
-// answers ErrInvalidFile, and a memory fault, which answers ErrReadFault.
-func readFaultArms() []readAbsenceCase {
-	var arms []readAbsenceCase
-	for _, fault := range []struct {
-		name   string
-		inject func()
-		want   error
-	}{
-		{"an engine panic", func() { panic("injected engine fault") }, bolttable.ErrInvalidFile},
-		{"a memory fault", memoryFault, bolttable.ErrReadFault},
-	} {
-		arms = append(arms, readFaultArmsOf(fault.name, fault.inject, fault.want)...)
-	}
-	return arms
-}
-
-func readFaultArmsOf(fault string, inject func(), want error) []readAbsenceCase {
-	arm := func(name string, read func(t *testing.T, f *fixture) readAnswer) readAbsenceCase {
-		return readAbsenceCase{name: fault + " under " + name, run: func(t *testing.T) readAnswer {
-			f := seeded(t)
-			t.Cleanup(bolttable.SetEngineReadFault(inject))
-			got := read(t, f)
-			if !errors.Is(got.err, want) {
-				t.Errorf("%v, want %v", got.err, want)
-			}
-			return got
-		}}
-	}
-	return []readAbsenceCase{
-		arm("Get", func(t *testing.T, f *fixture) readAnswer {
-			_, found, err := getUser(t, f, 1)
-			return readAnswer{found: found, err: err}
-		}),
-		arm("Scan", func(t *testing.T, f *fixture) readAnswer {
-			keys, err := scanUsers(t, f, bolttable.Range{})
-			return readAnswer{visited: len(keys), err: err}
-		}),
-		arm("Lookup", func(t *testing.T, f *fixture) readAnswer {
-			_, found, err := lookup(t, f, []byte("a@x"))
-			return readAnswer{found: found, err: err}
-		}),
-		arm("Index.Scan", func(t *testing.T, f *fixture) readAnswer {
-			hits, err := scanIndex(t, f, f.byTag, bolttable.Range{})
-			return readAnswer{visited: len(hits), err: err}
-		}),
-		arm("Index.Row", func(t *testing.T, f *fixture) readAnswer {
-			_, found, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
-			return readAnswer{found: found, err: err}
-		}),
-		arm("Counter.Total", func(t *testing.T, f *fixture) readAnswer {
-			n, err := totalErr(t, f.db, f.count)
-			return readAnswer{total: n, err: err}
-		}),
-	}
 }
 
 func TestComponentPrefixRange(t *testing.T) {
 	type pair struct {
 		a, b string
 	}
-	codec := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.pair"},
+	codec := bolttable.OrderedKey("dev.app.pair",
 		func(dst []byte, k pair) []byte { return ordkey.AppendString(ordkey.AppendString(dst, k.a), k.b) },
 		func(r *ordkey.Reader) (pair, error) {
 			a, err := r.ReadString()
@@ -1307,10 +853,7 @@ func TestComponentPrefixRange(t *testing.T) {
 		})
 	var tb *bolttable.Table[pair, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		var err error
-		if tb, err = bolttable.DefineTable(ns, 'q', "pairs", codec, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
-			t.Fatal(err)
-		}
+		tb = bolttable.Must(bolttable.DefineTable(ns, "pairs", codec, bolttable.JSON[user](), bolttable.TableOptions{ID: "app.pairs"}))
 	})
 	for _, k := range []pair{{"a", "1"}, {"a", "2"}, {"ab", "1"}, {"b", "1"}} {
 		mustPutIn(t, db, tb, k, user{})

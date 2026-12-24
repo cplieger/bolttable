@@ -6,59 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-func init() {
-	corruptProducerCases = append(corruptProducerCases,
-		corruptProducerCase{name: "Put colliding with a unique holder that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantEntry(t, f, "k@x", 9)
-			plantRow(t, f.db, f.users, u64(9), []byte("{"))
-			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Email: "k@x"}) })
-			return undecodable(t, f, 9), err
-		}},
-		corruptProducerCase{name: "Put colliding with a unique holder at a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := newFixture(t)
-			plantEntry(t, f, "k@x", 9)
-			if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(9)) }); err != nil {
-				t.Fatal(err)
-			}
-			err := update(t, f.db, func(tx *bolttable.Tx) error { return f.users.Put(tx, 2, &user{Email: "k@x"}) })
-			return undecodable(t, f, 9), err
-		}},
-		corruptProducerCase{name: "Put over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			var tb *bolttable.Table[uint64, user]
-			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-				tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
-			})
-			if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
-				t.Fatal(err)
-			}
-			err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, 1, &user{Name: "x"}) })
-			return bolttable.CorruptError{
-				Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
-				Subject: append(bolttable.Subject("e"), u64(1)...),
-			}, err
-		}},
-	)
-}
-
 // faultCodec is JSON that refuses to encode a user named "codec-error".
 type faultCodec struct{}
 
 var errCodecRefuses = errors.New("codec refuses")
 
-func (faultCodec) Format() string   { return "dev.app.fault" }
-func (faultCodec) Revision() string { return "1" }
+func (faultCodec) Format() string { return "dev.app.fault" }
+
 func (faultCodec) Append(dst []byte, v *user) ([]byte, error) {
 	if v.Name == "codec-error" {
 		return nil, errCodecRefuses
@@ -66,20 +29,16 @@ func (faultCodec) Append(dst []byte, v *user) ([]byte, error) {
 	b, err := json.Marshal(v)
 	return append(dst, b...), err
 }
+
 func (faultCodec) Decode(b []byte, v *user) error { return json.Unmarshal(b, v) }
+
 func (faultCodec) Schema() bolttable.Descriptor {
 	return bolttable.Must(bolttable.OpaqueDescriptor("dev.app.fault"))
 }
 
-var errIndexRefuses = errors.New("index refuses")
-
-// faultEntries indexes a user's email, and fails for the names
-// "index-error" and "index-panic".
+// faultEntries indexes a user's email, and panics for "index-panic".
 func faultEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
-	switch v.Name {
-	case "index-error":
-		return nil, errIndexRefuses
-	case "index-panic":
+	if v.Name == "index-panic" {
 		panic("index panic")
 	}
 	if v.Email == "" {
@@ -91,13 +50,11 @@ func faultEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 var errWeightRefuses = errors.New("weight refuses")
 
 // faultWeight is 1 a row, math.MaxInt64 for a user named "huge", and
-// fails for "counter-error" and "counter-panic".
+// fails for "counter-error".
 func faultWeight(_ uint64, v *user) (int64, error) {
 	switch v.Name {
 	case "counter-error":
 		return 0, errWeightRefuses
-	case "counter-panic":
-		panic("weight panic")
 	case "huge":
 		return math.MaxInt64, nil
 	}
@@ -120,32 +77,23 @@ func newPoisonStore(t *testing.T) *poisonStore {
 	t.Helper()
 	s := &poisonStore{}
 	s.db, _ = createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		var err error
-		if s.users, err = bolttable.DefineTable(ns, 'u', "users", bolttable.Uint64Key{}, bolttable.Codec[user](faultCodec{}), bolttable.TableOptions{ID: "app.users"}); err != nil {
-			t.Fatal(err)
-		}
+		s.users = bolttable.Must(bolttable.DefineTable(ns, "users", bolttable.Uint64Key{}, bolttable.Codec[user](faultCodec{}), bolttable.TableOptions{ID: "app.users"}))
 		s.byEmail = defineIndex(t, s.users, "by_email", true, faultEntries)
 		defineCounter(t, s.users, "weight", faultWeight)
-		if s.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
-			t.Fatal(err)
-		}
-		_, err = bolttable.DefineCascadePrefix(s.users, s.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
-		mustCascade(t, err)
+		s.notes = bolttable.Must(bolttable.DefineTable(ns, "notes", bolttable.BytesKey{}, bolttable.JSON[user](), bolttable.TableOptions{ID: "app.notes"}))
+		noErr(t, bolttable.DefineCascadePrefix(s.users, s.notes, "notes", u64))
 	})
 	other := mustSchema(t, "other")
 	s.foreign = usersTable(t, mustNamespace(t, other, "app", bolttable.NamespaceOptions{ID: "app"}))
-	if err := update(t, s.db, func(tx *bolttable.Tx) error {
+	noErr(t, update(t, s.db, func(tx *bolttable.Tx) error {
 		return s.users.Put(tx, 1, &user{Email: "a@x", Name: "a"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return s
 }
 
 // poisonCase is one arm of TestPoisoningMatrix: setup prepares the store
 // in a committed write of its own, and fault makes the mutation that
-// faults inside the function under test. A unit that adds a fault
-// appends its arm from its own test file's init function.
+// faults inside the function under test.
 type poisonCase struct {
 	setup func(t *testing.T, s *poisonStore)
 	fault func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error
@@ -162,7 +110,7 @@ func wantIs(target error) func(t *testing.T, err error) {
 	}
 }
 
-func wantCallback(kind bolttable.CallbackKind) func(t *testing.T, err error) {
+func wantCallback(kind string) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
 		if ce, ok := errors.AsType[*bolttable.CallbackError](err); !ok || ce.Kind != kind {
@@ -171,7 +119,7 @@ func wantCallback(kind bolttable.CallbackKind) func(t *testing.T, err error) {
 	}
 }
 
-func wantCorruptWhat(what bolttable.CorruptWhat) func(t *testing.T, err error) {
+func wantCorruptWhat(what string) func(t *testing.T, err error) {
 	return func(t *testing.T, err error) {
 		t.Helper()
 		if ce, ok := errors.AsType[*bolttable.CorruptError](err); !ok || ce.What != what {
@@ -182,9 +130,7 @@ func wantCorruptWhat(what bolttable.CorruptWhat) func(t *testing.T, err error) {
 
 func rawUser(t *testing.T, s *poisonStore, key []byte, ref bolttable.TableRef) {
 	t.Helper()
-	if err := update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, ref, key, []byte("{not json")) }); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, ref, key, []byte("{not json")) }))
 }
 
 var poisonCases = []poisonCase{
@@ -201,17 +147,11 @@ var poisonCases = []poisonCase{
 			t.Errorf("fault = %v, want ErrMisuse wrapping the codec's error", err)
 		}
 	}},
-	{name: "an index error", want: wantCallback(bolttable.CallbackIndex), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.Put(tx, 2, &user{Name: "index-error"})
-	}},
 	{name: "an index panic", want: wantCallback(bolttable.CallbackIndex), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.users.Put(tx, 2, &user{Name: "index-panic"})
 	}},
 	{name: "a counter error", want: wantCallback(bolttable.CallbackCounter), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.users.Put(tx, 2, &user{Name: "counter-error"})
-	}},
-	{name: "a counter panic", want: wantCallback(bolttable.CallbackCounter), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.Put(tx, 2, &user{Name: "counter-panic"})
 	}},
 	{
 		name: "a corrupt old row", want: wantCorruptWhat(bolttable.CorruptRowValue),
@@ -223,9 +163,7 @@ var poisonCases = []poisonCase{
 	{
 		name: "a nested bucket at the row's key", want: wantCorruptWhat(bolttable.CorruptRowValue),
 		setup: func(t *testing.T, s *poisonStore) {
-			if err := update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, s.users, u64(7)) }); err != nil {
-				t.Fatal(err)
-			}
+			noErr(t, update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, s.users, u64(7)) }))
 		},
 		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 			return s.users.Put(tx, 7, &user{Name: "g"})
@@ -239,6 +177,44 @@ var poisonCases = []poisonCase{
 			return err
 		},
 	},
+	{
+		name: "a unique holder that does not decode", want: wantCorruptWhat(bolttable.CorruptRowValue),
+		setup: func(t *testing.T, s *poisonStore) {
+			rawUser(t, s, u64(9), s.users)
+			plantHolder(t, s)
+		},
+		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Put(tx, 2, &user{Email: "k@x"})
+		},
+	},
+	{
+		name: "a unique holder that is a nested bucket", want: wantCorruptWhat(bolttable.CorruptRowValue),
+		setup: func(t *testing.T, s *poisonStore) {
+			noErr(t, update(t, s.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, s.users, u64(9)) }))
+			plantHolder(t, s)
+		},
+		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Put(tx, 2, &user{Email: "k@x"})
+		},
+	},
+	{
+		name: "NextID at the top", want: wantIs(bolttable.ErrSequenceExhausted),
+		setup: func(t *testing.T, s *poisonStore) { mustPutIn(t, s.db, s.users, math.MaxUint64, user{Name: "top"}) },
+		fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error { _, err := s.users.NextID(tx); return err },
+	},
+	{name: "NextID of a table of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+		_, err := s.foreign.NextID(tx)
+		return err
+	}},
+	{name: "a sequence write the engine refuses", want: wantIs(bolttable.ErrInternal), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
+		defer bolttable.SetBucketWriteFault(1, bolterrors.ErrTxNotWritable)()
+		_, err := s.users.NextID(tx)
+		return err
+	}},
+	{name: "a nil AfterCommit", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, _ *poisonStore, tx *bolttable.Tx) error { return tx.AfterCommit(nil) }},
+	{name: "Filled of a namespace of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, _ *poisonStore, tx *bolttable.Tx) error {
+		return tx.Filled(new(bolttable.Namespace))
+	}},
 	{name: "ErrEmptyKey", want: wantIs(bolttable.ErrEmptyKey), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		return s.notes.Put(tx, nil, &user{Name: "n"})
 	}},
@@ -262,10 +238,6 @@ var poisonCases = []poisonCase{
 	}},
 	{name: "an engine error at stage 8 after the row's write", want: wantIs(bolttable.ErrInternal), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrTxNotWritable)()
-		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
-	}},
-	{name: "a damaged structure at stage 8", want: wantCorruptWhat(bolttable.CorruptIndexEntry), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrIncompatibleValue)()
 		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
 	}},
 }
@@ -322,45 +294,16 @@ func TestPoisoningMatrix(t *testing.T) {
 	}
 }
 
-// laterMutation is one arm of TestLaterMutationsAnswerThePoison: a
-// mutation called on a poisoned transaction. A unit that adds a mutation
-// appends its arm from its own test file's init function.
-type laterMutation struct {
-	call func(s *poisonStore, tx *bolttable.Tx) error
-	name string
-}
-
-var laterMutations = []laterMutation{
-	{name: "Put", call: func(s *poisonStore, tx *bolttable.Tx) error { return s.users.Put(tx, 3, &user{Name: "c"}) }},
-	{name: "Insert", call: func(s *poisonStore, tx *bolttable.Tx) error { return s.users.Insert(tx, 3, &user{Name: "c"}) }},
-	{name: "UpdateExisting", call: func(s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.UpdateExisting(tx, 1, &user{Name: "c"})
-	}},
-	{name: "Delete", call: func(s *poisonStore, tx *bolttable.Tx) error {
-		_, err := s.users.Delete(tx, 1)
-		return err
-	}},
-}
-
 func TestLaterMutationsAnswerThePoison(t *testing.T) {
-	for _, m := range laterMutations {
-		t.Run(m.name, func(t *testing.T) {
-			s := newPoisonStore(t)
-			_ = update(t, s.db, func(tx *bolttable.Tx) error {
-				fault := s.users.Put(tx, 2, nil)
-				var writes []string
-				restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
-				t.Cleanup(restore)
-				err := m.call(s, tx)
-				restore()
-				if err != fault { //nolint:errorlint // the identical error value
-					t.Errorf("%s = %v, want the identical fault %v", m.name, err, fault)
-				}
-				if len(writes) != 0 {
-					t.Errorf("%s wrote buckets %q on a poisoned transaction", m.name, writes)
-				}
-				return nil
-			})
+	for _, m := range mutations {
+		f := seeded(t)
+		_ = update(t, f.db, func(tx *bolttable.Tx) error {
+			fault := f.users.Put(tx, 2, nil)
+			writes := bucketWrites(t)
+			if err := m.call(f, tx); err != fault || len(*writes) != 0 { //nolint:errorlint // the identical error value
+				t.Errorf("%s on a poisoned transaction = %v and wrote %q, want the identical fault %v", m.name, err, *writes, fault)
+			}
+			return nil
 		})
 	}
 }
@@ -368,9 +311,7 @@ func TestLaterMutationsAnswerThePoison(t *testing.T) {
 func TestReadsWorkWhenPoisoned(t *testing.T) {
 	s := newPoisonStore(t)
 	_ = update(t, s.db, func(tx *bolttable.Tx) error {
-		if err := s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"}); err != nil {
-			t.Fatal(err)
-		}
+		noErr(t, s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"}))
 		before := bolttable.IndexStored(tx.Read(), s.byEmail)
 		err := s.users.Put(tx, 8, &user{Email: "h@x", Name: "huge"})
 		if !errors.Is(err, bolttable.ErrCounterRange) || tx.Err() != err { //nolint:errorlint // Tx.Err is the identical fault
@@ -392,40 +333,29 @@ func TestReadsWorkWhenPoisoned(t *testing.T) {
 		if after := bolttable.IndexStored(tx.Read(), s.byEmail); len(after) != len(before) {
 			t.Errorf("by_email holds %d entries after the fault, %d before", len(after), len(before))
 		}
-		if _, err := tx.Read().Declarations(); err != nil {
-			t.Errorf("Declarations on a poisoned transaction = %v, want an answer", err)
-		}
 		return nil
 	})
 }
 
-// cleanRefusal is one arm of TestCleanRefusalsLeaveNoTrace: refuse makes
-// a call that answers a clean refusal, which match checks. A unit that
-// adds a clean refusal appends its arm from its own test file's init
-// function.
-type cleanRefusal struct {
-	refuse func(s *poisonStore, tx *bolttable.Tx) error
-	match  func(err error) bool
-	name   string
-}
-
-var cleanRefusals = []cleanRefusal{
-	{name: "*ConflictError", refuse: func(s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.Put(tx, 4, &user{Email: "a@x", Name: "d"})
-	}, match: func(err error) bool {
-		_, ok := errors.AsType[*bolttable.ConflictError](err)
-		return ok && errors.Is(err, bolttable.ErrConflict)
-	}},
-	{name: "ErrExists", refuse: func(s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.Insert(tx, 1, &user{Email: "z@x", Name: "z"})
-	}, match: func(err error) bool { return errors.Is(err, bolttable.ErrExists) }},
-	{name: "ErrNotFound", refuse: func(s *poisonStore, tx *bolttable.Tx) error {
-		return s.users.UpdateExisting(tx, 4, &user{Email: "z@x", Name: "z"})
-	}, match: func(err error) bool { return errors.Is(err, bolttable.ErrNotFound) }},
-}
-
 func TestCleanRefusalsLeaveNoTrace(t *testing.T) {
-	for _, c := range cleanRefusals {
+	for _, c := range []struct {
+		refuse func(s *poisonStore, tx *bolttable.Tx) error
+		want   error
+		name   string
+	}{
+		{name: "a Put colliding with a unique key", want: bolttable.ErrConflict, refuse: func(s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Put(tx, 4, &user{Email: "a@x", Name: "d"})
+		}},
+		{name: "an Insert colliding with a unique key", want: bolttable.ErrConflict, refuse: func(s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Insert(tx, 4, &user{Email: "a@x", Name: "d"})
+		}},
+		{name: "an Insert over a row", want: bolttable.ErrExists, refuse: func(s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.Insert(tx, 1, &user{Email: "z@x", Name: "z"})
+		}},
+		{name: "an UpdateExisting of no row", want: bolttable.ErrNotFound, refuse: func(s *poisonStore, tx *bolttable.Tx) error {
+			return s.users.UpdateExisting(tx, 4, &user{Email: "z@x", Name: "z"})
+		}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newPoisonStore(t)
 			var refusal error
@@ -443,11 +373,14 @@ func TestCleanRefusalsLeaveNoTrace(t *testing.T) {
 				}
 				return s.users.Put(tx, 5, &user{Email: "e@x", Name: "e"})
 			})
-			if !c.match(refusal) {
-				t.Fatalf("the call answered %v, want its clean refusal", refusal)
+			if !errors.Is(refusal, c.want) || !strings.Contains(refusal.Error(), "app.users") {
+				t.Fatalf("the call answered %v, want %v naming app.users", refusal, c.want)
 			}
 			if err != nil {
 				t.Fatalf("the transaction = %v, want its other write to commit", err)
+			}
+			if _, ok := storedRow(t, s.db, s.users, u64(4)); ok {
+				t.Error("the refused row is stored")
 			}
 			if _, ok := storedRow(t, s.db, s.users, u64(5)); !ok {
 				t.Error("the transaction's other write did not commit")
@@ -526,66 +459,10 @@ func TestPoisonOutranksContextEnd(t *testing.T) {
 	}
 }
 
-// TestNilTxAnswersTxDone makes each mutation on a nil *Tx, an app's
-// programming error, which answers ErrTxDone as a read on a nil *ReadTx
-// does.
-func TestNilTxAnswersTxDone(t *testing.T) {
-	f := newFixture(t)
-	var tx *bolttable.Tx
-	for _, c := range []struct {
-		call func() error
-		name string
-	}{
-		{name: "Put", call: func() error { return f.users.Put(tx, 1, &user{Name: "a"}) }},
-		{name: "Insert", call: func() error { return f.users.Insert(tx, 1, &user{Name: "a"}) }},
-		{name: "UpdateExisting", call: func() error { return f.users.UpdateExisting(tx, 1, &user{Name: "a"}) }},
-		{name: "Delete", call: func() error { _, err := f.users.Delete(tx, 1); return err }},
-		{name: "DeleteDamaged", call: func() error { _, err := f.users.DeleteDamaged(tx, 1); return err }},
-		{name: "NextID", call: func() error { _, err := f.users.NextID(tx); return err }},
-		{name: "RaiseSequence", call: func() error { return f.users.RaiseSequence(tx, 9) }},
-		{name: "Tx.SetOp", call: func() error { return tx.SetOp(bolttable.Op{Now: stampBase}) }},
-		{name: "Tx.Stamp", call: func() error { _, err := tx.Stamp(); return err }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if err := c.call(); !errors.Is(err, bolttable.ErrTxDone) {
-				t.Errorf("%s on a nil Tx = %v, want ErrTxDone", c.name, err)
-			}
-		})
-	}
-}
-
-func TestCreateInitAnswersItsPoison(t *testing.T) {
-	for _, c := range []struct {
-		fault func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error
-		want  error
-		name  string
-	}{
-		{name: "a nil-value Put", want: bolttable.ErrMisuse, fault: func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error {
-			return users.Put(tx, 1, nil)
-		}},
-		{name: "a Stamp with no Op", want: bolttable.ErrNoOp, fault: func(tx *bolttable.Tx, _ *bolttable.Table[uint64, user]) error {
-			_, err := tx.Stamp()
-			return err
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := mustSchema(t, "app")
-			users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
-			path := filepath.Join(t.TempDir(), "x.db")
-			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
-				if err := users.Put(tx, 2, &user{Name: "kept"}); err != nil {
-					t.Fatal(err)
-				}
-				_ = c.fault(tx, users)
-				return nil
-			})
-			closeIfOpen(t, db)
-			if !errors.Is(err, c.want) {
-				t.Errorf("Create = %v, want the init's fault %v", err, c.want)
-			}
-			if _, serr := os.Stat(path); !errors.Is(serr, fs.ErrNotExist) {
-				t.Errorf("the data file exists after a poisoned init (%v)", serr)
-			}
-		})
-	}
+// plantHolder makes by_email say that row 9 holds the key k@x.
+func plantHolder(t *testing.T, s *poisonStore) {
+	t.Helper()
+	noErr(t, update(t, s.db, func(tx *bolttable.Tx) error {
+		return bolttable.PutIndexEntry(tx, s.byEmail, []byte("k@x"), bolttable.UniqueEntryValue(u64(9), nil))
+	}))
 }

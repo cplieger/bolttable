@@ -2,20 +2,17 @@ package bolttable
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 
 	"go.etcd.io/bbolt"
-	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // keyPath is how the canonical row reads a table's key from its encoding.
 type keyPath int
 
 const (
-	keyParse  keyPath = iota // ParseKey of the owned encoded key
-	keyFast                  // the caller's k: Uint64Key, StringKey and Int64Key parse their encoding to an equal key
+	keyFast   keyPath = iota // the caller's k: Uint64Key, StringKey and Int64Key parse their encoding to an equal key
 	keyBytes                 // BytesKey: the owned encoded key is k
 	keyCopied                // an encoder app code writes into (an app codec, OrderedKey): ParseKey, after encoding copies its result
 )
@@ -26,8 +23,6 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 		return keyFast
 	case BytesKey:
 		return keyBytes
-	case TimeKey:
-		return keyParse
 	}
 	return keyCopied
 }
@@ -35,11 +30,8 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 // libraryValueCodec reports whether v is a library codec no app encoder
 // writes into, whose result encoding does not copy.
 func libraryValueCodec[V any](v Codec[V]) bool {
-	switch any(v).(type) {
-	case jsonCodec[V], blobCodec:
-		return true
-	}
-	return false
+	_, ok := any(v).(jsonCodec[V])
+	return ok
 }
 
 // Test seams, nil outside tests: bucketWriteHook sees the bucket of every
@@ -52,7 +44,9 @@ var (
 
 // Put writes v at k, replacing a stored row (an upsert), with every derived
 // effect of the table in the same transaction. A byte-identical row is
-// skipped: nothing is written and no subject is recorded.
+// skipped: nothing is written and no change is recorded. A damaged stored row
+// is not replaced: Put answers its *CorruptError, since the index entries it
+// had can no longer be told.
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
 	return tx.mutate(func() error { return t.put(tx, k, v, condNone) })
 }
@@ -74,7 +68,7 @@ func (t *Table[K, V]) put(tx *Tx, k K, v *V, cond condition) error {
 	if err != nil {
 		return err
 	}
-	w := &rowWrite{tx: tx, d: d, key: key, value: value, k: k, cond: cond}
+	w := &rowWrite{tx: tx, d: d, key: key, value: d.seal(key, value), k: k, cond: cond}
 	return w.run()
 }
 
@@ -104,35 +98,6 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
 	return deleted, err
 }
 
-// Canonical returns k and v in the form a write of them stores and every
-// derived effect reads: it encodes both with t's codecs and decodes each
-// into a fresh value, as a write does (the fast path of Uint64Key,
-// StringKey, Int64Key and BytesKey included). It writes nothing, takes no
-// transaction, and answers a write's encoding refusals and its parse or
-// decode refusal as Put would.
-func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic // unnamedResult: the key and value results are the exported signature
-	var zero K
-	d := t.table()
-	if d == nil || v == nil {
-		return zero, nil, fmt.Errorf("%w: Canonical of a nil table or value", ErrMisuse)
-	}
-	key, err := t.encodeKey(k)
-	if err != nil {
-		return zero, nil, err
-	}
-	value, err := t.encodeValue(v)
-	if err != nil {
-		return zero, nil, err
-	}
-	ck, cv, err := d.canonical(key, value, k)
-	if err != nil {
-		return zero, nil, err
-	}
-	kk, _ := ck.(K)
-	vv, _ := cv.(*V)
-	return kk, vv, nil
-}
-
 // admit admits the write: a table of this open's schema, a value when the
 // write takes one, and every bucket the table records. mutate has
 // already refused an ended transaction.
@@ -142,9 +107,6 @@ func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 		return fmt.Errorf("%w: a write to a table of another schema", ErrMisuse)
 	case nilValue:
 		return fmt.Errorf("%w: a Put of a nil value (table %s)", ErrMisuse, d.qualified())
-	}
-	if err := tx.refuseInBeforeCommit(d); err != nil {
-		return err
 	}
 	return d.requireBuckets(tableBucket(tx.read.tx, d))
 }
@@ -173,7 +135,7 @@ func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	}
 	switch {
 	case len(key) == 0:
-		return key, fmt.Errorf("%w: table %s", ErrEmptyKey, d.qualified())
+		return key, fmt.Errorf("%w: table %s", errEmptyKey, d.qualified())
 	case len(key) > bbolt.MaxKeySize:
 		return key, fmt.Errorf("%w: table %s: a key of %d bytes, over %d", ErrTooLarge, d.qualified(), len(key), bbolt.MaxKeySize)
 	}
@@ -247,8 +209,7 @@ func (d *tableDef) canonicalKey(key []byte, k any) (any, error) {
 type rowWrite struct {
 	tx     *Tx
 	d      *tableDef
-	root   *tableDef // a cascade child's: the table of the delete that reached it
-	k      any       // the caller's key
+	k      any // the caller's key
 	tb     *bbolt.Bucket
 	fp     string
 	key    []byte
@@ -261,8 +222,8 @@ type rowWrite struct {
 	cond   condition
 	found  bool
 	delete bool
+	ends   bool // the delete removes a record that has ended
 	hasFP  bool
-	nested bool // a nested bucket stands at key: DeleteDamaged removes it
 }
 
 // entryWrite is one planned index write: a Put of value at key in ix's
@@ -298,17 +259,42 @@ func (w *rowWrite) fingerprint() string {
 // fingerprint answers key's fingerprint under the file's fingerprint key.
 func (r *ReadTx) fingerprint(key []byte) string { return r.fp.of(key) }
 
-// run reads the stored row, decodes it and skips a write that changes
+// errAgain sends a write back to its beginning: a record in its way had
+// ended and is removed now.
+var errAgain = errors.New("an ended record was in the way")
+
+// run runs the write from its beginning until no ended record is in its way.
+func (w *rowWrite) run() error {
+	for {
+		try := *w
+		if err := try.attempt(); !errors.Is(err, errAgain) {
+			*w = try
+			return err
+		}
+	}
+}
+
+// attempt reads the stored row, decodes it and skips a write that changes
 // nothing; a delete plans its cascade closure whole before the first
 // write.
-func (w *rowWrite) run() error {
+func (w *rowWrite) attempt() error { //nolint:gocognit,gocyclo // one pass whose steps stand in the order they happen
 	d := w.d
 	w.tb = tableBucket(w.tx.read.tx, d)
 	if cursorHook != nil {
 		cursorHook()
 	}
-	old, mapped, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), w.key)
+	old, found := seekExact(w.tb.Bucket(rowsBucket), w.key)
 	w.found, w.old = found, old
+	if d.ends != nil && found && !w.ends {
+		k, kerr := d.parse(bytes.Clone(w.key))
+		v, verr := d.value(w.key, old, false)
+		if kerr == nil && verr == nil && d.over(k, v, w.tx.read.now) {
+			if err := w.tx.end(d, bytes.Clone(w.key), k, v); err != nil {
+				return err
+			}
+			return errAgain
+		}
+	}
 	if err := w.decide(); err != nil {
 		return err
 	}
@@ -317,14 +303,13 @@ func (w *rowWrite) run() error {
 	}
 	var oldValue any
 	if w.found {
-		val, err := d.readDerived(w.old, true)
-		if err != nil || nested {
+		val, err := d.value(w.key, w.old, false)
+		if err != nil {
 			return d.undecodable(w.key, w.fingerprint())
 		}
 		oldValue = val
 	}
-	// mapped is valid here: no write of this call has run yet.
-	if !w.delete && w.found && bytes.Equal(mapped, w.value) {
+	if !w.delete && w.found && bytes.Equal(w.old, w.value) {
 		return nil
 	}
 	return w.write(oldValue)
@@ -377,12 +362,7 @@ func (w *rowWrite) canonicalRow() (ck, cv any, err error) {
 		ck, err = w.d.canonicalKey(w.key, w.k)
 		return ck, nil, err
 	}
-	if w.d.blobs {
-		ck, err = w.d.canonicalKey(w.key, w.k)
-		h, _ := parseBlobHeader(w.value) // Append wrote the header from the payload
-		return ck, h, err
-	}
-	return w.d.canonical(w.key, w.value, w.k)
+	return w.d.canonical(w.key, w.value[recordSum:], w.k)
 }
 
 // closure plans every row a delete of w's row cascades to, walked from a
@@ -408,7 +388,7 @@ func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
 				return nil, err
 			}
 			for _, h := range hits {
-				child := &rowWrite{tx: w.tx, d: cs.child, root: w.d, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
+				child := &rowWrite{tx: w.tx, d: cs.child, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
 				if err := child.plan(h.k, h.v, nil); err != nil {
 					return nil, err
 				}
@@ -463,8 +443,7 @@ type totalWrite struct {
 }
 
 // totals answers each changed counter's new total: its stored total, read
-// once, plus every delta of ops summed exactly, range-checked once. A
-// counter whose drift flag is set keeps no stored total, so it gets none.
+// once, plus every delta of ops summed exactly, range-checked once.
 func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	sums := map[*counterDef]*wide{}
 	var order []*counterDef
@@ -484,7 +463,7 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	for _, c := range order {
 		a := sums[c]
 		cb := tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket)
-		if a.zero() || c.flagged(cb) {
+		if a.zero() {
 			continue
 		}
 		stored, err := c.stored(cb)
@@ -493,7 +472,7 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 		}
 		total, ok := a.total(stored)
 		if !ok {
-			return nil, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+			return nil, fmt.Errorf("%w: counter %s", errCounterRange, c.qualified())
 		}
 		out = append(out, totalWrite{c: c, total: total})
 	}
@@ -502,14 +481,10 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 
 // writeTotals writes each changed counter total once.
 func (w *rowWrite) writeTotals(totals []totalWrite) error {
-	if w.delete && skipDeleteTotals > 0 {
-		skipDeleteTotals--
-		return nil
-	}
 	for _, t := range totals {
-		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), t.c.sealed(t.total))
 		if err = w.tx.wrote(countersBucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: CorruptTotal}, "write a counter total", err)
+			return engineFault("write a counter total", err)
 		}
 	}
 	return nil
@@ -520,7 +495,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 func (ix *indexDef) entriesOf(k, v any, rowKey []byte, fp func() string) ([]Entry, error) {
 	raw, err := ix.call(k, v)
 	if err != nil {
-		return nil, &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
+		return nil, &CallbackError{Kind: callbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
 	}
 	return ix.canonicalEntries(raw, rowKey, fp)
 }
@@ -599,7 +574,7 @@ func (w *rowWrite) check() error {
 		}
 		holder, split := uniqueRowKey(v)
 		if !split {
-			return &CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: c.ix.name, What: CorruptIndexEntry}
+			return &CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: c.ix.name, What: corruptIndexEntry}
 		}
 		if bytes.Equal(holder, w.key) {
 			continue
@@ -615,9 +590,16 @@ func (w *rowWrite) check() error {
 func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 	d := w.d
 	fp := func() string { return w.tx.read.fingerprint(holder) }
-	stored, _, found, nested := d.rowAt(w.tb.Bucket(rowsBucket), holder)
-	if _, err := c.ix.holder(holder, stored, found, nested, c.key, fp); err != nil {
+	stored, found := seekExact(w.tb.Bucket(rowsBucket), holder)
+	v, err := c.ix.holder(holder, stored, found, c.key, fp)
+	if err != nil {
 		return err
+	}
+	if k, err := d.parse(bytes.Clone(holder)); err == nil && d.over(k, v, w.tx.read.now) {
+		if err := w.tx.end(d, holder, k, v); err != nil {
+			return err
+		}
+		return errAgain
 	}
 	return refused(&ConflictError{Table: d.qualified(), Index: c.ix.qualified(), Key: fp()})
 }
@@ -625,26 +607,22 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 // holder judges the row a hit or a unique collision names: stored is the
 // row at rowKey, found false when none is stored. It answers the decoded
 // row when its entries for ix hold indexKey, else the *CorruptError of
-// the entry or the row, or the *CallbackError of ix's function; the row
-// answered is what derived structures read (a Blobs row's header). Index.Row
+// the entry or the row, or the *CallbackError of ix's function. Index.Row
 // and a write's collision share it, so a read and a write meeting one
 // entry give one answer.
-func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
+func (ix *indexDef) holder(rowKey, stored []byte, found bool, indexKey []byte, fp func() string) (any, error) {
 	d := ix.table
-	corrupt := func(what CorruptWhat) error {
+	corrupt := func(what string) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: fp(), What: what}
 	}
 	if !found {
-		return nil, corrupt(CorruptIndexDangling)
+		return nil, corrupt(corruptIndexDangling)
 	}
 	k, err := d.parse(bytes.Clone(rowKey))
 	if err != nil {
-		return nil, corrupt(CorruptIndexRowKey)
+		return nil, corrupt(corruptIndexRowKey)
 	}
-	if nested {
-		return nil, d.undecodable(rowKey, fp())
-	}
-	v, err := d.readDerived(stored, true)
+	v, err := d.value(rowKey, stored, true)
 	if err != nil {
 		return nil, d.undecodable(rowKey, fp())
 	}
@@ -657,29 +635,22 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 			return v, nil
 		}
 	}
-	return nil, corrupt(CorruptIndexStale)
+	return nil, corrupt(corruptIndexStale)
 }
 
 // apply writes the row, then each index's planned writes, and records
-// the row's subject and, for a cascade child, its Removed copy. An engine
-// error here is a fault the library's checks prevent.
+// the change. An engine error here is a fault the library's checks prevent.
 func (w *rowWrite) apply() error {
-	if err := w.tx.refuseInBeforeCommit(w.d); err != nil {
-		return err
-	}
-	w.record()
+	w.tx.run.changed(w.d, w.key)
 	rows := w.tb.Bucket(rowsBucket)
 	var err error
-	switch {
-	case w.nested:
-		err = rows.DeleteBucket(w.key)
-	case w.delete:
+	if w.delete {
 		err = rows.Delete(w.key)
-	default:
+	} else {
 		err = rows.Put(w.key, w.value)
 	}
 	if err = w.tx.wrote(rowsBucket, err); err != nil {
-		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply, or removed as nested
+		return engineFault("write a row", err)
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)
@@ -689,26 +660,13 @@ func (w *rowWrite) apply() error {
 			err = ib.Put(e.key, e.value)
 		}
 		if err = w.tx.wrote(e.ix.bucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
+			return engineFault("write an index entry", err)
 		}
 	}
 	if w.seq != 0 {
 		return w.tx.setSequence(w.tb.Bucket(rowsBucket), w.seq)
 	}
 	return nil
-}
-
-// record notes the row write in its run: the subject of a non-silent
-// table's row, and a cascade child's stored bytes when BeforeCommit reads
-// them.
-func (w *rowWrite) record() {
-	r := &w.tx.run
-	if !w.d.silent {
-		r.touch(w.d.subject(w.key))
-	}
-	if w.root != nil && r.removals {
-		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Header: w.d.blobs, Cause: RemovedByCascade, Root: w.root.qualified()})
-	}
 }
 
 // wrote counts one engine bucket write that answered err.
@@ -724,15 +682,4 @@ func (tx *Tx) wrote(bucket []byte, err error) error {
 		}
 	}
 	return err
-}
-
-// writeFailed answers an engine error from a write the plan checked: a key
-// holding a nested bucket where the layout keeps a value is damage the
-// file holds, which corrupt names (bbolt v1.5.1 bucket.go: Put and Delete
-// answer ErrIncompatibleValue), and any other error a library defect.
-func writeFailed(corrupt *CorruptError, step string, err error) error {
-	if errors.Is(err, bolterrors.ErrIncompatibleValue) {
-		return corrupt
-	}
-	return engineFault(step, err)
 }

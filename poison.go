@@ -31,22 +31,21 @@ func (r refusal) Error() string { return r.err.Error() }
 
 func refused(err error) error { return refusal{err: err} }
 
-// mutate runs one mutation: a nil or ended transaction answers ErrTxDone,
+// mutate runs one mutation: a nil or ended transaction answers errTxDone,
 // a poisoned one its fault, a clean refusal comes back unwrapped, and any
 // other error poisons the transaction.
 func (tx *Tx) mutate(do func() error) error {
 	if tx == nil || !tx.read.state.enter() {
-		return ErrTxDone
+		return errTxDone
 	}
 	defer tx.read.state.exit()
 	if tx.fault != nil {
 		return tx.fault
 	}
-	tx.mutated = true
-	before := tx.phys.writes
+	before := tx.phys.writes - tx.phys.cleaned
 	err := guardFault("mutation", do)
 	if r, ok := errors.AsType[refusal](err); ok {
-		if refusalCheck && tx.phys.writes != before {
+		if refusalCheck && tx.phys.writes-tx.phys.cleaned != before {
 			panic("bolttable: a clean refusal followed a write")
 		}
 		return r.err

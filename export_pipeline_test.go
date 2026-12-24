@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math/big"
 	"slices"
-	"strings"
 
 	"go.etcd.io/bbolt"
 )
@@ -56,9 +55,8 @@ func CheckStructure(r *ReadTx) error {
 }
 
 // checkCounters checks that d's counters bucket holds exactly one 8-byte
-// total per counter, each the exact sum of its weights over d's rows
-// unless its empty c:<name> drift flag is set, and no counters bucket when
-// d declares no counter.
+// total per counter, each the exact sum of its weights over d's rows,
+// and no counters bucket when d declares no counter.
 func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 	cb := tb.Bucket(countersBucket)
 	if len(d.counters) == 0 {
@@ -79,7 +77,7 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.readDerived(v, false)
+		val, err := d.value(k, v, false)
 		if err != nil {
 			return err
 		}
@@ -96,23 +94,15 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		return fmt.Errorf("table %s counters: %w", d.id, err)
 	}
 	got := map[string]*big.Int{}
-	flagged := map[string]bool{}
 	if err := cb.ForEach(func(k, v []byte) error {
-		if name, ok := strings.CutPrefix(string(k), "c:"); ok && len(v) == 0 {
-			flagged[name] = true
-			return nil
-		}
-		if len(v) != 8 {
+		v, err := unsealed(d.countersID(), k, v)
+		if err != nil || len(v) != 8 {
 			return fmt.Errorf("table %s: total %q of %d bytes", d.id, k, len(v))
 		}
 		got[string(k)] = big.NewInt(int64(binary.BigEndian.Uint64(v)))
 		return nil
 	}); err != nil {
 		return err
-	}
-	for name := range flagged {
-		delete(got, name)
-		delete(want, name)
 	}
 	if !maps.EqualFunc(got, want, func(a, b *big.Int) bool { return a.Cmp(b) == 0 }) {
 		return fmt.Errorf("table %s holds totals %v, its rows give %v", d.id, got, want)
@@ -131,7 +121,7 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.readDerived(v, false)
+		val, err := d.value(k, v, false)
 		if err != nil {
 			return err
 		}
@@ -169,12 +159,16 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 // StoredEntry is one stored index entry as the file holds it.
 type StoredEntry struct{ Key, Value []byte }
 
-// StoredRow answers the bytes stored at the encoded key in t's rows
-// bucket, copied, and whether a row is stored there.
+// StoredRow answers the encoded record stored at the encoded key in t's rows
+// bucket, copied and without its checksum, and whether a row is stored
+// there. A record whose checksum fails is answered as stored.
 func StoredRow(r *ReadTx, t TableRef, key []byte) ([]byte, bool) {
 	k, v := tableBucket(r.tx, t.table()).Bucket(rowsBucket).Cursor().Seek(key)
 	if !bytes.Equal(k, key) || k == nil {
 		return nil, false
+	}
+	if b, err := t.table().unseal(k, v); err == nil {
+		v = b
 	}
 	return append([]byte{}, v...), true
 }
@@ -201,10 +195,10 @@ func DeleteIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key []byte) error {
 	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Delete(key)
 }
 
-// PutRawRow writes value at the encoded key in t's rows bucket.
+// PutRawRow writes value, sealed, at the encoded key in t's rows bucket.
 func PutRawRow(tx *Tx, t TableRef, key, value []byte) error {
 	tx.phys.writes++
-	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, value)
+	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, t.table().seal(key, value))
 }
 
 // DeleteTableBucket removes the bucket name ("r", or an index's
@@ -222,16 +216,47 @@ func Fingerprint(r *ReadTx, key []byte) string { return r.fingerprint(key) }
 
 // SetBucketWriteRecorder calls f with the bucket name of every write the
 // pipeline makes: "r" for a row, an index's bucket name for an entry.
-func SetBucketWriteRecorder(f func(bucket string)) (restore func()) {
-	prev := bucketWriteHook
-	bucketWriteHook = f
-	return func() { bucketWriteHook = prev }
+func SetBucketWriteRecorder(f func(bucket string)) (restore func()) { return swap(&bucketWriteHook, f) }
+
+// CounterBucketName is the name of a table's counters bucket, as
+// SetBucketWriteRecorder reports its writes.
+var CounterBucketName = string(countersBucket)
+
+// PutStoredTotal writes value as c's stored total.
+func PutStoredTotal[K, V any](tx *Tx, c *Counter[K, V], value []byte) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, c.def.table).Bucket(countersBucket).Put([]byte(c.def.name), value)
 }
 
-// SetCodecCopyRecorder calls f with "key" or "value" each time the
-// pipeline copies an app encoder's result.
-func SetCodecCopyRecorder(f func(which string)) (restore func()) {
-	prev := codecCopyHook
-	codecCopyHook = f
-	return func() { codecCopyHook = prev }
+// DeleteStoredTotal removes c's stored total.
+func DeleteStoredTotal[K, V any](tx *Tx, c *Counter[K, V]) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, c.def.table).Bucket(countersBucket).Delete([]byte(c.def.name))
+}
+
+// DeleteCounterBucket removes the counters bucket of c's table.
+func DeleteCounterBucket[K, V any](tx *Tx, c *Counter[K, V]) error {
+	tx.phys.writes++
+	return tableBucket(tx.read.tx, c.def.table).DeleteBucket(countersBucket)
+}
+
+// SetEngineReadFault makes f run inside every read's engine access, where
+// a panic stands for the engine meeting a page it cannot read.
+func SetEngineReadFault(f func()) (restore func()) { return swap(&readFaultHook, f) }
+
+// PutNestedBucket creates a nested bucket at the encoded key in t's rows
+// bucket, in place of any row stored there, which no table holds.
+func PutNestedBucket(tx *Tx, t TableRef, key []byte) error {
+	tx.phys.writes++
+	rows := tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket)
+	if err := rows.Delete(key); err != nil {
+		return err
+	}
+	_, err := rows.CreateBucket(key)
+	return err
+}
+
+// SealRecord is value as the table of ID table stores it at key.
+func SealRecord(table string, key, value []byte) []byte {
+	return (&tableDef{id: table}).seal(key, value)
 }

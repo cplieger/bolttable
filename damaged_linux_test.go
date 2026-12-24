@@ -2,941 +2,299 @@ package bolttable_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
-	"log/slog"
-	"math"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"go.etcd.io/bbolt"
-	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-func init() {
-	txDoneCases = append(txDoneCases, txDoneCase{name: "DeleteDamaged", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-		_, err := f.users.DeleteDamaged(tx, 1)
-		return err
-	}})
-	writePaths = append(writePaths, writePath{name: "DeleteDamaged", run: func(t *testing.T, f *fixture) {
-		plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
-		if deleted, err := deleteDamaged(t, f.db, f.users, 2); err != nil || !deleted {
-			t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
-		}
-	}})
-	laterMutations = append(laterMutations, laterMutation{name: "DeleteDamaged", call: func(s *poisonStore, tx *bolttable.Tx) error {
-		_, err := s.users.DeleteDamaged(tx, 1)
-		return err
-	}})
-	poisonCases = append(poisonCases,
-		poisonCase{
-			name: "a corrupt cascade child under DeleteDamaged", want: wantCorruptWhat(bolttable.CorruptRowValue),
-			setup: func(t *testing.T, s *poisonStore) {
-				rawUser(t, s, u64(7), s.users)
-				rawUser(t, s, append(u64(7), 'x'), s.notes)
-			},
-			fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-				_, err := s.users.DeleteDamaged(tx, 7)
-				return err
-			},
-		},
-		poisonCase{name: "ErrMisuse from DeleteDamaged on a table of another schema", want: wantIs(bolttable.ErrMisuse), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-			_, err := s.foreign.DeleteDamaged(tx, 1)
-			return err
-		}},
-	)
-	corruptProducerCases = append(corruptProducerCases,
-		corruptProducerCase{name: "Counter.Total of a flagged counter over a row that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			f := seeded(t)
-			plantRow(t, f.db, f.users, u64(7), []byte("{"))
-			if _, err := deleteDamaged(t, f.db, f.users, 7); err != nil {
-				t.Fatal(err)
-			}
-			plantRow(t, f.db, f.users, u64(8), []byte("{"))
-			_, err := totalErr(t, f.db, f.count)
-			return undecodable(t, f, 8), err
-		}},
-		corruptProducerCase{name: "Counter.Total of a flagged counter over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			db, _, tb, c := emptiesStore(t)
-			if err := update(t, db, func(tx *bolttable.Tx) error {
-				if err := bolttable.SetDriftFlag(tx, c); err != nil {
-					return err
-				}
-				return bolttable.PutNestedBucket(tx, tb, u64(1))
-			}); err != nil {
-				t.Fatal(err)
-			}
-			_, err := totalErr(t, db, c)
-			return emptiesUndecodable(t, db, 1), err
-		}},
-		corruptProducerCase{name: "DeleteUnparsableRows over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			db, path, tb, _ := emptiesStore(t)
-			if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
-				t.Fatal(err)
-			}
-			want := emptiesUndecodable(t, db, 1)
-			closeDB(t, db)
-			_, err := bolttable.DeleteUnparsableRows(t.Context(), path, emptiesSchema(t), lockedOptions(t, path), "app.empties")
-			return want, err
-		}},
-		corruptProducerCase{name: "a Put whose counter total write meets a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			s := newPoisonStore(t)
-			err := update(t, s.db, func(tx *bolttable.Tx) error {
-				// The Put's fourth bucket write is weight's total: after
-				// the row, its by_email entry and the sequence raise.
-				defer bolttable.SetBucketWriteFault(4, bolterrors.ErrIncompatibleValue)()
-				return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
-			})
-			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "weight", What: bolttable.CorruptTotal}, err
-		}},
-		corruptProducerCase{name: "DeleteUnparsableRows over a row that does not decode", run: func(t *testing.T) (bolttable.CorruptError, error) {
-			path, s, _ := unparsableStore(t)
-			o := lockedOptions(t, path)
-			writeEngine(t, path, func(tx *bbolt.Tx) error {
-				return tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r")).Put(u64(2), []byte("{not json"))
-			})
-			_, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
-			return bolttable.CorruptError{
-				Namespace: "app", Table: "users", Key: fileFingerprint(t, path, u64(2)), What: bolttable.CorruptRowValue,
-				Subject: append(bolttable.Subject("u"), u64(2)...),
-			}, err
-		}},
-	)
-}
-
-func deleteDamaged[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) (bool, error) {
+// flip changes the last byte of the record stored at key in table id of
+// namespace ns and answers the record as it then is.
+func flip(t *testing.T, path, ns, id string, key []byte) (stored []byte) {
 	t.Helper()
-	var deleted bool
-	err := update(t, db, func(tx *bolttable.Tx) (err error) {
-		deleted, err = tb.DeleteDamaged(tx, k)
-		return err
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		rows := rowsOf(tx, ns, id)
+		stored = bytes.Clone(rows.Get(key))
+		stored[len(stored)-1] ^= 1
+		return rows.Put(key, stored)
 	})
-	return deleted, err
+	return stored
 }
 
-// flagged reports whether c's drift flag is set in a View of db.
-func flagged[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V]) bool {
+// dropping opens path under p with Options.DropDamaged.
+func (p people) dropping(t *testing.T, path string) (*bolttable.DB, error) {
 	t.Helper()
-	var set bool
-	view(t, db, func(r *bolttable.ReadTx) { set = bolttable.DriftFlagged(r, c) })
-	return set
+	return bolttable.Open(t.Context(), path, p.schema, bolttable.Options{Name: "app", DropDamaged: true})
 }
 
-// storedTotal answers the total stored for c, whatever its flag.
-func storedTotal[K, V any](t *testing.T, db *bolttable.DB, c *bolttable.Counter[K, V]) int64 {
+func reportOf(t *testing.T, db *bolttable.DB) bolttable.Report {
 	t.Helper()
-	var n int64
-	var ok bool
-	view(t, db, func(r *bolttable.ReadTx) { n, ok = bolttable.StoredTotal(r, c) })
-	if !ok {
-		t.Fatal("no 8-byte total is stored")
+	r, err := db.Report(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	return n
+	return r
 }
 
-func wantIndexesClean(t *testing.T, db *bolttable.DB) {
+type damagedLine struct {
+	Table      string
+	Key, Value []byte
+	Text       string
+}
+
+func damagedLines(t *testing.T, path string) (out []damagedLine) {
 	t.Helper()
-	view(t, db, func(r *bolttable.ReadTx) {
-		if err := bolttable.CheckIndexes(r); err != nil {
-			t.Errorf("indexes: %v", err)
+	for line := range bytes.Lines(fileBytes(t, path)) {
+		var l damagedLine
+		if err := json.Unmarshal(line, &l); err != nil {
+			t.Fatalf("line %q: %v", line, err)
 		}
-	})
-}
-
-// driftLines answers the bolttable.drift.flagged records rec holds.
-func driftLines(rec *recorder) []slog.Record {
-	var out []slog.Record
-	for _, r := range rec.all() {
-		if r.Message == "bolttable.drift.flagged" {
-			out = append(out, r)
-		}
+		out = append(out, l)
 	}
 	return out
 }
 
-// seedUsers writes rows 1 to 3 of the fixture and notes 1x, 1y and 2z.
-func seedUsers(t *testing.T, f *fixture) {
-	t.Helper()
-	if err := update(t, f.db, func(tx *bolttable.Tx) error {
-		rows := map[uint64]user{
-			1: {Email: "a@x", Name: "a", Tags: []string{"t1", "t2"}},
-			2: {Email: "b@x", Name: "b", Tags: []string{"t2"}},
-			3: {Name: "c"},
-		}
-		for k, v := range rows {
-			if err := f.users.Put(tx, k, &v); err != nil {
-				return err
-			}
-		}
-		for _, n := range []string{"\x00\x00\x00\x00\x00\x00\x00\x01x", "\x00\x00\x00\x00\x00\x00\x00\x01y", "\x00\x00\x00\x00\x00\x00\x00\x02z"} {
-			if err := f.notes.Put(tx, []byte(n), &user{Name: n[8:]}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
+func TestDamagedRecordRefusesUntilDropped(t *testing.T) {
+	path, rows := oldPeople(t, ownMail)
+	stored := flip(t, path, "app", "app.people", u64(2))
+	before := fileBytes(t, path)
+	db, err := newPeople(true).open(t, path)
+	closeIfOpen(t, db)
+	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "holds 1 damaged record;") {
+		t.Errorf("the update = %v, want ErrUpgradeBlocked counting one damaged record", err)
+	}
+	wantNoUpdate(t, path, before)
+
+	p := newPeople(true)
+	if db, err = p.dropping(t, path); err != nil {
 		t.Fatal(err)
 	}
-}
+	delete(rows, 2)
+	r := reportOf(t, db)
+	if r.Damaged != 1 || r.Copy != filepath.Join(copiesOf(path), "old-1") || filepath.Dir(r.DamagedFile) != copiesOf(path) {
+		t.Errorf("Report = %+v, want one damaged record, the old file and the damaged file in copies/", r)
+	}
+	if !bytes.Equal(fileBytes(t, r.Copy), before) {
+		t.Error("the copy is not the file from before")
+	}
+	got := damagedLines(t, r.DamagedFile)
+	if len(got) != 1 || got[0].Table != "app.people" || !bytes.Equal(got[0].Key, u64(2)) || !bytes.Equal(got[0].Value, stored[len(stored)-len(got[0].Value):]) || got[0].Text != string(got[0].Value) {
+		t.Errorf("the damaged file holds %+v, want the record as it was stored, without its checksum, and as text", got)
+	}
+	if m := mode(t, r.DamagedFile); m != 0o600 {
+		t.Errorf("the damaged file is %v, want 0600", m)
+	}
+	checkGrown(t, p, db, rows)
+	closeDB(t, db)
+	if n := names(t, workOf(path)); len(n) != 0 {
+		t.Errorf("work/ holds %v", n)
+	}
 
-func TestDeleteDamagedRemovesEveryEntry(t *testing.T) {
-	rec, l := newRecorder()
-	o := storeOptions()
-	o.Logger = l
-	f := fixtureWith(t, o)
-	seedUsers(t, f)
-	plantRow(t, f.db, f.users, u64(1), []byte("{not json"))
-	if deleted, err := deleteDamaged(t, f.db, f.users, 1); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
+	p = newPeople(true)
+	if db, err = p.open(t, path); err != nil {
+		t.Fatalf("the next open without the option: %v", err)
 	}
-	if _, ok := storedRow(t, f.db, f.users, u64(1)); ok {
-		t.Error("the damaged row is still stored")
+	defer closeDB(t, db)
+	if after := reportOf(t, db); after.Damaged != 0 || after.DamagedFile != "" || after.Copy != "" {
+		t.Errorf("the next open's Report = %+v, want nothing dropped and nothing updated", after)
 	}
-	if got, want := indexStored(t, f.db, f.byEmail), []bolttable.StoredEntry{uniqueEntry("b@x", 2, "b")}; !slices.EqualFunc(got, want, sameEntry) {
-		t.Errorf("by_email holds %x, want %x", got, want)
-	}
-	if got, want := indexStored(t, f.db, f.byTag), []bolttable.StoredEntry{tagEntry("t2", 2)}; !slices.EqualFunc(got, want, sameEntry) {
-		t.Errorf("by_tag holds %x, want %x", got, want)
-	}
-	for _, n := range []string{"x", "y"} {
-		if _, ok := storedRow(t, f.db, f.notes, append(u64(1), n...)); ok {
-			t.Errorf("the cascade left note %s of the damaged row", n)
-		}
-	}
-	if _, ok := storedRow(t, f.db, f.notes, append(u64(2), 'z')); !ok {
-		t.Error("the cascade removed another row's note")
-	}
-	wantIndexesClean(t, f.db)
-	t.Run("counters", func(t *testing.T) {
-		for _, c := range []*bolttable.Counter[uint64, user]{f.count, f.tags} {
-			if !flagged(t, f.db, c) {
-				t.Error("a counter of the damaged row's table has no drift flag")
-			}
-		}
-		if got := total(t, f.db, f.count); got != 2 {
-			t.Errorf("Total(count) = %d, want the rows' sum 2", got)
-		}
-		if got := total(t, f.db, f.tags); got != 1 {
-			t.Errorf("Total(tags) = %d, want the rows' sum 1", got)
-		}
-		if got := storedTotal(t, f.db, f.count); got != 3 {
-			t.Errorf("stored count = %d, want 3 left as it was", got)
-		}
-		notesCount := counterOf(t, f.notes)
-		if flagged(t, f.db, notesCount) {
-			t.Error("the notes counter, whose rows all decode, is flagged")
-		}
-	})
-	t.Run("log", func(t *testing.T) {
-		lines := driftLines(rec)
-		if len(lines) != 1 {
-			t.Fatalf("%d drift.flagged lines, want 1", len(lines))
-		}
-		a := attrs(lines[0])
-		if lines[0].Level != slog.LevelWarn || a["table_id"].String() != "app.users" || a["code"].String() != "delete_damaged" {
-			t.Errorf("drift.flagged = %v %v, want warn with table_id app.users and code delete_damaged", lines[0].Level, a)
-		}
-	})
-}
-
-func TestDeleteDamagedRemovesANestedBucket(t *testing.T) {
-	rec, l := newRecorder()
-	o := storeOptions()
-	o.Logger = l
-	f := fixtureWith(t, o)
-	seedUsers(t, f)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, f.users, u64(1)) }); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := getUser(t, f, 1)
-	wantCorrupt(t, "Get over the nested bucket", err, bolttable.CorruptRowValue, "", fingerprintIn(t, f.db, u64(1)))
-	if deleted, err := deleteDamaged(t, f.db, f.users, 1); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
-	}
-	if _, found, err := getUser(t, f, 1); err != nil || found {
-		t.Errorf("Get after DeleteDamaged = %v, %v, want not found", found, err)
-	}
-	if got, want := indexStored(t, f.db, f.byEmail), []bolttable.StoredEntry{uniqueEntry("b@x", 2, "b")}; !slices.EqualFunc(got, want, sameEntry) {
-		t.Errorf("by_email holds %x, want %x", got, want)
-	}
-	if got, want := indexStored(t, f.db, f.byTag), []bolttable.StoredEntry{tagEntry("t2", 2)}; !slices.EqualFunc(got, want, sameEntry) {
-		t.Errorf("by_tag holds %x, want %x", got, want)
-	}
-	for _, n := range []string{"x", "y"} {
-		if _, ok := storedRow(t, f.db, f.notes, append(u64(1), n...)); ok {
-			t.Errorf("the cascade left note %s of the nested bucket's key", n)
-		}
-	}
-	if _, ok := storedRow(t, f.db, f.notes, append(u64(2), 'z')); !ok {
-		t.Error("the cascade removed another row's note")
-	}
-	for _, c := range []*bolttable.Counter[uint64, user]{f.count, f.tags} {
-		if !flagged(t, f.db, c) {
-			t.Error("a counter of the nested bucket's table has no drift flag")
-		}
-	}
-	if n := len(driftLines(rec)); n != 1 {
-		t.Errorf("%d drift.flagged lines, want 1", n)
+	if _, err := os.Stat(r.DamagedFile); err != nil {
+		t.Errorf("the damaged file after the next open: %v", err)
 	}
 }
 
-// counterOf answers notes' counter count, which the fixture keeps no
-// field for.
-func counterOf(t *testing.T, notes *bolttable.Table[[]byte, user]) *bolttable.Counter[[]byte, user] {
-	t.Helper()
-	c := bolttable.CounterNamed(notes, "count")
-	if c == nil {
-		t.Fatal("app.notes declares no counter count")
-	}
-	return c
-}
-
-func sameEntry(a, b bolttable.StoredEntry) bool {
-	return bytes.Equal(a.Key, b.Key) && bytes.Equal(a.Value, b.Value)
-}
-
-func TestDeleteDamagedRolledBackLogsNothing(t *testing.T) {
-	rec, l := newRecorder()
-	o := storeOptions()
-	o.Logger = l
-	f := fixtureWith(t, o)
-	seedUsers(t, f)
-	plantRow(t, f.db, f.users, u64(1), []byte("{not json"))
-	stop := errors.New("stop")
-	err := update(t, f.db, func(tx *bolttable.Tx) error {
-		if _, err := f.users.DeleteDamaged(tx, 1); err != nil {
-			return err
-		}
-		return stop
-	})
-	if !errors.Is(err, stop) {
-		t.Fatalf("Update = %v, want fn's error", err)
-	}
-	if n := len(driftLines(rec)); n != 0 {
-		t.Errorf("a rolled-back DeleteDamaged logged %d drift.flagged lines", n)
-	}
-	if flagged(t, f.db, f.count) {
-		t.Error("a rolled-back DeleteDamaged left a flag")
-	}
-	if _, ok := storedRow(t, f.db, f.users, u64(1)); !ok {
-		t.Error("a rolled-back DeleteDamaged removed the row")
-	}
-}
-
-// TestDriftLineAndStampCommitTogether runs an Update that stamps and
-// flags the table's counters: a commit keeps the stamp record and logs
-// one drift.flagged line, and a rollback or a failed commit does neither
-// and leaves the next stamp above the last committed one.
-func TestDriftLineAndStampCommitTogether(t *testing.T) {
-	rec, l := newRecorder()
-	o := storeOptions()
-	o.Logger = l
-	f := fixtureWith(t, o)
-	seedUsers(t, f)
-	for k := range uint64(3) {
-		plantRow(t, f.db, f.users, u64(k+1), []byte("{not json"))
-	}
-	last := stampOnce(t, f.db, stampBase)
-	stampAndDelete := func(k uint64, now time.Time, answer error) (time.Time, error) {
-		var at time.Time
-		err := update(t, f.db, func(tx *bolttable.Tx) error {
-			if err := tx.SetOp(bolttable.Op{Now: now}); err != nil {
-				return err
-			}
-			var err error
-			if at, err = tx.Stamp(); err != nil {
-				return err
-			}
-			if _, err := f.users.DeleteDamaged(tx, k); err != nil {
-				return err
-			}
-			return answer
-		})
-		return at, err
-	}
-	stop := errors.New("stop")
-	if _, err := stampAndDelete(1, stampBase.Add(time.Hour), stop); !errors.Is(err, stop) {
-		t.Fatalf("the rolled-back Update = %v, want fn's error", err)
-	}
-	errCommit := errors.New("the engine commit fails")
-	restore := bolttable.SetCommitHook(func(func() error) error { return errCommit })
-	t.Cleanup(restore)
-	_, err := stampAndDelete(2, stampBase.Add(2*time.Hour), nil)
-	restore()
-	if !errors.Is(err, bolttable.ErrCommit) {
-		t.Fatalf("the Update whose commit fails = %v, want ErrCommit", err)
-	}
-	if n := len(driftLines(rec)); n != 0 {
-		t.Errorf("a rollback and a failed commit logged %d drift.flagged lines, want none", n)
-	}
-	wantRecord(t, f.db, last)
-	if flagged(t, f.db, f.count) {
-		t.Error("an Update that did not commit left a drift flag")
-	}
-	at, err := stampAndDelete(3, stampBase.Add(-time.Hour), nil)
+func TestDropDamagedWithNothingDamaged(t *testing.T) {
+	path, rows := oldPeople(t, ownMail)
+	p := newPeople(false)
+	db, err := p.dropping(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := last.Add(time.Millisecond); !at.Equal(want) {
-		t.Errorf("the stamp after two uncommitted ones = %v, want %v", at, want)
+	defer closeDB(t, db)
+	if r := reportOf(t, db); r.Damaged != 0 || r.DamagedFile != "" || r.Copy == "" {
+		t.Errorf("Report = %+v, want no damaged record and the file written anew", r)
 	}
-	wantRecord(t, f.db, at)
-	if lines := driftLines(rec); len(lines) != 1 || attrs(lines[0])["table_id"].String() != "app.users" {
-		t.Errorf("the committed Update logged %d drift.flagged lines, want one for app.users", len(lines))
+	if got := p.rows(t, db); !maps.Equal(got, rows) {
+		t.Errorf("rows %v, want %v", got, rows)
 	}
-}
-
-// item is the drift tests' row: W is its weight.
-type item struct {
-	W int64 `json:"w"`
-}
-
-func TestDeleteDamagedSetsDriftAndVerifyRecounts(t *testing.T) {
-	var items *bolttable.Table[uint64, item]
-	var sum *bolttable.Counter[uint64, item]
-	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		var err error
-		items, err = bolttable.DefineTable(ns, 'i', "items", bolttable.Uint64Key{}, bolttable.JSON[item](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.items"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum = defineCounter(t, items, "sum", func(_ uint64, v *item) (int64, error) {
-			if v.W == -1 {
-				return 0, errors.New("weight refused")
-			}
-			return v.W, nil
-		})
-	})
-	put := func(k uint64, w int64) error {
-		return update(t, db, func(tx *bolttable.Tx) error { return items.Put(tx, k, &item{W: w}) })
-	}
-	for k, w := range map[uint64]int64{1: math.MaxInt64 - 10, 2: 5} {
-		if err := put(k, w); err != nil {
-			t.Fatal(err)
-		}
-	}
-	plantRow(t, db, items, u64(2), []byte("{not json"))
-	if deleted, err := deleteDamaged(t, db, items, 2); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
-	}
-	if !flagged(t, db, sum) {
-		t.Fatal("DeleteDamaged set no drift flag")
-	}
-	if got := total(t, db, sum); got != math.MaxInt64-10 {
-		t.Errorf("Total = %d, want the rows' sum %d", got, int64(math.MaxInt64-10))
-	}
-	if err := put(3, 8); err != nil {
-		t.Fatalf("a Put the stale total would overflow: %v", err)
-	}
-	if got := total(t, db, sum); got != math.MaxInt64-2 {
-		t.Errorf("Total = %d, want %d", got, int64(math.MaxInt64-2))
-	}
-	if got := storedTotal(t, db, sum); got != math.MaxInt64-5 {
-		t.Errorf("stored total = %d, want %d: the pipeline keeps no total under a flag", got, int64(math.MaxInt64-5))
-	}
-	t.Run("a sum outside int64", func(t *testing.T) {
-		if err := put(4, 100); err != nil {
-			t.Fatalf("Put: %v", err)
-		}
-		var err error
-		view(t, db, func(r *bolttable.ReadTx) { _, err = sum.Total(r) })
-		if !errors.Is(err, bolttable.ErrCounterRange) {
-			t.Errorf("Total = %v, want ErrCounterRange", err)
-		}
-		if err := update(t, db, func(tx *bolttable.Tx) error { _, err := items.Delete(tx, 4); return err }); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Run("a weight's error", func(t *testing.T) {
-		plantRow(t, db, items, u64(5), []byte(`{"w":-1}`))
-		var err error
-		view(t, db, func(r *bolttable.ReadTx) { _, err = sum.Total(r) })
-		if ce, ok := errors.AsType[*bolttable.CallbackError](err); !ok || ce.Kind != bolttable.CallbackCounter {
-			t.Errorf("Total = %v, want the weight's *CallbackError", err)
-		}
-	})
-	t.Run("a row that does not decode", func(t *testing.T) {
-		plantRow(t, db, items, u64(5), []byte("{not json"))
-		fp := fingerprintIn(t, db, u64(5))
-		var err error
-		view(t, db, func(r *bolttable.ReadTx) { _, err = sum.Total(r) })
-		wantCorruptIn(t, "Total", err, "items", bolttable.CorruptRowValue, "", fp)
-	})
-}
-
-func TestTableCorruptMatchesCore(t *testing.T) {
-	f, other := newFixture(t), newFixture(t)
-	seedUsers(t, f)
-	plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
-	var core, undecodable, decoded, elsewhere *bolttable.CorruptError
-	var unkeyed []*bolttable.CorruptError
-	view(t, f.db, func(r *bolttable.ReadTx) {
-		_, _, err := f.users.Get(r, 2)
-		core, _ = errors.AsType[*bolttable.CorruptError](err)
-		undecodable, decoded = f.users.Corrupt(r, 2), f.users.Corrupt(r, 1)
-		for _, k := range [][]byte{nil, bytes.Repeat([]byte{'k'}, 32769)} {
-			unkeyed = append(unkeyed, f.notes.Corrupt(r, k))
-		}
-	})
-	view(t, other.db, func(r *bolttable.ReadTx) { elsewhere = other.users.Corrupt(r, 1) })
-	same := func(a, b *bolttable.CorruptError) bool {
-		return a.Namespace == b.Namespace && a.Table == b.Table && a.Index == b.Index && a.Key == b.Key && bytes.Equal(a.Subject, b.Subject) && a.What == b.What
-	}
-	if core == nil || core.What != bolttable.CorruptRowValue || !same(undecodable, core) {
-		t.Fatalf("Corrupt of the row the core reports = %+v, want the core's own %+v", undecodable, core)
-	}
-	k, err := f.users.Key(undecodable.Subject)
-	if err != nil || k != 2 {
-		t.Fatalf("Table.Key of its Subject = %d, %v, want 2", k, err)
-	}
-	if deleted, err := deleteDamaged(t, f.db, f.users, k); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged of the row it names = %v, %v, want true, nil", deleted, err)
-	}
-	if _, ok := storedRow(t, f.db, f.users, u64(2)); ok {
-		t.Error("DeleteDamaged left the row the core reports")
-	}
-	want := &bolttable.CorruptError{
-		Namespace: core.Namespace, Table: core.Table, Key: fingerprintIn(t, f.db, u64(1)),
-		Subject: bolttable.Subject(append([]byte{core.Subject[0]}, u64(1)...)), What: bolttable.CorruptRowValue,
-	}
-	if !same(decoded, want) {
-		t.Errorf("Corrupt of a row the core codec decodes = %+v, want %+v naming row 1", decoded, want)
-	}
-	if k, err = f.users.Key(decoded.Subject); err != nil || k != 1 {
-		t.Fatalf("Table.Key of its Subject = %d, %v, want 1", k, err)
-	}
-	if err := deleteErr(t, f, k); err != nil {
-		t.Fatalf("Delete of the row its owner found damaged = %v, want nil", err)
-	}
-	if _, ok := storedRow(t, f.db, f.users, u64(1)); ok {
-		t.Error("Delete left the row its owner found damaged")
-	}
-	if elsewhere.Key != fingerprintIn(t, other.db, u64(1)) || elsewhere.Key == decoded.Key {
-		t.Errorf("Corrupt in another file keyed %q (this file %q), want that file's own fingerprint", elsewhere.Key, decoded.Key)
-	}
-	none := &bolttable.CorruptError{Namespace: core.Namespace, Table: "notes", What: bolttable.CorruptRowValue}
-	for i, got := range unkeyed {
-		if !same(got, none) {
-			t.Errorf("Corrupt of key %d no row can have = %+v, want %+v with no Subject or Key", i, got, none)
-		}
-	}
-	if got, none := f.users.Corrupt(nil, 1), (&bolttable.CorruptError{Namespace: core.Namespace, Table: core.Table, What: bolttable.CorruptRowValue}); !same(got, none) {
-		t.Errorf("Corrupt with no transaction = %+v, want %+v with no Subject or Key", got, none)
+	if n := names(t, copiesOf(path)); !slices.Equal(n, []string{"replaced-1"}) {
+		t.Errorf("copies/ holds %v, want the old file alone", n)
 	}
 }
 
-func TestDeleteDamagedKeepsDecodableRow(t *testing.T) {
-	f := newFixture(t)
-	seedUsers(t, f)
-	plantRow(t, f.db, f.users, u64(2), []byte("{not json"))
-	fp := fingerprintIn(t, f.db, u64(2))
-	err := deleteErr(t, f, 2)
-	wantCorrupt(t, "Delete", err, bolttable.CorruptRowValue, "", fp)
-	if deleted, err := deleteDamaged(t, f.db, f.users, 2); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged of the damaged row = %v, %v, want true, nil", deleted, err)
-	}
-	mustPut(t, f, 2, user{Email: "b2@x", Name: "b2", Tags: []string{"t9"}})
-	before, _ := storedRow(t, f.db, f.users, u64(2))
-	beforeTotal := storedTotal(t, f.db, f.count)
-	var writes []string
-	restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
-	t.Cleanup(restore)
-	for _, k := range []uint64{2, 1, 99} {
-		if deleted, err := deleteDamaged(t, f.db, f.users, k); err != nil || deleted {
-			t.Errorf("DeleteDamaged(%d) = %v, %v, want false, nil", k, deleted, err)
+// A record that is whole and does not decode is no damage: no option drops it.
+func TestWholeRecordThatDoesNotDecodeRefuses(t *testing.T) {
+	path, _ := oldPeople(t, ownMail)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		return peopleRows(tx).Put(u64(3), bolttable.SealRecord("app.people", u64(3), []byte("{not json")))
+	})
+	before := fileBytes(t, path)
+	for name, open := range map[string]func(*testing.T, string) (*bolttable.DB, error){"an update": newPeople(true).open, "an open with DropDamaged": newPeople(true).dropping} {
+		db, err := open(t, path)
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "cannot read 1 whole record;") {
+			t.Errorf("%s = %v, want ErrUpgradeBlocked counting one whole record", name, err)
 		}
+		wantNoUpdate(t, path, before)
 	}
-	restore()
-	if len(writes) != 0 {
-		t.Errorf("DeleteDamaged of a decodable or absent row wrote %v", writes)
-	}
-	if after, ok := storedRow(t, f.db, f.users, u64(2)); !ok || !bytes.Equal(after, before) {
-		t.Errorf("the replacement is %q, %v, want %q kept", after, ok, before)
-	}
-	if !slices.ContainsFunc(indexStored(t, f.db, f.byEmail), func(e bolttable.StoredEntry) bool { return sameEntry(e, uniqueEntry("b2@x", 2, "b2")) }) {
-		t.Error("the replacement's unique entry is gone")
-	}
-	if !slices.ContainsFunc(indexStored(t, f.db, f.byTag), func(e bolttable.StoredEntry) bool { return sameEntry(e, tagEntry("t9", 2)) }) {
-		t.Error("the replacement's tag entry is gone")
-	}
-	if got := storedTotal(t, f.db, f.count); got != beforeTotal {
-		t.Errorf("stored count = %d, want %d", got, beforeTotal)
-	}
-	if got := total(t, f.db, f.count); got != 3 {
-		t.Errorf("Total(count) = %d, want 3", got)
-	}
-	wantIndexesClean(t, f.db)
 }
 
-// deleteErr answers the error of a plain Delete of key k in its own
-// Update.
-func deleteErr(t *testing.T, f *fixture, k uint64) error {
+// groupStore is the schema of a store with a kept table and one that can be
+// fetched again, as grow, unless nil, changes the second.
+type groupStore struct {
+	schema       *bolttable.Schema
+	kept, cached *bolttable.Table[string, row]
+}
+
+func newGroupStore(t *testing.T, form int, grow func(t *testing.T, cached *bolttable.Table[string, row])) groupStore {
 	t.Helper()
-	return update(t, f.db, func(tx *bolttable.Tx) error {
-		_, err := f.users.Delete(tx, k)
-		return err
-	})
+	g := groupStore{schema: mustSchema(t, "app")}
+	app := mustNamespace(t, g.schema, "app", bolttable.NamespaceOptions{ID: "app"})
+	cache := mustNamespace(t, g.schema, "cache", bolttable.NamespaceOptions{ID: "cache", Clearable: true})
+	g.kept = bolttable.Must(bolttable.DefineTable(app, "kept", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "app.kept"}))
+	g.cached = bolttable.Must(bolttable.DefineTable(cache, "cached", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.cached", Form: form}))
+	if grow != nil {
+		grow(t, g.cached)
+	}
+	return g
 }
 
-func TestDeleteOfUndecodableRowIsCorrupt(t *testing.T) {
-	f := newFixture(t)
-	seedUsers(t, f)
-	plantRow(t, f.db, f.users, u64(1), []byte("{not json"))
-	fp := fingerprintIn(t, f.db, u64(1))
-	entries := indexStored(t, f.db, f.byTag)
-	err := deleteErr(t, f, 1)
-	wantCorrupt(t, "Delete", err, bolttable.CorruptRowValue, "", fp)
-	if _, ok := storedRow(t, f.db, f.users, u64(1)); !ok {
-		t.Error("a plain Delete removed the undecodable row")
-	}
-	if got := indexStored(t, f.db, f.byTag); !slices.EqualFunc(got, entries, sameEntry) {
-		t.Errorf("a plain Delete changed by_tag to %x", got)
-	}
-	if flagged(t, f.db, f.count) {
-		t.Error("a plain Delete set a drift flag")
-	}
-}
-
-func TestDeleteDamagedLeavesUnsplittableEntries(t *testing.T) {
-	f := newFixture(t)
-	seedUsers(t, f)
-	unique := bolttable.StoredEntry{Key: []byte("zz@x"), Value: []byte{0xff}}
-	nonUnique := bolttable.StoredEntry{Key: []byte("no-separator"), Value: []byte{}}
-	if err := update(t, f.db, func(tx *bolttable.Tx) error {
-		if err := bolttable.PutRawRow(tx, f.users, u64(1), []byte("{not json")); err != nil {
-			return err
-		}
-		if err := bolttable.PutIndexEntry(tx, f.byEmail, unique.Key, unique.Value); err != nil {
-			return err
-		}
-		return bolttable.PutIndexEntry(tx, f.byTag, nonUnique.Key, nonUnique.Value)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if deleted, err := deleteDamaged(t, f.db, f.users, 1); err != nil || !deleted {
-		t.Fatalf("DeleteDamaged = %v, %v, want true, nil", deleted, err)
-	}
-	if !slices.ContainsFunc(indexStored(t, f.db, f.byEmail), func(e bolttable.StoredEntry) bool { return sameEntry(e, unique) }) {
-		t.Error("a unique entry that does not split was removed")
-	}
-	if !slices.ContainsFunc(indexStored(t, f.db, f.byTag), func(e bolttable.StoredEntry) bool { return sameEntry(e, nonUnique) }) {
-		t.Error("a non-unique entry that does not split was removed")
-	}
-	if slices.ContainsFunc(indexStored(t, f.db, f.byEmail), func(e bolttable.StoredEntry) bool { return string(e.Key) == "a@x" }) {
-		t.Error("the damaged row's own unique entry stays")
-	}
-}
-
-func TestDeleteDamagedCascadeIntoDamagedChild(t *testing.T) {
-	f := newFixture(t)
-	seedUsers(t, f)
-	child := append(u64(1), 'x')
-	plantRow(t, f.db, f.notes, child, []byte("{not json"))
-	plantRow(t, f.db, f.users, u64(1), []byte("{not json"))
-	fp := fingerprintIn(t, f.db, child)
-	email, tags := indexStored(t, f.db, f.byEmail), indexStored(t, f.db, f.byTag)
-	deleted, err := deleteDamaged(t, f.db, f.users, 1)
-	if deleted {
-		t.Error("DeleteDamaged reported a deletion")
-	}
-	wantCorruptIn(t, "DeleteDamaged", err, "notes", bolttable.CorruptRowValue, "", fp)
-	if _, ok := storedRow(t, f.db, f.users, u64(1)); !ok {
-		t.Error("the parent row was removed")
-	}
-	if !slices.EqualFunc(indexStored(t, f.db, f.byEmail), email, sameEntry) || !slices.EqualFunc(indexStored(t, f.db, f.byTag), tags, sameEntry) {
-		t.Error("the refused call changed an index")
-	}
-	if flagged(t, f.db, f.count) {
-		t.Error("the refused call set a drift flag")
-	}
-}
-
-func TestDeleteDamagedRefusals(t *testing.T) {
-	f := newFixture(t)
-	other := newFixture(t)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error {
-		_, err := other.users.DeleteDamaged(tx, 1)
-		return err
-	}); !errors.Is(err, bolttable.ErrMisuse) {
-		t.Errorf("DeleteDamaged of another schema's table = %v, want ErrMisuse", err)
-	}
-	var done *bolttable.Tx
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { done = tx; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.users.DeleteDamaged(done, 1); !errors.Is(err, bolttable.ErrTxDone) {
-		t.Errorf("DeleteDamaged on an ended Tx = %v, want ErrTxDone", err)
-	}
-	if err := update(t, f.db, func(tx *bolttable.Tx) error {
-		deleted, err := f.notes.DeleteDamaged(tx, nil)
-		if deleted {
-			t.Error("an empty key deleted a row")
-		}
-		return err
-	}); err != nil {
-		t.Errorf("DeleteDamaged of a key that holds no row = %v, want nil", err)
-	}
-}
-
-// unparsableStore creates the fixture's store, seeded, with row 1 of
-// app.users moved to a 7-byte key and a note under it, closed; it answers
-// the path and the schema with the fixture's handles.
-func unparsableStore(t *testing.T) (string, *bolttable.Schema, *fixture) {
+// stored makes a closed store of rows a and b in both tables.
+func (g groupStore) stored(t *testing.T) string {
 	t.Helper()
-	f := &fixture{}
-	s := mustSchema(t, "app")
-	declareFixture(t, f, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+	db, err := createStore(t.Context(), path, g.schema, storeOptions(), func(tx *bolttable.Tx) error {
+		return errors.Join(g.kept.Put(tx, "a", &row{N: 1}), g.kept.Put(tx, "b", &row{N: 2}), g.cached.Put(tx, "a", &row{N: 3}), g.cached.Put(tx, "b", &row{N: 4}))
+	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	f.db = db
-	seedUsers(t, f)
-	if err := update(t, db, func(tx *bolttable.Tx) error {
-		v, _ := bolttable.StoredRow(tx.Read(), f.users, u64(1))
-		if err := bolttable.DeleteRawRow(tx, f.users, u64(1)); err != nil {
-			return err
-		}
-		return bolttable.PutRawRow(tx, f.users, u64(1)[:7], v)
-	}); err != nil {
 		t.Fatal(err)
 	}
 	closeDB(t, db)
-	f.db = nil
-	return path, s, f
+	return path
 }
 
-func lockedOptions(t *testing.T, path string) bolttable.Options {
-	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
-	if err != nil {
-		t.Fatal(err)
+func listCached(entries func(string, *row) ([]bolttable.Entry, error)) func(*testing.T, *bolttable.Table[string, row]) {
+	return func(t *testing.T, tb *bolttable.Table[string, row]) { defineIndex(t, tb, "by", true, entries) }
+}
+
+func stepCached(step func(string, *row) (string, *row, error)) func(*testing.T, *bolttable.Table[string, row]) {
+	return func(t *testing.T, tb *bolttable.Table[string, row]) {
+		noErr(t, bolttable.DefineStep(tb, 1, bolttable.StringKey{}, rowCodec(), step))
 	}
-	t.Cleanup(func() { _ = l.Release() })
+}
+
+// Whatever is wrong with the records of a namespace that can be fetched
+// again empties it, and never keeps the store from opening.
+func TestFaultyClearableGroupIsEmptied(t *testing.T) {
+	byKey := func(k string, _ *row) ([]bolttable.Entry, error) { return []bolttable.Entry{{Key: []byte(k)}}, nil }
+	for name, c := range map[string]struct {
+		form  int
+		grow  func(*testing.T, *bolttable.Table[string, row])
+		spoil func(t *testing.T, path string)
+	}{
+		"a step that fails":      {form: 2, grow: stepCached(func(string, *row) (string, *row, error) { return "", nil, errors.New("cannot") })},
+		"a step that panics":     {form: 2, grow: stepCached(func(string, *row) (string, *row, error) { panic("cannot") })},
+		"two records on one key": {form: 2, grow: stepCached(func(_ string, v *row) (string, *row, error) { return "one", v, nil })},
+		"a damaged record":       {grow: listCached(byKey), spoil: func(t *testing.T, path string) { flip(t, path, "cache", "cache.cached", itemPrefix("b")) }},
+		"a whole record that does not decode": {grow: listCached(byKey), spoil: func(t *testing.T, path string) {
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				return rowsOf(tx, "cache", "cache.cached").Put(itemPrefix("b"), bolttable.SealRecord("cache.cached", itemPrefix("b"), []byte("{")))
+			})
+		}},
+		"an index function that fails": {grow: listCached(func(string, *row) ([]bolttable.Entry, error) { return nil, errors.New("cannot") })},
+		"a repeated unique key": {grow: listCached(func(string, *row) ([]bolttable.Entry, error) {
+			return []bolttable.Entry{{Key: []byte("one")}}, nil
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := newGroupStore(t, 1, nil).stored(t)
+			if c.spoil != nil {
+				c.spoil(t, path)
+			}
+			g := newGroupStore(t, max(c.form, 1), c.grow)
+			db := openSchema(t, path, g.schema)
+			want := []string{"cache"}
+			if r := reportOf(t, db); !slices.Equal(r.Emptied, want) || !slices.Equal(r.ToFill, want) || r.Copy == "" {
+				t.Errorf("Report = %+v, want cache emptied and to fill", r)
+			} else {
+				r.Emptied[0], r.ToFill[0] = "edited", "edited"
+			}
+			if again := reportOf(t, db); !slices.Equal(again.Emptied, want) || !slices.Equal(again.ToFill, want) {
+				t.Errorf("Report = %+v after a caller's edit of another, want its own copy", again)
+			}
+			if !hasRow(t, db, g.kept, "a") || !hasRow(t, db, g.kept, "b") {
+				t.Error("the kept namespace lost a row")
+			}
+			if hasRow(t, db, g.cached, "a") || hasRow(t, db, g.cached, "b") {
+				t.Error("the emptied namespace holds a row")
+			}
+			wantClean(t, db)
+		})
+	}
+}
+
+// An update that starts again to empty a namespace keeps each damaged record
+// once.
+func TestDamagedRecordIsKeptOnceWhenTheUpdateStartsAgain(t *testing.T) {
+	path := newGroupStore(t, 1, nil).stored(t)
+	flip(t, path, "app", "app.kept", itemPrefix("b"))
+	g := newGroupStore(t, 1, listCached(func(string, *row) ([]bolttable.Entry, error) { return nil, errors.New("cannot") }))
 	o := storeOptions()
-	o.Lock = l
-	return o
-}
-
-func fileBytes(t *testing.T, path string) []byte {
-	t.Helper()
-	b, err := os.ReadFile(path)
+	o.DropDamaged = true
+	db, err := bolttable.Open(t.Context(), path, g.schema, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b
-}
-
-func TestDeleteUnparsableRows(t *testing.T) {
-	t.Run("logs the deleted rows' subjects", func(t *testing.T) {
-		path, s, _ := unparsableStore(t)
-		var seen changes
-		o := lockedOptions(t, path)
-		o.OnCommit = seen.onCommit
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil {
-			t.Fatal(err)
-		}
-		got := seen.all()
-		if len(got) != 1 || len(got[0].Subjects) != 1 || string(got[0].Subjects[0]) != "u"+string(u64(1)[:7]) {
-			t.Errorf("changes = %+v, want one naming the deleted row", got)
-		}
-	})
-	t.Run("deletes and repairs", func(t *testing.T) {
-		path, s, f := unparsableStore(t)
-		o := lockedOptions(t, path)
-		n, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
-		if err != nil || n != 1 {
-			t.Fatalf("DeleteUnparsableRows = %d, %v, want 1, nil", n, err)
-		}
-		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.db = db
-		t.Cleanup(func() { closeDB(t, db) })
-		if _, ok := storedRow(t, db, f.users, u64(1)[:7]); ok {
-			t.Error("the unparsable row is still stored")
-		}
-		if got, want := indexStored(t, db, f.byEmail), []bolttable.StoredEntry{uniqueEntry("b@x", 2, "b")}; !slices.EqualFunc(got, want, sameEntry) {
-			t.Errorf("by_email holds %x, want %x", got, want)
-		}
-		if got, want := indexStored(t, db, f.byTag), []bolttable.StoredEntry{tagEntry("t2", 2)}; !slices.EqualFunc(got, want, sameEntry) {
-			t.Errorf("by_tag holds %x, want %x", got, want)
-		}
-		if _, ok := storedRow(t, db, f.notes, append(u64(1), 'x')); !ok {
-			t.Error("a cascade child of the deleted row was removed")
-		}
-		for _, c := range []*bolttable.Counter[uint64, user]{f.count, f.tags} {
-			if flagged(t, db, c) {
-				t.Error("a recounted counter is flagged")
-			}
-		}
-		if got := storedTotal(t, db, f.count); got != 2 {
-			t.Errorf("stored count = %d, want the recount 2", got)
-		}
-		if got := storedTotal(t, db, f.tags); got != 1 {
-			t.Errorf("stored tags = %d, want the recount 1", got)
-		}
-		mustPut(t, f, 4, user{Email: "a@x", Name: "d"})
-		wantClean(t, db)
-	})
-	t.Run("another row does not decode", func(t *testing.T) {
-		path, s, _ := unparsableStore(t)
-		o := lockedOptions(t, path)
-		writeEngine(t, path, func(tx *bbolt.Tx) error {
-			return tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r")).Put(u64(2), []byte("{not json"))
-		})
-		before := fileBytes(t, path)
-		_, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
-		ce, ok := errors.AsType[*bolttable.CorruptError](err)
-		if !ok || ce.What != bolttable.CorruptRowValue || ce.Table != "users" {
-			t.Errorf("err = %v, want the undecodable row's *CorruptError", err)
-		}
-		if !bytes.Equal(fileBytes(t, path), before) {
-			t.Error("the refused step changed the file")
-		}
-	})
-	t.Run("a nested bucket at an unparsable key", func(t *testing.T) {
-		path, s, _ := unparsableStore(t)
-		o := lockedOptions(t, path)
-		key := []byte{9, 9, 9}
-		writeEngine(t, path, func(tx *bbolt.Tx) error {
-			_, err := tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte("r")).CreateBucket(key)
-			return err
-		})
-		before := fileBytes(t, path)
-		_, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users")
-		ce, ok := errors.AsType[*bolttable.CorruptError](err)
-		if !ok || ce.What != bolttable.CorruptRowValue || ce.Namespace != "app" || ce.Table != "users" || ce.Key == "" ||
-			!bytes.Equal(ce.Subject, append(bolttable.Subject("u"), key...)) {
-			t.Errorf("err = %v, want the nested bucket's CorruptRowValue naming its key", err)
-		}
-		if !bytes.Equal(fileBytes(t, path), before) {
-			t.Error("the refused step changed the file")
-		}
-	})
-	t.Run("a clean table", func(t *testing.T) {
-		path, s, _ := unparsableStore(t)
-		o := lockedOptions(t, path)
-		if n, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil || n != 1 {
-			t.Fatalf("first step = %d, %v", n, err)
-		}
-		before := fileBytes(t, path)
-		if n, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil || n != 0 {
-			t.Errorf("DeleteUnparsableRows of a clean table = %d, %v, want 0, nil", n, err)
-		}
-		if !bytes.Equal(fileBytes(t, path), before) {
-			t.Error("the step changed a clean table's file")
-		}
-	})
-	t.Run("an intact row's entry with a damaged row key", func(t *testing.T) {
-		path, s, f := unparsableStore(t)
-		o := lockedOptions(t, path)
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil {
-			t.Fatal(err)
-		}
-		writeEngine(t, path, func(tx *bbolt.Tx) error {
-			ib := tx.Bucket([]byte("app")).Bucket([]byte("app.users")).Bucket([]byte(bolttable.IndexBucketName(f.byTag)))
-			if err := ib.Delete(tagEntry("t2", 2).Key); err != nil {
-				return err
-			}
-			return ib.Put(bolttable.NonUniqueEntryKey([]byte("t2"), u64(2)[:7]), []byte{})
-		})
-		before := fileBytes(t, path)
-		if n, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); err != nil || n != 0 {
-			t.Errorf("DeleteUnparsableRows = %d, %v, want 0, nil", n, err)
-		}
-		if !bytes.Equal(fileBytes(t, path), before) {
-			t.Error("the step wrote to a table holding no unparsable row")
-		}
-	})
-	t.Run("refusals", func(t *testing.T) {
-		path, s, _ := unparsableStore(t)
-		before := fileBytes(t, path)
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, storeOptions(), "app.users"); !errors.Is(err, bolttable.ErrMisuse) {
-			t.Errorf("no Lock = %v, want ErrMisuse", err)
-		}
-		o := lockedOptions(t, path)
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.nope"); !errors.Is(err, bolttable.ErrMisuse) || strings.Contains(err.Error(), "app.nope") {
-			t.Errorf("an undeclared table = %v, want ErrMisuse that does not echo the name", err)
-		}
-		db, err := bolttable.Open(t.Context(), path, s, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := bolttable.DeleteUnparsableRows(t.Context(), path, s, o, "app.users"); !errors.Is(err, bolttable.ErrLocked) {
-			t.Errorf("a Lock that backs an open = %v, want ErrLocked", err)
-		}
-		closeDB(t, db)
-		if !bytes.Equal(fileBytes(t, path), before) {
-			t.Error("a refused step changed the file")
-		}
-	})
-}
-
-func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
-	base := storedPair()
-	path := createContract(t, base)
-	putStoredRow(t, path, "app", "app.t", `{"n":1}`)
-	writeEngine(t, path, func(tx *bbolt.Tx) error {
-		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Put([]byte{0, 0, 0, 0, 0, 0, 2}, []byte(`{"n":2}`))
-	})
-	l, err := bolttable.TryLockPath(path, nil)
-	if err != nil {
-		t.Fatal(err)
+	defer closeDB(t, db)
+	r := reportOf(t, db)
+	if r.Damaged != 1 || len(damagedLines(t, r.DamagedFile)) != 1 || !slices.Equal(r.Emptied, []string{"cache"}) {
+		t.Errorf("Report = %+v, want one damaged record, kept once, and cache emptied", r)
 	}
-	defer func() { _ = l.Release() }()
-	changed := base.with("app.t", func(d *ctable) { d.rev = "b" })
-	dir := filepath.Dir(path)
-	before := snapshot(t, dir)
-	n, err := bolttable.DeleteUnparsableRows(t.Context(), path, changed.schema(t), bolttable.Options{Name: "app", Lock: l}, "app.app.t")
-	if n != 0 {
-		t.Errorf("deleted %d rows, want 0", n)
+	if n := names(t, copiesOf(path)); len(n) != 2 {
+		t.Errorf("copies/ holds %v, want the old file and one damaged file", n)
 	}
-	wantContract(diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")))(t, err)
-	sameTree(t, dir, before)
-}
-
-// emptiesSchema declares the table app.empties under emptyCodec, with
-// the counter rows.
-func emptiesSchema(t *testing.T) *bolttable.Schema {
-	t.Helper()
-	s, _, _ := declareEmpties(t)
-	return s
-}
-
-func declareEmpties(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, user], *bolttable.Counter[uint64, user]) {
-	t.Helper()
-	s := mustSchema(t, "app")
-	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
-	tb := bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
-	c := defineCounter(t, tb, "rows", func(uint64, *user) (int64, error) { return 1, nil })
-	return s, tb, c
-}
-
-// emptiesStore creates a store of emptiesSchema at path.
-func emptiesStore(t *testing.T) (db *bolttable.DB, path string, tb *bolttable.Table[uint64, user], c *bolttable.Counter[uint64, user]) {
-	t.Helper()
-	s, tb, c := declareEmpties(t)
-	path = filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
-	if err != nil {
-		t.Fatal(err)
+	if !hasRow(t, db, g.kept, "a") || hasRow(t, db, g.kept, "b") {
+		t.Error("the kept table does not hold its undamaged row alone")
 	}
-	closeAtEnd(t, db)
-	return db, path, tb, c
 }
 
-// emptiesUndecodable is the *CorruptError of app.empties' row k.
-func emptiesUndecodable(t *testing.T, db *bolttable.DB, k uint64) bolttable.CorruptError {
-	t.Helper()
-	return bolttable.CorruptError{
-		Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(k)), What: bolttable.CorruptRowValue,
-		Subject: append(bolttable.Subject("e"), u64(k)...),
+// A table without its description, and a description without its table, are
+// damage of the file: no open takes the table for a new one.
+func TestTableAndDescriptionStandTogether(t *testing.T) {
+	for name, spoil := range map[string]func(tx *bbolt.Tx) error{
+		"a table without its description": func(tx *bbolt.Tx) error {
+			return tx.Bucket(bolttable.LibraryBucket).Bucket([]byte("tables")).Delete([]byte("app.u"))
+		},
+		"a description without its table": func(tx *bbolt.Tx) error {
+			return tx.Bucket([]byte("app")).DeleteBucket([]byte("app.u"))
+		},
+	} {
+		for build, c := range map[string]struct {
+			contract
+			want bolttable.CorruptError
+		}{
+			"the build declares it": {storedPair(), bolttable.CorruptError{Namespace: "app", Table: "app.u", What: bolttable.CorruptManifest}},
+			"the build does not":    {lacksU(), bolttable.CorruptError{Namespace: "bolttable", Table: "[*]", What: bolttable.CorruptManifest}},
+		} {
+			t.Run(name+", "+build, func(t *testing.T) {
+				path := createContract(t, storedPair())
+				writeEngine(t, path, spoil)
+				before := fileBytes(t, path)
+				db, err := bolttable.Open(t.Context(), path, c.schema(t), storeOptions())
+				closeIfOpen(t, db)
+				ce, ok := errors.AsType[*bolttable.CorruptError](err)
+				if !ok || ce.Namespace != c.want.Namespace || ce.Table != c.want.Table || ce.What != c.want.What || ce.Key != "" || ce.RowKey != nil {
+					t.Errorf("Open = %#v, want %#v", err, &c.want)
+				}
+				wantNoUpdate(t, path, before)
+			})
+		}
 	}
 }

@@ -1,4 +1,0 @@
-
-require github.com/cplieger/go/httpwire v0.0.0
-
-replace github.com/cplieger/go/httpwire => ../fakes/httpwire

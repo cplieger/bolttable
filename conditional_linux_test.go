@@ -3,7 +3,6 @@ package bolttable_test
 import (
 	"bytes"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -12,18 +11,14 @@ import (
 func init() {
 	writePaths = append(writePaths,
 		writePath{name: "Insert of a new row", run: func(t *testing.T, f *fixture) {
-			if err := update(t, f.db, func(tx *bolttable.Tx) error {
+			noErr(t, update(t, f.db, func(tx *bolttable.Tx) error {
 				return f.users.Insert(tx, 6, &user{Email: "f@x", Name: "f", Tags: []string{"t1"}})
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 		}},
 		writePath{name: "UpdateExisting changing every entry", run: func(t *testing.T, f *fixture) {
-			if err := update(t, f.db, func(tx *bolttable.Tx) error {
+			noErr(t, update(t, f.db, func(tx *bolttable.Tx) error {
 				return f.users.UpdateExisting(tx, 1, &user{Email: "a3@x", Name: "a3", Tags: []string{"t3"}})
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 		}},
 	)
 }
@@ -36,7 +31,7 @@ func storedUser(t *testing.T, f *fixture, k uint64) (user, bool) {
 		return user{}, false
 	}
 	var v user
-	if err := bolttable.JSON[user](bolttable.JSONOptions{}).Decode(b, &v); err != nil {
+	if err := bolttable.JSON[user]().Decode(b, &v); err != nil {
 		t.Fatalf("row %d does not decode: %v", k, err)
 	}
 	return v, true
@@ -100,74 +95,9 @@ func TestUpdateExistingPresentAndAbsent(t *testing.T) {
 	wantClean(t, f.db)
 }
 
-// conditionalRefusal is one clean refusal of a conditional write.
-type conditionalRefusal struct {
-	call     func(f *fixture, tx *bolttable.Tx) error
-	sentinel error
-	name     string
-	key      uint64
-}
-
-var conditionalRefusals = []conditionalRefusal{
-	{name: "Insert over a stored row", key: 1, sentinel: bolttable.ErrExists, call: func(f *fixture, tx *bolttable.Tx) error {
-		return f.users.Insert(tx, 1, &user{Email: "new@x", Name: "n", Tags: []string{"t9"}})
-	}},
-	{name: "UpdateExisting of an absent row", key: 9, sentinel: bolttable.ErrNotFound, call: func(f *fixture, tx *bolttable.Tx) error {
-		return f.users.UpdateExisting(tx, 9, &user{Email: "new@x", Name: "n", Tags: []string{"t9"}})
-	}},
-}
-
-func TestConditionalConflictLeavesNoTrace(t *testing.T) {
-	for _, c := range conditionalRefusals {
-		t.Run(c.name, func(t *testing.T) {
-			f := seeded(t)
-			var writes []string
-			var answer error
-			var fp string
-			err := update(t, f.db, func(tx *bolttable.Tx) error {
-				fp = bolttable.Fingerprint(tx.Read(), u64(c.key))
-				restore := bolttable.SetBucketWriteRecorder(func(b string) { writes = append(writes, b) })
-				t.Cleanup(restore)
-				answer = c.call(f, tx)
-				restore()
-				if tx.Err() != nil {
-					t.Errorf("Tx.Err = %v after a clean refusal, want nil", tx.Err())
-				}
-				return f.users.Put(tx, 5, &user{Email: "e@x", Name: "e"})
-			})
-			if err != nil {
-				t.Fatalf("the transaction = %v, want its other write to commit", err)
-			}
-			if !errors.Is(answer, c.sentinel) {
-				t.Fatalf("answer = %v, want %v", answer, c.sentinel)
-			}
-			if _, ok := errors.AsType[*bolttable.ConflictError](answer); ok {
-				t.Errorf("answer %v is a *ConflictError, want no typed error", answer)
-			}
-			if _, ok := errors.AsType[*bolttable.CorruptError](answer); ok {
-				t.Errorf("answer %v is a *CorruptError, want no typed error", answer)
-			}
-			if msg := answer.Error(); fp == "" || !strings.Contains(msg, "app.users") || !strings.Contains(msg, fp) {
-				t.Errorf("answer %q names no qualified table and fingerprint %q", msg, fp)
-			}
-			if len(writes) != 0 {
-				t.Errorf("the refused call wrote buckets %q, want none", writes)
-			}
-			if _, ok := storedUser(t, f, 5); !ok {
-				t.Error("the transaction's other write did not commit")
-			}
-			wantTotal(t, "count", f.db, f.count, 4)
-			wantTotal(t, "tags", f.db, f.tags, 3)
-			wantClean(t, f.db)
-		})
-	}
-}
-
 func TestInsertOverUndecodableRow(t *testing.T) {
 	f := seeded(t)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, f.users, u64(7), []byte("{not json")) }); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, f.users, u64(7), []byte("{not json")) }))
 	err := update(t, f.db, func(tx *bolttable.Tx) error {
 		if err := f.users.Insert(tx, 7, &user{Name: "g"}); !errors.Is(err, bolttable.ErrExists) {
 			t.Errorf("Insert over an undecodable row = %v, want ErrExists", err)
@@ -184,9 +114,7 @@ func TestInsertOverUndecodableRow(t *testing.T) {
 
 func TestUpdateExistingOverUndecodableRow(t *testing.T) {
 	f := seeded(t)
-	if err := update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, f.users, u64(7), []byte("{not json")) }); err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, update(t, f.db, func(tx *bolttable.Tx) error { return bolttable.PutRawRow(tx, f.users, u64(7), []byte("{not json")) }))
 	var answer error
 	err := update(t, f.db, func(tx *bolttable.Tx) error {
 		answer = f.users.UpdateExisting(tx, 7, &user{Name: "g"})
@@ -202,21 +130,6 @@ func TestUpdateExistingOverUndecodableRow(t *testing.T) {
 	if err != answer { //nolint:errorlint // the poisoning answer is the fault itself
 		t.Errorf("Update = %v, want the fault %v", err, answer)
 	}
-}
-
-func TestInsertUniqueCollision(t *testing.T) {
-	f := seeded(t)
-	err := update(t, f.db, func(tx *bolttable.Tx) error {
-		return f.users.Insert(tx, 5, &user{Email: "a@x", Name: "e"})
-	})
-	ce, ok := errors.AsType[*bolttable.ConflictError](err)
-	if !ok || ce.Index != "app.users.by_email" {
-		t.Fatalf("Insert colliding on by_email = %v, want its *ConflictError", err)
-	}
-	if _, ok := storedUser(t, f, 5); ok {
-		t.Error("the colliding Insert stored row 5")
-	}
-	wantClean(t, f.db)
 }
 
 func TestInsertPrecedence(t *testing.T) {

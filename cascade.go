@@ -170,7 +170,7 @@ func (cs *cascadeDef) children(tx *bbolt.Tx, fp func([]byte) string, parent []by
 func (cs *cascadeDef) prefixOf(pk any, fp func() string) ([]byte, error) {
 	var p []byte
 	if pe := catch(func() { p = cs.prefix(pk) }); pe != nil {
-		return nil, &CallbackError{Kind: CallbackPrefix, Name: cs.qualified(), Key: fp(), Err: pe}
+		return nil, &CallbackError{Kind: callbackPrefix, Name: cs.qualified(), Key: fp(), Err: pe}
 	}
 	return p, nil
 }
@@ -210,7 +210,7 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 	for sk, _ := c.Seek(start); sk != nil && bytes.HasPrefix(sk, start); sk, _ = c.Next() {
 		indexKey, rowKey, ok := splitNonUnique(sk)
 		if !ok {
-			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: CorruptIndexEntry}
+			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, What: corruptIndexEntry}
 		}
 		entries, judged := derived[string(rowKey)]
 		var h childHit
@@ -222,7 +222,7 @@ func (cs *cascadeDef) viaChildren(tb *bbolt.Bucket, p []byte, fp func([]byte) st
 			derived[string(rowKey)] = entries
 		}
 		if !slices.ContainsFunc(entries, func(e Entry) bool { return bytes.Equal(e.Key, indexKey) }) {
-			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexStale}
+			return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: corruptIndexStale}
 		}
 		if judged || seen(d, rowKey) {
 			continue
@@ -238,7 +238,7 @@ func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) 
 	d := cs.child
 	stored, _, ok, nested := d.rowAt(rows, rowKey)
 	if !ok {
-		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: CorruptIndexDangling}
+		return childHit{}, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: cs.via.name, Key: fp(rowKey), What: corruptIndexDangling}
 	}
 	if nested {
 		return childHit{}, nil, d.undecodable(rowKey, fp(rowKey))
@@ -254,12 +254,12 @@ func (cs *cascadeDef) viaRow(rows *bbolt.Bucket, rowKey []byte, fp func([]byte) 
 // hit reads one child row of d: its key parsed and what its derived
 // structures read decoded afresh, each refusal its *CorruptError.
 func (d *tableDef) hit(key, value []byte, fp func([]byte) string) (childHit, error) {
-	corrupt := func(what CorruptWhat) error {
+	corrupt := func(what string) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(key), What: what}
 	}
 	k, err := d.parse(bytes.Clone(key))
 	if err != nil {
-		return childHit{}, corrupt(CorruptRowKey)
+		return childHit{}, corrupt(corruptRowKey)
 	}
 	v, err := d.value(key, value, false)
 	if err != nil {

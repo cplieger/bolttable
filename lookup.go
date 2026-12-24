@@ -19,13 +19,13 @@ type IndexHit[K any] struct {
 // with a nil error, only when the index holds no entry under key. Lookup
 // reads no row, so a hit may name a row that is not stored, or one that no
 // longer produces the entry; Row reports each as a *CorruptError
-// (CorruptIndexDangling, CorruptIndexStale). An entry that does not split,
-// or a nested bucket at key, answers a *CorruptError CorruptIndexEntry, and
-// a row key that does not parse CorruptIndexRowKey. On a non-unique index it
+// (corruptIndexDangling, corruptIndexStale). An entry that does not split,
+// or a nested bucket at key, answers a *CorruptError corruptIndexEntry, and
+// a row key that does not parse corruptIndexRowKey. On a non-unique index it
 // answers ErrMisuse.
 func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found bool, err error) {
 	if r == nil || !r.state.enter() {
-		return hit, false, ErrTxDone
+		return hit, false, errTxDone
 	}
 	defer r.state.exit()
 	def := ix.index()
@@ -55,14 +55,14 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 // Row returns the row hit names, decoded as Get decodes it, only when hit's
 // entry still stands in r and the row still produces it. An entry gone or
 // naming another row answers found false and a nil error: a write in r moved
-// it. A *CorruptError answers an absent row (CorruptIndexDangling), a row that
-// no longer produces the entry (CorruptIndexStale), a unique entry that does
-// not split or a nested bucket at its key (CorruptIndexEntry) and a row key
-// that does not parse (CorruptIndexRowKey). A row that does not decode answers
+// it. A *CorruptError answers an absent row (corruptIndexDangling), a row that
+// no longer produces the entry (corruptIndexStale), a unique entry that does
+// not split or a nested bucket at its key (corruptIndexEntry) and a row key
+// that does not parse (corruptIndexRowKey). A row that does not decode answers
 // Get's *CorruptError, and a failing or panicking extractor a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
-		return v, false, ErrTxDone
+		return v, false, errTxDone
 	}
 	defer r.state.exit()
 	def := ix.index()
@@ -87,10 +87,10 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 	if def.unique {
 		named, _, split := uniqueSplit(stored)
 		if !split {
-			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, What: CorruptIndexEntry}
+			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, What: corruptIndexEntry}
 		}
 		if _, perr := d.parse(bytes.Clone(named)); perr != nil {
-			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, Key: r.fingerprint(named), What: CorruptIndexRowKey}
+			return v, false, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, Key: r.fingerprint(named), What: corruptIndexRowKey}
 		}
 		if !bytes.Equal(named, rowKey) {
 			return v, false, nil
@@ -127,7 +127,7 @@ func (r *ReadTx) admitIndex(ix *indexDef, what string) (absent bool, err error) 
 	return r.admitRead(d, what)
 }
 
-// entries answers ix's bucket, a *CorruptError CorruptMissing naming ix
+// entries answers ix's bucket, a *CorruptError corruptMissing naming ix
 // when it or its table's bucket is missing.
 func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 	if tb := tableBucket(r.tx, ix.table); tb != nil {
@@ -135,11 +135,11 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 			return b, nil
 		}
 	}
-	return nil, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptMissing}
+	return nil, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: corruptMissing}
 }
 
 // entry reads the value stored at key in ix's bucket, copied. A nested
-// bucket at key, which no index holds, answers CorruptIndexEntry naming ix.
+// bucket at key, which no index holds, answers corruptIndexEntry naming ix.
 func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err error) {
 	got, err := engineRead(func() (storedRow, error) {
 		b, berr := r.entries(ix)
@@ -150,7 +150,7 @@ func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err 
 		return storedRow{value: v, found: ok, nested: nested}, nil
 	})
 	if got.nested {
-		return nil, false, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: CorruptIndexEntry}
+		return nil, false, &CorruptError{Namespace: ix.table.ns.name, Table: ix.table.name, Index: ix.name, What: corruptIndexEntry}
 	}
 	return got.value, got.found, err
 }
@@ -165,13 +165,13 @@ func hitOf[K any](r *ReadTx, ix *indexDef, key, value []byte) (IndexHit[K], erro
 	if ix.unique {
 		rk, proj, ok := uniqueSplit(value)
 		if !ok {
-			return hit, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptIndexEntry}
+			return hit, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: corruptIndexEntry}
 		}
 		hit.IndexKey, rowKey, hit.Proj = bytes.Clone(key), bytes.Clone(rk), proj
 	} else {
 		ik, rk, ok := splitNonUnique(key)
 		if !ok {
-			return hit, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptIndexEntry}
+			return hit, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: corruptIndexEntry}
 		}
 		hit.IndexKey, rowKey, hit.Proj = ik, rk, value
 	}
@@ -182,7 +182,7 @@ func hitOf[K any](r *ReadTx, ix *indexDef, key, value []byte) (IndexHit[K], erro
 	}
 	k, err := d.parse(rowKey)
 	if err != nil {
-		return IndexHit[K]{}, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: r.fingerprint(rowKey), What: CorruptIndexRowKey}
+		return IndexHit[K]{}, &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: r.fingerprint(rowKey), What: corruptIndexRowKey}
 	}
 	hit.RowKey, _ = k.(K)
 	return hit, nil

@@ -31,7 +31,7 @@ func (op *opening) drop(table string, key, value []byte) error {
 		d.name = freshWorkName("damaged")
 		f, err := op.priv.work.OpenFile(d.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
-			return fileError(FilePrivateDir, op.priv.work.path(d.name), err)
+			return fileError(filePrivateDir, op.priv.work.path(d.name), err)
 		}
 		d.f, d.enc = f, json.NewEncoder(f)
 	}
@@ -55,7 +55,7 @@ func (op *opening) keepDamaged() (string, error) {
 	}
 	d.f = nil
 	if err != nil {
-		return "", fileError(FilePrivateDir, op.priv.work.path(d.name), err)
+		return "", fileError(filePrivateDir, op.priv.work.path(d.name), err)
 	}
 	private, kept := privateDirName(op.base), d.name+".jsonl"
 	from := filepath.Join(private, workDir, d.name)

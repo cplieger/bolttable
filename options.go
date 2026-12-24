@@ -35,14 +35,8 @@ type Options struct {
 	// anew. It must be short and must not block. Its context carries the
 	// committing call's values, never its cancellation, and a delivery
 	// marker: a write or a waiting call of the same handle from it
-	// answers ErrReentrant.
+	// answers errReentrant.
 	OnCommit func(ctx context.Context, changes []Change)
-
-	// OnCallbackPanic receives each panic recovered from an OnCommit or
-	// AfterCommit function, with that item's delivery context, so a write
-	// of the same handle from it answers ErrReentrant. nil logs it
-	// through Logger at error level.
-	OnCallbackPanic func(ctx context.Context, p CallbackPanic)
 
 	// faults are bolttabletest's test faults, set only through
 	// internal/seam.
@@ -76,11 +70,6 @@ type Options struct {
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.
 	LockWait time.Duration
-}
-
-// ReadOptions configures OpenReadOnly.
-type ReadOptions struct {
-	Logger *slog.Logger
 }
 
 // accepted validates o and answers the copy the open keeps: invalid

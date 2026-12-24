@@ -68,7 +68,7 @@ func openStore(ctx context.Context, path string, s *Schema, o *Options) (db *DB,
 			return
 		}
 		if cerr := op.priv.close(); err == nil && cerr != nil {
-			db, err = nil, fileError(FilePrivateDir, op.priv.root.path("."), cerr)
+			db, err = nil, fileError(filePrivateDir, op.priv.root.path("."), cerr)
 		}
 	}()
 	err = op.privateDir()
@@ -100,8 +100,8 @@ func (op *opening) newDB() *DB {
 	o := &op.opts
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
-		hooks: hooks{onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
-		done:  make(chan struct{}), app: o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
+		onCommit: o.OnCommit,
+		done:     make(chan struct{}), app: o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
 	if o.Now != nil {
@@ -132,7 +132,7 @@ func (op *opening) unwind() {
 
 // lease takes the lease through the anchor, or adopts Options.Lock.
 func (op *opening) lease() error {
-	l, owned, err := takeLease(op.ctx, op.abs, &op.opts, op.logger)
+	l, owned, err := takeLease(op.ctx, op.abs, &op.opts)
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ var (
 // through f with the bytes validation read and syncs f, so the meta the
 // engine will choose is on disk before it reuses a page an older meta
 // references, whatever a failed writeback left in the page cache. A
-// failure is a *FileError with FileData whose Err matches ErrCommit.
+// failure is a *FileError with fileData whose Err matches ErrCommit.
 func durableMeta(f *os.File, pages *checkedPages) error {
 	for _, m := range pages.metas {
 		off := int64(m.off) //nolint:gosec // a meta page's offset lies inside the validated file
@@ -227,7 +227,7 @@ func durableMeta(f *os.File, pages *checkedPages) error {
 
 // metaNotDurable is the durable-meta step's refusal of the open.
 func metaNotDurable(f *os.File, err error) error {
-	return &FileError{Check: FileData, Path: f.Name(), step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, err)}
+	return &FileError{Check: fileData, Path: f.Name(), step: "the meta pages are not durable", Err: fmt.Errorf("%w: make the meta pages durable: %w", ErrCommit, err)}
 }
 
 func (op *opening) startEngine(f *os.File) error {
@@ -254,7 +254,7 @@ func (op *opening) missing() error {
 	if len(copies) == 0 {
 		return errNoFile
 	}
-	fe := fileError(FileData, op.abs, fs.ErrNotExist)
+	fe := fileError(fileData, op.abs, fs.ErrNotExist)
 	fe.step = "it is gone and its copies are in " + op.priv.copies.path(".") + "; put one back, or remove them to begin anew"
 	return fe
 }
@@ -289,11 +289,11 @@ func (op *opening) build(name string) (linked bool, err error) {
 	work := op.priv.work.path(name)
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return false, fileError(FilePrivateDir, work, err)
+		return false, fileError(filePrivateDir, work, err)
 	}
 	op.file = f
 	if err := ownerOnly(op.logger, f); err != nil {
-		return false, fileError(FilePrivateDir, work, err)
+		return false, fileError(filePrivateDir, work, err)
 	}
 	if err := lockData(f, true); err != nil {
 		return false, err
@@ -427,74 +427,9 @@ func validate(f *os.File) (*checkedPages, error) {
 func checkFile(f *os.File) (*checkedPages, error) {
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, fileError(FileData, f.Name(), err)
+		return nil, fileError(fileData, f.Name(), err)
 	}
 	return checkPages(f, fi.Size())
-}
-
-// openReadOnly applies the path rules, opens the anchor, then opens the
-// data file and validates its pages and layout with a read-only
-// descriptor under the shared engine lock.
-func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*ReadDB, error) {
-	abs, err := storePath(path, false)
-	if err != nil {
-		return nil, err
-	}
-	anchor, err := os.OpenRoot(filepath.Dir(abs))
-	if err != nil {
-		return nil, fileError(FileData, abs, err)
-	}
-	logger := openLogger(o.Logger, "")
-	f, err := openDataFile(anchor, filepath.Base(abs), os.O_RDONLY, logger)
-	_ = anchor.Close()
-	if err != nil {
-		return nil, err
-	}
-	if _, cerr := checkReadOnly(ctx, f); cerr != nil {
-		closeDescriptor(f)
-		return nil, cerr
-	}
-	e, err := startEngine(f, true, logger)
-	if err != nil {
-		return nil, err
-	}
-	return serveReadOnly(ctx, e, abs, s, logger)
-}
-
-// serveReadOnly reads the library of e, the read-only engine on path's
-// file, and answers the ReadDB it serves; on every other way out, a log
-// handler's panic included, it closes e.
-func serveReadOnly(ctx context.Context, e *bbolt.DB, path string, s *Schema, logger *slog.Logger) (db *ReadDB, err error) {
-	defer func() {
-		if db == nil {
-			_ = engineClose(e.Close)
-		}
-	}()
-	if serr := step(ctx, "engine"); serr != nil {
-		return nil, serr
-	}
-	var fp fingerprintKey
-	err = readLibrary(e, func(tx *bbolt.Tx) error {
-		stored, raw, cerr := checkLibrary(tx, s)
-		if cerr != nil {
-			return cerr
-		}
-		fp = fileKey(tx)
-		p, cerr := compare(stored, raw, s)
-		if cerr == nil && p.rewrite {
-			cerr = fmt.Errorf("%w: a writable open of this build has to update the file first", ErrUpgradePending)
-		}
-		return cerr
-	})
-	if err != nil {
-		return nil, err
-	}
-	if serr := step(ctx, "library"); serr != nil {
-		return nil, serr
-	}
-	r := &ReadDB{handle: newHandle(e, s, path, "")}
-	r.fp = fp
-	return r, nil
 }
 
 // checkReadOnly takes the shared engine lock on f and validates its pages

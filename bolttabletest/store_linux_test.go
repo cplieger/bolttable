@@ -28,7 +28,7 @@ func storeFixture(t *testing.T) (*bolttable.Schema, *bolttable.Table[uint64, ite
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := bolttable.DefineTable(ns, "items", bolttable.Uint64Key{}, bolttable.JSON[item](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.items"})
+	items, err := bolttable.DefineTable(ns, "items", bolttable.Uint64Key{}, bolttable.JSON[item](), bolttable.TableOptions{ID: "app.items"})
 	if err != nil {
 		t.Fatal(err)
 	}

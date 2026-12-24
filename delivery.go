@@ -4,30 +4,23 @@ import (
 	"context"
 )
 
-// hooks are an open's commit callbacks, from its Options.
-type hooks struct {
-	onCommit func(ctx context.Context, changes []Change)
-	onPanic  func(ctx context.Context, p CallbackPanic)
-}
-
 // delivery is one physical commit's callbacks in the open's commit-order
 // chain: prev is closed once the delivery before it has finished, and
 // done once this one has. A failure appends nothing: its delivery only
 // waits for prev, and done is nil.
 type delivery struct {
-	db     *DB
-	prev   <-chan struct{}
-	done   chan struct{}
-	then   func()      // answers the commit's calls, run once the delivery has finished
-	goexit *PanicError // the running callback's report when it called runtime.Goexit
-	calls  []callback
+	db    *DB
+	prev  <-chan struct{}
+	done  chan struct{}
+	then  func() // answers the commit's calls, run once the delivery has finished
+	calls []callback
 }
 
 // callback is one OnCommit or AfterCommit call of a delivery.
 type callback struct {
 	ctx  context.Context //nolint:containedctx // the item's delivery context, held until the callback runs
 	fn   func(context.Context)
-	hook CallbackHook
+	hook string // OnCommit or AfterCommit, for the log
 }
 
 // waiting is the delivery of a failed call: it appends nothing and waits
@@ -43,11 +36,11 @@ func (db *DB) appendDelivery(runs []*Tx) *delivery {
 	db.writer.tail = d.done
 	for _, t := range runs {
 		ctx := mark(context.WithoutCancel(t.run.caller), marker{open: &db.handle, path: db.path, kind: markDelivery})
-		if changes := t.run.changes; len(changes) > 0 && db.hooks.onCommit != nil {
-			d.calls = append(d.calls, callback{ctx: ctx, hook: HookOnCommit, fn: func(ctx context.Context) { db.hooks.onCommit(ctx, changes) }})
+		if changes := t.run.changes; len(changes) > 0 && db.onCommit != nil {
+			d.calls = append(d.calls, callback{ctx: ctx, hook: "OnCommit", fn: func(ctx context.Context) { db.onCommit(ctx, changes) }})
 		}
 		for _, fn := range t.run.after {
-			d.calls = append(d.calls, callback{ctx: ctx, hook: HookAfterCommit, fn: fn})
+			d.calls = append(d.calls, callback{ctx: ctx, hook: "AfterCommit", fn: fn})
 		}
 	}
 	return d
@@ -62,45 +55,34 @@ func (d *delivery) run() {
 		d.calls = nil
 	}
 	if len(d.calls) > 0 {
-		h := d.db.hold(HolderDelivery, labelOf(d.calls[0].ctx))
+		h := d.db.hold(holdDelivery)
 		defer d.db.leave(h)
 	}
-	d.runFrom(0, nil)
+	d.runFrom(0)
 }
 
-// runFrom runs the calls from k on, first reporting pending. Each call
-// runs under its own recover; a call or an OnCallbackPanic that ends its
-// goroutine through runtime.Goexit leaves the rest of the delivery to a
-// library goroutine holding its own holder, so Close still waits for it.
-func (d *delivery) runFrom(k int, pending *callbackReport) {
-	resume, reporting, completed := k, false, false
+// runFrom runs the calls from k on. Each runs under its own recover, and a
+// panic is logged: the commit stands. A call that ends its goroutine through
+// runtime.Goexit leaves the rest to a library goroutine with a holder of its
+// own, so Close still waits for it.
+func (d *delivery) runFrom(k int) {
+	next, completed := k, false
 	defer func() {
 		if completed {
 			return
 		}
-		var next *callbackReport
-		if !reporting {
-			c := d.calls[resume-1]
-			next = &callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Label: labelOf(c.ctx), Panic: d.goexit}}
-		}
-		h := d.db.hold(HolderDelivery, "delivery")
+		eventCallbackPanicked.log(d.db.writer.logger, d.calls[next-1].hook, recoveredPanic(goexit{}).Trace)
+		h := d.db.hold(holdDelivery)
 		go func() {
 			defer d.db.leave(h)
-			d.runFrom(resume, next)
+			d.runFrom(next)
 		}()
 	}()
-	if pending != nil {
-		reporting = true
-		d.db.report(pending)
-		reporting = false
-	}
-	for i := k; i < len(d.calls); i++ {
-		resume = i + 1
-		c := d.calls[i]
-		if pe := d.invoke(c); pe != nil {
-			reporting = true
-			d.db.report(&callbackReport{ctx: c.ctx, p: CallbackPanic{Hook: c.hook, Label: labelOf(c.ctx), Panic: pe}})
-			reporting = false
+	for next < len(d.calls) {
+		c := d.calls[next]
+		next++
+		if pe := catch(func() { c.fn(c.ctx) }); pe != nil {
+			eventCallbackPanicked.log(d.db.writer.logger, c.hook, pe.Trace)
 		}
 	}
 	completed = true
@@ -109,47 +91,5 @@ func (d *delivery) runFrom(k int, pending *callbackReport) {
 	}
 	if d.then != nil {
 		d.then()
-	}
-}
-
-// invoke runs one callback, answering its recovered panic; a Goexit
-// records its report in d before the goroutine ends.
-func (d *delivery) invoke(c callback) *PanicError {
-	returned := false
-	defer func() {
-		if !returned {
-			d.goexit = recoveredPanic(Goexit{})
-		}
-	}()
-	pe := catch(func() { c.fn(c.ctx) })
-	returned = true
-	return pe
-}
-
-// callbackReport is a CallbackPanic with the delivery context it is
-// reported under.
-type callbackReport struct {
-	ctx context.Context //nolint:containedctx // the panicking item's delivery context, handed to OnCallbackPanic
-	p   CallbackPanic
-}
-
-// report sends r to OnCallbackPanic, or logs bolttable.callback.panicked
-// when it is nil. A panic or Goexit in OnCallbackPanic itself is logged
-// once as bolttable.panic_handler.panicked.
-func (db *DB) report(r *callbackReport) {
-	if db.hooks.onPanic == nil {
-		eventCallbackPanicked.log(db.writer.logger, string(r.p.Hook), r.p.Label, r.p.Panic.Trace)
-		return
-	}
-	returned := false
-	defer func() {
-		if !returned {
-			eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), r.p.Label, recoveredPanic(Goexit{}).Trace)
-		}
-	}()
-	pe := catch(func() { db.hooks.onPanic(r.ctx, r.p) })
-	returned = true
-	if pe != nil {
-		eventPanicHandlerPanicked.log(db.writer.logger, string(r.p.Hook), r.p.Label, pe.Trace)
 	}
 }

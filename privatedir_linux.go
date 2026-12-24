@@ -44,7 +44,7 @@ func openPrivateDir(anchor *os.Root, base string) (*privateDir, error) {
 func (d dirRoot) folder(name string) (dirRoot, error) {
 	if err := d.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		if _, serr := d.Lstat(name); serr != nil { // some network disks answer "read-only" for one that is there
-			return dirRoot{}, fileError(FilePrivateDir, d.path(name), err)
+			return dirRoot{}, fileError(filePrivateDir, d.path(name), err)
 		}
 	}
 	sub, err := d.existing(name)
@@ -73,7 +73,7 @@ func (d dirRoot) existing(name string) (dirRoot, error) {
 		root, err = d.OpenRoot(name)
 	}
 	if err != nil {
-		return dirRoot{}, fileError(FilePrivateDir, d.path(name), err)
+		return dirRoot{}, fileError(filePrivateDir, d.path(name), err)
 	}
 	return dirRoot{Root: root}, nil
 }
@@ -94,15 +94,15 @@ func (p *privateDir) close() error {
 var removeWorkEntry = func(work *os.Root, name string) error { return work.RemoveAll(name) }
 
 // clean is a writable open's clean-up, run under the lease: it empties
-// work/, keeping work/ itself. A failure is a *FileError with FileCleanup.
+// work/, keeping work/ itself. A failure is a *FileError with fileCleanup.
 func (p *privateDir) clean() error {
 	entries, err := readDir(p.work.Root)
 	if err != nil {
-		return fileError(FileCleanup, p.work.path("."), err)
+		return fileError(fileCleanup, p.work.path("."), err)
 	}
 	for _, e := range entries {
 		if err := removeWorkEntry(p.work.Root, e.Name()); err != nil {
-			return fileError(FileCleanup, p.work.path(e.Name()), err)
+			return fileError(fileCleanup, p.work.path(e.Name()), err)
 		}
 	}
 	return nil
@@ -132,13 +132,13 @@ var publishHook func(to string)
 // linkNew links the synced work/ file from under the new name to, both
 // inside root, which never replaces an existing name, and syncs dir, the
 // destination's directory. A name that exists answers a *FileError with
-// FileData wrapping fs.ErrExist and leaves it untouched.
+// fileData wrapping fs.ErrExist and leaves it untouched.
 func linkNew(root dirRoot, from, to string, dir dirRoot) error {
 	if publishHook != nil {
 		publishHook(to)
 	}
 	if err := root.Link(from, to); err != nil {
-		return fileError(FileData, root.path(to), reasonOf(err))
+		return fileError(fileData, root.path(to), reasonOf(err))
 	}
 	return syncDir(dir)
 }
@@ -147,18 +147,18 @@ func linkNew(root dirRoot, from, to string, dir dirRoot) error {
 // that stays goes with the next writable open's clean-up.
 func unlinkWork(root dirRoot, from string, work dirRoot) error {
 	if err := work.Remove(filepath.Base(from)); err != nil {
-		return fileError(FileCleanup, root.path(from), err)
+		return fileError(fileCleanup, root.path(from), err)
 	}
 	return nil
 }
 
 // publishReplace renames from, a synced work/ file, over to inside
 // anchor and syncs the parent, the barrier. A failed rename is a *FileError
-// with FileReplace; a failed parent sync answers its *FileError with the new
+// with fileReplace; a failed parent sync answers its *FileError with the new
 // file standing at to.
 func publishReplace(anchor dirRoot, from, to string) error {
 	if err := anchor.Rename(from, to); err != nil {
-		return fileError(FileReplace, anchor.path(to), reasonOf(err))
+		return fileError(fileReplace, anchor.path(to), reasonOf(err))
 	}
 	return syncDir(anchor)
 }

@@ -21,7 +21,7 @@ const lockEvery = 20 * time.Millisecond
 // lockPath applies the path rules, opens the parent directory as the
 // anchor and takes the lease through it, waiting until ctx ends when wait
 // is set.
-func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) (*Lock, error) {
+func lockPath(ctx context.Context, path string, wait bool) (*Lock, error) {
 	abs, err := storePath(path, true)
 	if err != nil {
 		return nil, err
@@ -29,12 +29,12 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 	name := filepath.Base(abs) + lockSuffix
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileLock, abs+lockSuffix, err)
+		return nil, fileError(fileLock, abs+lockSuffix, err)
 	}
 	f, err := openFile(anchor, name, os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		_ = anchor.Close()
-		return nil, fileError(FileLock, abs+lockSuffix, err)
+		return nil, fileError(fileLock, abs+lockSuffix, err)
 	}
 	for err = flock(f, unix.LOCK_EX); wait && errors.Is(err, unix.EWOULDBLOCK) && ctx.Err() == nil; err = flock(f, unix.LOCK_EX) {
 		select {
@@ -43,7 +43,7 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 		}
 	}
 	if err == nil {
-		return &Lock{path: abs, anchor: anchor, file: f, logger: openLogger(logger, "")}, nil
+		return &Lock{path: abs, anchor: anchor, file: f}, nil
 	}
 	_, _ = f.Close(), anchor.Close()
 	if errors.Is(err, unix.EWOULDBLOCK) {
@@ -52,7 +52,7 @@ func lockPath(ctx context.Context, path string, wait bool, logger *slog.Logger) 
 		}
 		return nil, fmt.Errorf("%w (%s)", ErrLocked, abs+lockSuffix)
 	}
-	return nil, fileError(FileLock, abs+lockSuffix, err)
+	return nil, fileError(fileLock, abs+lockSuffix, err)
 }
 
 func flock(f *os.File, how int) error {
@@ -101,11 +101,11 @@ func openFile(dir *os.Root, name string, flag int) (*os.File, error) {
 
 // openDataFile opens the data file name in dir and warns when every user of
 // the machine can read it. A refusal, a missing file and any other failure are
-// a *FileError with FileData; the file is left as it was.
+// a *FileError with fileData; the file is left as it was.
 func openDataFile(dir *os.Root, name string, flag int, l *slog.Logger) (*os.File, error) {
 	f, err := openFile(dir, name, flag)
 	if err != nil {
-		return nil, fileError(FileData, filepath.Join(dir.Name(), name), err)
+		return nil, fileError(fileData, filepath.Join(dir.Name(), name), err)
 	}
 	warnReadable(l, f)
 	return f, nil
@@ -155,7 +155,7 @@ func lockData(f *os.File, exclusive bool) error {
 	case errors.Is(err, unix.EWOULDBLOCK):
 		return fmt.Errorf("%w: another program has %s open", ErrLocked, f.Name())
 	}
-	return fileError(FileData, f.Name(), err)
+	return fileError(fileData, f.Name(), err)
 }
 
 // syncDir makes dir's entries durable. Some file systems, mostly over a
@@ -170,5 +170,5 @@ var syncDir = func(dir dirRoot) error {
 	if err == nil || errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
 		return nil
 	}
-	return fileError(FileSync, dir.path("."), err)
+	return fileError(fileSync, dir.path("."), err)
 }

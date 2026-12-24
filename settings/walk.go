@@ -646,11 +646,10 @@ type codec[T any] struct {
 func newCodec[T any](def T, strict bool) codec[T] {
 	filled(&def)
 	b, _ := json.Marshal(def)
-	return codec[T]{Codec: bolttable.JSON[record[T]](bolttable.JSONOptions{}), def: b, strict: strict}
+	return codec[T]{Codec: bolttable.JSON[record[T]](), def: b, strict: strict}
 }
 
-func (codec[T]) Format() string   { return "settings" }
-func (codec[T]) Revision() string { return "1" }
+func (codec[T]) Format() string { return "settings" }
 
 func (c codec[T]) Decode(b []byte, v *record[T]) error {
 	var parts map[string]json.RawMessage

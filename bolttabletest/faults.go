@@ -41,8 +41,7 @@ type Faults struct {
 // Commit describes one physical commit attempt to Faults.BeforeMeta and
 // Faults.AfterMeta.
 type Commit struct {
-	Labels []string // the operation labels of its calls, in join order
-	N      uint64   // the attempt's ordinal on its open, from 1; never reused
+	N uint64 // the attempt's ordinal on its open, from 1; never reused
 }
 
 // WithFaults returns o with f set.

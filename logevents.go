@@ -14,7 +14,6 @@ type logEvent int
 const (
 	eventCallbackPanicked logEvent = iota
 	eventEngineFileReopened
-	eventPanicHandlerPanicked
 	eventFenceCauseDropped
 	eventFileReadable
 	eventEndedLeft
@@ -30,21 +29,19 @@ type logEventRow struct {
 }
 
 // fieldCode is the field that names an event's cause, a word from a
-// closed set; fieldLabel carries a call's operation label.
+// closed set.
 const (
-	fieldCode  = "code"
-	fieldLabel = "label"
+	fieldCode = "code"
 )
 
 // logEvents is every event's row; an event with no row has an empty name,
 // which the test refuses.
 var logEvents = [eventCount]logEventRow{
-	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
-	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
-	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
-	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventEndedLeft:            {name: "bolttable.ended.left", level: slog.LevelError, fields: []string{"error"}},
-	eventFileReadable:         {name: "bolttable.file.readable_by_all", level: slog.LevelWarn, fields: []string{"file"}},
+	eventCallbackPanicked:   {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, "trace"}},
+	eventEngineFileReopened: {name: "bolttable.engine.file_reopened", level: slog.LevelError},
+	eventFenceCauseDropped:  {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
+	eventEndedLeft:          {name: "bolttable.ended.left", level: slog.LevelError, fields: []string{"error"}},
+	eventFileReadable:       {name: "bolttable.file.readable_by_all", level: slog.LevelWarn, fields: []string{"file"}},
 }
 
 // log writes the event with one value per field, in the table's order.

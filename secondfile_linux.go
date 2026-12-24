@@ -50,7 +50,7 @@ type groupFault struct {
 // ofRecords reports whether err is about the stored records, not about the
 // disk or the caller.
 func ofRecords(err error) bool {
-	return matchesAny(err, []error{ErrUpgradeBlocked, ErrCallback, ErrCorrupt, ErrCounterRange, ErrInvalidFile, ErrTooLarge, ErrMisuse})
+	return slices.ContainsFunc([]error{ErrUpgradeBlocked, errCallback, ErrCorrupt, errCounterRange, ErrInvalidFile, ErrTooLarge, ErrMisuse}, func(s error) bool { return errors.Is(err, s) })
 }
 
 // replace is one attempt of update.
@@ -59,7 +59,7 @@ func (op *opening) replace(p *plan) error {
 	name := freshWorkName("next")
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fileError(FilePrivateDir, op.priv.work.path(name), err)
+		return fileError(filePrivateDir, op.priv.work.path(name), err)
 	}
 	err = ownerOnly(op.logger, f)
 	if err == nil {
@@ -116,7 +116,7 @@ func (op *opening) replace(p *plan) error {
 	}
 	if old != nil {
 		if err := engineClose(old.Close); err != nil {
-			return fmt.Errorf("%w: %w", ErrCloseFailed, err)
+			return fmt.Errorf("%w: %w", errCloseFailed, err)
 		}
 	}
 	return prune(op.priv.copies, time.Now())
@@ -204,7 +204,7 @@ func (op *opening) swapIn(name string) (string, error) {
 	case errors.Is(err, fs.ErrNotExist): // a copy takes the place of a lost file
 		old = ""
 	case err != nil:
-		return "", fileError(FileData, op.abs, err)
+		return "", fileError(fileData, op.abs, err)
 	default:
 		if err := linkNew(anchor, op.base, filepath.Join(private, copiesDir, old), op.priv.copies); err != nil {
 			return "", err
@@ -214,7 +214,7 @@ func (op *opening) swapIn(name string) (string, error) {
 		return "", err
 	}
 	if err := publishReplace(anchor, filepath.Join(private, workDir, name), op.base); err != nil {
-		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == FileReplace {
+		if fe, ok := errors.AsType[*FileError](err); ok && fe.Check == fileReplace {
 			if old != "" {
 				_ = op.priv.copies.Remove(old)
 			}
@@ -240,18 +240,18 @@ func (op *opening) dropAlias() error {
 	}
 	live, err := op.lock.anchor.Lstat(op.base)
 	if err != nil {
-		return fileError(FileData, op.abs, err)
+		return fileError(fileData, op.abs, err)
 	}
 	for _, c := range names {
 		fi, err := op.priv.copies.Lstat(c.name)
 		if err != nil {
-			return fileError(FilePrivateDir, op.priv.copies.path(c.name), err)
+			return fileError(filePrivateDir, op.priv.copies.path(c.name), err)
 		}
 		if !os.SameFile(fi, live) {
 			continue
 		}
 		if err := op.priv.copies.Remove(c.name); err != nil {
-			return fileError(FileCleanup, op.priv.copies.path(c.name), err)
+			return fileError(fileCleanup, op.priv.copies.path(c.name), err)
 		}
 		if err := syncDir(op.priv.copies); err != nil {
 			return err
@@ -415,7 +415,7 @@ func (s *secondFile) table(d *tableDef) error {
 	var rows *bbolt.Bucket
 	if tb := tableBucket(s.read, d); tb != nil {
 		if rows = tb.Bucket(rowsBucket); rows == nil && !s.p.clears(d) {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
 		}
 	}
 	names := d.bucketNames()
@@ -457,7 +457,7 @@ func (s *secondFile) table(d *tableDef) error {
 	for i, c := range d.counters {
 		total, ok := sums[i].total(0)
 		if !ok {
-			return fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+			return fmt.Errorf("%w: counter %s", errCounterRange, c.qualified())
 		}
 		if err := s.w.put(append(path, countersBucket), []byte(c.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 			return err

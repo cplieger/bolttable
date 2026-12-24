@@ -74,7 +74,7 @@ type metaRead struct {
 // the meta page bbolt would choose, the length it records, the freelist
 // page, and every page reachable from the chosen meta. A file that fails
 // a check answers ErrInvalidFile naming it, and a read that fails
-// ErrReadFault; r is only read.
+// errReadFault; r is only read.
 func checkPages(r io.ReaderAt, size int64) (*checkedPages, error) {
 	if size < 0 {
 		return nil, invalidFile(checkLength, "negative size")
@@ -175,11 +175,11 @@ func metaPageSize(r io.ReaderAt, size uint64) (pageSize uint64, ok bool, err err
 }
 
 func metaReadError(what string, off uint64, err error) error {
-	return fmt.Errorf("%w: %s: %s at byte %d: %w", ErrReadFault, checkRead, what, off, err)
+	return fmt.Errorf("%w: %s: %s at byte %d: %w", errReadFault, checkRead, what, off, err)
 }
 
 func pageReadError(id uint64, err error) error {
-	return fmt.Errorf("%w: %s: page %d: %w", ErrReadFault, checkRead, id, err)
+	return fmt.Errorf("%w: %s: page %d: %w", errReadFault, checkRead, id, err)
 }
 
 type rawMeta struct {

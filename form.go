@@ -20,8 +20,8 @@ type tableForm struct {
 	Name      string            `json:"name"`
 	Form      int               `json:"form"`
 	Refetch   bool              `json:"refetch"` // the group can be emptied
-	Key       string            `json:"key"`     // the key codec and its revision
-	Value     string            `json:"value"`   // the value codec and its revision
+	Key       string            `json:"key"`     // the key codec
+	Value     string            `json:"value"`   // the value codec
 	Fields    map[string]string `json:"fields"`  // each member's path to its kind
 	Unique    map[string]string `json:"unique,omitempty"`
 	Lists     map[string]string `json:"lists,omitempty"`
@@ -32,7 +32,7 @@ type tableForm struct {
 func (d *tableDef) tableForm() *tableForm {
 	f := &tableForm{
 		Group: d.ns.id, GroupName: d.ns.name, Name: d.name, Form: d.form, Refetch: d.ns.clearable,
-		Key: d.keyFormat + "/" + d.keyRevision, Value: d.valueFormat + "/" + d.valueRevision,
+		Key: d.keyFormat, Value: d.valueFormat,
 		Fields: map[string]string{}, Unique: map[string]string{}, Lists: map[string]string{}, Counters: map[string]string{}, Cascades: map[string]string{},
 	}
 	for path, kind := range d.desc.members {

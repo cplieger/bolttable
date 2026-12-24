@@ -21,7 +21,7 @@ func init() {
 // admission closes, deliveries not yet started are dropped, the calls in
 // flight are waited for up to wait, then the engine, its descriptor and
 // the lease are released with nothing a close does after the last commit.
-// A wait that ends first answers the drain's *DrainError, db serving.
+// A wait that ends first answers the drain's error, db serving.
 func (db *DB) crash(wait time.Duration) error {
 	db.mu.Lock()
 	closed := db.closed

@@ -20,8 +20,7 @@ type Faults struct {
 
 // Commit is bolttabletest.Commit.
 type Commit struct {
-	Labels []string
-	N      uint64
+	N uint64
 }
 
 // SetFaults is assigned by the core: it sets f on o, a *bolttable.Options.

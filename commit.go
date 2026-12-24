@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"runtime/debug"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -122,7 +123,7 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 
 // commit is the commit step for p, whose runs all succeeded, under the
 // writer: nil, or an error wrapping ErrCommit or ErrCommitUnknown, each
-// recorded in the open's write health with the attempt the faults see. A
+// kept for DB.Err. A
 // transaction with no engine write rolls back, records nothing and
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
 // pages even when nothing changed (tx.go, commitFreelist); a panic in that
@@ -136,7 +137,8 @@ func (h *handle) commit(p *physical) error {
 		return nil
 	}
 	ws := h.ws
-	a := ws.attempt(p.runs)
+	ws.attempts++
+	a := seam.Commit{N: ws.attempts}
 	if ws.faults.BeforeMeta != nil {
 		ws.faults.BeforeMeta(a)
 	}
@@ -146,7 +148,7 @@ func (h *handle) commit(p *physical) error {
 	if cause == nil {
 		p.ended = true
 		if ws.faults.AfterMeta == nil || !ws.faults.AfterMeta(a) {
-			ws.health.succeeded()
+			ws.failed.Store(nil)
 			return nil
 		}
 		err = errAfterMetaFault
@@ -159,7 +161,7 @@ func (h *handle) commit(p *physical) error {
 			err = fmt.Errorf("%w: %w", ErrCommitUnknown, cause)
 		}
 	}
-	ws.health.failed(err)
+	ws.failed.Store(&err)
 	return err
 }
 
@@ -172,7 +174,7 @@ func commitEngine(tx *bbolt.Tx) (recovered bool, err error) {
 }
 
 // guardCommit runs commit, recovering a panic inside it: a memory fault
-// reading a page answers ErrReadFault, any other panic its *PanicError,
+// reading a page answers errReadFault, any other panic its *PanicError,
 // and a returned error is itself. recovered reports that a fault or
 // a panic escaped commit.
 func guardCommit(commit func() error) (recovered bool, err error) {
@@ -186,7 +188,7 @@ func guardCommit(commit func() error) (recovered bool, err error) {
 	return false, err
 }
 
-func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", ErrReadFault) }
+func pageFault() error { return fmt.Errorf("%w: a memory fault reading a page", errReadFault) }
 
 // faultCatch runs f with a memory fault as a panic: faulted reports a
 // memory fault reading a page, pe any other panic that ended f.
@@ -203,7 +205,7 @@ func faultCatch(f func()) (faulted bool, pe *PanicError) {
 var faultHook func(site string)
 
 // guardFault runs do, which makes engine calls: a memory fault in it
-// answers ErrReadFault, and any other panic goes on to the caller.
+// answers errReadFault, and any other panic goes on to the caller.
 func guardFault(site string, do func() error) error {
 	var err error
 	faulted, pe := faultCatch(func() {

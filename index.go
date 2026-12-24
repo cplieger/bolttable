@@ -24,7 +24,7 @@ type Entry struct {
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type IndexOptions struct {
 	Unique   bool   // each index key names at most one row
-	Revision string // never empty; changes whenever entries changes what it returns for a stored row
+	Revision string // changes whenever entries changes what it returns for a stored row
 }
 
 // Index is a declared index of a table whose keys are K and values V.
@@ -57,19 +57,19 @@ func (d *tableDef) bucketNames() [][]byte {
 	return names
 }
 
-// requireBuckets answers a *CorruptError CorruptMissing naming the first
+// requireBuckets answers a *CorruptError corruptMissing naming the first
 // bucket d records that its table bucket tb lacks, tb included.
 func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
 	if tb == nil || tb.Bucket(rowsBucket) == nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
 	}
 	for _, ix := range d.indexes {
 		if tb.Bucket(ix.bucket) == nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: CorruptMissing}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, What: corruptMissing}
 		}
 	}
 	if len(d.counters) > 0 && tb.Bucket(countersBucket) == nil {
-		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: d.counters[0].name, What: CorruptMissing}
+		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: d.counters[0].name, What: corruptMissing}
 	}
 	return nil
 }
@@ -121,7 +121,7 @@ func (d *tableDef) checkIndex(name, revision string, nilFn bool) string {
 	case slices.ContainsFunc(d.indexes, func(ix *indexDef) bool { return ix.name == name }):
 		return "the name is taken by another index of the table"
 	}
-	return persistedRevision(revision, "IndexOptions")
+	return checkRevision(revision)
 }
 
 // errTwoProjections is the canonical entry path's refusal of one index
@@ -148,10 +148,10 @@ func (ix *indexDef) canonicalEntries(raw []Entry, rowKey []byte, fp func() strin
 		case i > 0 && bytes.Equal(e.Key, out[i-1].Key):
 			refusal = errTwoProjections
 		case ix.unique && len(e.Key) == 0:
-			refusal = ErrEmptyKey
+			refusal = errEmptyKey
 		}
 		if refusal != nil {
-			return nil, &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: refusal}
+			return nil, &CallbackError{Kind: callbackIndex, Name: ix.qualified(), Key: fp(), Err: refusal}
 		}
 		if n := len(ix.storedKey(e.Key, rowKey)); n > bbolt.MaxKeySize {
 			return nil, fmt.Errorf("%w: %s: a stored index key of %d bytes, over %d", ErrTooLarge, ix.qualified(), n, bbolt.MaxKeySize)

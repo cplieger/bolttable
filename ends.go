@@ -126,7 +126,7 @@ func (tx *Tx) end(d *tableDef, key []byte, k, v any) error {
 		err = pe
 	}
 	if err != nil {
-		return &CallbackError{Kind: CallbackEnded, Name: d.qualified(), Key: tx.read.fingerprint(key), Err: err}
+		return &CallbackError{Kind: callbackEnded, Name: d.qualified(), Key: tx.read.fingerprint(key), Err: err}
 	}
 	return nil
 }
@@ -142,7 +142,7 @@ func (db *DB) RemoveEnded(ctx context.Context) error {
 		if _, due, err := db.nextEnd(ctx); err != nil || !due {
 			return err
 		}
-		if err := db.Update(WithLabel(ctx, "ended records"), func(tx *Tx) (err error) { more, err = tx.removeEnded(); return err }); err != nil {
+		if err := db.Update(ctx, func(tx *Tx) (err error) { more, err = tx.removeEnded(); return err }); err != nil {
 			return err
 		}
 	}
@@ -182,7 +182,7 @@ func (tx *Tx) endFirst(d *tableDef) (bool, error) {
 	if sk == nil || ok && endOf(at).After(tx.read.now) {
 		return false, nil
 	}
-	corrupt := &CorruptError{Namespace: d.ns.name, Table: d.name, Index: endsIndex, Key: tx.read.fingerprint(rowKey), What: CorruptIndexStale}
+	corrupt := &CorruptError{Namespace: d.ns.name, Table: d.name, Index: endsIndex, Key: tx.read.fingerprint(rowKey), What: corruptIndexStale}
 	if !ok {
 		return false, corrupt
 	}
@@ -304,7 +304,7 @@ func (ix *Index[K, V]) DeleteBefore(tx *Tx, before []byte, n int) (int, error) {
 // trim deletes up to limit rows walk names after the first skip.
 func (t *Table[K, V]) trim(tx *Tx, skip, limit int, walk func(r *ReadTx, fn func(K) (bool, error)) error) (int, error) {
 	if tx == nil {
-		return 0, ErrTxDone
+		return 0, errTxDone
 	}
 	if skip < 0 || limit < 1 {
 		return 0, fmt.Errorf("%w: a number of rows below its least", ErrMisuse)

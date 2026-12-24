@@ -29,7 +29,7 @@ func start(t *testing.T) *app {
 	store := func(name string) (*bolttabletest.Store, *bolttable.Table[uint64, row]) {
 		s := bolttable.Must(bolttable.NewSchema(name))
 		ns := bolttable.Must(s.Namespace(name, bolttable.NamespaceOptions{ID: name}))
-		tb := bolttable.Must(bolttable.DefineTable(ns, "rows", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{}), bolttable.TableOptions{ID: name + ".rows"}))
+		tb := bolttable.Must(bolttable.DefineTable(ns, "rows", bolttable.Uint64Key{}, bolttable.JSON[row](), bolttable.TableOptions{ID: name + ".rows"}))
 		return bolttabletest.NewStore(t, s, bolttable.Options{}), tb
 	}
 	a := &app{}

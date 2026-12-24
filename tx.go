@@ -10,7 +10,7 @@ import (
 
 // Tx is a write transaction. It is valid only while the function it was
 // passed to runs; afterwards every method that returns an error answers
-// ErrTxDone, and Read, Context and Err answer the values they answered
+// errTxDone, and Read, Context and Err answer the values they answered
 // before.
 type Tx struct {
 	fault error // the first fault a mutation returned
@@ -48,7 +48,7 @@ func newReadTx(ctx context.Context, tx *bbolt.Tx, s *Schema) *ReadTx {
 func (r *ReadTx) end() { r.state.end() }
 
 // guardRead runs read, which makes only engine calls and copies, and
-// answers ErrReadFault for a memory fault in it and ErrInvalidFile for
+// answers errReadFault for a memory fault in it and ErrInvalidFile for
 // any other panic: the engine panics on a page it cannot use, such as one
 // of no valid type.
 func guardRead[T any](read func() (T, error)) (T, error) {

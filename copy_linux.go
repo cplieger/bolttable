@@ -29,22 +29,22 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 	if err != nil {
 		return StoreContents{}, err
 	}
-	h, ok := db.admit(ctx, HolderCopy)
+	h, ok := db.admit(holdCopy)
 	if !ok {
 		return StoreContents{}, closedError(db.name)
 	}
 	defer db.leave(h)
 	dir, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return StoreContents{}, fileError(FileCopy, filepath.Dir(abs), err)
+		return StoreContents{}, fileError(fileCopy, filepath.Dir(abs), err)
 	}
 	defer func() { _ = dir.Close() }()
 	root, base, part := dataDir(dir), filepath.Base(abs), filepath.Base(abs)+".part"
 	if _, err := root.Lstat(base); err == nil {
-		return StoreContents{}, fileError(FileCopy, abs, fs.ErrExist)
+		return StoreContents{}, fileError(fileCopy, abs, fs.ErrExist)
 	}
 	if err := root.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return StoreContents{}, fileError(FileCopy, root.path(part), err)
+		return StoreContents{}, fileError(fileCopy, root.path(part), err)
 	}
 	defer func() { _ = root.Remove(part) }()
 	if err := db.writeCopy(ctx, root, part); err != nil {
@@ -64,11 +64,11 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err error) {
 	f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fileError(FileCopy, root.path(name), err)
+		return fileError(fileCopy, root.path(name), err)
 	}
 	if err := ownerOnly(db.writer.logger, f); err != nil {
 		closeDescriptor(f)
-		return fileError(FileCopy, root.path(name), err)
+		return fileError(fileCopy, root.path(name), err)
 	}
 	e, err := startEngine(f, false, db.writer.logger)
 	if err != nil {
@@ -81,7 +81,7 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 			return
 		}
 		if cerr := engineClose(e.Close); err == nil && cerr != nil {
-			err = fmt.Errorf("%w: %w", ErrCloseFailed, cerr)
+			err = fmt.Errorf("%w: %w", errCloseFailed, cerr)
 		}
 	}()
 	read, err := db.begin(false)
@@ -116,7 +116,7 @@ func openLook(ctx context.Context, path string, lg *slog.Logger) (*bbolt.DB, err
 	}
 	dir, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileData, abs, err)
+		return nil, fileError(fileData, abs, err)
 	}
 	defer func() { _ = dir.Close() }()
 	return openSource(ctx, dir, filepath.Base(abs), lg)
@@ -156,7 +156,7 @@ func markOf(tx *bbolt.Tx) (*copyMark, error) {
 	}
 	m := &copyMark{}
 	if json.Unmarshal(v, m) != nil {
-		return nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
+		return nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
 	return m, nil
 }
@@ -187,7 +187,7 @@ func contentsOf(ctx context.Context, tx *bbolt.Tx) (StoreContents, error) {
 		d := &tableDef{id: t.ID}
 		rows := tx.Bucket([]byte(f.Group)).Bucket(id).Bucket(rowsBucket)
 		if rows == nil {
-			return c, &CorruptError{Namespace: f.GroupName, Table: f.Name, What: CorruptMissing}
+			return c, &CorruptError{Namespace: f.GroupName, Table: f.Name, What: corruptMissing}
 		}
 		cur := rows.Cursor()
 		for k, v := cur.First(); k != nil; k, v = cur.Next() {

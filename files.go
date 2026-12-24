@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,27 +18,23 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-// FileCheck names what a *FileError refused. Its only values are the File
-// constants of this package.
-type FileCheck string
-
 // The checks a *FileError names.
 const (
-	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, or its directory missing
-	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory or a symlink; or a copy that pruning could not remove
-	FileData       FileCheck = "data path refused"            // the data path: a symlink or not a regular file; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
-	FileCopy       FileCheck = "copy refused"                 // a copy, its folder or the note of a restore could not be read or written; or the name exists
-	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
-	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
-	FileReplace    FileCheck = "data file not replaced"       // an update's rename over the data path failed
+	fileLock       = "lock file refused"            // <path>.lock: a symlink, not a regular file, or its directory missing
+	filePrivateDir = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory or a symlink; or a copy that pruning could not remove
+	fileData       = "data path refused"            // the data path: a symlink or not a regular file; missing (fs.ErrNotExist) at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	fileCopy       = "copy refused"                 // a copy, its folder or the note of a restore could not be read or written; or the name exists
+	fileSync       = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
+	fileCleanup    = "disposable files not removed" // the work directory could not be read or emptied
+	fileReplace    = "data file not replaced"       // an update's rename over the data path failed
 )
 
 // FileError reports a file or directory beside a store that bolttable
-// refused or could not make durable. It matches ErrFileRefused and unwraps
+// refused or could not make durable. It matches errFileRefused and unwraps
 // to Err, so errors.Is still matches fs.ErrNotExist and the errno.
 type FileError struct {
 	Err   error
-	Check FileCheck
+	Check string
 	Path  string // the file or directory
 	step  string // the fixed name of the step that failed, or ""
 }
@@ -47,7 +42,7 @@ type FileError struct {
 // Error names the check, the path, the step that failed where one is named,
 // and the cause.
 func (e *FileError) Error() string {
-	msg := "bolttable: " + string(e.Check) + ": " + e.Path
+	msg := "bolttable: " + e.Check + ": " + e.Path
 	if e.step != "" {
 		msg += ": " + e.step
 	}
@@ -61,13 +56,13 @@ func (e *FileError) Error() string {
 	return msg
 }
 
-// Is reports whether target is ErrFileRefused.
-func (*FileError) Is(target error) bool { return target == ErrFileRefused }
+// Is reports whether target is errFileRefused.
+func (*FileError) Is(target error) bool { return target == errFileRefused }
 
 // Unwrap returns Err.
 func (e *FileError) Unwrap() error { return e.Err }
 
-func fileError(check FileCheck, path string, err error) *FileError {
+func fileError(check string, path string, err error) *FileError {
 	return &FileError{Check: check, Path: path, Err: err}
 }
 
@@ -87,8 +82,7 @@ func (d dirRoot) path(name string) string { return filepath.Join(d.Name(), name)
 type Lock struct {
 	anchor *os.Root
 	file   *os.File // the lock file, whose lock is the lease
-	logger *slog.Logger
-	path   string // the absolute data path
+	path   string   // the absolute data path
 
 	mu       sync.Mutex
 	released bool
@@ -101,23 +95,22 @@ type Lock struct {
 // ctx of a transaction tries once. path follows Open's path rules. The
 // lease excludes every other LockPath and every writable open of the path
 // but one given the Lock as Options.Lock, in any process, on a local
-// filesystem; a read-only open takes none. The Lock's calls write their
-// events to logger, a nil one resolved to slog.Default when it is taken.
-func LockPath(ctx context.Context, path string, logger *slog.Logger) (*Lock, error) {
+// filesystem; a read-only open takes none.
+func LockPath(ctx context.Context, path string) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
 	}
-	l, err := lockPath(ctx, path, markerOf(ctx) == nil, logger)
+	l, err := lockPath(ctx, path, markerOf(ctx) == nil)
 	return l, leaseTriedOnce(ctx, err)
 }
 
-// TryLockPath is LockPath's single attempt, with its lease and logger:
+// TryLockPath is LockPath's single attempt:
 // ErrLocked at once while another holder has the lease.
-func TryLockPath(path string, logger *slog.Logger) (*Lock, error) {
+func TryLockPath(path string) (*Lock, error) {
 	if !hostLittleEndian() {
 		return nil, errBigEndian
 	}
-	return lockPath(context.Background(), path, false, logger)
+	return lockPath(context.Background(), path, false)
 }
 
 // Release releases the lease. A second Release returns nil. While an open
@@ -138,7 +131,7 @@ func (l *Lock) Release() error {
 		err = cerr
 	}
 	if err != nil {
-		return fileError(FileLock, l.path+lockSuffix, err)
+		return fileError(fileLock, l.path+lockSuffix, err)
 	}
 	return nil
 }
@@ -164,7 +157,7 @@ func (l *Lock) adopt(abs string) error {
 // one taken, tried once when o.LockWait is zero or ctx carries a marker
 // and else waiting up to o.LockWait bounded by ctx. owned reports a lease
 // the caller took and must release.
-func takeLease(ctx context.Context, abs string, o *Options, lg *slog.Logger) (l *Lock, owned bool, err error) {
+func takeLease(ctx context.Context, abs string, o *Options) (l *Lock, owned bool, err error) {
 	if o.Lock != nil {
 		if aerr := o.Lock.adopt(abs); aerr != nil {
 			return nil, false, aerr
@@ -177,7 +170,7 @@ func takeLease(ctx context.Context, abs string, o *Options, lg *slog.Logger) (l 
 		wctx, cancel = context.WithTimeout(ctx, o.LockWait)
 		defer cancel()
 	}
-	l, err = lockPath(wctx, abs, wait, lg)
+	l, err = lockPath(wctx, abs, wait)
 	if err != nil {
 		return nil, false, leaseTriedOnce(ctx, err)
 	}

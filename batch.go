@@ -127,7 +127,7 @@ func (db *DB) dueLocked(g *group) {
 	if db.writer.forming == g {
 		db.writer.forming = nil
 	}
-	go db.run(g, db.hold(HolderMaintenance, "batch group"))
+	go db.run(g, db.hold(holdLibrary))
 }
 
 // withdraw removes m from g unless g's runner has started it; a forming
@@ -170,7 +170,7 @@ func (db *DB) run(g *group, c *holder) {
 	ended := false
 	defer func() {
 		if !ended && !r.delivering {
-			r.goexit(recoveredPanic(Goexit{}))
+			r.goexit(recoveredPanic(goexit{}))
 		}
 		db.leave(c)
 	}()
@@ -396,7 +396,7 @@ func (r *runner) runMember(m *batchCall) bool {
 		}
 		err = t.answer(err)
 	}); pe != nil {
-		eventCallbackPanicked.log(r.db.writer.logger, "batch", labelOf(m.ctx), pe.Trace)
+		eventCallbackPanicked.log(r.db.writer.logger, "Batch", pe.Trace)
 		m.panicked = pe
 		return true
 	}

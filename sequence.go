@@ -13,7 +13,7 @@ import (
 // wraps. It records no subject. The value is provisional until the call's
 // transaction commits: a rolled-back run, a Batch rerun included, gives it
 // back, so a value is quoted outside the transaction only from AfterCommit.
-// At the top of the range it answers ErrSequenceExhausted, a fault.
+// At the top of the range it answers errSequenceExhausted, a fault.
 func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 	var id uint64
 	err := tx.mutate(func() error {
@@ -24,7 +24,7 @@ func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 		}
 		seq := rows.Sequence()
 		if seq == math.MaxUint64 {
-			return fmt.Errorf("%w: table %s", ErrSequenceExhausted, d.qualified())
+			return fmt.Errorf("%w: table %s", errSequenceExhausted, d.qualified())
 		}
 		if err := tx.setSequence(rows, seq+1); err != nil {
 			return err
@@ -33,45 +33,6 @@ func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 		return nil
 	})
 	return id, err
-}
-
-// Sequence answers the table's sequence in r's snapshot: the last value
-// NextID issued or an explicit key raised it to, 0 for none.
-func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error) {
-	if r == nil || !r.state.enter() {
-		return 0, ErrTxDone
-	}
-	defer r.state.exit()
-	d := t.table()
-	absent, err := r.admitRead(d, "Sequence")
-	if err != nil || absent {
-		return 0, err
-	}
-	return engineRead(func() (uint64, error) {
-		rows, err := r.rows(d)
-		if err != nil {
-			return 0, err
-		}
-		return rows.Sequence(), nil
-	})
-}
-
-// RaiseSequence raises the table's sequence to floor when it is below
-// floor and never lowers it, inside tx: a rollback gives the raise back,
-// and after its commit the next NextID answers above floor. A floor of
-// math.MaxUint64 leaves the next NextID answering ErrSequenceExhausted.
-// It is a mutation: ErrTxDone after the run.
-func (t *Table[K, V]) RaiseSequence(tx *Tx, floor uint64) error {
-	return tx.mutate(func() error {
-		rows, err := tx.sequenceRows(t.table())
-		if err != nil {
-			return err
-		}
-		if floor <= rows.Sequence() {
-			return nil
-		}
-		return tx.setSequence(rows, floor)
-	})
 }
 
 // sequenceRows admits a sequence change of d and answers its rows bucket,

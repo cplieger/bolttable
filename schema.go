@@ -10,9 +10,9 @@ import (
 
 // Schema is the set of declarations one file is opened with, made by
 // NewSchema. Declarations are made on one goroutine before the first seal
-// (Seal, Declarations or an open), and every later declaration answers
+// (an open), and every later declaration answers
 // ErrMisuse. The first declaration refused before the seal is kept: every
-// later declaration, Seal and open answer its error. After sealing a Schema
+// later declaration and open answer its error. After sealing a Schema
 // is immutable and backs any number of opens at once; per-open state lives
 // on the DB.
 type Schema struct {
@@ -159,44 +159,11 @@ func (s *Schema) idTaken(id string) string {
 	return ""
 }
 
-// TableInfo describes one declared table of a schema.
-type TableInfo struct {
-	ID        string // its declaration ID
-	Name      string
-	Namespace string // the namespace ID
-	Clearable bool   // the namespace's kind
-}
-
-// Tables answers every declared table of s in declaration order. Called
-// before Seal it answers the declarations so far and must run on the
-// declaring goroutine; after Seal the list is final and safe for
-// concurrent use.
-func (s *Schema) Tables() []TableInfo {
-	out := make([]TableInfo, len(s.tables))
-	for i, d := range s.tables {
-		out[i] = d.info()
-	}
-	return out
-}
-
-// Table answers t's description and true when t is declared in s, and
-// false for a table of another schema, under Tables' rules.
-func (s *Schema) Table(t TableRef) (TableInfo, bool) {
-	if t == nil {
-		return TableInfo{}, false
-	}
-	d := t.table()
-	if d == nil || d.ns.schema != s {
-		return TableInfo{}, false
-	}
-	return d.info(), true
-}
-
-// Seal seals s once and answers that result at every call: s's first
+// seal seals s once and answers that result at every call: s's first
 // refused declaration, else ErrMisuse naming each rule the declarations
 // break together (steps, cascades) or a
 // Schema not made by NewSchema, else nil.
-func (s *Schema) Seal() error {
+func (s *Schema) seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)
 		if s.ids == nil {

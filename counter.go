@@ -1,7 +1,6 @@
 package bolttable
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"math/bits"
@@ -16,7 +15,7 @@ var countersBucket = []byte("c")
 
 // CounterOptions configures a counter.
 type CounterOptions struct {
-	Revision string // never empty; changes whenever weight changes what it returns for a stored row
+	Revision string // changes whenever weight changes what it returns for a stored row
 }
 
 // Counter is a declared counter of a table whose keys are K and values V.
@@ -38,8 +37,7 @@ func (c *counterDef) qualified() string { return qualified(c.table.ns.name, c.ta
 // character rules and is unique among t's counters. It answers ErrMisuse,
 // naming the counter and the rule, for a nil table or function, a name
 // outside the rules or taken, a Revision outside the declared-revision
-// rules, an empty Revision (the message carries a fresh random one to
-// paste), or a sealed schema.
+// rules, or a sealed schema.
 func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 	weight func(k K, v *V) (int64, error),
 ) (*Counter[K, V], error) {
@@ -80,28 +78,16 @@ func (d *tableDef) checkCounter(name, revision string, nilFn bool) string {
 	case slices.ContainsFunc(d.counters, func(c *counterDef) bool { return c.name == name }):
 		return "the name is taken by another counter of the table"
 	}
-	return persistedRevision(revision, "CounterOptions")
-}
-
-// persistedRevision answers what is wrong with a persisted callback's
-// revision: an empty one carries a fresh random revision to declare.
-func persistedRevision(revision, options string) string {
-	if revision == "" {
-		return fmt.Sprintf("a persisted callback's revision is never empty; declare a new one, such as %s{Revision: %q}", options, rand.Text()[:16])
-	}
-	if r := checkRevision(revision); r != "" {
-		return fmt.Sprintf("revision %q: %s", revision, r)
-	}
-	return ""
+	return checkRevision(revision)
 }
 
 // Total returns the counter's total in r's snapshot. A stored
 // total that is missing or not 8 bytes answers a *CorruptError
-// CorruptTotal naming the counter, and a missing counters bucket one with
-// CorruptMissing.
+// corruptTotal naming the counter, and a missing counters bucket one with
+// corruptMissing.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if r == nil || !r.state.enter() {
-		return 0, ErrTxDone
+		return 0, errTxDone
 	}
 	defer r.state.exit()
 	var d *counterDef
@@ -118,7 +104,7 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	return engineRead(func() (int64, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {
-			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
+			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: corruptMissing}
 		}
 		return d.stored(tb.Bucket(countersBucket))
 	})
@@ -133,15 +119,15 @@ func (c *Counter[K, V]) name() string {
 
 // stored reads the counter's total from its table's counters bucket cb.
 func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
-	corrupt := func(what CorruptWhat) error {
+	corrupt := func(what string) error {
 		return &CorruptError{Namespace: c.table.ns.name, Table: c.table.name, Index: c.name, What: what}
 	}
 	if cb == nil {
-		return 0, corrupt(CorruptMissing)
+		return 0, corrupt(corruptMissing)
 	}
 	v := cb.Get([]byte(c.name))
 	if len(v) != 8 {
-		return 0, corrupt(CorruptTotal)
+		return 0, corrupt(corruptTotal)
 	}
 	return int64(binary.BigEndian.Uint64(v)), nil //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 }
@@ -155,7 +141,7 @@ func (c *counterDef) weightOf(k, v any, fp func() string) (int64, error) {
 		err = pe
 	}
 	if err != nil {
-		return 0, &CallbackError{Kind: CallbackCounter, Name: c.qualified(), Key: fp(), Err: err}
+		return 0, &CallbackError{Kind: callbackCounter, Name: c.qualified(), Key: fp(), Err: err}
 	}
 	return w, nil
 }

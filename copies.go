@@ -35,7 +35,7 @@ func (e *SpaceError) Unwrap() error { return e.Err }
 // an open's update.
 type Copy struct {
 	Taken time.Time // the copy file's modification time, UTC
-	Path  string    // the copy's path, for OpenReadOnly
+	Path  string    // the copy's path, for Look
 	N     int       // its number; a higher number is newer
 }
 

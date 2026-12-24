@@ -80,7 +80,7 @@ type ready struct {
 // are named by prefix, which starts with ns's ID's first part, such as
 // "app.settings".
 func New(ns *bolttable.Namespace, prefix string) (*Settings, error) {
-	h, err := bolttable.DefineTable(ns, "settings-history", bolttable.Uint64Key{}, bolttable.JSON[SettingsEntry](bolttable.JSONOptions{}), bolttable.TableOptions{ID: prefix + ".history"})
+	h, err := bolttable.DefineTable(ns, "settings-history", bolttable.Uint64Key{}, bolttable.JSON[SettingsEntry](), bolttable.TableOptions{ID: prefix + ".history"})
 	return &Settings{ns: ns, history: h, prefix: prefix}, err
 }
 

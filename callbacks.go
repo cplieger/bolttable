@@ -24,7 +24,7 @@ func (t *Table[K, V]) ID() string {
 
 // ParseKey reads a stored key of t: a Change's Key, or the RowKey of a
 // *CorruptError. A key the key codec refuses answers a *CorruptError with
-// What CorruptRowKey.
+// What corruptRowKey.
 func (t *Table[K, V]) ParseKey(stored []byte) (K, error) {
 	var zero K
 	d := t.table()
@@ -33,27 +33,10 @@ func (t *Table[K, V]) ParseKey(stored []byte) (K, error) {
 	}
 	k, err := d.parse(bytes.Clone(stored))
 	if err != nil {
-		return zero, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptRowKey}
+		return zero, &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptRowKey}
 	}
 	kk, _ := k.(K)
 	return kk, nil
-}
-
-// CallbackHook names the hook a recovered panic came from.
-type CallbackHook string
-
-// The hooks a CallbackPanic names.
-const (
-	HookOnCommit    CallbackHook = "OnCommit"
-	HookAfterCommit CallbackHook = "AfterCommit"
-)
-
-// CallbackPanic reports a panic recovered from an OnCommit or AfterCommit
-// function. The commit it belongs to has succeeded.
-type CallbackPanic struct {
-	Panic *PanicError
-	Hook  CallbackHook
-	Label string // the operation label of the committing call (WithLabel)
 }
 
 // runState is what one run of a Tx records for its delivery.
@@ -87,7 +70,7 @@ func (r *runState) changed(d *tableDef, key []byte) {
 // Its context is OnCommit's. A nil fn answers ErrMisuse, a fault.
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error {
 	if tx == nil || !tx.read.state.enter() {
-		return ErrTxDone
+		return errTxDone
 	}
 	defer tx.read.state.exit()
 	if tx.fault != nil {

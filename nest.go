@@ -57,8 +57,7 @@ func markerOf(ctx context.Context) *marker {
 // for its own delivery. On another file, a Batch member's write would repeat
 // when its fn runs again; a transaction inside a read of a writable handle, or
 // a write inside an outer write whose path sorts at or after path, can
-// deadlock with a commit growing the other file's mapping. A ReadDB never
-// commits.
+// deadlock with a commit growing the other file's mapping.
 func (h *handle) refuseNested(ctx context.Context, call string, write bool) error {
 	batch, inRead, outOfOrder := false, false, false
 	for m := markerOf(ctx); m != nil; m = m.prev {
@@ -76,9 +75,9 @@ func (h *handle) refuseNested(ctx context.Context, call string, write bool) erro
 	case write && batch:
 		return fmt.Errorf("%w: %s on another file from a Batch member, whose fn may run again", ErrMisuse, call)
 	case inRead:
-		return fmt.Errorf("%w: %s: transaction on another file inside a read", ErrReentrant, call)
+		return fmt.Errorf("%w: %s: transaction on another file inside a read", errReentrant, call)
 	case outOfOrder:
-		return fmt.Errorf("%w: %s: write on another file out of path order", ErrReentrant, call)
+		return fmt.Errorf("%w: %s: write on another file out of path order", errReentrant, call)
 	}
 	return nil
 }
@@ -88,12 +87,12 @@ func (h *handle) refuseNested(ctx context.Context, call string, write bool) erro
 func refuseSameHandle(m *marker, call string, write bool) error {
 	switch {
 	case m.kind == markDelivery && write:
-		return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
+		return fmt.Errorf("%w: %s inside a commit callback of the same handle", errReentrant, call)
 	case m.kind == markDelivery:
 	case write:
-		return fmt.Errorf("%w: %s inside a transaction of the same handle", ErrReentrant, call)
+		return fmt.Errorf("%w: %s inside a transaction of the same handle", errReentrant, call)
 	default:
-		return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", ErrReentrant, call)
+		return fmt.Errorf("%w: %s inside a transaction of the same handle; use tx.Read()", errReentrant, call)
 	}
 	return nil
 }
@@ -103,7 +102,7 @@ func refuseSameHandle(m *marker, call string, write bool) error {
 func (h *handle) refuseWait(ctx context.Context, call string) error {
 	for m := markerOf(ctx); m != nil; m = m.prev {
 		if m.open == h {
-			return fmt.Errorf("%w: %s from inside a transaction or callback of the same handle", ErrReentrant, call)
+			return fmt.Errorf("%w: %s from inside a transaction or callback of the same handle", errReentrant, call)
 		}
 	}
 	return nil

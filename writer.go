@@ -11,9 +11,9 @@ import (
 // ending in the writer wait, or after fn and before the commit, rolls back
 // and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
 // with the fault, fn's error matching it, or both joined. Else: fn's error,
-// ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
+// ErrCommit, ErrCommitUnknown, a fenced open's ErrWriteFenced, or at once
 // ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// ErrReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
+// errReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
 // panicking engine rollback joins its *PanicError; a panic in fn propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
@@ -38,11 +38,7 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if f := db.fenced(); f != nil {
 		return nil, f.refuse(ctx)
 	}
-	kind := HolderUpdate
-	if call == "Batch" {
-		kind = HolderBatch
-	}
-	c, ok := db.admit(ctx, kind)
+	c, ok := db.admit(call)
 	if !ok {
 		return nil, closedError(db.name)
 	}
@@ -148,14 +144,14 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 }
 
 // commitFault is Faults.Commit asked with a run's ctx: its error fails the
-// run as ErrCommit, a storage failure of the open's write health.
+// run as ErrCommit, kept for DB.Err.
 func (db *DB) commitFault(ctx context.Context) error {
 	if db.ws.faults.Commit == nil {
 		return nil
 	}
 	if ferr := db.ws.faults.Commit(ctx); ferr != nil {
 		err := fmt.Errorf("%w: a commit fault: %w", ErrCommit, ferr)
-		db.ws.health.failed(err)
+		db.ws.failed.Store(&err)
 		return err
 	}
 	return nil

@@ -41,13 +41,13 @@ func prune(copies dirRoot, now time.Time) error {
 		}
 		fi, err := copies.Lstat(c.name)
 		if err != nil {
-			return fileError(FilePrivateDir, copies.path(c.name), err)
+			return fileError(filePrivateDir, copies.path(c.name), err)
 		}
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok && i < keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
 			continue
 		}
 		if err := copies.Remove(c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fileError(FilePrivateDir, copies.path(c.name), err)
+			return fileError(filePrivateDir, copies.path(c.name), err)
 		}
 	}
 	return nil
@@ -64,7 +64,7 @@ type copyName struct {
 func copyNames(dir dirRoot) ([]copyName, error) {
 	entries, err := readDir(dir.Root)
 	if err != nil {
-		return nil, fileError(FilePrivateDir, dir.path("."), err)
+		return nil, fileError(filePrivateDir, dir.path("."), err)
 	}
 	var out []copyName
 	for _, e := range entries {
@@ -85,7 +85,7 @@ func listCopies(livePath string) ([]Copy, error) {
 	}
 	anchor, err := os.OpenRoot(filepath.Dir(abs))
 	if err != nil {
-		return nil, fileError(FileData, abs, err)
+		return nil, fileError(fileData, abs, err)
 	}
 	defer func() { _ = anchor.Close() }()
 	private, err := dataDir(anchor).existing(privateDirName(filepath.Base(abs)))
@@ -115,7 +115,7 @@ func listed(copies dirRoot) ([]Copy, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fileError(FilePrivateDir, copies.path(c.name), err)
+			return nil, fileError(filePrivateDir, copies.path(c.name), err)
 		}
 		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Taken: fi.ModTime().UTC()})
 	}

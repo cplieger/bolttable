@@ -45,44 +45,36 @@ func (t *Table[K, V]) table() *tableDef {
 
 // tableDef is a table's declaration, shared by every open of its schema.
 type tableDef struct {
-	ns            *Namespace
-	id            string
-	name          string
-	keyFormat     string
-	keyRevision   string // as the codec reports it
-	valueFormat   string
-	valueRevision string                    // as the codec reports it
-	keyCodec      any                       // the KeyCodec[K]
-	valueCodec    any                       // the Codec[V]
-	parse         func([]byte) (any, error) // the key codec's ParseKey, as K
-	decode        func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
-	encode        func(any) ([]byte, error) // the value codec's Append of a *V
-	appendKey     func(any) []byte          // the key codec's AppendKey of a K
-	indexes       []*indexDef
-	counters      []*counterDef
-	cascades      []*cascadeDef // the cascades whose parent this table is
-	ends          *ending       // DefineEnd's, nil for none
-	desc          Descriptor
-	maxValue      int
-	form          int // TableOptions.Form, 1 or more
-	steps         []*formStep
-	merge         func(k, a, b any) (any, error) // DefineMerge's, nil for none
-	keyType       reflect.Type
-	valueType     reflect.Type
-	keyPath       keyPath
-	copyValue     bool // the value codec is an app's: encoding copies its result
-}
-
-func (d *tableDef) info() TableInfo {
-	return TableInfo{
-		ID: d.id, Name: d.name, Namespace: d.ns.id, Clearable: d.ns.clearable,
-	}
+	ns          *Namespace
+	id          string
+	name        string
+	keyFormat   string
+	valueFormat string
+	keyCodec    any                       // the KeyCodec[K]
+	valueCodec  any                       // the Codec[V]
+	parse       func([]byte) (any, error) // the key codec's ParseKey, as K
+	decode      func([]byte) (any, error) // the value codec's Decode into a fresh V, as *V
+	encode      func(any) ([]byte, error) // the value codec's Append of a *V
+	appendKey   func(any) []byte          // the key codec's AppendKey of a K
+	indexes     []*indexDef
+	counters    []*counterDef
+	cascades    []*cascadeDef // the cascades whose parent this table is
+	ends        *ending       // DefineEnd's, nil for none
+	desc        Descriptor
+	maxValue    int
+	form        int // TableOptions.Form, 1 or more
+	steps       []*formStep
+	merge       func(k, a, b any) (any, error) // DefineMerge's, nil for none
+	keyType     reflect.Type
+	valueType   reflect.Type
+	keyPath     keyPath
+	copyValue   bool // the value codec is an app's: encoding copies its result
 }
 
 // DefineTable declares a table in ns. name follows the ID character rules, is unique in ns and may change
 // between builds with no data step. It answers ErrMisuse, naming the table
 // and the rule, for a declaration outside the ID rules, a nil codec, or a
-// codec outside its Format and Revision rules. A codec is the library's
+// codec outside its Format rules. A codec is the library's
 // only when its dynamic type is one of the library's codec types, so a
 // type embedding one is an app codec.
 func DefineTable[K, V any](ns *Namespace, name string,
@@ -113,7 +105,7 @@ func DefineTable[K, V any](ns *Namespace, name string,
 	}
 	d := &tableDef{
 		ns: ns, id: o.ID, name: name,
-		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
+		keyFormat: k.Format(), valueFormat: v.Format(), desc: v.Schema(),
 		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
 		form: cmp.Or(o.Form, 1), keyType: reflect.TypeFor[K](), valueType: reflect.TypeFor[V](),
 		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },

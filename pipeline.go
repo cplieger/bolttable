@@ -26,8 +26,6 @@ func keyPathOf[K any](k KeyCodec[K]) keyPath {
 		return keyFast
 	case BytesKey:
 		return keyBytes
-	case TimeKey:
-		return keyParse
 	}
 	return keyCopied
 }
@@ -104,35 +102,6 @@ func (t *Table[K, V]) Delete(tx *Tx, k K) (deleted bool, err error) {
 	return deleted, err
 }
 
-// Canonical returns k and v in the form a write of them stores and every
-// derived effect reads: it encodes both with t's codecs and decodes each
-// into a fresh value, as a write does (the fast path of Uint64Key,
-// StringKey, Int64Key and BytesKey included). It writes nothing, takes no
-// transaction, and answers a write's encoding refusals and its parse or
-// decode refusal as Put would.
-func (t *Table[K, V]) Canonical(k K, v *V) (K, *V, error) { //nolint:gocritic // unnamedResult: the key and value results are the exported signature
-	var zero K
-	d := t.table()
-	if d == nil || v == nil {
-		return zero, nil, fmt.Errorf("%w: Canonical of a nil table or value", ErrMisuse)
-	}
-	key, err := t.encodeKey(k)
-	if err != nil {
-		return zero, nil, err
-	}
-	value, err := t.encodeValue(v)
-	if err != nil {
-		return zero, nil, err
-	}
-	ck, cv, err := d.canonical(key, value, k)
-	if err != nil {
-		return zero, nil, err
-	}
-	kk, _ := ck.(K)
-	vv, _ := cv.(*V)
-	return kk, vv, nil
-}
-
 // admit admits the write: a table of this open's schema, a value when the
 // write takes one, and every bucket the table records. mutate has
 // already refused an ended transaction.
@@ -170,7 +139,7 @@ func (t *Table[K, V]) encodeKey(k K) ([]byte, error) {
 	}
 	switch {
 	case len(key) == 0:
-		return key, fmt.Errorf("%w: table %s", ErrEmptyKey, d.qualified())
+		return key, fmt.Errorf("%w: table %s", errEmptyKey, d.qualified())
 	case len(key) > bbolt.MaxKeySize:
 		return key, fmt.Errorf("%w: table %s: a key of %d bytes, over %d", ErrTooLarge, d.qualified(), len(key), bbolt.MaxKeySize)
 	}
@@ -508,7 +477,7 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 		}
 		total, ok := a.total(stored)
 		if !ok {
-			return nil, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+			return nil, fmt.Errorf("%w: counter %s", errCounterRange, c.qualified())
 		}
 		out = append(out, totalWrite{c: c, total: total})
 	}
@@ -520,7 +489,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 	for _, t := range totals {
 		err := tableBucket(w.tx.read.tx, t.c.table).Bucket(countersBucket).Put([]byte(t.c.name), binary.BigEndian.AppendUint64(nil, uint64(t.total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 		if err = w.tx.wrote(countersBucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: CorruptTotal}, "write a counter total", err)
+			return writeFailed(&CorruptError{Namespace: t.c.table.ns.name, Table: t.c.table.name, Index: t.c.name, What: corruptTotal}, "write a counter total", err)
 		}
 	}
 	return nil
@@ -531,7 +500,7 @@ func (w *rowWrite) writeTotals(totals []totalWrite) error {
 func (ix *indexDef) entriesOf(k, v any, rowKey []byte, fp func() string) ([]Entry, error) {
 	raw, err := ix.call(k, v)
 	if err != nil {
-		return nil, &CallbackError{Kind: CallbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
+		return nil, &CallbackError{Kind: callbackIndex, Name: ix.qualified(), Key: fp(), Err: err}
 	}
 	return ix.canonicalEntries(raw, rowKey, fp)
 }
@@ -610,7 +579,7 @@ func (w *rowWrite) check() error {
 		}
 		holder, split := uniqueRowKey(v)
 		if !split {
-			return &CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: c.ix.name, What: CorruptIndexEntry}
+			return &CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: c.ix.name, What: corruptIndexEntry}
 		}
 		if bytes.Equal(holder, w.key) {
 			continue
@@ -648,15 +617,15 @@ func (w *rowWrite) holderCheck(c uniqueCheck, holder []byte) error {
 // entry give one answer.
 func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey []byte, fp func() string) (any, error) {
 	d := ix.table
-	corrupt := func(what CorruptWhat) error {
+	corrupt := func(what string) error {
 		return &CorruptError{Namespace: d.ns.name, Table: d.name, Index: ix.name, Key: fp(), What: what}
 	}
 	if !found {
-		return nil, corrupt(CorruptIndexDangling)
+		return nil, corrupt(corruptIndexDangling)
 	}
 	k, err := d.parse(bytes.Clone(rowKey))
 	if err != nil {
-		return nil, corrupt(CorruptIndexRowKey)
+		return nil, corrupt(corruptIndexRowKey)
 	}
 	if nested {
 		return nil, d.undecodable(rowKey, fp())
@@ -674,7 +643,7 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 			return v, nil
 		}
 	}
-	return nil, corrupt(CorruptIndexStale)
+	return nil, corrupt(corruptIndexStale)
 }
 
 // apply writes the row, then each index's planned writes, and records
@@ -699,7 +668,7 @@ func (w *rowWrite) apply() error {
 			err = ib.Put(e.key, e.value)
 		}
 		if err = w.tx.wrote(e.ix.bucket, err); err != nil {
-			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: CorruptIndexEntry}, "write an index entry", err)
+			return writeFailed(&CorruptError{Namespace: w.d.ns.name, Table: w.d.name, Index: e.ix.name, Key: w.fingerprint(), What: corruptIndexEntry}, "write an index entry", err)
 		}
 	}
 	if w.seq != 0 {

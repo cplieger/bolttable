@@ -17,7 +17,7 @@ import (
 // state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
-		return ErrTxDone
+		return errTxDone
 	}
 	defer r.state.exit()
 	d := t.table()
@@ -48,7 +48,7 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 		}
 		k, err := d.parse(s.key)
 		if err != nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: CorruptRowKey}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: corruptRowKey}
 		}
 		if s.nested {
 			return d.undecodable(s.key, c.r.fingerprint(s.key))
@@ -73,12 +73,12 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 // never reads rows, so it yields an entry whose row is gone or no longer
 // produces it, which Row reports. An entry that does not split, or a nested
 // bucket at an entry key, stops the scan with a *CorruptError
-// CorruptIndexEntry, and a row key that does not parse with
-// CorruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
+// corruptIndexEntry, and a row key that does not parse with
+// corruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
 // an fn moving a row's entry ahead in the scan's direction meets it again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
-		return ErrTxDone
+		return errTxDone
 	}
 	defer r.state.exit()
 	def := ix.index()
@@ -104,7 +104,7 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 			return err
 		}
 		if s.nested {
-			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: CorruptIndexEntry}
+			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: corruptIndexEntry}
 		}
 		hit, err := hitOf[K](c.r, def, s.key, s.value)
 		if err != nil {

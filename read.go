@@ -82,7 +82,7 @@ func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
 	return false, nil
 }
 
-// rows answers d's rows bucket, a *CorruptError CorruptMissing naming d
+// rows answers d's rows bucket, a *CorruptError corruptMissing naming d
 // when it is missing.
 func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 	if tb := tableBucket(r.tx, d); tb != nil {
@@ -90,7 +90,7 @@ func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 			return b, nil
 		}
 	}
-	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
+	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
 }
 
 // storedRow is a row read by key: its value, copied, found false when no
@@ -136,7 +136,7 @@ func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
 // copy of the stored bytes.
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
-		return v, false, ErrTxDone
+		return v, false, errTxDone
 	}
 	defer r.state.exit()
 	d := t.table()

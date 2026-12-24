@@ -28,7 +28,7 @@ const (
 // copy that is damaged, of another kind of file or of a newer build is
 // refused, and nothing is laid ready.
 func (db *DB) PlaceRestore(ctx context.Context, from string) (StoreContents, error) {
-	h, ok := db.admit(ctx, HolderCopy)
+	h, ok := db.admit(holdCopy)
 	if !ok {
 		return StoreContents{}, closedError(db.name)
 	}
@@ -74,7 +74,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 		return Report{}, err
 	}
 	if o.Lock == nil {
-		if o.Lock, err = TryLockPath(path, o.Logger); err != nil {
+		if o.Lock, err = TryLockPath(path); err != nil {
 			return Report{}, err
 		}
 		defer func() { _ = o.Lock.Release() }()
@@ -87,9 +87,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 		return Report{}, err
 	}
 	r, err := db.Report(ctx)
-	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	if cerr := db.Close(end); err == nil {
+	if cerr := db.Close(context.WithoutCancel(ctx)); err == nil {
 		err = cerr
 	}
 	if err == nil && r.Restore != nil && r.Restore.State != RestoreDone {
@@ -104,7 +102,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 // stays as the newest copy. It answers the copy it took.
 func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 	if lock == nil {
-		if lock, err = TryLockPath(path, nil); err != nil {
+		if lock, err = TryLockPath(path); err != nil {
 			return Copy{}, err
 		}
 		defer func() { _ = lock.Release() }()
@@ -113,14 +111,14 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		return Copy{}, err
 	}
 	defer lock.unadopt()
-	lg := lock.logger
+	lg := quiet
 	err = lock.private(func(p *privateDir) error {
 		all, err := listCopies(lock.path)
 		if err != nil {
 			return err
 		}
 		if len(all) == 0 {
-			return fileError(FileCopy, p.copies.path("."), fmt.Errorf("no file from before an update: %w", fs.ErrNotExist))
+			return fileError(fileCopy, p.copies.path("."), fmt.Errorf("no file from before an update: %w", fs.ErrNotExist))
 		}
 		c = all[0]
 		name := freshWorkName("back")
@@ -192,7 +190,7 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c Store
 	return c, l.private(func(p *privateDir) error {
 		dir, err := os.OpenRoot(filepath.Dir(abs))
 		if err != nil {
-			return fileError(FileCopy, abs, err)
+			return fileError(fileCopy, abs, err)
 		}
 		defer func() { _ = dir.Close() }()
 		name := freshWorkName("restore")
@@ -201,7 +199,7 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c Store
 			return err
 		}
 		if err := p.root.Rename(filepath.Join(workDir, name), restoreData); err != nil {
-			return fileError(FileCopy, p.root.path(restoreData), err)
+			return fileError(fileCopy, p.root.path(restoreData), err)
 		}
 		return p.note(&RestoreInfo{State: RestoreWaiting, From: abs, Placed: time.Now().UTC().Truncate(time.Second)})
 	})
@@ -212,12 +210,12 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c Store
 func copyBytes(ctx context.Context, from dirRoot, name string, into dirRoot, to string) (err error) {
 	in, err := from.Open(name)
 	if err != nil {
-		return fileError(FileCopy, from.path(name), err)
+		return fileError(fileCopy, from.path(name), err)
 	}
 	defer func() { _ = in.Close() }()
 	out, err := into.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fileError(FileCopy, into.path(to), err)
+		return fileError(fileCopy, into.path(to), err)
 	}
 	_, err = io.Copy(out, untilDone{ctx, in})
 	if err == nil {
@@ -227,7 +225,7 @@ func copyBytes(ctx context.Context, from dirRoot, name string, into dirRoot, to 
 		err = cerr
 	}
 	if err != nil && ctx.Err() == nil {
-		return outOfSpace(fileError(FileCopy, into.path(to), err), "copy", into, 0)
+		return outOfSpace(fileError(fileCopy, into.path(to), err), "copy", into, 0)
 	}
 	return err
 }
@@ -253,7 +251,7 @@ func (l *Lock) private(fn func(p *privateDir) error) error {
 	}
 	err = fn(p)
 	if cerr := p.close(); err == nil && cerr != nil {
-		err = fileError(FilePrivateDir, p.root.path("."), cerr)
+		err = fileError(filePrivateDir, p.root.path("."), cerr)
 	}
 	return err
 }
@@ -265,11 +263,11 @@ func readRestore(p *privateDir) (*RestoreInfo, error) {
 		return nil, nil //nolint:nilnil // no restore is an ordinary answer
 	}
 	if err != nil {
-		return nil, fileError(FileCopy, p.root.path(restoreNote), err)
+		return nil, fileError(fileCopy, p.root.path(restoreNote), err)
 	}
 	r := &RestoreInfo{}
 	if err := json.Unmarshal(b, r); err != nil {
-		return nil, fileError(FileCopy, p.root.path(restoreNote), err)
+		return nil, fileError(fileCopy, p.root.path(restoreNote), err)
 	}
 	return r, nil
 }
@@ -294,7 +292,7 @@ func (p *privateDir) note(r *RestoreInfo) error {
 		err = p.root.Rename(filepath.Join(workDir, name), restoreNote)
 	}
 	if err != nil {
-		return fileError(FileCopy, p.root.path(restoreNote), err)
+		return fileError(fileCopy, p.root.path(restoreNote), err)
 	}
 	return syncDir(p.root)
 }
@@ -309,14 +307,14 @@ func (p *privateDir) endRestore(r *RestoreInfo) error {
 		}
 	} else {
 		if err := p.root.Remove(restoreNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fileError(FileCopy, p.root.path(restoreNote), err)
+			return fileError(fileCopy, p.root.path(restoreNote), err)
 		}
 		if err := syncDir(p.root); err != nil {
 			return err
 		}
 	}
 	if err := p.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fileError(FileCopy, p.root.path(restoreData), err)
+		return fileError(fileCopy, p.root.path(restoreData), err)
 	}
 	return syncDir(p.root)
 }
@@ -331,7 +329,7 @@ func (op *opening) waitingRestore() (*RestoreInfo, error) {
 	op.restore = r
 	if r == nil || r.State != RestoreWaiting {
 		if err := op.priv.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) { // a power cut left it
-			return nil, fileError(FileCopy, op.priv.root.path(restoreData), err)
+			return nil, fileError(fileCopy, op.priv.root.path(restoreData), err)
 		}
 		return nil, nil //nolint:nilnil // nothing waits
 	}
@@ -397,7 +395,7 @@ func (op *opening) runRestored(e *bbolt.DB) error {
 		ferr = pe
 	}
 	if err := t.answer(ferr); err != nil {
-		return &CallbackError{Kind: CallbackRestored, Name: op.schema.name, Err: err}
+		return &CallbackError{Kind: callbackRestored, Name: op.schema.name, Err: err}
 	}
 	if _, err := commitEngine(tx); err != nil {
 		return fmt.Errorf("%w: %w", ErrCommit, err)

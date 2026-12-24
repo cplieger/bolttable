@@ -109,7 +109,7 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 }
 
 // engineFault is an engine error the library's own structure prevents:
-// a defect, answered as ErrInternal wrapping it.
+// a defect, answered as errInternal wrapping it.
 func engineFault(what string, err error) error {
-	return fmt.Errorf("%w: %s: %w", ErrInternal, what, err)
+	return fmt.Errorf("%w: %s: %w", errInternal, what, err)
 }

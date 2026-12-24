@@ -16,14 +16,11 @@ import (
 // key. ParseKey receives a copy it may keep. A codec value is shared by
 // every transaction of every open, so it must be safe for concurrent use.
 type KeyCodec[K any] interface {
-	// Format names the layout for good: 1 to 128 bytes of lowercase ASCII
+	// Format names the layout. A layout that changes gets another name, and the
+	// table the next form with a step: 1 to 128 bytes of lowercase ASCII
 	// letters, digits, '.', '-' and '_', "bolttable." only for the
 	// library's own codecs.
 	Format() string
-	// Revision changes whenever AppendKey's bytes or ParseKey's accepted
-	// keys change, and is compared for equality only: 0 to 64 bytes of
-	// ASCII letters, digits, '.', '-' and '_'.
-	Revision() string
 	AppendKey(dst []byte, k K) []byte
 	ParseKey(b []byte) (K, error)
 }
@@ -34,24 +31,13 @@ type KeyCodec[K any] interface {
 // codec value is shared by every transaction of every open, so it must be
 // safe for concurrent use.
 type Codec[V any] interface {
-	// Format names the encoding for good, under KeyCodec.Format's rules.
+	// Format names the encoding, under KeyCodec.Format's rules. Decode may learn
+	// to read more under one name; Append never writes anything new under it.
 	Format() string
-	// Revision freezes Append's forms and their meaning: Decode may learn
-	// more forms under it, Append never emits a new one. It follows
-	// KeyCodec.Revision's rules.
-	Revision() string
 	Append(dst []byte, v *V) ([]byte, error)
 	Decode(b []byte, v *V) error
 	// Schema describes what a decode and re-encode of a stored value keeps.
 	Schema() Descriptor
-}
-
-// JSONOptions configures JSON.
-type JSONOptions struct {
-	// Revision is the app's revision of the encoding. The codec's own
-	// Revision is this value joined to "j1", the library's revision of its
-	// JSON encoding: "a" reports "a+j1". Empty is a valid first revision.
-	Revision string
 }
 
 // JSON returns a Codec over encoding/json with format "bolttable.json".
@@ -62,39 +48,22 @@ type JSONOptions struct {
 // text form that does not implement SchemaDescriber. Decode reads an
 // interface member's numbers as json.Number, so a rewrite never rounds
 // one, and refuses data after the value.
-func JSON[V any](o JSONOptions) Codec[V] {
+func JSON[V any]() Codec[V] {
 	t := reflect.TypeFor[V]()
 	desc, err := describeJSON(t)
-	_, canonical := any(*new(V)).(Canonical[V])
-	return jsonCodec[V]{revision: o.Revision, desc: desc, descErr: err, canonical: canonical && t.Kind() != reflect.Pointer}
+	return jsonCodec[V]{desc: desc, descErr: err}
 }
 
-// Canonical is a value type with one canonical form per meaning, which
-// JSON[V] encodes. Canonical returns a new value and never mutates the
-// receiver's memory, nor a slice, map or pointer the receiver reaches.
-// JSON detects it only in the method set of a V that is neither a pointer
-// nor an interface type; a Canonical declared on *V is not detected.
-type Canonical[V any] interface {
-	Canonical() V
-}
-
-// jsonCodec is JSON's codec; revision is the app's part of its revision.
+// jsonCodec is JSON's codec.
 type jsonCodec[V any] struct {
-	descErr   error
-	revision  string
-	desc      Descriptor
-	canonical bool
+	descErr error
+	desc    Descriptor
 }
 
 func (jsonCodec[V]) Format() string       { return "bolttable.json" }
-func (c jsonCodec[V]) Revision() string   { return c.revision + "+j1" }
 func (c jsonCodec[V]) Schema() Descriptor { return c.desc }
 
-func (c jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
-	if c.canonical && v != nil {
-		w := any(*v).(Canonical[V]).Canonical() //nolint:errcheck // JSON sets canonical only when V implements Canonical[V]
-		v = &w
-	}
+func (jsonCodec[V]) Append(dst []byte, v *V) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
@@ -135,10 +104,7 @@ func notFormatChar(r rune) bool {
 	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
 }
 
-// checkRevision answers the rule a declared revision breaks, or "". A
-// library codec reports the declared revision joined to its own with '+',
-// which this rule keeps out of every declared one, so the join is
-// unambiguous.
+// checkRevision answers the rule a declared revision breaks, or "".
 func checkRevision(r string) string {
 	if len(r) > maxRevision || strings.IndexFunc(r, notRevisionChar) >= 0 {
 		return "a revision is 0 to 64 bytes of ASCII letters, digits, '.', '-' and '_'"
@@ -157,15 +123,15 @@ func checkKeyCodec[K any](k KeyCodec[K]) string {
 	switch c := any(k).(type) {
 	case nil:
 		return "the key codec is nil"
-	case Uint64Key, BytesKey, StringKey, Int64Key, TimeKey:
+	case Uint64Key, BytesKey, StringKey, Int64Key:
 		return ""
 	case orderedKey[K]:
 		if c.appendKey == nil || c.parseKey == nil {
 			return "OrderedKey needs both functions"
 		}
-		return codecRule("key", c.format, c.revision)
+		return codecRule("key", c.format)
 	}
-	return codecRule("key", k.Format(), k.Revision())
+	return codecRule("key", k.Format())
 }
 
 // checkValueCodec answers why DefineTable refuses v, or "".
@@ -177,24 +143,18 @@ func checkValueCodec[V any](v Codec[V]) string {
 		if c.descErr != nil {
 			return c.descErr.Error()
 		}
-		if r := checkRevision(c.revision); r != "" {
-			return fmt.Sprintf("value codec revision %q: %s", c.revision, r)
-		}
 		return ""
 	}
 	if len(v.Schema().members) == 0 {
 		return "the value codec's Schema answers the zero Descriptor, which describes nothing"
 	}
-	return codecRule("value", v.Format(), v.Revision())
+	return codecRule("value", v.Format())
 }
 
-// codecRule checks an app-supplied format and declared revision.
-func codecRule(which, format, revision string) string {
+// codecRule checks an app-supplied format.
+func codecRule(which, format string) string {
 	if r := checkFormat(format); r != "" {
 		return fmt.Sprintf("%s codec format %q: %s", which, format, r)
-	}
-	if r := checkRevision(revision); r != "" {
-		return fmt.Sprintf("%s codec revision %q: %s", which, revision, r)
 	}
 	return ""
 }

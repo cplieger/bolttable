@@ -207,7 +207,7 @@ func TestRefusals(t *testing.T) {
 			}
 			return nil
 		},
-		Within: func(_ *bolttable.Tx, _, next *conf) error {
+		Within: func(_ context.Context, _ *bolttable.Tx, _, next *conf) error {
 			if next.Every == 13 {
 				return refused
 			}
@@ -270,6 +270,27 @@ func TestImportIsOneSave(t *testing.T) {
 	f.Sections["other"] = settings.SettingsContent{Form: 1}
 	if _, err = a.all.Import(t.Context(), a.DB, "", f, true); err == nil {
 		t.Error("an unknown section was passed over")
+	}
+}
+
+// TestRewrite: a sealed secret gets its new form, and an open form of the
+// page stays valid.
+func TestRewrite(t *testing.T) {
+	a := start(t, settings.Options[conf]{})
+	again := func(v *conf) error { v.Token = settings.NewSecret("new:" + v.Token.Text()); return nil }
+	rewrite := func(tx *bolttable.Tx) error { return a.conf.Rewrite(tx, again) }
+	if err := a.DB.Update(t.Context(), rewrite); err != nil || a.read(t).Tag != "default" {
+		t.Errorf("with the default alone: %v", err)
+	}
+	v := def
+	v.Token = settings.NewSecret("t0ken")
+	c := a.save(t, settings.Save{}, v)
+	if err := a.DB.Update(t.Context(), rewrite); err != nil {
+		t.Fatal(err)
+	}
+	h, err := a.all.History(t.Context(), a.DB)
+	if now := a.read(t); err != nil || now.Value.Token.Text() != "new:t0ken" || now.Tag != c.Tag || len(h) != 1 {
+		t.Errorf("rewritten = %q, tag kept %v, %d history entries, %v", now.Value.Token.Text(), now.Tag == c.Tag, len(h), err)
 	}
 }
 

@@ -96,9 +96,10 @@ type Options[T any] struct {
 	// Check looks at a value whose limits hold, before the save and outside of
 	// it, so it may ask another server. old is what is stored. May be nil.
 	Check func(ctx context.Context, old, next *T) []Fault
-	// Within runs inside the save, for a rule over other tables of the file;
-	// its error refuses the save. May be nil.
-	Within func(tx *bolttable.Tx, old, next *T) error
+	// Within runs inside the save, under Save's context, for a rule over other
+	// tables of the file or a line in a log of the app's own; its error refuses
+	// the save. May be nil.
+	Within func(ctx context.Context, tx *bolttable.Tx, old, next *T) error
 	// Saved hears of a save once it is on the disk. May be nil.
 	Saved func(ctx context.Context, old, next *T)
 	// Fix sets what the environment fixes and answers those fields' paths.
@@ -253,15 +254,30 @@ func (s *Section[T]) Save(ctx context.Context, db *bolttable.DB, save Save, next
 	if next, err = s.checked(ctx, &p, &old, next); err != nil {
 		return old, err
 	}
-	err = db.Update(ctx, func(tx *bolttable.Tx) error { return s.put(tx, &old, next, save.By) })
+	err = db.Update(ctx, func(tx *bolttable.Tx) error { return s.put(ctx, tx, &old, next, save.By) })
 	if err != nil {
 		return old, err
 	}
 	return s.Read(ctx, db)
 }
 
+// Rewrite changes the stored section inside tx without a check, a history
+// entry or a new tag: for Options.Restored of the store, and for an app that
+// seals a secret itself and changes its key. fn is not called when only the
+// default stands.
+func (s *Section[T]) Rewrite(tx *bolttable.Tx, fn func(v *T) error) error {
+	r, found, err := s.table.Get(tx.Read(), key)
+	if err != nil || !found {
+		return err
+	}
+	if err := fn(&r.Value); err != nil {
+		return err
+	}
+	return s.table.Put(tx, key, &r)
+}
+
 // put writes next when the section is still old and next differs from it.
-func (s *Section[T]) put(tx *bolttable.Tx, old *Current[T], next T, by string) error {
+func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T], next T, by string) error {
 	now, err := s.In(tx.Read())
 	if err != nil {
 		return err
@@ -274,7 +290,7 @@ func (s *Section[T]) put(tx *bolttable.Tx, old *Current[T], next T, by string) e
 		return nil
 	}
 	if s.o.Within != nil {
-		if err := s.o.Within(tx, &old.Value, &next); err != nil {
+		if err := s.o.Within(ctx, tx, &old.Value, &next); err != nil {
 			return err
 		}
 	}
@@ -474,6 +490,6 @@ func (s *Section[T]) load(ctx context.Context, db *bolttable.DB, form int, raw j
 	}
 	return ready{
 		diff: changes(&old.Value, &next), missing: p.missing,
-		write: func(tx *bolttable.Tx, by string) error { return s.put(tx, &old, next, by) },
+		write: func(tx *bolttable.Tx, by string) error { return s.put(ctx, tx, &old, next, by) },
 	}, err
 }

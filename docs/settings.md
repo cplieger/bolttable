@@ -28,6 +28,7 @@ Declare the sections before the store is opened, like tables.
 - **Save:** `search.Save(ctx, db, settings.Save{By: who, Tag: tag}, value)` checks everything, names every faulty field at once (`Faults`) and writes one save with its history entry. Another tag than the stored one is `ErrStale`.
 - **Secrets:** left out, or sent back as they were read, they stay. `{"value":"..."}` sets one, `{"clear":true}` removes it. When a field named in `for` changes, or the entry is new, a stored secret is never used: it has to be sent again, unless the caller may decide that (`KeepSecrets`).
 - **"Test this connection":** `search.Try` checks a value and fills in the stored secrets under the same rules, and writes nothing.
+- **On the disk** a secret is plain text, like the rest of the file, so a copy brings it along to a new machine. An app that wants one sealed seals the text before `Save` and opens it after `Read`; `Section.Rewrite` changes it with the key.
 - **Lists:** an entry with an `id` keeps its secrets when it moves; a new one gets an id.
 - **History:** `all.History`, the last 200 saves by field. Of a secret it says only that it changed.
 - **Export and import:** `all.Export` is a file a person can read, without the secrets. `all.Import` takes one of any earlier version as one save, and with `dry` says what it would change and which secrets are missing.

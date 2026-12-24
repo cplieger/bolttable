@@ -122,7 +122,7 @@ func (e *faultError) Error() string { return e.err.Error() }
 // apart by its type, never compared: a caller's error may be uncomparable,
 // and a Batch call's earlier failed run may leave an error that its solo
 // rerun, failing to begin, never returns.
-func (db *DB) commit(ctx context.Context, w int64, through func(func(*bbolt.Tx) error) error, fn func(*bbolt.Tx, *commitSlot) error) error { //nolint:gocognit // one save whose steps stand in the order they happen
+func (db *DB) commit(ctx context.Context, w int64, through func(func(*bbolt.Tx) error) error, fn func(*bbolt.Tx, *commitSlot) error) error { //nolint:gocognit,gocyclo // one save whose steps stand in the order they happen
 	if !db.enterCall() {
 		return errDBClosed
 	}

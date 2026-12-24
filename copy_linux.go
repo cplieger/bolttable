@@ -180,6 +180,9 @@ func openSource(ctx context.Context, dir *os.Root, name string, lg *slog.Logger)
 var quiet = slog.New(slog.DiscardHandler)
 
 func look(ctx context.Context, path string) (c StoreContents, err error) {
+	if !hostLittleEndian() {
+		return StoreContents{}, errBigEndian
+	}
 	e, err := openLook(ctx, path, quiet)
 	if err != nil {
 		return StoreContents{}, err

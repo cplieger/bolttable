@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 
 	"go.etcd.io/bbolt"
 )
@@ -21,6 +20,7 @@ var ErrDrop = errors.New("bolttable: the step drops this record")
 // one of the next.
 type formStep struct {
 	from                 int
+	fields               map[string]string // what the old type has, nil for a codec that cannot tell
 	inK, inV, outK, outV reflect.Type
 	parse                func([]byte) (any, error)
 	decode               func([]byte) (any, error)
@@ -68,8 +68,12 @@ func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Code
 		return s.refuse(fmt.Errorf("%w: the step of table %q from form %d: %s", ErrMisuse, d.id, from, r))
 	}
 	_, isJSON := any(v).(jsonCodec[V1])
+	var fields map[string]string
+	if isJSON {
+		fields = v.Schema().fields()
+	}
 	d.steps = append(d.steps, &formStep{
-		from: from,
+		from: from, fields: fields,
 		inK:  reflect.TypeFor[K1](), inV: reflect.TypeFor[V1](), outK: reflect.TypeFor[K2](), outV: reflect.TypeFor[V2](),
 		parse: func(b []byte) (any, error) { return k.ParseKey(b) },
 		decode: func(b []byte) (any, error) {
@@ -201,7 +205,7 @@ func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byt
 	}
 	v, err := steps[0].decode(bytes.Clone(value))
 	if err != nil {
-		return nil, nil, false, unfit(err)
+		return nil, nil, false, errUnfit // the decoder's own text can hold a stored value
 	}
 	for _, s := range steps {
 		if pe := catch(func() { k, v, err = s.convert(k, v) }); pe != nil {
@@ -228,18 +232,6 @@ var (
 	errDamaged = errors.New("bolttable: the stored record is damaged")
 	errUnfit   = errors.New("a stored field has no place in it, or another kind")
 )
-
-// unfit is errUnfit with the field's name, where encoding/json tells it: its
-// own text can hold a stored value.
-func unfit(err error) error {
-	if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field != "" {
-		return fmt.Errorf("%w (%s)", errUnfit, te.Field)
-	}
-	if _, rest, ok := strings.Cut(err.Error(), "unknown field "); ok {
-		return fmt.Errorf("%w (%s)", errUnfit, rest)
-	}
-	return errUnfit
-}
 
 // encodeChecked encodes v, a *V, under d's value limit.
 func (d *tableDef) encodeChecked(v any) ([]byte, error) {

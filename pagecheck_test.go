@@ -2,10 +2,12 @@ package bolttable_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -519,18 +521,6 @@ var craftCases = []struct {
 		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
 		return c
 	}, "page type"},
-	{"an inline page with a duplicate key", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
-			elem{key: []byte("k"), value: []byte("1")}, elem{key: []byte("k"), value: []byte("2")})})
-		return c
-	}, "key order"},
-	{"an inline page with keys out of order", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
-			elem{key: []byte("b"), value: []byte("1")}, elem{key: []byte("a"), value: []byte("2")})})
-		return c
-	}, "key order"},
 	{"a sub-bucket root in the freelist", func() *craft {
 		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
 		c.freelistPage(2, 0, 4)
@@ -560,5 +550,87 @@ var craftCases = []struct {
 func init() {
 	for _, c := range craftCases {
 		pageCheckCases = append(pageCheckCases, pageCheckCase{name: c.name, bytes: func() []byte { return c.build().bytes() }, check: c.check})
+	}
+}
+
+// TestKeysOutOfOrderAreNoted: keys that do not rise within a page, or leave
+// the bounds their branch page gives them, are noted and no refusal.
+func TestKeysOutOfOrderAreNoted(t *testing.T) {
+	leaf := func(keys ...string) (e []elem) {
+		for _, k := range keys {
+			e = append(e, elem{key: []byte(k), value: []byte("v")})
+		}
+		return e
+	}
+	inline := func(keys ...string) *craft {
+		c := baseCraft()
+		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0, leaf(keys...)...)})
+		return c
+	}
+	tree := func(second string, one, two []elem) *craft {
+		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 6}
+		c.freelistPage(2, 0)
+		c.branch(3, child{[]byte("b"), 4}, child{[]byte(second), 5})
+		c.leaf(4, 0, one...)
+		c.leaf(5, 0, two...)
+		return c
+	}
+	for _, c := range []struct {
+		name string
+		c    *craft
+		want bool
+	}{
+		{"an inline page in order", inline("a", "b"), false},
+		{"an inline page with a key twice", inline("k", "k"), true},
+		{"an inline page out of order", inline("b", "a"), true},
+		{"a tree in order", tree("m", leaf("b", "c"), leaf("m", "n")), false},
+		{"a page that begins above its branch key", tree("m", leaf("c"), leaf("n")), false},
+		{"a page that begins below its branch key", tree("m", leaf("a", "c"), leaf("m")), true},
+		{"a page that reaches the next one's key", tree("m", leaf("b", "m"), leaf("m")), true},
+		{"a branch page out of order", tree("a", leaf("b"), leaf("m")), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := c.c.bytes()
+			if got, err := bolttable.Disorder(bytes.NewReader(b), int64(len(b))); err != nil || got != c.want {
+				t.Errorf("disorder = %v, %v; want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
+// TestRealFilesAreInOrder: whatever is put and deleted, no file the engine
+// writes is taken for one out of order.
+func TestRealFilesAreInOrder(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 1))
+	path := filepath.Join(t.TempDir(), "x.db")
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{NoSync: true})
+	noErr(t, err)
+	defer func() { _ = db.Close() }()
+	for round := range 120 {
+		noErr(t, db.Update(func(tx *bbolt.Tx) error {
+			b, err := tx.CreateBucketIfNotExists([]byte{'a' + byte(r.IntN(3))})
+			if err != nil {
+				return err
+			}
+			for range r.IntN(600) {
+				k := binary.BigEndian.AppendUint64(nil, uint64(r.IntN(5000)))
+				if r.IntN(5) == 0 {
+					k = append(k, make([]byte, r.IntN(900))...)
+				}
+				if r.IntN(100) < 30+round%60 {
+					err = b.Delete(k)
+				} else {
+					err = b.Put(k, make([]byte, r.IntN(300)))
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		b := fileBytes(t, path)
+		if got, err := bolttable.Disorder(bytes.NewReader(b), int64(len(b))); err != nil || got {
+			t.Fatalf("round %d: disorder = %v, %v", round, got, err)
+		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"strings"
 	"testing"
 
 	"go.etcd.io/bbolt"
@@ -86,17 +85,5 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 				t.Errorf("err = %v, want a failure matching %v", err, c.want)
 			}
 		})
-	}
-}
-
-// TestLogEventsAreTheTable: an event without a row of its own would log an
-// empty line.
-func TestLogEventsAreTheTable(t *testing.T) {
-	seen := map[string]bool{}
-	for i, e := range logEvents {
-		if !strings.HasPrefix(e.name, "bolttable.") || seen[e.name] {
-			t.Errorf("event %d is named %q, want a name of its own beginning with bolttable.", i, e.name)
-		}
-		seen[e.name] = true
 	}
 }

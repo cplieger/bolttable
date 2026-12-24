@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -636,14 +637,12 @@ func (s *secondFile) index(ix *indexDef, list *sorter, path [][]byte) error {
 func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.Bucket, emit func(key, value []byte) error) error {
 	list := &sorter{create: s.sortFile}
 	defer list.close()
-	unfit, what := 0, ""
+	unfit := 0
 	err := s.whole(d, rows, func(k, v []byte) error {
 		nk, nv, ok, err := d.converted(steps, k, v)
 		switch {
 		case errors.Is(err, errUnfit):
-			if unfit++; unfit == 1 {
-				what = err.Error()
-			}
+			unfit++
 			return nil
 		case err != nil:
 			return fmt.Errorf("%w: table %s, key %s: %w", ErrUpgradeBlocked, d.qualified(), s.fp.of(k), err)
@@ -656,9 +655,24 @@ func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.B
 		return err
 	}
 	if unfit > 0 {
-		return fmt.Errorf("%w: table %s: %s of form %d do not fit the type its step reads: %s", ErrUpgradeBlocked, d.qualified(), plural(unfit, "record"), steps[0].from, what)
+		return fmt.Errorf("%w: table %s: the step from form %d cannot read %s%s", ErrUpgradeBlocked, d.qualified(), steps[0].from, plural(unfit, "whole record"), s.misfit(d, steps[0]))
 	}
 	return s.merged(d, list, emit)
+}
+
+// misfit says which field the type a step reads lacks, told from the file's
+// description of the table: a record's own text may be a stored value.
+func (s *secondFile) misfit(d *tableDef, from *formStep) string {
+	forms, _, err := storedForms(s.read, s.schema)
+	if err != nil || forms[d.id] == nil || from.fields == nil {
+		return ""
+	}
+	then := *forms[d.id]
+	then.Fields = from.fields
+	if why := forms[d.id].unlike(&then); why != "" {
+		return ": " + strings.ReplaceAll(why, "this build has", "its type has")
+	}
+	return ""
 }
 
 func (s *secondFile) merged(d *tableDef, list *sorter, emit func(key, value []byte) error) error {

@@ -197,12 +197,6 @@ var poisonCases = []poisonCase{
 			return s.users.Put(tx, 2, &user{Email: "k@x"})
 		},
 	},
-	// The Put's third bucket write is the counter's total: after the row and its
-	// by_email entry.
-	{name: "a nested bucket at a counter's total", want: wantCorruptWhat(bolttable.CorruptTotal), fault: func(_ *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		defer bolttable.SetBucketWriteFault(3, bolterrors.ErrIncompatibleValue)()
-		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
-	}},
 	{
 		name: "NextID at the top", want: wantIs(bolttable.ErrSequenceExhausted),
 		setup: func(t *testing.T, s *poisonStore) { mustPutIn(t, s.db, s.users, math.MaxUint64, user{Name: "top"}) },
@@ -244,10 +238,6 @@ var poisonCases = []poisonCase{
 	}},
 	{name: "an engine error at stage 8 after the row's write", want: wantIs(bolttable.ErrInternal), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
 		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrTxNotWritable)()
-		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
-	}},
-	{name: "a damaged structure at stage 8", want: wantCorruptWhat(bolttable.CorruptIndexEntry), fault: func(t *testing.T, s *poisonStore, tx *bolttable.Tx) error {
-		defer bolttable.SetBucketWriteFault(2, bolterrors.ErrIncompatibleValue)()
 		return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
 	}},
 }

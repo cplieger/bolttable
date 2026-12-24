@@ -33,10 +33,7 @@ func (d *tableDef) tableForm() *tableForm {
 	f := &tableForm{
 		Group: d.ns.id, GroupName: d.ns.name, Name: d.name, Form: d.form, Refetch: d.ns.clearable,
 		Key: d.keyFormat, Value: d.valueFormat,
-		Fields: map[string]string{}, Unique: map[string]string{}, Lists: map[string]string{}, Counters: map[string]string{}, Cascades: map[string]string{},
-	}
-	for path, kind := range d.desc.members {
-		f.Fields[cmp.Or(path, "(record)")] = kind
+		Fields: d.desc.fields(), Unique: map[string]string{}, Lists: map[string]string{}, Counters: map[string]string{}, Cascades: map[string]string{},
 	}
 	for _, ix := range d.indexes {
 		if ix.unique {
@@ -50,6 +47,15 @@ func (d *tableDef) tableForm() *tableForm {
 	}
 	for _, cs := range d.cascades {
 		f.Cascades[cs.name] = cs.child.id
+	}
+	return f
+}
+
+// fields is d's members as a table's description lists them.
+func (d Descriptor) fields() map[string]string {
+	f := map[string]string{}
+	for path, kind := range d.members {
+		f[cmp.Or(path, "(record)")] = kind
 	}
 	return f
 }

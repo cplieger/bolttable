@@ -36,6 +36,15 @@ func CheckPages(r io.ReaderAt, size int64) (highWater uint64, err error) {
 	return c.meta.pgid, nil
 }
 
+// Disorder reports whether keys of r are out of order.
+func Disorder(r io.ReaderAt, size int64) (bool, error) {
+	c, err := checkPages(r, size)
+	if err != nil {
+		return false, err
+	}
+	return c.disorder, nil
+}
+
 // ReadLayout validates r's pages and reads the layout key through them.
 func ReadLayout(r io.ReaderAt, size int64) ([]byte, bool, error) {
 	c, err := checkPages(r, size)

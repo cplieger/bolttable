@@ -46,6 +46,7 @@ func reportOf(t *testing.T, db *bolttable.DB) bolttable.Report {
 type damagedLine struct {
 	Table      string
 	Key, Value []byte
+	Text       string
 }
 
 func damagedLines(t *testing.T, path string) (out []damagedLine) {
@@ -84,8 +85,8 @@ func TestDamagedRecordRefusesUntilDropped(t *testing.T) {
 		t.Error("the copy is not the file from before")
 	}
 	got := damagedLines(t, r.DamagedFile)
-	if len(got) != 1 || got[0].Table != "app.people" || !bytes.Equal(got[0].Key, u64(2)) || !bytes.Equal(got[0].Value, stored) {
-		t.Errorf("the damaged file holds %+v, want the record as it was stored", got)
+	if len(got) != 1 || got[0].Table != "app.people" || !bytes.Equal(got[0].Key, u64(2)) || !bytes.Equal(got[0].Value, stored[len(stored)-len(got[0].Value):]) || got[0].Text != string(got[0].Value) {
+		t.Errorf("the damaged file holds %+v, want the record as it was stored, without its checksum, and as text", got)
 	}
 	if m := mode(t, r.DamagedFile); m != 0o600 {
 		t.Errorf("the damaged file is %v, want 0600", m)

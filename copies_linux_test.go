@@ -463,16 +463,17 @@ func patchOnce(t *testing.T, path, from, to string) {
 	noErr(t, os.WriteFile(path, bytes.Replace(b, []byte(from), []byte(to), 1), 0o600))
 }
 
-// TestKeysOutOfOrderAreInvalid: an open refuses an inline bucket whose keys
-// are out of order, and an update a page of them, so no record is lost to it.
-func TestKeysOutOfOrderAreInvalid(t *testing.T) {
-	refused := func(t *testing.T, path string, build contract) {
+// TestKeysOutOfOrderAreRefused: an open writes a file with keys out of order
+// anew, and refuses it when a record is damaged or stands in a wrong place, so
+// none is lost to it.
+func TestKeysOutOfOrderAreRefused(t *testing.T) {
+	refused := func(t *testing.T, path string, build contract, want error, text string) {
 		t.Helper()
 		before := fileBytes(t, path)
 		db, err := bolttable.Open(t.Context(), path, build.schema(t), storeOptions())
 		closeIfOpen(t, db)
-		if !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "keys out of order") {
-			t.Errorf("Open = %v, want ErrInvalidFile naming the key order", err)
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), text) {
+			t.Errorf("Open = %v, want %v naming %q", err, want, text)
 		}
 		wantNoUpdate(t, path, before)
 	}
@@ -487,7 +488,7 @@ func TestKeysOutOfOrderAreInvalid(t *testing.T) {
 				return errors.Join(inl.Put([]byte("dupkey-a"), []byte("1")), inl.Put([]byte("dupkey-b"), []byte("2")))
 			})
 			patchOnce(t, path, "dupkey-b", c.to)
-			refused(t, path, storedPair())
+			refused(t, path, storedPair(), bolttable.ErrUpgradeBlocked, "damaged record")
 		})
 	}
 	for name, id := range map[string]string{"a table the build knows": "app.t", "a table it does not": "app.u"} {
@@ -502,7 +503,11 @@ func TestKeysOutOfOrderAreInvalid(t *testing.T) {
 				return nil
 			})
 			patchOnce(t, path, "order--b", "order--0")
-			refused(t, path, lacksU())
+			if id == "app.t" {
+				refused(t, path, lacksU(), bolttable.ErrUpgradeBlocked, "damaged record")
+			} else {
+				refused(t, path, lacksU(), bolttable.ErrInvalidFile, "keys out of order")
+			}
 		})
 	}
 }

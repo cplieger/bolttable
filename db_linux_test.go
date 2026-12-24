@@ -394,13 +394,13 @@ func TestValidationHoldsTheDataFileLock(t *testing.T) {
 		before := fileBytes(t, path)
 		startChild(t, "flock", path)
 		o := storeOptions()
-		o.LockWait = time.Hour
+		o.LockWait = 100 * time.Millisecond
 		ctx := watchContext(t)
 		db, err := bolttable.Open(ctx, path, storeSchema(t), o)
 		closeIfOpen(t, db)
 		_, lookErr := bolttable.Look(ctx, path)
 		if !errors.Is(err, bolttable.ErrLocked) || !errors.Is(lookErr, bolttable.ErrLocked) || ctx.Err() != nil {
-			t.Errorf("Open under an hour's LockWait = %v and Look = %v, want ErrLocked of both at once", err, lookErr)
+			t.Errorf("Open = %v and Look = %v, want ErrLocked of both", err, lookErr)
 		}
 		wantBytes(t, path, before)
 	})

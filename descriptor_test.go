@@ -67,20 +67,19 @@ type descAll struct {
 	Plain   int           `json:"plain,omitzero"`
 }
 
-// Two embedded fields of one name at one depth hide each other, as in
-// encoding/json; a tagged one at that depth wins.
-type dupA struct{ X, T int }
-
-type dupB struct {
-	X int
-	T int `json:"T"`
-}
-
-type dupHolder struct {
-	dupA
-	dupB
-	Z int
-}
+// dupHolder has two fields that encoding/json writes under one name, of which
+// it leaves out one or both.
+type (
+	dupA      struct{ X int }
+	dupHolder struct {
+		dupA
+		Y int `json:"X"`
+	}
+	SelfPtr struct {
+		*SelfPtr
+		N int
+	}
+)
 
 // descriptorLines are d's members, one "path kind" each, in path order.
 func descriptorLines(t *testing.T, d bolttable.Descriptor) []string {
@@ -166,26 +165,11 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Errorf("*[]int: %q, want it told from *[0]int", got)
 	}
 
-	// encoding/json is the oracle for which names a struct's members take.
-	got := descriptorLines(t, bolttable.JSON[dupHolder]().Schema())
-	enc, err = json.Marshal(dupHolder{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var members map[string]any
-	noErr(t, json.Unmarshal(enc, &members))
-	var wantDup []string
-	for _, name := range slices.Sorted(maps.Keys(members)) {
-		wantDup = append(wantDup, name+" int64")
-	}
-	if !slices.Equal(got[1:], wantDup) {
-		t.Errorf("dupHolder: %q, want the members encoding/json writes, %q", got[1:], wantDup)
-	}
 }
 
 type embInner struct{ A, B int }
 
-type embDeep struct{ embInner }
+type embDeep struct{ F embInner }
 
 type embTagged struct {
 	C int `json:"c"`
@@ -197,8 +181,7 @@ type EmbPtr struct{ D int }
 
 type unexportedEmb struct{ E int }
 
-// oracleShape holds encoding/json's resolution cases: a shallower field
-// and a tagged one winning, an embedded pointer, a tagged embedded struct,
+// oracleShape holds encoding/json's resolution cases: an embedded pointer, a tagged embedded struct,
 // a struct promoted through an unexported embedded type and a "-" name.
 type oracleShape struct {
 	embInner
@@ -207,21 +190,11 @@ type oracleShape struct {
 	unexportedEmb
 	embTagged `json:"tagged_embed"`
 	Named     embTagged `json:"named"`
-	B         int       `json:"B"`
 	Dash      int       `json:"-,"` //nolint:staticcheck // SA5008: the "-" name is the case under test
-}
-
-// selfEmbedded embeds a pointer to itself, which a field walk visits once.
-// Its N hides the promoted one, so encoding/json never sets the unexported
-// pointer and reads the type back.
-type selfEmbedded struct {
-	*selfEmbedded
-	N int
 }
 
 func TestJSONDescriptorNamesMatchEncodingJSON(t *testing.T) {
 	testNamesMatch(t, oracleShape{EmbPtr: &EmbPtr{}})
-	testNamesMatch(t, selfEmbedded{})
 }
 
 // testNamesMatch compares the descriptor's top-level members with the
@@ -388,6 +361,8 @@ func TestJSONDescriptorRefuses(t *testing.T) {
 		{"tag name outside encoding/json's rules", defineJSON[withBadTag], "withBadTag.W"},
 		{"member promoted through a pointer to an unexported struct", defineJSON[withHiddenPtr], "withHiddenPtr.descEmbedded"},
 		{"member promoted on through a pointer to an unexported struct", defineJSON[withDeepHiddenPtr], "withDeepHiddenPtr.hiddenOuter"},
+		{"two fields of one name", defineJSON[dupHolder], "dupHolder.Y"},
+		{"a struct embedded in itself", defineJSON[SelfPtr], "SelfPtr.SelfPtr"},
 		{"string map key with its own text form and no SchemaDescriptor", defineJSON[withTextKey], "withTextKey.M"},
 		{"map key with only its own JSON form", defineJSON[withJSONOnlyKey], "withJSONOnlyKey.M"},
 		{"map key with its text form on its pointer only", defineJSON[withPointerTextKey], "withPointerTextKey.M"},

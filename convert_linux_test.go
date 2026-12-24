@@ -202,7 +202,7 @@ func TestConversionRefusesAFieldNobodyKnows(t *testing.T) {
 	}
 	closeDB(t, db)
 	_, err = openLocks(t, path, lockCase{form: 2})
-	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 with a member") {
+	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "cannot read 1 whole record: field colour is stored") {
 		t.Fatalf("the open answers %v, want it blocked for one record", err)
 	}
 }

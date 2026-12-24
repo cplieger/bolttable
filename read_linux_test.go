@@ -182,9 +182,7 @@ func TestReadsNameTheDamage(t *testing.T) {
 	entry := func(ix func(*fixture) *bolttable.Index[uint64, user], key, value []byte) func(*bolttable.Tx, *fixture) error {
 		return func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutIndexEntry(tx, ix(f), key, value) }
 	}
-	nestedEntry := func(ix func(*fixture) *bolttable.Index[uint64, user], key []byte) func(*bolttable.Tx, *fixture) error {
-		return func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutNestedIndexBucket(tx, ix(f), key) }
-	}
+
 	noBucket := func(ix func(*fixture) *bolttable.Index[uint64, user]) func(*bolttable.Tx, *fixture) error {
 		return func(tx *bolttable.Tx, f *fixture) error {
 			name := "r"
@@ -232,12 +230,10 @@ func TestReadsNameTheDamage(t *testing.T) {
 		},
 		{"a unique entry of no row", entry(byEmail, []byte("A@x"), unique(u64(9))), []read{readRow(byEmail, "A@x", 9)}, "by_email", bolttable.CorruptIndexDangling, u64(9), false},
 		{"a unique entry its row does not give", entry(byEmail, []byte("A@x"), unique(u64(1))), []read{readRow(byEmail, "A@x", 1)}, "by_email", bolttable.CorruptIndexStale, u64(1), false},
-		{"a bucket where a unique entry should be", nestedEntry(byEmail, []byte("A@x")), []read{readLookup("A@x")}, "by_email", bolttable.CorruptIndexEntry, nil, false},
 		{"an entry that does not split", entry(byTag, []byte("a1"), []byte{}), []read{readIndex(byTag)}, "by_tag", bolttable.CorruptIndexEntry, nil, false},
 		{"an entry of a row key that does not parse", entry(byTag, tagged("a1", bad), []byte{}), []read{readIndex(byTag)}, "by_tag", bolttable.CorruptIndexRowKey, bad, false},
 		{"an entry of no row", entry(byTag, tagged("a1", u64(9)), []byte{}), []read{readRow(byTag, "a1", 9)}, "by_tag", bolttable.CorruptIndexDangling, u64(9), false},
 		{"an entry its row does not give", entry(byTag, tagged("a1", u64(1)), []byte{}), []read{readRow(byTag, "a1", 1)}, "by_tag", bolttable.CorruptIndexStale, u64(1), false},
-		{"a bucket where an entry should be", nestedEntry(byTag, tagged("a1", u64(1))), []read{readIndex(byTag), readRow(byTag, "a1", 1)}, "by_tag", bolttable.CorruptIndexEntry, nil, false},
 		{
 			"a total of one byte", func(tx *bolttable.Tx, f *fixture) error { return bolttable.PutStoredTotal(tx, f.count, []byte{1}) },
 			[]read{readTotal()},

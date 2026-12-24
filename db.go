@@ -123,6 +123,8 @@ type Pending struct {
 }
 
 // DB is an open bolttable file.
+//
+//nolint:govet // fieldalignment: the fields stand in groups by what guards them
 type DB struct {
 	bolt   *bbolt.DB
 	schema *Schema

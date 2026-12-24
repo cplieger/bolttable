@@ -74,10 +74,7 @@ func TestBatchRerunGivesIDsBack(t *testing.T) {
 
 // appUint64 embeds Uint64Key with its own format and methods, so it is an
 // app codec whose key bytes the library does not read as an ID.
-type appUint64 struct {
-	//deadset:ignore DS1003 -- the embedding is the case under test
-	bolttable.Uint64Key
-}
+type appUint64 struct{ bolttable.Uint64Key }
 
 func (appUint64) Format() string { return "dev.app.uint64" }
 

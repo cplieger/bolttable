@@ -23,21 +23,7 @@ type txDoneCase struct {
 }
 
 var txDoneCases = []txDoneCase{
-	{name: "Tx.SetOp", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-		return tx.SetOp(bolttable.Op{Now: time.Now()})
-	}},
-	{name: "Tx.Stamp", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-		_, err := tx.Stamp()
-		return err
-	}},
-	{name: "ReadTx.StampHead", call: func(_ *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-		_, _, err := r.StampHead()
-		return err
-	}},
-	{name: "Tx.Read().StampHead", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
-		_, _, err := tx.Read().StampHead()
-		return err
-	}},
+	{name: "Tx.Filled", call: func(_ *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error { return tx.Filled(nil) }},
 	{name: "Put", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
 		return f.users.Put(tx, 7, &user{Name: "late"})
 	}},
@@ -114,22 +100,11 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 		}
 		return 1, nil
 	})
-	path := filepath.Join(t.TempDir(), "x.db")
-	var db *bolttable.DB
-	t.Cleanup(func() {
-		if db != nil {
-			_ = db.Close(closeContext(t))
-		}
-	})
+	db := openSchema(t, filepath.Join(t.TempDir(), "x.db"), s)
 	calls := []struct {
 		run  func(fn func(*bolttable.Tx) error) error
 		name string
 	}{
-		{name: "Create", run: func(fn func(*bolttable.Tx) error) error {
-			d, err := bolttable.Create(t.Context(), path, s, storeOptions(), fn)
-			db = d
-			return err
-		}},
 		{name: "Update", run: func(fn func(*bolttable.Tx) error) error { return db.Update(t.Context(), fn) }},
 		{name: "Batch", run: func(fn func(*bolttable.Tx) error) error { return db.Batch(t.Context(), fn) }},
 	}
@@ -141,9 +116,6 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 				name = c.name + " finishing"
 			}
 			t.Run(name, func(t *testing.T) {
-				if c.name != "Create" && db == nil {
-					t.Fatal("no store to write: the Create arms failed")
-				}
 				key++
 				k := key
 				gate.entered, gate.release, gate.fail = make(chan struct{}, 2), make(chan struct{}), fail
@@ -170,9 +142,6 @@ func TestTxEndWaitsForCallsInProgress(t *testing.T) {
 					}
 				} else if !errors.Is(perr, fail) || !errors.Is(err, fail) {
 					t.Errorf("leaked Put = %v, %s = %v; want the Put's fault as both", perr, c.name, err)
-				}
-				if db == nil {
-					return
 				}
 				view(t, db, func(r *bolttable.ReadTx) {
 					if _, ok := bolttable.StoredRow(r, users, u64(k)); ok != (fail == nil) {
@@ -301,12 +270,8 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	var read *bolttable.ReadTx
 	var ctx, readCtx context.Context
 	var fault error
-	op := bolttable.Op{Now: stampBase, App: "app"}
 	_ = update(t, f.db, func(tx *bolttable.Tx) error {
 		kept = tx
-		if err := tx.SetOp(op); err != nil {
-			t.Fatal(err)
-		}
 		fault = f.users.Put(tx, 1, nil)
 		read, ctx, readCtx = tx.Read(), tx.Context(), tx.Read().Context()
 		return nil
@@ -316,9 +281,6 @@ func TestTxAccessorsKeepTheirValues(t *testing.T) {
 	}
 	if kept.Read() != read || kept.Context() != ctx || kept.Read().Context() != readCtx {
 		t.Error("Read or Context answered another value after the end")
-	}
-	if got, ok := kept.Op(); !ok || got != op {
-		t.Errorf("Op after the end = %v, %v; want the bound Op", got, ok)
 	}
 	if kept.Err() != fault { //nolint:errorlint // the identical fault value
 		t.Errorf("Err after the end = %v, want the fault %v", kept.Err(), fault)

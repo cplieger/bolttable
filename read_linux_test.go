@@ -38,14 +38,6 @@ func init() {
 			_, _, err := f.byEmail.Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 			return err
 		}},
-		txDoneCase{name: "KeyIn", call: func(f *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-			s, err := f.users.Subject(1)
-			if err != nil {
-				return err
-			}
-			_, err = f.users.KeyIn(r, s)
-			return err
-		}},
 	)
 	corruptProducerCases = append(corruptProducerCases,
 		corruptProducerCase{name: "Get over an undecodable row", run: func(t *testing.T) (bolttable.CorruptError, error) {
@@ -286,10 +278,8 @@ func init() {
 			_, _, err := indexRow(t, f, f.byEmail, bolttable.IndexHit[uint64]{IndexKey: []byte(marker), RowKey: 1})
 			return err
 		}},
-		storedBytesCase{name: "KeyIn of a marked remainder", run: func(t *testing.T, marker string, _ *slog.Logger) error {
-			f := newFixture(t)
-			var err error
-			view(t, f.db, func(r *bolttable.ReadTx) { _, err = f.users.KeyIn(r, bolttable.Subject("u"+marker)) })
+		storedBytesCase{name: "ParseKey of a marked key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
+			_, err := newFixture(t).users.ParseKey([]byte(marker))
 			return err
 		}},
 	)
@@ -362,7 +352,7 @@ func undecodable(t *testing.T, f *fixture, k uint64) bolttable.CorruptError {
 	t.Helper()
 	return bolttable.CorruptError{
 		Namespace: "app", Table: "users", Key: fingerprintIn(t, f.db, u64(k)), What: bolttable.CorruptRowValue,
-		Subject: append(bolttable.Subject("u"), u64(k)...),
+		RowKey: u64(k),
 	}
 }
 
@@ -373,7 +363,7 @@ func nestedEmptyRow(t *testing.T) (*bolttable.DB, *bolttable.Table[uint64, user]
 	t.Helper()
 	var tb *bolttable.Table[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+		tb = bolttable.Must(bolttable.DefineTable(ns, "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
 	})
 	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
 		t.Fatal(err)
@@ -386,7 +376,7 @@ func nestedEmptyCorrupt(t *testing.T, db *bolttable.DB) bolttable.CorruptError {
 	t.Helper()
 	return bolttable.CorruptError{
 		Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
-		Subject: append(bolttable.Subject("e"), u64(1)...),
+		RowKey: u64(1),
 	}
 }
 
@@ -569,7 +559,7 @@ func bytesFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user], 
 	var ix *bolttable.Index[[]byte, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if tb, err = bolttable.DefineTable(ns, 'b', "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"}); err != nil {
+		if tb, err = bolttable.DefineTable(ns, "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"}); err != nil {
 			t.Fatal(err)
 		}
 		ix = defineIndex(t, tb, "by_name", true, func(_ []byte, v *user) ([]bolttable.Entry, error) {
@@ -745,7 +735,7 @@ func TestNonUniqueIndexOrder(t *testing.T) {
 	var ix *bolttable.Index[uint64, []string]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if tb, err = bolttable.DefineTable(ns, 'p', "pairs", bolttable.Uint64Key{}, bolttable.JSON[[]string](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
+		if tb, err = bolttable.DefineTable(ns, "pairs", bolttable.Uint64Key{}, bolttable.JSON[[]string](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
 			t.Fatal(err)
 		}
 		ix = defineIndex(t, tb, "by_key", false, func(_ uint64, v *[]string) ([]bolttable.Entry, error) {
@@ -1225,7 +1215,7 @@ func TestReadsRefuseAnotherSchemasDeclarations(t *testing.T) {
 		errs = append(errs, other.byEmail.Scan(r, bolttable.Range{}, func(bolttable.IndexHit[uint64]) (bool, error) { return true, nil }))
 		_, _, err = other.byEmail.Row(r, bolttable.IndexHit[uint64]{IndexKey: []byte("a@x"), RowKey: 1})
 		errs = append(errs, err)
-		_, err = other.users.KeyIn(r, append(bolttable.Subject("u"), u64(1)...))
+		_, err = other.count.Total(r)
 		errs = append(errs, err)
 	})
 	for i, err := range errs {
@@ -1308,7 +1298,7 @@ func TestComponentPrefixRange(t *testing.T) {
 	var tb *bolttable.Table[pair, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if tb, err = bolttable.DefineTable(ns, 'q', "pairs", codec, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
+		if tb, err = bolttable.DefineTable(ns, "pairs", codec, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.pairs"}); err != nil {
 			t.Fatal(err)
 		}
 	})

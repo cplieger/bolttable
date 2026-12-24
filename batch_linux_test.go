@@ -269,8 +269,8 @@ func wantOnePanicLine(t *testing.T, rec *recorder, fn string) {
 	if !strings.HasPrefix(first, pkgPath+"."+fn) {
 		t.Errorf("trace starts %q, want the panicking function %s", first, fn)
 	}
-	if l["code"] != "batch" || l["rev"] != "0" || l["label"] != "" {
-		t.Errorf("line %v, want code batch, rev 0 and no label", l)
+	if l["code"] != "batch" || l["label"] != "" {
+		t.Errorf("line %v, want code batch and no label", l)
 	}
 	for k, v := range l {
 		if strings.Contains(v, memberPanicValue) || strings.Contains(v, "goroutine ") {
@@ -706,20 +706,6 @@ func TestBatchRollbackPanicEndsTheAttempt(t *testing.T) {
 		}
 		restore()
 	})
-	t.Run("a stamp write that failed", func(t *testing.T) {
-		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-		db := openStore(t, newStore(t))
-		faultAt(t, "stamp")
-		restore := sync.OnceFunc(bolttable.SetRollbackPanicWith("engine rollback"))
-		t.Cleanup(restore)
-		for i, ch := range joinInOrder(t, db, nil, stampedPut("a"), stampedPut("b")) {
-			err := await(t, ch, "a member")
-			if !errors.Is(err, bolttable.ErrReadFault) || errors.Is(err, bolttable.ErrWriteFenced) || !slices.Equal(panicValues(err), []any{"engine rollback"}) {
-				t.Errorf("member %d = %v, want the stamp's ErrReadFault joined once with the rollback's *PanicError", i, err)
-			}
-		}
-		restore()
-	})
 	t.Run("a commit the engine may have finished", func(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
 		db := openStore(t, newStore(t))
@@ -808,13 +794,3 @@ func batchPanicDiagnostics(t *testing.T) ([]error, []string) {
 type memberRefusal struct{}
 
 func (*memberRefusal) Error() string { return "the member refuses" }
-
-// stampedPut puts key in a run that issues a commit stamp.
-func stampedPut(key string) func(*bolttable.Tx) error {
-	return withOp(func(tx *bolttable.Tx) error {
-		if _, err := tx.Stamp(); err != nil {
-			return err
-		}
-		return put(tx, key)
-	})
-}

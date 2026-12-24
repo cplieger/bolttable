@@ -26,10 +26,10 @@ func fixed(err error) func(*testing.T) error {
 var (
 	indexCallback         = &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email"}
 	commitUnknownCallback = &bolttable.CallbackError{
-		Kind: bolttable.CallbackOpen, Name: "app.reload", Err: fmt.Errorf("read other store: %w", bolttable.ErrCommitUnknown),
+		Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: fmt.Errorf("read other store: %w", bolttable.ErrCommitUnknown),
 	}
-	corruptCallback = &bolttable.CallbackError{Kind: bolttable.CallbackCheck, Name: "app.users.check", Err: bolttable.ErrCorrupt}
-	newerCallback   = &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: bolttable.ErrNewerBuild}
+	corruptCallback = &bolttable.CallbackError{Kind: bolttable.CallbackCounter, Name: "app.users.count", Err: bolttable.ErrCorrupt}
+	newerCallback   = &bolttable.CallbackError{Kind: bolttable.CallbackIndex, Name: "app.users.by_email", Err: bolttable.ErrNewerBuild}
 )
 
 // outageClassCases is the arms beyond the catalogue's rows. A unit that

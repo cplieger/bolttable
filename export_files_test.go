@@ -38,10 +38,10 @@ func SyncAnswer(rel string, durable bool, err error) error {
 // BirthFingerprintKey writes a new file's fingerprint key in tx and answers
 // the fingerprint function it keys.
 func BirthFingerprintKey(tx *bbolt.Tx) (func(key []byte) string, error) {
-	k, err := newFingerprintKey(tx)
-	if err != nil {
+	if err := newFingerprintKey(tx); err != nil {
 		return nil, err
 	}
+	k := fileKey(tx)
 	return k.of, nil
 }
 
@@ -84,8 +84,5 @@ func LogEventTable() []LogEventRow {
 // bucket and two of its records.
 var LibraryBucket, FingerprintKeyName, LayoutKeyName = libraryBucket, fpKeyName, layoutKeyName
 
-// FileFingerprint answers b's fingerprint under tx's file.
-func FileFingerprint(tx *bbolt.Tx, b []byte) string {
-	k := fileKey(tx)
-	return k.of(b)
-}
+// DescriptorMembers answers each member's path of d with its kind.
+func DescriptorMembers(d Descriptor) map[string]string { return d.members }

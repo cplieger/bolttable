@@ -514,11 +514,6 @@ func TestUnchangedWriteCommitsNothing(t *testing.T) {
 		if g := got.all(); !slices.Equal(g, []string{"update", "m0", "m1", "m2"}) || len(seen.all()) != 0 {
 			t.Errorf("ran %q with %d changes, want each once in commit order and no change", g, len(seen.all()))
 		}
-		view(t, db, func(r *bolttable.ReadTx) {
-			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 0 || len(revs) != 0 {
-				t.Errorf("head %d, log %v (%v), want nothing reserved", head, revs, err)
-			}
-		})
 	})
 }
 
@@ -634,8 +629,8 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 		if err := db.Update(t.Context(), putRow(users, 4, 4)); err != nil {
 			t.Fatal(err)
 		}
-		if revs := seen.revs(); !slices.Equal(revs, []uint64{1, 2, 3, 4}) {
-			t.Errorf("OnCommit received %v, want the next commit's delivery too", revs)
+		if keys := seen.keys(); !slices.Equal(keys, []uint64{1, 2, 3, 4}) {
+			t.Errorf("OnCommit received %v, want the next commit's delivery too", keys)
 		}
 		wantWriterFree(t, db)
 		eventually(t, "the holder registry emptying", func() bool { return bolttable.CallsInFlight(db) == 0 })
@@ -659,27 +654,6 @@ func TestGoexitInGroupAndCallback(t *testing.T) {
 			t.Error("the Update whose fn called Goexit committed")
 		}
 		wantWriterFree(t, db)
-	})
-	t.Run("Create's init", func(t *testing.T) {
-		path := t.TempDir() + "/x.db"
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_, _ = bolttable.Create(context.Background(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error {
-				runtime.Goexit()
-				return nil
-			})
-		}()
-		await(t, done, "the leaving goroutine's end")
-		wantNoDataFile(t, path)
-		if w := workEntries(t, path); len(w) != 0 {
-			t.Errorf("work/ holds %v, want nothing", w)
-		}
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-		if err != nil {
-			t.Fatalf("a Create after the one whose init called Goexit: %v", err)
-		}
-		closeDB(t, db)
 	})
 }
 
@@ -785,9 +759,6 @@ func TestUpdateAnswersItsRollbackPanic(t *testing.T) {
 		{"a failed engine commit", func(t *testing.T) {
 			t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return errors.New("the commit failed") }))
 		}, func(context.CancelFunc) func(*bolttable.Tx) error { return putX }, bolttable.ErrCommit},
-		{"a stamp write that failed", func(t *testing.T) { faultAt(t, "stamp") }, func(context.CancelFunc) func(*bolttable.Tx) error {
-			return stampedPut("x")
-		}, bolttable.ErrReadFault},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			db := openStore(t, newStore(t))

@@ -271,7 +271,7 @@ func TestEmptyEncodingIsARow(t *testing.T) {
 	var rows *bolttable.Counter[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		tb, err = bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"})
+		tb, err = bolttable.DefineTable(ns, "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -452,7 +452,7 @@ func TestFreshDecode(t *testing.T) {
 	var tags, meta *bolttable.Index[string, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		tb, err = bolttable.DefineTable(ns, 's', "byname", bolttable.StringKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.byname"})
+		tb, err = bolttable.DefineTable(ns, "byname", bolttable.StringKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.byname"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -487,7 +487,7 @@ func limitFixture(t *testing.T) (*bolttable.DB, *bolttable.Table[[]byte, user]) 
 	var tb *bolttable.Table[[]byte, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		tb, err = bolttable.DefineTable(ns, 'b', "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"})
+		tb, err = bolttable.DefineTable(ns, "bykey", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.bykey"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -806,7 +806,7 @@ func copiedPut[K any](kc bolttable.KeyCodec[K], k K, vc bolttable.Codec[user]) f
 		var tb *bolttable.Table[K, user]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 			var err error
-			if tb, err = bolttable.DefineTable(ns, 'c', "codecs", kc, vc, bolttable.TableOptions{ID: "app.codecs"}); err != nil {
+			if tb, err = bolttable.DefineTable(ns, "codecs", kc, vc, bolttable.TableOptions{ID: "app.codecs"}); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -821,7 +821,7 @@ func ownership(t *testing.T, kc bolttable.KeyCodec[uint64], vc bolttable.Codec[u
 	var names *bolttable.Counter[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if tb, err = bolttable.DefineTable(ns, 'c', "codecs", kc, vc, bolttable.TableOptions{ID: "app.codecs"}); err != nil {
+		if tb, err = bolttable.DefineTable(ns, "codecs", kc, vc, bolttable.TableOptions{ID: "app.codecs"}); err != nil {
 			t.Fatal(err)
 		}
 		ix = defineIndex(t, tb, "by_email", true, emailEntries)
@@ -910,7 +910,7 @@ func TestCanonicalMatchesStoredRow(t *testing.T) {
 		var tb *bolttable.Table[[]byte, user]
 		db, path := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 			var err error
-			if tb, err = bolttable.DefineTable(ns, 'r', "refusals", bolttable.BytesKey{}, c.vc, bolttable.TableOptions{ID: "app.refusals"}); err != nil {
+			if tb, err = bolttable.DefineTable(ns, "refusals", bolttable.BytesKey{}, c.vc, bolttable.TableOptions{ID: "app.refusals"}); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -952,7 +952,7 @@ func canonicalCase[K any](t *testing.T, name string, kc bolttable.KeyCodec[K], k
 	var tb *bolttable.Table[K, located]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if tb, err = bolttable.DefineTable(ns, 'c', "canon", kc, vc, bolttable.TableOptions{ID: "app.canon"}); err != nil {
+		if tb, err = bolttable.DefineTable(ns, "canon", kc, vc, bolttable.TableOptions{ID: "app.canon"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -996,10 +996,10 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 		lower := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.lower"},
 			func(dst []byte, k string) []byte { return ordkey.AppendString(dst, strings.ToLower(k)) },
 			func(r *ordkey.Reader) (string, error) { return r.ReadString() })
-		if byName, err = bolttable.DefineTable(ns, 'n', "named", lower, bolttable.JSON[located](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.named"}); err != nil {
+		if byName, err = bolttable.DefineTable(ns, "named", lower, bolttable.JSON[located](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.named"}); err != nil {
 			t.Fatal(err)
 		}
-		if byTime, err = bolttable.DefineTable(ns, 't', "timed", bolttable.TimeKey{}, bolttable.JSON[located](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.timed"}); err != nil {
+		if byTime, err = bolttable.DefineTable(ns, "timed", bolttable.TimeKey{}, bolttable.JSON[located](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.timed"}); err != nil {
 			t.Fatal(err)
 		}
 		secret = defineIndex(t, byName, "by_secret", false, func(_ string, v *located) ([]bolttable.Entry, error) {
@@ -1065,7 +1065,7 @@ func TestDerivedEffectsFromCanonicalRow(t *testing.T) {
 	var refusing *bolttable.Table[uint64, user]
 	rdb, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if refusing, err = bolttable.DefineTable(ns, 'r', "refusing", bolttable.Uint64Key{}, refusingCodec{}, bolttable.TableOptions{ID: "app.refusing"}); err != nil {
+		if refusing, err = bolttable.DefineTable(ns, "refusing", bolttable.Uint64Key{}, refusingCodec{}, bolttable.TableOptions{ID: "app.refusing"}); err != nil {
 			t.Fatal(err)
 		}
 		defineIndex(t, refusing, "by_name", false, func(_ uint64, v *user) ([]bolttable.Entry, error) {

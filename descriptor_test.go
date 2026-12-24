@@ -1,13 +1,12 @@
 package bolttable_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,52 +80,58 @@ type dupHolder struct {
 	Z int
 }
 
+// descriptorLines are d's members, one "path kind" each, in path order.
 func descriptorLines(t *testing.T, d bolttable.Descriptor) []string {
 	t.Helper()
-	return strings.Split(strings.TrimSuffix(d.String(), "\n"), "\n")
+	var out []string
+	members := bolttable.DescriptorMembers(d)
+	for _, path := range slices.Sorted(maps.Keys(members)) {
+		out = append(out, cmp.Or(path, "(root)")+" "+members[path])
+	}
+	return out
 }
 
 func TestJSONDescriptorPaths(t *testing.T) {
 	want := []string{
 		`(root) object`,
-		`"Promoted" int32`,
-		`"addr" opaque:netip.addr`,
-		`"any" ?any`,
-		`"at" opaque:time`,
-		`"blob" ?bytes`,
-		`"both" ?array omitempty omitzero`,
-		`"both".[] int64`,
-		`"by_name" ?map key=string`,
-		`"by_name".{} object`,
-		`"by_name".{}."id" string`,
-		`"described" opaque:dev.app.described`,
-		`"dur" int64`,
-		`"empty" string omitempty`,
-		`"grid" array len=3`,
-		`"grid".[] uint8`,
-		`"int_keys" ?map key=int64`,
-		`"int_keys".{} bool`,
-		`"items" ?array`,
-		`"items".[] object`,
-		`"items".[]."id" string`,
-		`"meta" object`,
-		`"meta"."hold" string`,
 		`"meta.hold" string`,
-		`"nested" object`,
-		`"nested"."id" string`,
-		`"num" opaque:json.number`,
-		`"plain" int64 omitzero`,
-		`"ptr" ?int64`,
-		`"ptr_elems" ?array`,
-		`"ptr_elems".[] ?object`,
-		`"ptr_elems".[]."id" string`,
-		`"raw" ?raw`,
-		`"tagged" string`,
-		`"tree" object`,
-		`"tree"."next" ?object`,
-		`"tree"."next".^1`,
-		`"tree"."val" int64`,
-		`"zero" opaque:time omitzero(IsZero)`,
+		`Promoted int32`,
+		`addr opaque:netip.addr`,
+		`any ?any`,
+		`at opaque:time`,
+		`blob ?bytes`,
+		`both ?array`,
+		`both.[] int64`,
+		`by_name ?map by string`,
+		`by_name.{} object`,
+		`by_name.{}.id string`,
+		`described opaque:dev.app.described`,
+		`dur int64`,
+		`empty string`,
+		`grid array[3]`,
+		`grid.[] uint8`,
+		`int_keys ?map by int64`,
+		`int_keys.{} bool`,
+		`items ?array`,
+		`items.[] object`,
+		`items.[].id string`,
+		`meta object`,
+		`meta.hold string`,
+		`nested object`,
+		`nested.id string`,
+		`num opaque:json.number`,
+		`plain int64`,
+		`ptr ?int64`,
+		`ptr_elems ?array`,
+		`ptr_elems.[] ?object`,
+		`ptr_elems.[].id string`,
+		`raw ?raw`,
+		`tagged string`,
+		`tree object`,
+		`tree.next ?object`,
+		`tree.next.^1 a level above`,
+		`tree.val int64`,
+		`zero opaque:time`,
 	}
 	if got := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, want) {
 		t.Errorf("descAll:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -140,7 +145,7 @@ func TestJSONDescriptorPaths(t *testing.T) {
 		t.Fatalf("encoding/json wrote the unexported or skipped field: %s", enc)
 	}
 
-	root := []string{`(root) object`, `"next" ?object`, `"next".^1`, `"val" int64`}
+	root := []string{`(root) object`, `next ?object`, `next.^1 a level above`, `val int64`}
 	if got := descriptorLines(t, bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, root) {
 		t.Errorf("descNode: %q, want %q", got, root)
 	}
@@ -152,11 +157,11 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	// A slice and a zero-length array differ: one holds elements, the other
 	// none, and encoding/json reads [1] into [0]int as an empty array.
 	slice, empty := bolttable.JSON[*[]int](bolttable.JSONOptions{}).Schema(), bolttable.JSON[*[0]int](bolttable.JSONOptions{}).Schema()
-	if got := descriptorLines(t, empty); !slices.Equal(got, []string{`(root) ?array len=0`, `[] int64`}) {
+	if got := descriptorLines(t, empty); !slices.Equal(got, []string{`(root) ?array[0]`, `[] int64`}) {
 		t.Errorf("*[0]int: %q", got)
 	}
-	if slice == empty || slice.Digest() == empty.Digest() || slice.String() == empty.String() {
-		t.Errorf("*[]int and *[0]int describe alike: %q", slice)
+	if got := descriptorLines(t, slice); !slices.Equal(got, []string{`(root) ?array`, `[] int64`}) {
+		t.Errorf("*[]int: %q, want it told from *[0]int", got)
 	}
 
 	// encoding/json is the oracle for which names a struct's members take.
@@ -171,7 +176,7 @@ func TestJSONDescriptorPaths(t *testing.T) {
 	}
 	var wantDup []string
 	for _, name := range slices.Sorted(maps.Keys(members)) {
-		wantDup = append(wantDup, fmt.Sprintf("%q int64", name))
+		wantDup = append(wantDup, name+" int64")
 	}
 	if !slices.Equal(got[1:], wantDup) {
 		t.Errorf("dupHolder: %q, want the members encoding/json writes, %q", got[1:], wantDup)
@@ -234,12 +239,7 @@ func testNamesMatch[V any](t *testing.T, v V) {
 	want := slices.Sorted(maps.Keys(members))
 	var got []string
 	for _, line := range descriptorLines(t, bolttable.JSON[V](bolttable.JSONOptions{}).Schema())[1:] {
-		q, err := strconv.QuotedPrefix(line)
-		if err != nil {
-			t.Fatalf("line %q: %v", line, err)
-		}
-		if line[len(q)] == ' ' {
-			name, _ := strconv.Unquote(q)
+		if name, _, _ := strings.Cut(line, " "); !strings.Contains(name, ".") {
 			got = append(got, name)
 		}
 	}
@@ -443,18 +443,18 @@ type mapKeys struct {
 func TestJSONDescriptorMapKeys(t *testing.T) {
 	want := []string{
 		`(root) object`,
-		`"by_addr" ?map key=opaque:netip.addr`,
-		`"by_addr".{} int64`,
-		`"by_described" ?map key=opaque:dev.app.described-key`,
-		`"by_described".{} int64`,
-		`"by_prefix" ?map key=opaque:netip.prefix`,
-		`"by_prefix".{} int64`,
-		`"by_time" ?map key=opaque:time`,
-		`"by_time".{} int64`,
-		`"by_uint8" ?map key=uint8`,
-		`"by_uint8".{} int64`,
-		`"by_value_text" ?map key=string`,
-		`"by_value_text".{} int64`,
+		`by_addr ?map by opaque:netip.addr`,
+		`by_addr.{} int64`,
+		`by_described ?map by opaque:dev.app.described-key`,
+		`by_described.{} int64`,
+		`by_prefix ?map by opaque:netip.prefix`,
+		`by_prefix.{} int64`,
+		`by_time ?map by opaque:time`,
+		`by_time.{} int64`,
+		`by_uint8 ?map by uint8`,
+		`by_uint8.{} int64`,
+		`by_value_text ?map by string`,
+		`by_value_text.{} int64`,
 	}
 	if got := descriptorLines(t, bolttable.JSON[mapKeys](bolttable.JSONOptions{}).Schema()); !slices.Equal(got, want) {
 		t.Errorf("mapKeys:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -488,90 +488,30 @@ func TestJSONDescriptorMapKeys(t *testing.T) {
 // defineJSON declares a table whose values are JSON of V.
 func defineJSON[V any](t *testing.T) error {
 	t.Helper()
-	_, err := bolttable.DefineTable(codecNamespace(t), 1, "tasks", bolttable.Uint64Key{},
+	_, err := bolttable.DefineTable(codecNamespace(t), "tasks", bolttable.Uint64Key{},
 		bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
 	return err
 }
 
-const digestEnv = "BOLTTABLE_TEST_PRINT_DIGEST"
-
-func TestDescriptorIsDeterministic(t *testing.T) {
-	d := bolttable.JSON[descAll](bolttable.JSONOptions{}).Schema()
-	if os.Getenv(digestEnv) == "1" {
-		fmt.Println("digest=" + d.Digest())
-		return
+func TestDescriptorNamesTheType(t *testing.T) {
+	all := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{}).Schema())
+	if again := descriptorLines(t, bolttable.JSON[descAll](bolttable.JSONOptions{Revision: "other"}).Schema()); !slices.Equal(all, again) {
+		t.Errorf("two JSON calls gave %q and %q", all, again)
 	}
-	again := bolttable.JSON[descAll](bolttable.JSONOptions{Revision: "other"}).Schema()
-	if d != again || d.Digest() != again.Digest() {
-		t.Errorf("two JSON calls gave %s and %s", d.Digest(), again.Digest())
-	}
-	if !strings.HasPrefix(d.Digest(), "sha256:") || len(d.Digest()) != len("sha256:")+64 {
-		t.Errorf("Digest() = %q", d.Digest())
-	}
-	if d == bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema() {
+	if other := descriptorLines(t, bolttable.JSON[descNode](bolttable.JSONOptions{}).Schema()); slices.Equal(all, other) {
 		t.Error("two types gave one descriptor")
 	}
-	cmd := exec.CommandContext(watchContext(t), os.Args[0], "-test.run=^TestDescriptorIsDeterministic$")
-	cmd.Env = append(os.Environ(), digestEnv+"=1")
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("second process: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "digest="+d.Digest()+"\n") {
-		t.Errorf("a second process printed %q, want digest %s", out, d.Digest())
-	}
 }
-
 func TestOpaqueDescriptorRules(t *testing.T) {
 	for _, name := range []string{"", "Bad", "a b", strings.Repeat("a", 129), "a+b"} {
 		if _, err := bolttable.OpaqueDescriptor(name); !errors.Is(err, bolttable.ErrMisuse) {
 			t.Errorf("OpaqueDescriptor(%q): %v, want ErrMisuse", name, err)
 		}
 	}
-	a := bolttable.Must(bolttable.OpaqueDescriptor("dev.app.cue"))
-	if a != bolttable.Must(bolttable.OpaqueDescriptor("dev.app.cue")) {
-		t.Error("two opaque descriptors of one name differ")
+	if got := descriptorLines(t, bolttable.Must(bolttable.OpaqueDescriptor("dev.app.cue"))); !slices.Equal(got, []string{"(root) opaque:dev.app.cue"}) {
+		t.Errorf("members %q, want the one opaque root", got)
 	}
-	b := bolttable.Must(bolttable.OpaqueDescriptor(strings.Repeat("9", 128)))
-	if a == b || a.Digest() == b.Digest() {
-		t.Error("opaque descriptors of two names are equal")
-	}
-	if got := a.String(); got != "(root) opaque:dev.app.cue\n" {
-		t.Errorf("String() = %q", got)
-	}
-	var zero bolttable.Descriptor
-	if zero == a || zero.Digest() != "" || zero.String() != "" {
-		t.Errorf("the zero Descriptor: Digest %q, String %q", zero.Digest(), zero.String())
-	}
-}
-
-func TestPathString(t *testing.T) {
-	for _, c := range []struct {
-		p    bolttable.Path
-		want string
-	}{
-		{bolttable.Path{}, ``},
-		{bolttable.Member("meta").Member("hold"), `"meta"."hold"`},
-		{bolttable.Member("meta.hold"), `"meta.hold"`},
-		{bolttable.Member("items").Elem().Member("id"), `"items".[]."id"`},
-		{bolttable.Member("tags").MapValue(), `"tags".{}`},
-		{bolttable.Elem().MapValue(), `[].{}`},
-		{bolttable.MapValue().Elem(), `{}.[]`},
-		{bolttable.Member(`a"b`), `"a\"b"`},
-		{bolttable.Member(""), `""`},
-	} {
-		if got := c.p.String(); got != c.want {
-			t.Errorf("String() = %s, want %s", got, c.want)
-		}
-	}
-	a, b := bolttable.Member("a").Member("b"), bolttable.Member("a")
-	if a != b.Member("b") {
-		t.Error("two equal paths compare unequal")
-	}
-	if bolttable.Member("a").Member("b") == bolttable.Member("a.b") {
-		t.Error(`"a"."b" equals "a.b"`)
-	}
-	if bolttable.Member("ab") == bolttable.Member("a").Member("b") {
-		t.Error(`"ab" equals "a"."b"`)
+	if _, err := bolttable.OpaqueDescriptor(strings.Repeat("9", 128)); err != nil {
+		t.Errorf("OpaqueDescriptor of a 128-byte name: %v", err)
 	}
 }

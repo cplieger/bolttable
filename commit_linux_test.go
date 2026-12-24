@@ -230,8 +230,8 @@ func testLostMapping(t *testing.T) {
 	restore()
 	wantUnknown(t, "the commit", err)
 	fe := fenceOf(t, db)
-	if got := seen.all(); len(got) != 1 || got[0].Reserved == nil || got[0].Reserved.Kind != bolttable.ReservedGap {
-		t.Errorf("OnCommit received %+v, want the gap change", got)
+	if got := seen.all(); len(got) != 0 {
+		t.Errorf("OnCommit received %+v, want nothing for an unknown commit", got)
 	}
 	verr := db.View(t.Context(), func(*bolttable.ReadTx) error { return nil })
 	if got, ok := errors.AsType[*bolttable.WriteFenceError](verr); !ok || got != fe || errors.Is(verr, bolttable.ErrInvalidFile) {
@@ -314,11 +314,10 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		}
 	})
 	t.Run("cursor panic in a View", func(t *testing.T) {
-		path := newStore(t)
-		db := openStore(t, path)
+		db, users, path := callbackStoreAt(t, storeOptions())
 		breakRootPage(t, path)
 		err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			_, err := r.Rev()
+			_, _, err := users.Get(r, 1)
 			return err
 		})
 		if !errors.Is(err, bolttable.ErrInvalidFile) {

@@ -64,25 +64,6 @@ func join(t testing.TB, what string, wait func(context.Context, *bolttable.DB) e
 	return err
 }
 
-// restoreAfterClose restores a library hook at the test's end, once a
-// Close of the store *db then holds has stopped every worker that may call
-// it, or at once when no open set *db. Called before the open, it restores
-// after an open that fails the test too, and closes *db after the open
-// helper's closeAtEnd. A worker that outlives either Close fails the test;
-// one that outlives both keeps the hook set, since restoring it would race
-// that worker.
-func restoreAfterClose(t testing.TB, db **bolttable.DB, restore func()) {
-	t.Cleanup(func() {
-		if *db != nil {
-			if _, ok := errors.AsType[*bolttable.DrainError]((*db).Close(closeContext(t))); ok {
-				t.Error("a worker outlived the store's Close, so its hook stays set")
-				return
-			}
-		}
-		restore()
-	})
-}
-
 // closeAtEnd closes c when the test ends and fails the test when a worker
 // outlived that Close.
 func closeAtEnd(t testing.TB, c interface{ Close(context.Context) error }) {

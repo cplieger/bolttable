@@ -6,15 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/bolttabletest"
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
 
@@ -112,9 +107,9 @@ type weighted struct {
 
 func weightOf[K any](_ K, v *weighted) (int64, error) { return v.W, nil }
 
-func weightedTable[K any](t *testing.T, ns *bolttable.Namespace, prefix byte, name string, kc bolttable.KeyCodec[K]) *bolttable.Table[K, weighted] {
+func weightedTable[K any](t *testing.T, ns *bolttable.Namespace, name string, kc bolttable.KeyCodec[K]) *bolttable.Table[K, weighted] {
 	t.Helper()
-	tb, err := bolttable.DefineTable(ns, prefix, name, kc, bolttable.JSON[weighted](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app." + name})
+	tb, err := bolttable.DefineTable(ns, name, kc, bolttable.JSON[weighted](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app." + name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +120,7 @@ func TestCounterMinInt64Weight(t *testing.T) {
 	var tb *bolttable.Table[uint64, weighted]
 	var sum *bolttable.Counter[uint64, weighted]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = weightedTable(t, ns, 'w', "weights", bolttable.Uint64Key{})
+		tb = weightedTable(t, ns, "weights", bolttable.Uint64Key{})
 		sum = defineCounter(t, tb, "sum", weightOf[uint64])
 	})
 	put := func(k uint64, w int64) error {
@@ -170,10 +165,10 @@ func TestCascadeSiblingsShareOneTotal(t *testing.T) {
 	var items *bolttable.Table[[]byte, weighted]
 	var sum *bolttable.Counter[[]byte, weighted]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		owners = weightedTable(t, ns, 'o', "owners", bolttable.Uint64Key{})
-		items = weightedTable(t, ns, 'i', "items", bolttable.BytesKey{})
+		owners = weightedTable(t, ns, "owners", bolttable.Uint64Key{})
+		items = weightedTable(t, ns, "items", bolttable.BytesKey{})
 		sum = defineCounter(t, items, "sum", weightOf[[]byte])
-		_, err := bolttable.DefineCascadePrefix(owners, items, "items", u64, cascadeOptions[uint64, []byte, weighted]())
+		err := bolttable.DefineCascadePrefix(owners, items, "items", u64)
 		mustCascade(t, err)
 	})
 	seed := func(owner uint64, weights ...int64) {
@@ -242,10 +237,10 @@ func newBlog(t *testing.T) *blog {
 	b.db, _ = createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		b.users = usersTable(t, ns)
 		var err error
-		if b.posts, err = bolttable.DefineTable(ns, 'p', "posts", bolttable.BytesKey{}, bolttable.JSON[post](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.posts"}); err != nil {
+		if b.posts, err = bolttable.DefineTable(ns, "posts", bolttable.BytesKey{}, bolttable.JSON[post](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.posts"}); err != nil {
 			t.Fatal(err)
 		}
-		if b.comments, err = bolttable.DefineTable(ns, 'c', "comments", bolttable.Uint64Key{}, bolttable.JSON[comment](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.comments"}); err != nil {
+		if b.comments, err = bolttable.DefineTable(ns, "comments", bolttable.Uint64Key{}, bolttable.JSON[comment](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.comments"}); err != nil {
 			t.Fatal(err)
 		}
 		b.userN = defineCounter(t, b.users, "count", func(uint64, *user) (int64, error) { return 1, nil })
@@ -260,11 +255,11 @@ func newBlog(t *testing.T) *blog {
 		b.byUser = defineIndex(t, b.comments, "by_user", false, func(_ uint64, v *comment) ([]bolttable.Entry, error) {
 			return []bolttable.Entry{{Key: u64(v.User)}}, nil
 		})
-		_, err = bolttable.DefineCascadePrefix(b.users, b.posts, "posts", u64, cascadeOptions[uint64, []byte, post]())
+		err = bolttable.DefineCascadePrefix(b.users, b.posts, "posts", u64)
 		mustCascade(t, err)
-		_, err = bolttable.DefineCascadeIndex(b.posts, b.byPost, "comments", func(k []byte) []byte { return k }, cascadeOptions[[]byte, uint64, comment]())
+		err = bolttable.DefineCascadeIndex(b.posts, b.byPost, "comments", func(k []byte) []byte { return k })
 		mustCascade(t, err)
-		_, err = bolttable.DefineCascadeIndex(b.users, b.byUser, "user_comments", u64, cascadeOptions[uint64, uint64, comment]())
+		err = bolttable.DefineCascadeIndex(b.users, b.byUser, "user_comments", u64)
 		mustCascade(t, err)
 	})
 	if err := update(t, b.db, func(tx *bolttable.Tx) error {
@@ -345,10 +340,10 @@ func TestCascadeDiamondDeletesOnce(t *testing.T) {
 		var tables []*bolttable.Table[uint64, weighted]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 			for i := range 6 {
-				tables = append(tables, weightedTable(t, ns, byte('a'+i), fmt.Sprintf("level%d", i), bolttable.Uint64Key{}))
+				tables = append(tables, weightedTable(t, ns, fmt.Sprintf("level%d", i), bolttable.Uint64Key{}))
 			}
 			for i := 1; i < len(tables); i++ {
-				_, err := bolttable.DefineCascadePrefix(tables[i-1], tables[i], fmt.Sprintf("down%d", i), u64, cascadeOptions[uint64, uint64, weighted]())
+				err := bolttable.DefineCascadePrefix(tables[i-1], tables[i], fmt.Sprintf("down%d", i), u64)
 				mustCascade(t, err)
 			}
 		})
@@ -393,9 +388,9 @@ func TestCascadeDiamondDeletesOnce(t *testing.T) {
 		var dirs *bolttable.Table[string, weighted]
 		var children *bolttable.Table[fileKey, weighted]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-			dirs = weightedTable(t, ns, 'd', "dirs", bolttable.StringKey{})
-			children = weightedTable(t, ns, 'f', "files", files)
-			_, err := bolttable.DefineCascadePrefix(dirs, children, "files", func(d string) []byte { return ordkey.AppendString(nil, d) }, cascadeOptions[string, fileKey, weighted]())
+			dirs = weightedTable(t, ns, "dirs", bolttable.StringKey{})
+			children = weightedTable(t, ns, "files", files)
+			err := bolttable.DefineCascadePrefix(dirs, children, "files", func(d string) []byte { return ordkey.AppendString(nil, d) })
 			mustCascade(t, err)
 		})
 		if err := update(t, db, func(tx *bolttable.Tx) error {
@@ -532,27 +527,21 @@ func (boomCodec) Decode(b []byte, v *user) error {
 	return emptyCodec{}.Decode(b, v)
 }
 
-// TestFlaggedTotalReraisesACodecPanic sums a flagged counter over a row
-// whose decode panics: the panic reaches Total's caller as the app's, never
-// as damage to the file.
-func TestFlaggedTotalReraisesACodecPanic(t *testing.T) {
+// TestReadReraisesACodecPanic reads a row whose decode panics: the panic
+// reaches the caller as the app's, never as damage to the file.
+func TestReadReraisesACodecPanic(t *testing.T) {
 	var tb *bolttable.Table[uint64, user]
-	var c *bolttable.Counter[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = bolttable.Must(bolttable.DefineTable(ns, 'b', "booms", bolttable.Uint64Key{}, boomCodec{}, bolttable.TableOptions{ID: "app.booms"}))
-		c = defineCounter(t, tb, "rows", func(uint64, *user) (int64, error) { return 1, nil })
+		tb = bolttable.Must(bolttable.DefineTable(ns, "booms", bolttable.Uint64Key{}, boomCodec{}, bolttable.TableOptions{ID: "app.booms"}))
 	})
-	if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.SetDriftFlag(tx, c) }); err != nil {
-		t.Fatal(err)
-	}
 	plantRow(t, db, tb, u64(1), []byte("boom"))
 	defer func() {
 		if p := recover(); p != "decode panic" {
 			t.Errorf("recovered %v, want the codec's panic", p)
 		}
 	}()
-	_, err := totalErr(t, db, c)
-	t.Errorf("Total = %v, want the codec's panic", err)
+	err := db.View(t.Context(), func(r *bolttable.ReadTx) error { _, _, err := tb.Get(r, 1); return err })
+	t.Errorf("Get = %v, want the codec's panic", err)
 }
 
 func TestTotalAnswersDamage(t *testing.T) {
@@ -560,7 +549,7 @@ func TestTotalAnswersDamage(t *testing.T) {
 		var tb *bolttable.Table[uint64, weighted]
 		var sum *bolttable.Counter[uint64, weighted]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-			tb = weightedTable(t, ns, 'w', "weights", bolttable.Uint64Key{})
+			tb = weightedTable(t, ns, "weights", bolttable.Uint64Key{})
 			sum = defineCounter(t, tb, "sum", weightOf[uint64])
 		})
 		if err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, 1, &weighted{W: 3}) }); err != nil {
@@ -634,16 +623,16 @@ func deleteThroughPrefix(t *testing.T, via bool) (fp string, err error) {
 	var users *bolttable.Table[uint64, user]
 	db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		users = usersTable(t, ns)
-		items := weightedTable(t, ns, 'i', "items", bolttable.BytesKey{})
+		items := weightedTable(t, ns, "items", bolttable.BytesKey{})
 		if via {
 			byOwner := defineIndex(t, items, "by_owner", false, func(k []byte, _ *weighted) ([]bolttable.Entry, error) {
 				return []bolttable.Entry{{Key: k[:8]}}, nil
 			})
-			_, err := bolttable.DefineCascadeIndex(users, byOwner, "items", panickingPrefix, cascadeOptions[uint64, []byte, weighted]())
+			err := bolttable.DefineCascadeIndex(users, byOwner, "items", panickingPrefix)
 			mustCascade(t, err)
 			return
 		}
-		_, err := bolttable.DefineCascadePrefix(users, items, "items", panickingPrefix, cascadeOptions[uint64, []byte, weighted]())
+		err := bolttable.DefineCascadePrefix(users, items, "items", panickingPrefix)
 		mustCascade(t, err)
 	})
 	if err := update(t, db, func(tx *bolttable.Tx) error { return users.Put(tx, 7, &user{Name: "n"}) }); err != nil {
@@ -669,64 +658,4 @@ func cascadeIntoMarkedChild(t *testing.T, marker string, logger *slog.Logger) er
 	f := markedStore(t, o)
 	plantRow(t, f.db, f.notes, noteKey(1, "m"), []byte(`{"name":`+marker))
 	return update(t, f.db, func(tx *bolttable.Tx) error { _, err := f.users.Delete(tx, 1); return err })
-}
-
-// failures is a testing.TB that records failures instead of failing the
-// test; Fatal and FailNow end the helper's goroutine.
-type failures struct {
-	testing.TB
-	mu   sync.Mutex
-	text []string
-}
-
-func (*failures) Helper()                     {}
-func (*failures) Log(...any)                  {}
-func (*failures) Logf(string, ...any)         {}
-func (f *failures) Error(a ...any)            { f.note(fmt.Sprint(a...)) }
-func (f *failures) Errorf(s string, a ...any) { f.note(fmt.Sprintf(s, a...)) }
-func (f *failures) Fatal(a ...any)            { f.note(fmt.Sprint(a...)); runtime.Goexit() }
-func (f *failures) Fatalf(s string, a ...any) { f.note(fmt.Sprintf(s, a...)); runtime.Goexit() }
-func (f *failures) FailNow()                  { f.note("FailNow"); runtime.Goexit() }
-func (f *failures) note(s string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.text = append(f.text, s)
-}
-
-// recordFailures runs fn against a failures on its own goroutine.
-func recordFailures(t *testing.T, fn func(tb testing.TB)) []string {
-	t.Helper()
-	f := &failures{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn(f)
-	}()
-	<-done
-	return f.text
-}
-
-func TestGoldenCounterFindsAWrongTotal(t *testing.T) {
-	var tb *bolttable.Table[uint64, weighted]
-	var sum *bolttable.Counter[uint64, weighted]
-	createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-		tb = weightedTable(t, ns, 'w', "weights", bolttable.Uint64Key{})
-		sum = defineCounter(t, tb, "sum", weightOf[uint64])
-	})
-	path := filepath.Join(t.TempDir(), "counter.json")
-	cases := []bolttabletest.IndexCase[uint64, weighted]{{Name: "a", Key: 1, Value: weighted{W: 3}}, {Name: "b", Key: 2, Value: weighted{W: 5}}}
-	t.Setenv("UPDATE_GOLDEN", "1")
-	if got := recordFailures(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, sum, path, cases) }); len(got) != 0 {
-		t.Fatalf("the first write failed: %q", got)
-	}
-	t.Setenv("UPDATE_GOLDEN", "")
-	restore := bolttable.SkipDeleteTotals(1)
-	t.Cleanup(restore)
-	got := recordFailures(t, func(tb testing.TB) { bolttabletest.GoldenCounter(tb, sum, path, cases) })
-	restore()
-	if !slices.ContainsFunc(got, func(s string) bool {
-		return strings.Contains(s, `case "a"`) && strings.Contains(s, "lowered the total by 0")
-	}) {
-		t.Errorf("a delete that left the stored total wrong gave %q, want a failure naming case a's total", got)
-	}
 }

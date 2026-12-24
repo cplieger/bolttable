@@ -53,7 +53,7 @@ func TestChangedBitInARecordIsNoticed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if db, err := newPeople(true).open(t, path); !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 damaged records") {
+		if db, err := newPeople(true).open(t, path); !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "1 damaged record;") {
 			if err == nil {
 				closeDB(t, db)
 			}

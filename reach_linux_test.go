@@ -138,32 +138,12 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			}
 			return want{"data": reachOf(path)}, err
 		}},
-		{"the live file a copy reads", func(t *testing.T, l *slog.Logger) (want, error) {
-			path := newStore(t)
-			chmodPath(t, path, 0o640)
-			_, err := holdLock(t, path, l).TakeCopy(t.Context(), gen)
-			return want{"data": reachOf(path)}, err
-		}},
-		{"the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
-			path := newStore(t)
-			lock := holdLock(t, path, l)
-			if err := lock.MarkInstall([]byte("r")); err != nil {
-				t.Fatal(err)
-			}
-			mark := filepath.Join(privateOf(path), "install.mark")
-			chmodPath(t, mark, 0o640)
-			record, ok, err := lock.InstallMark()
-			if err == nil && (!ok || string(record) != "r") {
-				t.Errorf("InstallMark = %q, %v, want the mark's record", record, ok)
-			}
-			return want{"install_mark": reachOf(mark)}, err
-		}},
 		{"a new data file whose mode the filesystem did not store", func(t *testing.T, l *slog.Logger) (want, error) {
 			t.Cleanup(bolttable.SetEnforceMode(notStored))
 			path := filepath.Join(t.TempDir(), "x.db")
 			o := storeOptions()
 			o.Logger = l
-			db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
+			db, err := createStore(t.Context(), path, storeSchema(t), o, nil)
 			if err == nil {
 				closeDB(t, db)
 			}
@@ -173,18 +153,11 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			t.Cleanup(bolttable.SetEnforceMode(chmodRefused))
 			o := storeOptions()
 			o.Logger = l
-			db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
+			db, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
 			if err == nil {
 				closeDB(t, db)
 			}
 			return want{"data": unproven}, err
-		}},
-		{"a new install mark whose mode the filesystem did not store", func(t *testing.T, l *slog.Logger) (want, error) {
-			path := newStore(t)
-			lock := holdLock(t, path, l)
-			t.Cleanup(bolttable.SetEnforceMode(notStored))
-			err := lock.MarkInstall([]byte("r"))
-			return want{"install_mark": reachOf(filepath.Join(privateOf(path), "install.mark"))}, err
 		}},
 		{"a listing of copies", func(t *testing.T, l *slog.Logger) (want, error) {
 			path, copies := reachableCopies(t)
@@ -210,69 +183,12 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			_, err := bolttable.Copies(path, nil)
 			return want{"copies": copies}, err
 		}},
-		{"a fresh work name", func(t *testing.T, l *slog.Logger) (want, error) {
-			path := newStore(t)
-			chmodPath(t, privateOf(path), 0o770)
-			_, err := holdLock(t, path, l).WorkFile("new")
-			return want{"private_dir": reachOf(privateOf(path))}, err
-		}},
-		{"a read of the install mark through a Lock from LockPath", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock, err := bolttable.LockPath(t.Context(), path, l)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = lock.Release() })
-			_, _, err = lock.InstallMark()
-			return only(reach, "private_dir"), err
-		}},
-		{"a read of the install mark through a Lock from TryLockPath with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			stray := setDefaultLogger(t, l)
-			lock := holdLock(t, path, nil)
-			slog.SetDefault(stray)
-			_, _, err := lock.InstallMark()
-			return only(reach, "private_dir"), err
-		}},
-		{"a read of the install mark through a Lock from LockPath with no logger", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			stray := setDefaultLogger(t, l)
-			lock, err := bolttable.LockPath(t.Context(), path, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = lock.Release() })
-			slog.SetDefault(stray)
-			_, _, err = lock.InstallMark()
-			return only(reach, "private_dir"), err
-		}},
-		{"a prune of copies", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock := holdLock(t, path, l)
-			return only(reach, "private_dir", "copies"), lock.PruneCopies(1)
-		}},
-		{"a clean-up of work/", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock := holdLock(t, path, l)
-			return only(reach, "private_dir", "work", "copies"), lock.ClearWork()
-		}},
-		{"a read of the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock := holdLock(t, path, l)
-			_, _, err := lock.InstallMark()
-			return only(reach, "private_dir"), err
-		}},
-		{"a clear of the install mark", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock := holdLock(t, path, l)
-			return only(reach, "private_dir"), lock.ClearInstall()
-		}},
 	}
 	for _, sub := range []string{"", "work", "copies"} {
 		cases = append(cases, struct {
 			name string
 			run  func(t *testing.T, l *slog.Logger) (want, error)
-		}{"a found private directory ." + sub + " its group can enter, at Create", func(t *testing.T, l *slog.Logger) (want, error) {
+		}{"a found private directory ." + sub + " its group can enter, at the open of a missing store", func(t *testing.T, l *slog.Logger) (want, error) {
 			dir := t.TempDir()
 			target := filepath.Join(dir, ".x.db.bolttable", sub)
 			if err := os.MkdirAll(target, 0o700); err != nil {
@@ -281,7 +197,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			chmodPath(t, target, 0o770)
 			o := storeOptions()
 			o.Logger = l
-			db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o, nil)
+			db, err := createStore(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), o, nil)
 			if err == nil {
 				closeDB(t, db)
 			}
@@ -298,7 +214,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 	cases = append(cases, struct {
 		name string
 		run  func(t *testing.T, l *slog.Logger) (want, error)
-	}{"a private directory whose mode the filesystem did not store, at Create", func(t *testing.T, l *slog.Logger) (want, error) {
+	}{"a private directory whose mode the filesystem did not store, at the open of a missing store", func(t *testing.T, l *slog.Logger) (want, error) {
 		t.Cleanup(bolttable.SetEnsurePrivateDir(func(root *os.Root, name string, opts ...gofilesafe.PrivateDirOption) (gofilesafe.PrivateDirResult, error) {
 			res, err := gofilesafe.EnsurePrivateDirInRoot(root, name, opts...)
 			if err == nil && name == "work" {
@@ -308,7 +224,7 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 		}))
 		o := storeOptions()
 		o.Logger = l
-		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
+		db, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), o, nil)
 		if err == nil {
 			closeDB(t, db)
 		}
@@ -343,9 +259,9 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 // failures refusals: only a mode not stored and chmod's EPERM are reported.
 func TestNewFileModeFailureOtherThanEPERMRefuses(t *testing.T) {
 	t.Cleanup(bolttable.SetEnforceMode(func(*os.File, os.FileMode) (os.FileMode, error) { return 0, syscall.EACCES }))
-	_, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+	_, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
 	if !errors.Is(err, syscall.EACCES) {
-		t.Errorf("Create = %v, want it refused with EACCES", err)
+		t.Errorf("Open = %v, want it refused with EACCES", err)
 	}
 }
 
@@ -405,15 +321,6 @@ func wantReach(t *testing.T, path string) []bolttable.PathReach {
 		}
 	}
 	return want
-}
-
-func grantIn(reach []bolttable.PathReach, kind string) string {
-	for _, r := range reach {
-		if r.PathKind == kind {
-			return r.Grant
-		}
-	}
-	return ""
 }
 
 type reporter interface {
@@ -488,7 +395,7 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 	})
 	t.Run("a new data file whose chmod the filesystem refused", func(t *testing.T) {
 		t.Cleanup(bolttable.SetEnforceMode(chmodRefused))
-		db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,31 +405,42 @@ func TestOpenReportsTheReachOfItsPaths(t *testing.T) {
 			t.Errorf("Report.Reach = %v, want the data file unproven", got)
 		}
 	})
-	t.Run("a Live's report", func(t *testing.T) {
-		path, s, _ := liveStore(t)
-		chmodPath(t, path, 0o644)
-		l := newLive(t, path, s, storeOptions())
-		if err := l.Open(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		first, want := report(t, l), wantReach(t, path)
-		if !slices.Equal(first, want) {
-			t.Errorf("Live.Report's Reach = %v, want %v", first, want)
-		}
-		before := want
-		chmodPath(t, path+".lock", 0o644)
-		chmodPath(t, path, 0o640)
-		want = wantReach(t, path)
-		for _, kind := range []string{"lock", "data"} {
-			if grantIn(before, kind) == grantIn(want, kind) {
-				t.Fatalf("the fixture's %s grant stayed %q; the case needs both grants to change", kind, grantIn(want, kind))
-			}
-		}
-		if err := l.Reopen(closeContext(t)); err != nil {
-			t.Fatal(err)
-		}
-		if got := report(t, l); !slices.Equal(got, want) {
-			t.Errorf("Live.Report's Reach after a reopen = %v, want %v, read afresh", got, want)
+	t.Run("an update", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			old  os.FileMode
+			mode func(*os.File, os.FileMode) (os.FileMode, error) // the new file's mode call, nil for the real one
+			want string                                           // the data file's grant after the update, "" for none
+		}{
+			{"of a file others can read into an owner-only one", 0o644, nil, ""},
+			{"of an owner-only file into one its group can read", 0o600, notStored, "group"},
+			{"of a file others can read into one its group can read", 0o644, notStored, "group"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				path := newStore(t)
+				chmodPath(t, path, c.old)
+				if c.mode != nil {
+					t.Cleanup(bolttable.SetEnforceMode(c.mode))
+				}
+				o := storeOptions()
+				o.DropDamaged = true
+				db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := slices.DeleteFunc(report(t, db), func(r bolttable.PathReach) bool { return r.PathKind != "data" })
+				closeDB(t, db)
+				var want []bolttable.PathReach
+				if c.want != "" {
+					want = []bolttable.PathReach{{PathKind: "data", Grant: c.want}}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("Report.Reach's data entries = %v, want %v, the new file's", got, want)
+				}
+				if e := reachAt(t, "data", path); (e == nil) != (c.want == "") {
+					t.Errorf("the file at the path reads %v, so the case proves nothing", e)
+				}
+			})
 		}
 	})
 	t.Run("an open that adopts a Lock", func(t *testing.T) {
@@ -562,7 +480,7 @@ func createWithEnsure(t *testing.T, fake *gofilesafe.Reach, mode os.FileMode) (p
 	rec, l := newRecorder()
 	o := storeOptions()
 	o.Logger = l
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), o, nil)
+	db, err := createStore(t.Context(), path, storeSchema(t), o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

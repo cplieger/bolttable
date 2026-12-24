@@ -31,7 +31,7 @@ var writeOutcomeCases = []writeOutcomeCase{
 	},
 	{
 		name: "callback over ErrCommit",
-		err:  fixed(&bolttable.CallbackError{Kind: bolttable.CallbackOpen, Err: bolttable.ErrCommit}),
+		err:  fixed(&bolttable.CallbackError{Kind: bolttable.CallbackIndex, Err: bolttable.ErrCommit}),
 		want: writeFault,
 	},
 	{
@@ -63,7 +63,7 @@ var writeOutcomeCases = []writeOutcomeCase{
 	{name: "bare ErrCorrupt", err: fixed(bolttable.ErrCorrupt), want: corruptRow, check: noCorruptError},
 	{
 		name:  "callback over ErrCorrupt",
-		err:   fixed(&bolttable.CallbackError{Kind: bolttable.CallbackCheck, Err: fmt.Errorf("check: %w", bolttable.ErrCorrupt)}),
+		err:   fixed(&bolttable.CallbackError{Kind: bolttable.CallbackCounter, Err: fmt.Errorf("check: %w", bolttable.ErrCorrupt)}),
 		want:  corruptRow,
 		check: noCorruptError,
 	},

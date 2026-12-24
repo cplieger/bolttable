@@ -14,7 +14,6 @@ import (
 
 var keptLists = []struct{ file, list, pkg string }{
 	{"internal/pathfree/pathfree.go", "common", filesafe},
-	{"internal/sealedfree/sealedfree.go", "sentinels", firstParty + "sealed/v2"},
 }
 
 // TestKeptSentinelsAreComplete fails when a dependency bump adds a sentinel

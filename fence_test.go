@@ -16,7 +16,7 @@ func init() {
 		name:  "WriteFenceError",
 		err:   &bolttable.WriteFenceError{Cause: cause, Labels: []string{"op"}},
 		match: bolttable.ErrWriteFenced, class: unwritable, outcome: writeFault,
-		parts: []string{bolttable.ErrWriteFenced.Error(), "reopen", cause.Error()},
+		parts: []string{bolttable.ErrWriteFenced.Error(), "open the store again", cause.Error()},
 	})
 	writeOutcomeCases = append(writeOutcomeCases, writeOutcomeCase{
 		name: "a lost mapping's fence joined with ErrCloseFailed",

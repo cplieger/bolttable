@@ -21,9 +21,9 @@ func init() {
 		},
 		typedRow{
 			name:  "FileError without a cause",
-			err:   &bolttable.FileError{Check: bolttable.FileInstall},
+			err:   &bolttable.FileError{Check: bolttable.FileSync},
 			match: bolttable.ErrFileRefused, class: unwritable, outcome: writeFault,
-			parts: []string{string(bolttable.FileInstall)},
+			parts: []string{string(bolttable.FileSync)},
 		},
 	)
 	entryPoints = append(entryPoints,

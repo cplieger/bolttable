@@ -7,5 +7,6 @@ import (
 )
 
 func init() {
-	eventRows["bolttable.panic_handler.panicked"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"code", "rev", "label", "trace"}}
+	eventRows["bolttable.callback.panicked"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"code", "label", "trace"}}
+	eventRows["bolttable.panic_handler.panicked"] = bolttable.LogEventRow{Level: slog.LevelError, Fields: []string{"code", "label", "trace"}}
 }

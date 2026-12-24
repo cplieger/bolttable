@@ -187,7 +187,7 @@ func TestCleanupKeepsRecords(t *testing.T) {
 func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 	dir := t.TempDir()
 	if viaOpen {
-		db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), filepath.Join(dir, "x.db"), storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,9 +252,6 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 		filepath.Join(private, "notes"):           "unknown",
 	}
 	if !viaOpen {
-		// A standing mark refuses a writable open, so only the
-		// clean-up itself runs beside one.
-		kept[filepath.Join(private, "install.mark")] = "mark"
 		kept[filepath.Join(dir, "x.db")] = "rows"
 	}
 	for p, b := range kept {
@@ -317,7 +314,7 @@ func cleanupKeepsRecords(t *testing.T, viaOpen bool) {
 }
 
 func init() {
-	childActions["create-killed-after-link"] = func(path string) error {
+	childActions["open-killed-after-link"] = func(path string) error {
 		bolttable.SetOpenStepHook(func(step string) error {
 			if step == "link" {
 				os.Exit(3)
@@ -326,7 +323,7 @@ func init() {
 		})
 		s, err := newStoreSchema()
 		if err == nil {
-			_, err = bolttable.Create(context.Background(), path, s, storeOptions(), nil)
+			_, err = createStore(context.Background(), path, s, storeOptions(), nil)
 		}
 		return err
 	}
@@ -336,7 +333,7 @@ func TestDataFileLinkedOnce(t *testing.T) {
 	t.Run("a crash between the link and the unlink", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		cmd := exec.CommandContext(watchContext(t), os.Args[0])
-		cmd.Env = append(os.Environ(), childEnv+"=create-killed-after-link", childEnv+"_PATH="+path)
+		cmd.Env = append(os.Environ(), childEnv+"=open-killed-after-link", childEnv+"_PATH="+path)
 		if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 {
 			t.Fatalf("the child ended %v: %s", err, out)
 		}
@@ -492,12 +489,12 @@ func TestPublishNeverReplaces(t *testing.T) {
 		})
 	}
 
-	t.Run("Create refuses a data name another actor created", func(t *testing.T) {
+	t.Run("Open refuses a data name another actor created", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x.db")
 		restore := bolttable.SetPublishHook(func(string) { startChild(t, "create", path) })
 		t.Cleanup(restore)
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		restore()
 		closeIfOpen(t, db)
 		fileErr(t, err, bolttable.FileData, "")
@@ -659,8 +656,7 @@ func TestPublicationFaultSkipsSyncs(t *testing.T) {
 
 func TestSwappedLeafKeepsItsTarget(t *testing.T) {
 	path := newStore(t)
-	lock := holdLock(t, path, nil)
-	kept := takeCopy(t, lock, gen)
+	plant(t, copiesOf(path), "old-1")
 	private := privateOf(path)
 	work := filepath.Join(filepath.Base(private), "work")
 	t.Cleanup(bolttable.SetDirOpenHook(func(rel string) {
@@ -674,11 +670,12 @@ func TestSwappedLeafKeepsItsTarget(t *testing.T) {
 			t.Error(err)
 		}
 	}))
-	err := lock.ClearWork()
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	closeIfOpen(t, db)
 	if fe, ok := errors.AsType[*bolttable.FileError](err); !ok || fe.Check != bolttable.FilePrivateDir || !errors.Is(err, gofilesafe.ErrRaced) {
-		t.Errorf("ClearWork = %v, want a FilePrivateDir refusal of the swapped work/", err)
+		t.Errorf("Open = %v, want a FilePrivateDir refusal of the swapped work/", err)
 	}
-	if _, err := os.Stat(kept.Path); err != nil {
-		t.Errorf("the copy: %v, want it kept", err)
+	if got := names(t, copiesOf(path)); !slices.Equal(got, []string{"old-1"}) {
+		t.Errorf("copies/ holds %v, want the copy kept", got)
 	}
 }

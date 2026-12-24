@@ -99,3 +99,58 @@ func CallsInFlight(db *DB) int {
 func CommitKnown(served, attempted int) bool {
 	return classifyMeta(served, attempted) == commitKnown
 }
+
+// SetLatchHook calls f once the open's fence is published.
+func SetLatchHook(f func()) (restore func()) {
+	prev := latchHook
+	latchHook = f
+	return func() { latchHook = prev }
+}
+
+// SetRollbackPanicFirst makes every engine rollback of a write transaction
+// panic before it runs, leaving the engine's writer lock held, until
+// restore is called.
+func SetRollbackPanicFirst() (restore func()) {
+	prev := rollbackHook
+	rollbackHook = func(func() error) error { panic("engine rollback") }
+	return func() { rollbackHook = prev }
+}
+
+// SetRollbackPanicWith makes every engine rollback of a write
+// transaction panic with v after it ran, until restore is called.
+func SetRollbackPanicWith(v any) (restore func()) {
+	prev := rollbackHook
+	rollbackHook = func(rollback func() error) error {
+		_ = rollback()
+		panic(v)
+	}
+	return func() { rollbackHook = prev }
+}
+
+// SetRollbackPanic makes every engine rollback of a write transaction
+// panic after it ran, until restore is called.
+func SetRollbackPanic() (restore func()) {
+	prev := rollbackHook
+	rollbackHook = func(rollback func() error) error {
+		_ = rollback()
+		panic("engine rollback")
+	}
+	return func() { rollbackHook = prev }
+}
+
+// NewTxState answers a fresh transaction state's enter, exit and end.
+func NewTxState() (enter func() bool, exit, end func()) {
+	s := new(txState)
+	return s.enter, s.exit, s.end
+}
+
+// HolderLabels answers the label of each call db's registry holds.
+func HolderLabels(db *DB) []string {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	out := make([]string, 0, len(db.holders))
+	for c := range db.holders {
+		out = append(out, c.label)
+	}
+	return out
+}

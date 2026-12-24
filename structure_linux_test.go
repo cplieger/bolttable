@@ -51,7 +51,7 @@ func tagEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 
 func usersTable(t *testing.T, ns *bolttable.Namespace) *bolttable.Table[uint64, user] {
 	t.Helper()
-	tb, err := bolttable.DefineTable(ns, 'u', "users", bolttable.Uint64Key{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.users"})
+	tb, err := bolttable.DefineTable(ns, "users", bolttable.Uint64Key{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.users"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func createWith(t *testing.T, o bolttable.Options, define func(ns *bolttable.Nam
 	s := mustSchema(t, "app")
 	define(mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, o, nil)
+	db, err := createStore(t.Context(), path, s, o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,11 +92,11 @@ func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
 	f.count = defineCounter(t, f.users, "count", func(uint64, *user) (int64, error) { return 1, nil })
 	f.tags = defineCounter(t, f.users, "tags", func(_ uint64, v *user) (int64, error) { return int64(len(v.Tags)), nil })
 	var err error
-	if f.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
+	if f.notes, err = bolttable.DefineTable(ns, "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
 		t.Fatal(err)
 	}
 	defineCounter(t, f.notes, "count", func([]byte, *user) (int64, error) { return 1, nil })
-	_, err = bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
+	err = bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64)
 	mustCascade(t, err)
 }
 

@@ -63,7 +63,6 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 			_, err = startEngine(f, true, slog.New(slog.DiscardHandler))
 			return err
 		}, ErrInvalidFile},
-		{"create init", func(*testing.T) error { return runInit(func(*Tx) error { panic(nil) }, nil) }, ErrCallback},
 		{"index function", func(*testing.T) error {
 			ix := &indexDef{table: tb, name: "i", fn: func(any, any) ([]Entry, error) { panic(nil) }}
 			_, err := ix.call(nil, nil)
@@ -77,11 +76,6 @@ func TestGuardsAnswerPanicNil(t *testing.T) {
 		{"cascade prefix", func(*testing.T) error {
 			cs := &cascadeDef{parent: tb, name: "c", prefix: func(any) []byte { panic(nil) }}
 			_, err := cs.prefixOf(nil, fp)
-			return err
-		}, ErrCallback},
-		{"cascade owner", func(*testing.T) error {
-			cs := &cascadeDef{parent: tb, name: "c", ownerKey: func(any) (any, bool, error) { panic(nil) }}
-			_, _, err := cs.ownerOf(nil, nil)
 			return err
 		}, ErrCallback},
 	} {

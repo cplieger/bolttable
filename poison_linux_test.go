@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -38,7 +35,7 @@ func init() {
 		corruptProducerCase{name: "Put over a nested bucket under a codec that decodes any bytes", run: func(t *testing.T) (bolttable.CorruptError, error) {
 			var tb *bolttable.Table[uint64, user]
 			db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
-				tb = bolttable.Must(bolttable.DefineTable(ns, 'e', "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
+				tb = bolttable.Must(bolttable.DefineTable(ns, "empties", bolttable.Uint64Key{}, emptyCodec{}, bolttable.TableOptions{ID: "app.empties"}))
 			})
 			if err := update(t, db, func(tx *bolttable.Tx) error { return bolttable.PutNestedBucket(tx, tb, u64(1)) }); err != nil {
 				t.Fatal(err)
@@ -46,10 +43,25 @@ func init() {
 			err := update(t, db, func(tx *bolttable.Tx) error { return tb.Put(tx, 1, &user{Name: "x"}) })
 			return bolttable.CorruptError{
 				Namespace: "app", Table: "empties", Key: fingerprintIn(t, db, u64(1)), What: bolttable.CorruptRowValue,
-				Subject: append(bolttable.Subject("e"), u64(1)...),
+				RowKey: u64(1),
 			}, err
 		}},
+		corruptProducerCase{name: "a Put whose counter total write meets a nested bucket", run: func(t *testing.T) (bolttable.CorruptError, error) {
+			s := newPoisonStore(t)
+			err := update(t, s.db, func(tx *bolttable.Tx) error {
+				// The Put's fourth bucket write is weight's total: after
+				// the row, its by_email entry and the sequence raise.
+				defer bolttable.SetBucketWriteFault(4, bolterrors.ErrIncompatibleValue)()
+				return s.users.Put(tx, 2, &user{Email: "b@x", Name: "b"})
+			})
+			return bolttable.CorruptError{Namespace: "app", Table: "users", Index: "weight", What: bolttable.CorruptTotal}, err
+		}},
 	)
+	poisonCases = append(poisonCases, poisonCase{
+		name: "ErrMisuse from Filled of a namespace of another schema", want: wantIs(bolttable.ErrMisuse),
+		fault: func(_ *testing.T, _ *poisonStore, tx *bolttable.Tx) error { return tx.Filled(new(bolttable.Namespace)) },
+	})
+	laterMutations = append(laterMutations, laterMutation{name: "Filled", call: func(_ *poisonStore, tx *bolttable.Tx) error { return tx.Filled(nil) }})
 }
 
 // faultCodec is JSON that refuses to encode a user named "codec-error".
@@ -121,15 +133,15 @@ func newPoisonStore(t *testing.T) *poisonStore {
 	s := &poisonStore{}
 	s.db, _ = createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		if s.users, err = bolttable.DefineTable(ns, 'u', "users", bolttable.Uint64Key{}, bolttable.Codec[user](faultCodec{}), bolttable.TableOptions{ID: "app.users"}); err != nil {
+		if s.users, err = bolttable.DefineTable(ns, "users", bolttable.Uint64Key{}, bolttable.Codec[user](faultCodec{}), bolttable.TableOptions{ID: "app.users"}); err != nil {
 			t.Fatal(err)
 		}
 		s.byEmail = defineIndex(t, s.users, "by_email", true, faultEntries)
 		defineCounter(t, s.users, "weight", faultWeight)
-		if s.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
+		if s.notes, err = bolttable.DefineTable(ns, "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
 			t.Fatal(err)
 		}
-		_, err = bolttable.DefineCascadePrefix(s.users, s.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
+		err = bolttable.DefineCascadePrefix(s.users, s.notes, "notes", u64)
 		mustCascade(t, err)
 	})
 	other := mustSchema(t, "other")
@@ -392,9 +404,6 @@ func TestReadsWorkWhenPoisoned(t *testing.T) {
 		if after := bolttable.IndexStored(tx.Read(), s.byEmail); len(after) != len(before) {
 			t.Errorf("by_email holds %d entries after the fault, %d before", len(after), len(before))
 		}
-		if _, err := tx.Read().Rev(); err != nil {
-			t.Errorf("Rev on a poisoned transaction = %v, want an answer", err)
-		}
 		return nil
 	})
 }
@@ -540,51 +549,14 @@ func TestNilTxAnswersTxDone(t *testing.T) {
 		{name: "Insert", call: func() error { return f.users.Insert(tx, 1, &user{Name: "a"}) }},
 		{name: "UpdateExisting", call: func() error { return f.users.UpdateExisting(tx, 1, &user{Name: "a"}) }},
 		{name: "Delete", call: func() error { _, err := f.users.Delete(tx, 1); return err }},
-		{name: "DeleteDamaged", call: func() error { _, err := f.users.DeleteDamaged(tx, 1); return err }},
 		{name: "NextID", call: func() error { _, err := f.users.NextID(tx); return err }},
 		{name: "RaiseSequence", call: func() error { return f.users.RaiseSequence(tx, 9) }},
-		{name: "Tx.SetOp", call: func() error { return tx.SetOp(bolttable.Op{Now: stampBase}) }},
-		{name: "Tx.Stamp", call: func() error { _, err := tx.Stamp(); return err }},
+		{name: "Tx.AfterCommit", call: func() error { return tx.AfterCommit(func(context.Context) {}) }},
+		{name: "Tx.Filled", call: func() error { return tx.Filled(nil) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if err := c.call(); !errors.Is(err, bolttable.ErrTxDone) {
 				t.Errorf("%s on a nil Tx = %v, want ErrTxDone", c.name, err)
-			}
-		})
-	}
-}
-
-func TestCreateInitAnswersItsPoison(t *testing.T) {
-	for _, c := range []struct {
-		fault func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error
-		want  error
-		name  string
-	}{
-		{name: "a nil-value Put", want: bolttable.ErrMisuse, fault: func(tx *bolttable.Tx, users *bolttable.Table[uint64, user]) error {
-			return users.Put(tx, 1, nil)
-		}},
-		{name: "a Stamp with no Op", want: bolttable.ErrNoOp, fault: func(tx *bolttable.Tx, _ *bolttable.Table[uint64, user]) error {
-			_, err := tx.Stamp()
-			return err
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := mustSchema(t, "app")
-			users := usersTable(t, mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
-			path := filepath.Join(t.TempDir(), "x.db")
-			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
-				if err := users.Put(tx, 2, &user{Name: "kept"}); err != nil {
-					t.Fatal(err)
-				}
-				_ = c.fault(tx, users)
-				return nil
-			})
-			closeIfOpen(t, db)
-			if !errors.Is(err, c.want) {
-				t.Errorf("Create = %v, want the init's fault %v", err, c.want)
-			}
-			if _, serr := os.Stat(path); !errors.Is(serr, fs.ErrNotExist) {
-				t.Errorf("the data file exists after a poisoned init (%v)", serr)
 			}
 		})
 	}

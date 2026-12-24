@@ -57,7 +57,7 @@ var diagnosticsCases = []diagnosticsCase{
 	}},
 	{"returned panic", func(t *testing.T) ([]error, []string) {
 		pe := markedPanic()
-		err := &bolttable.CallbackError{Kind: bolttable.CallbackOpen, Name: "app.reload", Err: pe}
+		err := &bolttable.CallbackError{Kind: bolttable.CallbackCounter, Name: "app.users.count", Err: pe}
 		if got, ok := errors.AsType[*bolttable.PanicError](err); !ok || got.Value != pe.Value {
 			t.Error("the CallbackError does not reach the panic's value")
 		}

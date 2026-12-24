@@ -434,7 +434,7 @@ func TestPathRules(t *testing.T) {
 	t.Run("a relative path opens the file of the call's directory", func(t *testing.T) {
 		here, elsewhere := t.TempDir(), t.TempDir()
 		t.Chdir(here)
-		db, err := bolttable.Create(t.Context(), "rel.db", storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), "rel.db", storeSchema(t), storeOptions(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -529,10 +529,10 @@ func TestDataFileOwnerOnly(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, c.want)
 			}
 			sameTree(t, dir, before)
-			for _, e := range []struct {
-				name string
-				open func(t *testing.T, path string) error
-			}{{openSteps[0].name, openSteps[0].open}, {openSteps[2].name, openSteps[2].open}} {
+			for _, e := range openSteps {
+				if !e.exists || c.name == "missing" && e.name == "Open" {
+					continue // an Open makes a missing store
+				}
 				done := make(chan error, 1)
 				go func() { done <- e.open(t, path) }()
 				err = await(t, done, e.name+"'s answer")

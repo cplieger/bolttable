@@ -46,7 +46,7 @@ func tenantStore(t *testing.T) string {
 // createAt creates a store at path and closes it.
 func createAt(t *testing.T, path string) {
 	t.Helper()
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+	db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,13 +60,6 @@ func openTenant(t *testing.T, path string) error {
 	return err
 }
 
-func createTenant(t *testing.T, path string) error {
-	t.Helper()
-	db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
-	closeIfOpen(t, db)
-	return err
-}
-
 func readTenant(t *testing.T, path string) error {
 	t.Helper()
 	r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
@@ -74,21 +67,6 @@ func readTenant(t *testing.T, path string) error {
 		_ = r.Close(closeContext(t))
 	}
 	return err
-}
-
-// underLock runs fn under a Lock of path and releases it.
-func underLock(t *testing.T, path string, fn func(l *bolttable.Lock) error) error {
-	t.Helper()
-	l, err := bolttable.TryLockPath(path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := l.Release(); err != nil {
-			t.Error(err)
-		}
-	}()
-	return fn(l)
 }
 
 // privateOf answers the private directory of a data path.
@@ -118,7 +96,8 @@ var private = bolttable.PrivateDirName("app.db")
 
 // refusals is every refusal of the module's file handling.
 var refusals = []refusal{
-	{"Open of a missing data file", bolttable.FileData, "", func(t *testing.T, path string) error {
+	{"Open of a missing data file whose copy is there", bolttable.FileData, "", func(t *testing.T, path string) error {
+		plant(t, copiesOf(path), "old-1")
 		return openTenant(t, path)
 	}},
 	{"OpenReadOnly of a missing data file", bolttable.FileData, "", func(t *testing.T, path string) error {
@@ -127,9 +106,9 @@ var refusals = []refusal{
 	{"OpenReadOnly in a missing directory", bolttable.FileData, "", func(t *testing.T, path string) error {
 		return readTenant(t, filepath.Join(filepath.Dir(path), "missing", "app.db"))
 	}},
-	{"Create over a data file", bolttable.FileData, "", func(t *testing.T, path string) error {
-		createAt(t, path)
-		return createTenant(t, path)
+	{"Open of a missing data file another actor makes meanwhile", bolttable.FileData, "", func(t *testing.T, path string) error {
+		t.Cleanup(bolttable.SetPublishHook(func(string) { plant(t, filepath.Dir(path), filepath.Base(path)) }))
+		return openTenant(t, path)
 	}},
 	{"Open of a symlinked data file", bolttable.FileData, "", func(t *testing.T, path string) error {
 		plantSymlink(t, path)
@@ -173,14 +152,14 @@ var refusals = []refusal{
 		}
 		return openTenant(t, path)
 	}},
-	{"Create beside a symlinked copies directory", bolttable.FilePrivateDir, private + "/copies", func(t *testing.T, path string) error {
+	{"Open of a missing store beside a symlinked copies directory", bolttable.FilePrivateDir, private + "/copies", func(t *testing.T, path string) error {
 		if err := os.Mkdir(privateOf(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(t.TempDir(), filepath.Join(privateOf(path), "copies")); err != nil {
 			t.Fatal(err)
 		}
-		return createTenant(t, path)
+		return openTenant(t, path)
 	}},
 	{"Copies beside a copies entry that is a file", bolttable.FilePrivateDir, private + "/copies", func(t *testing.T, path string) error {
 		createAt(t, path)
@@ -194,24 +173,20 @@ var refusals = []refusal{
 		_, err := bolttable.Copies(path, nil)
 		return err
 	}},
-	{"Open beside a standing install mark", bolttable.FileInstall, private + "/install.mark", func(t *testing.T, path string) error {
+	{"an update whose rename fails", bolttable.FileReplace, "", func(t *testing.T, path string) error {
 		createAt(t, path)
-		if err := underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("r")) }); err != nil {
-			t.Fatal(err)
-		}
-		return openTenant(t, path)
-	}},
-	{"InstallMark of a symlinked mark", bolttable.FileInstall, private + "/install.mark", func(t *testing.T, path string) error {
-		createAt(t, path)
-		plantSymlink(t, filepath.Join(privateOf(path), "install.mark"))
-		return underLock(t, path, func(l *bolttable.Lock) error {
-			_, _, err := l.InstallMark()
-			return err
+		bolttable.SetSwapHook(func(step string) error {
+			if step == "rename" {
+				for _, n := range names(t, workOf(path)) {
+					if err := os.Remove(filepath.Join(workOf(path), n)); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return nil
 		})
-	}},
-	{"Install of a name work/ does not hold", bolttable.FileReplace, private + "/work/copy-0123456789abcdef", func(t *testing.T, path string) error {
-		createAt(t, path)
-		return underLock(t, path, func(l *bolttable.Lock) error { return l.Install("copy-0123456789abcdef") })
+		t.Cleanup(func() { bolttable.SetSwapHook(nil) })
+		return rewrite(t, path, nil)
 	}},
 	{"Open whose parent sync fails", bolttable.FileSync, "", func(t *testing.T, path string) error {
 		createAt(t, path)
@@ -224,29 +199,22 @@ var refusals = []refusal{
 		}))
 		return openTenant(t, path)
 	}},
-	{"MarkInstall whose work/ sync fails", bolttable.FileSync, private + "/work", func(t *testing.T, path string) error {
-		work := filepath.Join(privateOf(path), "work")
+	{"an update whose copies/ sync fails", bolttable.FileSync, private + "/copies", func(t *testing.T, path string) error {
+		createAt(t, path)
 		t.Cleanup(bolttable.SetSyncDir(func(d string) error {
-			if d == work {
+			if d == copiesOf(path) {
 				return syscall.EIO
 			}
 			return nil
 		}))
-		if err := os.MkdirAll(work, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return underLock(t, path, func(l *bolttable.Lock) error { return l.MarkInstall([]byte("r")) })
+		return rewrite(t, path, nil)
 	}},
-	{"PruneCopies of a copy that is a directory", bolttable.FilePrivateDir, private + "/copies/old-1", func(t *testing.T, path string) error {
+	{"an update that cannot remove an old copy", bolttable.FilePrivateDir, private + "/copies/old-1", func(t *testing.T, path string) error {
 		createAt(t, path)
-		copies := filepath.Join(privateOf(path), "copies")
-		if err := os.MkdirAll(filepath.Join(copies, "old-1", "held"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(copiesOf(path), "old-1", "held"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(copies, "old-2"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return underLock(t, path, func(l *bolttable.Lock) error { return l.PruneCopies(1) })
+		return rewrite(t, path, nil)
 	}},
 	{"Open whose clean-up fails", bolttable.FileCleanup, private + "/work/left", func(t *testing.T, path string) error {
 		createAt(t, path)
@@ -445,16 +413,6 @@ func updateFailing(t *testing.T, path string, cause error) error {
 	return err
 }
 
-// takeCopyOf answers a TakeCopy of a store created at path.
-func takeCopyOf(t *testing.T, path string) error {
-	t.Helper()
-	createAt(t, path)
-	return underLock(t, path, func(l *bolttable.Lock) error {
-		_, err := l.TakeCopy(t.Context(), gen)
-		return err
-	})
-}
-
 // pathFreeFailures is every failure that names no file of the caller's own, each
 // with the error it matches. The engine's errors are shaped as bbolt
 // v1.5.1 builds them: an *fs.PathError naming the absolute file it
@@ -556,66 +514,53 @@ var pathFreeFailures = []failure{
 		}
 		return err
 	}},
-	{"TakeCopy whose copy write fails", syscall.EIO, func(t *testing.T, path string) error {
+	{"an update whose write fails", syscall.EIO, func(t *testing.T, path string) error {
+		createAt(t, path)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.EIO} }))
-		return takeCopyOf(t, path)
+		err := rewrite(t, path, nil)
+		if errors.Is(err, bolttable.ErrNoSpace) || !errors.Is(err, bolttable.ErrUpgrade) {
+			t.Errorf("Open = %v, want ErrUpgrade and no ErrNoSpace", err)
+		}
+		return err
 	}},
-	{"TakeCopy whose copy write runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+	{"an update whose write runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
+		createAt(t, path)
 		t.Cleanup(bolttable.SetCopyCommitHook(func(int) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.ENOSPC} }))
-		err := takeCopyOf(t, path)
+		err := rewrite(t, path, nil)
 		if !errors.Is(err, syscall.ENOSPC) {
-			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+			t.Errorf("Open = %v, want ENOSPC", err)
 		}
 		return err
 	}},
-	{"TakeCopy whose pending file's commit runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
-			return fmt.Errorf("filesafe: sync: %w", &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC})
+	{"an update whose old engine's close fails", bolttable.ErrCloseFailed, func(t *testing.T, path string) error {
+		createAt(t, path)
+		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
+			_ = closeEngine()
+			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
 		}))
-		err := takeCopyOf(t, path)
-		if !errors.Is(err, syscall.ENOSPC) {
-			t.Errorf("TakeCopy = %v, want ENOSPC", err)
+		err := rewrite(t, path, nil)
+		if !errors.Is(err, syscall.EIO) {
+			t.Errorf("Open = %v, want EIO", err)
 		}
 		return err
 	}},
-	{"TakeCopy whose pending file's sync runs out of space", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
-			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.ENOSPC}}
+	{"an update of a store whose directory moved", syscall.ENOENT, func(t *testing.T, path string) error {
+		createAt(t, path)
+		dir := filepath.Dir(path)
+		t.Cleanup(bolttable.SetOpenStepHook(func(step string) error {
+			if step == "library" {
+				return os.Rename(dir, filepath.Join(filepath.Dir(dir), "moved"))
+			}
+			return nil
 		}))
-		err := takeCopyOf(t, path)
-		if !errors.Is(err, syscall.ENOSPC) {
-			t.Errorf("TakeCopy = %v, want ENOSPC", err)
-		}
-		return err
+		return rewrite(t, path, nil)
 	}},
-	{"TakeCopy whose pending file's sync runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error {
-			return &syncFailure{name: path, err: &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT}}
-		}))
-		err := takeCopyOf(t, path)
-		if !errors.Is(err, syscall.EDQUOT) {
-			t.Errorf("TakeCopy = %v, want EDQUOT", err)
-		}
-		return err
-	}},
-	{"TakeCopy whose pending file's sync fails, the file named only by Name", syscall.EIO, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error { return &syncFailure{name: path, err: syscall.EIO} }))
-		return takeCopyOf(t, path)
-	}},
-	{"TakeCopy whose pending file's commit runs out of quota", bolttable.ErrNoSpace, func(t *testing.T, path string) error {
-		t.Cleanup(bolttable.SetCommitPending(func(*os.File) error { return &fs.PathError{Op: "sync", Path: path, Err: syscall.EDQUOT} }))
-		err := takeCopyOf(t, path)
-		if !errors.Is(err, syscall.EDQUOT) {
-			t.Errorf("TakeCopy = %v, want EDQUOT", err)
-		}
-		return err
-	}},
-	{"Create whose birth commit fails", syscall.EIO, func(t *testing.T, path string) error {
+	{"Open of a missing store whose birth commit fails", syscall.EIO, func(t *testing.T, path string) error {
 		t.Cleanup(bolttable.SetCommitHook(func(func() error) error { return &fs.PathError{Op: "write", Path: path, Err: syscall.EIO} }))
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
 		if !errors.Is(err, bolttable.ErrCommit) {
-			t.Errorf("Create = %v, want ErrCommit", err)
+			t.Errorf("Open = %v, want ErrCommit", err)
 		}
 		return err
 	}},
@@ -639,27 +584,6 @@ var pathFreeFailures = []failure{
 		}
 		return err
 	}},
-	{"TakeCopy whose engines' closes fail", syscall.EIO, func(t *testing.T, path string) error {
-		createAt(t, path)
-		t.Cleanup(bolttable.SetEngineClose(func(closeEngine func() error) error {
-			_ = closeEngine()
-			return fmt.Errorf("db file close: %w", &fs.PathError{Op: "close", Path: path, Err: syscall.EIO})
-		}))
-		return underLock(t, path, func(l *bolttable.Lock) error {
-			_, err := l.TakeCopy(t.Context(), gen)
-			return err
-		})
-	}},
-	{"DiskFree of a store whose directory moved", syscall.ENOENT, func(t *testing.T, path string) error {
-		createAt(t, path)
-		db := openStore(t, path)
-		dir := filepath.Dir(path)
-		if err := os.Rename(dir, filepath.Join(filepath.Dir(dir), "moved")); err != nil {
-			t.Fatal(err)
-		}
-		_, err := db.DiskFree()
-		return err
-	}},
 	{"Open of a relative path whose working directory was removed", bolttable.ErrMisuse, func(t *testing.T, path string) error {
 		dir := filepath.Dir(path)
 		t.Chdir(dir)
@@ -673,47 +597,12 @@ var pathFreeFailures = []failure{
 		}
 		return err
 	}},
-	{"FilesystemAt of a regular file", bolttable.ErrMisuse, func(t *testing.T, path string) error {
-		createAt(t, path)
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = f.Close() }()
-		_, err = bolttable.FilesystemAt(f)
-		return err
-	}},
-	{"FilesystemAt of a closed directory", fs.ErrClosed, func(t *testing.T, path string) error {
-		d, err := os.Open(filepath.Dir(path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = d.Close()
-		_, err = bolttable.FilesystemAt(d)
-		return err
-	}},
 }
 
 type closeFaults []error
 
 func (c closeFaults) Error() string   { return errors.Join(c...).Error() }
 func (c closeFaults) Unwrap() []error { return c }
-
-// syncFailure is shaped as filesafe's *WriteError for a failed sync: its
-// text names no file, Name answers the file, and it wraps the operating
-// system's error.
-type syncFailure struct {
-	name string
-	err  error
-}
-
-func (e *syncFailure) Error() string {
-	var errno syscall.Errno
-	errors.As(e.err, &errno)
-	return "filesafe: sync temp file: " + errno.Error()
-}
-func (e *syncFailure) Name() string  { return e.name }
-func (e *syncFailure) Unwrap() error { return e.err }
 
 // TestFailuresNameNoPath drives every failure that names no file of the
 // caller's own under a directory named like a secret: each matches its

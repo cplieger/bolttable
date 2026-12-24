@@ -20,7 +20,7 @@ func newPoisonFixture(t *testing.T) poisonFixture {
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
-	f := poisonFixture{s: s, ns: ns, tasks: mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"}), jobs: mustTable(t, ns, 2, "jobs", bolttable.TableOptions{ID: "app.work.jobs", Form: 2})}
+	f := poisonFixture{s: s, ns: ns, tasks: mustTable(t, ns, "tasks", bolttable.TableOptions{ID: "app.work.tasks"}), jobs: mustTable(t, ns, "jobs", bolttable.TableOptions{ID: "app.work.jobs", Form: 2})}
 	f.byN = defineIndex(t, f.jobs, "by_n", false, func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil })
 	return f
 }
@@ -33,7 +33,6 @@ func (f poisonFixture) laters() []struct {
 	entries := func(uint64, *row) ([]bolttable.Entry, error) { return nil, nil }
 	weight := func(uint64, *row) (int64, error) { return 1, nil }
 	prefix := func(k uint64) []byte { return u64(k) }
-	o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 	return []struct {
 		name    string
 		declare func() error
@@ -43,7 +42,7 @@ func (f poisonFixture) laters() []struct {
 			return err
 		}},
 		{"DefineTable", func() error {
-			_, err := bolttable.DefineTable(f.ns, 9, "later", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.work.later"})
+			_, err := bolttable.DefineTable(f.ns, "later", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.work.later"})
 			return err
 		}},
 		{"DefineIndex", func() error {
@@ -54,11 +53,8 @@ func (f poisonFixture) laters() []struct {
 			_, err := bolttable.DefineCounter(f.tasks, "later", bolttable.CounterOptions{Revision: "1"}, weight)
 			return err
 		}},
-		{"DefineCascadePrefix", func() error { _, err := bolttable.DefineCascadePrefix(f.tasks, f.jobs, "later", prefix, o); return err }},
-		{"DefineCascadeIndex", func() error {
-			_, err := bolttable.DefineCascadeIndex(f.tasks, f.byN, "later_ix", prefix, o)
-			return err
-		}},
+		{"DefineCascadePrefix", func() error { return bolttable.DefineCascadePrefix(f.tasks, f.jobs, "later", prefix) }},
+		{"DefineCascadeIndex", func() error { return bolttable.DefineCascadeIndex(f.tasks, f.byN, "later_ix", prefix) }},
 		{"DefineStep", func() error {
 			return bolttable.DefineStep(f.jobs, 1, bolttable.Uint64Key{}, rowCodec(), keepRow)
 		}},
@@ -74,21 +70,16 @@ func (f poisonFixture) refusals() []struct {
 	declare func() error
 } {
 	prefix := func(k uint64) []byte { return u64(k) }
-	o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 	return []struct {
 		name    string
 		declare func() error
 	}{
 		{"a table ID taken", func() error {
-			_, err := bolttable.DefineTable(f.ns, 8, "taken", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.work"})
-			return err
-		}},
-		{"a prefix taken", func() error {
-			_, err := bolttable.DefineTable(f.ns, 1, "taken", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.work.taken"})
+			_, err := bolttable.DefineTable(f.ns, "taken", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.work"})
 			return err
 		}},
 		{"a nil codec", func() error {
-			_, err := bolttable.DefineTable[uint64, row](f.ns, 8, "taken", bolttable.Uint64Key{}, nil, bolttable.TableOptions{ID: "app.work.taken"})
+			_, err := bolttable.DefineTable[uint64, row](f.ns, "taken", bolttable.Uint64Key{}, nil, bolttable.TableOptions{ID: "app.work.taken"})
 			return err
 		}},
 		{"a namespace name outside the rules", func() error {
@@ -103,25 +94,18 @@ func (f poisonFixture) refusals() []struct {
 			_, err := bolttable.DefineCounter[uint64, row](f.tasks, "taken", bolttable.CounterOptions{Revision: "1"}, nil)
 			return err
 		}},
-		{"a cascade with no prefix", func() error {
-			_, err := bolttable.DefineCascadePrefix(f.tasks, f.jobs, "taken", nil, o)
-			return err
-		}},
+		{"a cascade with no prefix", func() error { return bolttable.DefineCascadePrefix(f.tasks, f.jobs, "taken", nil) }},
 		{"a cascade with no parent", func() error {
-			_, err := bolttable.DefineCascadePrefix((*bolttable.Table[uint64, row])(nil), f.jobs, "taken", prefix, o)
-			return err
+			return bolttable.DefineCascadePrefix((*bolttable.Table[uint64, row])(nil), f.jobs, "taken", prefix)
 		}},
 		{"a cascade with no child", func() error {
-			_, err := bolttable.DefineCascadePrefix(f.tasks, (*bolttable.Table[uint64, row])(nil), "taken", prefix, o)
-			return err
+			return bolttable.DefineCascadePrefix(f.tasks, (*bolttable.Table[uint64, row])(nil), "taken", prefix)
 		}},
 		{"a cascade through no index", func() error {
-			_, err := bolttable.DefineCascadeIndex(f.tasks, (*bolttable.Index[uint64, row])(nil), "taken", prefix, o)
-			return err
+			return bolttable.DefineCascadeIndex(f.tasks, (*bolttable.Index[uint64, row])(nil), "taken", prefix)
 		}},
 		{"an index cascade with no parent", func() error {
-			_, err := bolttable.DefineCascadeIndex((*bolttable.Table[uint64, row])(nil), f.byN, "taken", prefix, o)
-			return err
+			return bolttable.DefineCascadeIndex((*bolttable.Table[uint64, row])(nil), f.byN, "taken", prefix)
 		}},
 		{"a step with no function", func() error {
 			return bolttable.DefineStep[uint64, row, uint64, row](f.jobs, 1, bolttable.Uint64Key{}, rowCodec(), nil)
@@ -148,17 +132,9 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 			closeIfOpen(t, db)
 			return err
 		}},
-		{"Create", func() error {
-			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
+		{"Open", func() error {
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
 			closeIfOpen(t, db)
-			return err
-		}},
-		{"NewLive", func() error {
-			live, err := bolttable.NewLive(t.Context(), path, s, storeOptions())
-			if live != nil {
-				t.Error("NewLive answered a Live")
-				_ = live.Close(closeContext(t))
-			}
 			return err
 		}},
 		{"OpenReadOnly", func() error {
@@ -187,19 +163,14 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 	})
 	t.Run("a declaration with no table refuses without a schema", func(t *testing.T) {
 		prefix := func(k uint64) []byte { return u64(k) }
-		o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 		var noRows *bolttable.Table[uint64, row]
 		for _, c := range []struct {
 			name    string
 			declare func() error
 		}{
-			{"DefineCascadePrefix", func() error {
-				_, err := bolttable.DefineCascadePrefix(noRows, noRows, "none", prefix, o)
-				return err
-			}},
+			{"DefineCascadePrefix", func() error { return bolttable.DefineCascadePrefix(noRows, noRows, "none", prefix) }},
 			{"DefineCascadeIndex", func() error {
-				_, err := bolttable.DefineCascadeIndex(noRows, (*bolttable.Index[uint64, row])(nil), "none", prefix, o)
-				return err
+				return bolttable.DefineCascadeIndex(noRows, (*bolttable.Index[uint64, row])(nil), "none", prefix)
 			}},
 			{"DefineStep", func() error { return bolttable.DefineStep(noRows, 1, bolttable.Uint64Key{}, rowCodec(), keepRow) }},
 			{"DefineMerge", func() error {

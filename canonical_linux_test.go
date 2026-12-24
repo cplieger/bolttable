@@ -12,7 +12,7 @@ func TestCanonicalValuesStoreOneEncoding(t *testing.T) {
 	var sets *bolttable.Table[uint64, tagSet]
 	db, path := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 		var err error
-		sets, err = bolttable.DefineTable(ns, 'c', "sets", bolttable.Uint64Key{}, bolttable.JSON[tagSet](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.sets"})
+		sets, err = bolttable.DefineTable(ns, "sets", bolttable.Uint64Key{}, bolttable.JSON[tagSet](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.sets"})
 		if err != nil {
 			t.Fatal(err)
 		}

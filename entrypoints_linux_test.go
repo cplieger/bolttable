@@ -24,17 +24,10 @@ var entryPointCases = []entryPointCase{
 	{name: "Batch", call: func(ctx context.Context, db *bolttable.DB) error {
 		return db.Batch(ctx, func(*bolttable.Tx) error { return nil })
 	}},
+	{name: "View", call: func(ctx context.Context, db *bolttable.DB) error { _, err := db.Report(ctx); return err }},
 }
 
-// entryPointHandles are TestEveryEntryPointChecksMarkers' arms over the
-// handles beyond a DB, each run with every case; a unit that adds a
-// handle appends its arm from its own test file's init function.
-var entryPointHandles = map[string]func(t *testing.T, cases []entryPointCase){}
-
 func TestEveryEntryPointChecksMarkers(t *testing.T) {
-	for name, arm := range entryPointHandles {
-		t.Run(name, func(t *testing.T) { arm(t, entryPointCases) })
-	}
 	for _, c := range entryPointCases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

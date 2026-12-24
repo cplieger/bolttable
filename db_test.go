@@ -2,6 +2,7 @@ package bolttable_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -13,11 +14,6 @@ func init() {
 	entryPoints = append(entryPoints,
 		entryPoint{"Open", func(t *testing.T, path string) error {
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
-			closeIfOpen(t, db)
-			return err
-		}},
-		entryPoint{"Create", func(t *testing.T, path string) error {
-			db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 			closeIfOpen(t, db)
 			return err
 		}},
@@ -64,12 +60,27 @@ func newStoreTables() (*bolttable.Schema, *bolttable.Table[uint64, row], error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	users, err := bolttable.DefineTable(app, 'u', "users", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.users"})
+	users, err := bolttable.DefineTable(app, "users", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.users"})
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = bolttable.DefineTable(cache, 'p', "pages", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.pages"})
+	_, err = bolttable.DefineTable(cache, "pages", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.pages"})
 	return s, users, err
+}
+
+// createStore is an Open of a path that holds no store yet and, with init
+// set, an Update of its first rows.
+func createStore(ctx context.Context, path string, s *bolttable.Schema, o bolttable.Options, init func(*bolttable.Tx) error) (*bolttable.DB, error) {
+	db, err := bolttable.Open(ctx, path, s, o)
+	if err != nil || init == nil {
+		return db, err
+	}
+	if err := db.Update(ctx, init); err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchdog)
+		defer cancel()
+		return nil, errors.Join(err, db.Close(cctx))
+	}
+	return db, nil
 }
 
 // storeOptions is a valid Options for the open tests.

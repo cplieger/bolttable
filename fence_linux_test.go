@@ -139,15 +139,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		t.Cleanup(bolttable.SetBatchBounds(100, time.Hour))
 		var f metaFault
 		var seen changes
-		var order events
-		o := storeOptions()
-		o.OnCommit = func(ctx context.Context, c bolttable.Change) {
-			if c.Reserved != nil && c.Reserved.Kind == bolttable.ReservedGap {
-				order.add("gap")
-			}
-			seen.onCommit(ctx, c)
-		}
-		db, users, _ := callbackStoreAt(t, bolttabletest.WithFaults(o, f.faults()))
+		db, users, _ := fencedStore(t, &f, &seen)
 		inFn, release := make(chan struct{}), make(chan struct{})
 		failed := make(chan error, 1)
 		f.armed.Store(true)
@@ -162,11 +154,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		var queued []<-chan error
 		for k := uint64(10); k < 12; k++ {
 			ch := make(chan error, 1)
-			go func() {
-				err := db.Update(t.Context(), putRow(users, k, 1))
-				order.add("refused")
-				ch <- err
-			}()
+			go func() { ch <- db.Update(t.Context(), putRow(users, k, 1)) }()
 			queued = append(queued, ch)
 		}
 		group := joinInOrder(t, db, nil, putRow(users, 20, 1), putRow(users, 21, 1))
@@ -184,69 +172,23 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		if got := servedID(t, db); got != attempted {
 			t.Errorf("the engine serves transaction %d after the refusals, want %d: a write committed after the fence", got, attempted)
 		}
-		if got := order.all(); len(got) == 0 || got[0] != "gap" {
-			t.Errorf("order = %v, want the gap change before any refused writer returned", got)
+		if got := seen.all(); len(got) != 0 {
+			t.Errorf("OnCommit received %+v, want nothing for an unknown commit and the refusals after it", got)
 		}
 	})
-	t.Run("a writer admitted between latch steps 2 and 3", func(t *testing.T) {
-		var f metaFault
-		var order events
-		o := storeOptions()
-		o.OnCommit = func(context.Context, bolttable.Change) { order.add("gap") }
-		db, users, _ := callbackStoreAt(t, bolttabletest.WithFaults(o, f.faults()))
-		atBarrier, open := make(chan struct{}), make(chan struct{})
-		t.Cleanup(bolttable.SetLatchHook(func(step int) {
-			if step == 2 {
-				close(atBarrier)
-				<-open
-			}
-		}))
-		f.armed.Store(true)
-		failed := make(chan error, 1)
-		go func() { failed <- db.Update(t.Context(), putRow(users, 1, 1)) }()
-		await(t, atBarrier, "the latch barrier")
-		f.armed.Store(false)
-		late := make(chan error, 1)
-		go func() {
-			err := db.Update(t.Context(), putRow(users, 2, 1))
-			order.add("refused")
-			late <- err
-		}()
-		select {
-		case err := <-late:
-			t.Fatalf("a writer admitted at the barrier answered %v before the fence was published", err)
-		case <-time.After(30 * time.Millisecond):
-		}
-		close(open)
-		wantUnknown(t, "the failing commit", await(t, failed, "the failing commit"))
-		wantFenced(t, "the writer admitted at the barrier", await(t, late, "the writer admitted at the barrier"))
-		if got := order.all(); !slices.Equal(got, []string{"gap", "refused"}) {
-			t.Errorf("order = %v, want the gap change before the refusal", got)
-		}
-	})
-	t.Run("a writer after the latch while the gap delivery is held back", func(t *testing.T) {
+	t.Run("a writer after the latch while an earlier delivery is held back", func(t *testing.T) {
 		var f metaFault
 		var order events
 		hold, inHold := make(chan struct{}), make(chan struct{})
-		var first atomic.Bool
 		o := storeOptions()
-		o.OnCommit = func(_ context.Context, c bolttable.Change) {
-			if first.CompareAndSwap(false, true) {
-				close(inHold)
-				<-hold
-				return
-			}
-			if c.Reserved != nil && c.Reserved.Kind == bolttable.ReservedGap {
-				order.add("gap")
-			}
+		o.OnCommit = func(context.Context, []bolttable.Change) {
+			close(inHold)
+			<-hold
+			order.add("earlier")
 		}
 		db, users, _ := callbackStoreAt(t, bolttabletest.WithFaults(o, f.faults()))
 		published := make(chan struct{})
-		t.Cleanup(bolttable.SetLatchHook(func(step int) {
-			if step == 3 {
-				close(published)
-			}
-		}))
+		t.Cleanup(bolttable.SetLatchHook(func() { close(published) }))
 		earlier := make(chan error, 1)
 		go func() { earlier <- db.Update(t.Context(), putRow(users, 1, 1)) }()
 		await(t, inHold, "the earlier commit's blocking OnCommit")
@@ -266,7 +208,7 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		go func() { cancelled <- db.Update(ctx, putRow(users, 4, 1)) }()
 		select {
 		case err := <-waiting:
-			t.Fatalf("a writer after the latch answered %v before the gap change", err)
+			t.Fatalf("a writer after the latch answered %v before the earlier delivery ended", err)
 		case <-time.After(30 * time.Millisecond):
 		}
 		cancel()
@@ -279,8 +221,8 @@ func TestFenceLatchedBeforeAnyWriter(t *testing.T) {
 		}
 		wantUnknown(t, "the failing commit", await(t, failed, "the failing commit"))
 		wantFenced(t, "the waiting writer", await(t, waiting, "the waiting writer"))
-		if got := order.all(); !slices.Equal(got, []string{"gap", "refused"}) {
-			t.Errorf("order = %v, want the gap change before the refusal", got)
+		if got := order.all(); !slices.Equal(got, []string{"earlier", "refused"}) {
+			t.Errorf("order = %v, want the earlier delivery before the refusal", got)
 		}
 		if hasRow(t, db, users, 3) || hasRow(t, db, users, 4) {
 			t.Error("a refused writer stored its row")
@@ -321,7 +263,6 @@ func TestFenceErrorTypes(t *testing.T) {
 }
 
 func TestFenceIdentity(t *testing.T) {
-	t.Run("Live.Err", liveErrIsTheOpensFence)
 	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
 	var f metaFault
 	db, users, _ := fencedStore(t, &f, nil)
@@ -564,7 +505,7 @@ func TestFencedCloseFailure(t *testing.T) {
 			faults.Close = func() error { asked.Add(1); return closeErr }
 			path := filepath.Join(t.TempDir(), "x.db")
 			s, users := storeTables(t)
-			db, err := bolttable.Create(t.Context(), path, s, bolttabletest.WithFaults(storeOptions(), faults), nil)
+			db, err := createStore(t.Context(), path, s, bolttabletest.WithFaults(storeOptions(), faults), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -585,32 +526,17 @@ func TestFencedCloseFailure(t *testing.T) {
 			closeDB(t, reopened)
 		})
 	}
-	t.Run("Live.Reopen", fencedCloseFailureLive)
 }
 
 func TestFaultsDescribeEachAttempt(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
-	path := newStore(t)
-	s, users := storeTables(t)
-	db := openRetention(t, path, s, 5)
-	commitRows(t, db, users, 6)
-	closeDB(t, db)
 	var f metaFault
 	faults := f.faults()
 	asked := 0
 	faults.Commit = func(context.Context) error { asked++; return nil }
-	o := storeOptions()
-	o.Retention = 2
-	db, err := bolttable.Open(t.Context(), path, s, bolttabletest.WithFaults(o, faults))
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeAtEnd(t, db)
-	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); err != nil {
-		t.Fatal(err)
-	}
+	db, _ := callbackStore(t, bolttabletest.WithFaults(storeOptions(), faults))
 	if asked != 0 {
-		t.Errorf("Faults.Commit asked %d times by the open's log trim, want 0: library transactions never ask it", asked)
+		t.Errorf("Faults.Commit asked %d times by the open, want 0", asked)
 	}
 	if err := db.Update(bolttable.WithLabel(t.Context(), "solo"), func(tx *bolttable.Tx) error { return put(tx, "a") }); err != nil {
 		t.Fatal(err)
@@ -625,9 +551,8 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 		}
 	}
 	want := []bolttabletest.Commit{
-		{N: 1, Library: true},
-		{N: 2, Labels: []string{"solo"}},
-		{N: 3, Labels: []string{"m1", "m2"}},
+		{N: 1, Labels: []string{"solo"}},
+		{N: 2, Labels: []string{"m1", "m2"}},
 	}
 	before, after := f.attempts()
 	for name, got := range map[string][]bolttabletest.Commit{"BeforeMeta": before, "AfterMeta": after} {
@@ -635,7 +560,7 @@ func TestFaultsDescribeEachAttempt(t *testing.T) {
 			t.Fatalf("%s saw %+v, want %+v", name, got, want)
 		}
 		for i := range want {
-			if got[i].N != want[i].N || got[i].Library != want[i].Library || (!want[i].Library && !slices.Equal(got[i].Labels, want[i].Labels)) {
+			if got[i].N != want[i].N || !slices.Equal(got[i].Labels, want[i].Labels) {
 				t.Errorf("%s attempt %d = %+v, want %+v", name, i, got[i], want[i])
 			}
 		}
@@ -686,67 +611,6 @@ func TestCommitFaultNeverFences(t *testing.T) {
 	for k := uint64(3); k <= 5; k++ {
 		if !hasRow(t, db, users, k) {
 			t.Errorf("row %d missing", k)
-		}
-	}
-}
-
-func TestGapChangeShape(t *testing.T) {
-	t.Cleanup(bolttable.SetBatchBounds(3, time.Hour))
-	var f metaFault
-	var seen changes
-	type valueKey struct{}
-	var gapCtx context.Context
-	var mu sync.Mutex
-	o := storeOptions()
-	o.OnCommit = func(ctx context.Context, c bolttable.Change) {
-		mu.Lock()
-		if c.Reserved != nil {
-			gapCtx = ctx
-		}
-		mu.Unlock()
-		seen.onCommit(ctx, c)
-	}
-	db, users, _ := callbackStoreAt(t, bolttabletest.WithFaults(o, f.faults()))
-	if err := db.Update(t.Context(), putRow(users, 1, 1)); err != nil {
-		t.Fatal(err)
-	}
-	f.armed.Store(true)
-	ctx := context.WithValue(t.Context(), valueKey{}, "caller")
-	var afters atomic.Int64
-	count := func(context.Context) { afters.Add(1) }
-	for _, ch := range joinInOrder(t, db, []context.Context{ctx, ctx, ctx}, afterCommit(users, 2, count), afterCommit(users, 3, count), afterCommit(users, 4, count)) {
-		wantUnknown(t, "a member", await(t, ch, "a member"))
-	}
-	if n := afters.Load(); n != 0 {
-		t.Errorf("%d AfterCommit functions of the unknown commit ran, want none", n)
-	}
-	got := seen.all()
-	if len(got) != 2 {
-		t.Fatalf("OnCommit received %+v, want the first change and one gap change", got)
-	}
-	gap := got[1]
-	if gap.Reserved == nil || gap.Reserved.Kind != bolttable.ReservedGap || gap.Rev != 2 || gap.Reserved.Through != 4 {
-		t.Errorf("the gap change = %+v (Reserved %+v), want ReservedGap from 2 through 4", gap, gap.Reserved)
-	}
-	if len(gap.Subjects) != 0 || len(gap.Marks) != 0 {
-		t.Errorf("the gap change carries subjects %v and marks %v, want none", gap.Subjects, gap.Marks)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if gapCtx == nil || gapCtx.Value(valueKey{}) != nil {
-		t.Error("the gap change's context carries a caller's value, want only the delivery marker")
-	}
-	if err := db.Update(gapCtx, putRow(users, 9, 1)); !errors.Is(err, bolttable.ErrReentrant) {
-		t.Errorf("a write from the gap change's context = %v, want ErrReentrant", err)
-	}
-	p := since(t, db, 1, 10)
-	wantPage(t, "Since(1) in the fenced open", p, []uint64{2, 3, 4}, false)
-	for i, c := range p.Changes {
-		if len(c.Subjects) != 1 {
-			t.Fatalf("Since's revision %d = %+v, want one subject", c.Rev, c)
-		}
-		if k, err := users.Key(c.Subjects[0]); c.Reserved != nil || err != nil || k != uint64(i)+2 {
-			t.Errorf("Since's revision %d = %+v, want the app commit of key %d", c.Rev, c, i+2)
 		}
 	}
 }
@@ -870,20 +734,6 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			wantInterruptedFence(t, db, putY, []string{"first", "second"})
 			reopenWrites(t, db, func() *bolttable.DB { return openStore(t, path) }, putY, path)
 		})
-		t.Run("the log trim's commit, "+in.name, func(t *testing.T) {
-			path, s, users := liveStore(t)
-			db := openRetention(t, path, s, 5)
-			commitRows(t, db, users, 6)
-			closeDB(t, db)
-			restore := sync.OnceFunc(bolttable.SetCommitHook(in.hook))
-			restoreAfterClose(t, &db, restore)
-			db = openRetention(t, path, s, 2)
-			err := join(t, "the log trim", bolttable.WaitLogTrim, db)
-			restore()
-			wantInterrupted(t, "the log trim", err, in.want)
-			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
-			reopenWrites(t, db, func() *bolttable.DB { return openRetention(t, path, s, 2) }, putRow(users, 9, 1), path)
-		})
 	}
 	t.Run("a returned commit error fences nothing", func(t *testing.T) {
 		db := openStore(t, newStore(t))
@@ -906,7 +756,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	hold, inHold := make(chan struct{}), make(chan struct{})
 	var first atomic.Bool
 	o := storeOptions()
-	o.OnCommit = func(ctx context.Context, c bolttable.Change) {
+	o.OnCommit = func(ctx context.Context, c []bolttable.Change) {
 		if first.CompareAndSwap(false, true) {
 			close(inHold)
 			<-hold
@@ -918,11 +768,7 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	go func() { earlier <- db.Update(t.Context(), putRow(users, 1, 1)) }()
 	await(t, inHold, "the earlier commit's blocking OnCommit")
 	published := make(chan struct{})
-	t.Cleanup(bolttable.SetLatchHook(func(step int) {
-		if step == 3 {
-			close(published)
-		}
-	}))
+	t.Cleanup(bolttable.SetLatchHook(func() { close(published) }))
 	restore := bolttable.SetCommitHook(func(func() error) error { panic("engine") })
 	t.Cleanup(restore)
 	failed := make(chan error, 1)
@@ -944,9 +790,8 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 	}
 	wantInterrupted(t, "the interrupted commit", await(t, failed, "the interrupted commit"), nil)
 	wantFenced(t, "the fenced writer", await(t, waiting, "the fenced writer"))
-	got := seen.all()
-	if len(got) != 1 || got[0].Reserved != nil {
-		t.Fatalf("OnCommit received %+v, want the earlier commit's change alone and no gap", got)
+	if keys := seen.keys(); !slices.Equal(keys, []uint64{1}) {
+		t.Fatalf("OnCommit received keys %v, want the earlier commit's change alone", keys)
 	}
 	if err := db.Close(closeContext(t)); !errors.Is(err, bolttable.ErrWriteFenced) || errors.Is(err, bolttable.ErrCloseFailed) {
 		t.Errorf("Close = %v, want the fence alone", err)
@@ -962,8 +807,8 @@ func TestInterruptedCommitFenceWaitsForTheEarlierDelivery(t *testing.T) {
 		t.Fatalf("an Update after the reopen = %v", err)
 	}
 	closeDB(t, again)
-	if revs := after.revs(); !slices.Equal(revs, []uint64{got[0].Rev + 1}) {
-		t.Errorf("the write after the reopen took revisions %v, want %d, the one the interrupted commit never stored", revs, got[0].Rev+1)
+	if keys := after.keys(); !slices.Equal(keys, []uint64{4}) {
+		t.Errorf("the open after the interrupted commit delivered keys %v, want its own write's alone", keys)
 	}
 	wantNoStrandedPage(t, path)
 }

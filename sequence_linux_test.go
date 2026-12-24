@@ -397,7 +397,7 @@ func TestOnlyUint64KeyRaisesSequence(t *testing.T) {
 		var tasks *bolttable.Table[uint64, user]
 		db, _ := createWith(t, storeOptions(), func(ns *bolttable.Namespace) {
 			var err error
-			tasks, err = bolttable.DefineTable(ns, 't', "tasks", appUint64{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
+			tasks, err = bolttable.DefineTable(ns, "tasks", appUint64{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -410,7 +410,7 @@ func TestOnlyUint64KeyRaisesSequence(t *testing.T) {
 	})
 	t.Run("an embedder inheriting the reserved format", func(t *testing.T) {
 		ns := mustNamespace(t, mustSchema(t, "app"), "app", bolttable.NamespaceOptions{ID: "app"})
-		_, err := bolttable.DefineTable(ns, 't', "tasks", inheritsUint64{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
+		_, err := bolttable.DefineTable(ns, "tasks", inheritsUint64{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.tasks"})
 		wantMisuse(t, "Uint64Key embedder", err, `"app.tasks"`, `"bolttable.uint64"`)
 	})
 	t.Run("Uint64Key", func(t *testing.T) {

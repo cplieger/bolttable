@@ -114,7 +114,7 @@ func TestDurableMetaStep(t *testing.T) {
 			wantBytes(t, path, before)
 		})
 	}
-	t.Run("OpenReadOnly and Create write nothing", func(t *testing.T) {
+	t.Run("an Open of a missing store and OpenReadOnly write nothing", func(t *testing.T) {
 		m := recordMetaStep(t, nil, nil)
 		path := newStore(t)
 		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
@@ -254,46 +254,21 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	t.Run("a new store's link", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		stop := failAfter(t, filepath.Dir(path), exists(path))
-		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
 		wantSyncErr(t, err, "")
 		stop()
 		wantBirthRecords(t, path)
 	})
-	t.Run("a copy's link", func(t *testing.T) {
-		path := newStore(t)
-		rawPut(t, path, "k", "v")
-		l := holdLock(t, path, nil)
-		failAfter(t, copiesOf(path), func() bool { return true })
-		_, err := l.TakeCopy(t.Context(), gen)
+	t.Run("an update's copy link", func(t *testing.T) {
+		path, rows := oldPeople(t, ownMail)
+		stop := failAfter(t, copiesOf(path), exists(filepath.Join(copiesOf(path), "old-1")))
+		p := newPeople(true)
+		db, err := p.open(t, path)
+		closeIfOpen(t, db)
 		wantSyncErr(t, err, filepath.Join(".x.db.bolttable", "copies"))
-		readsKey(t, filepath.Join(copiesOf(path), "old-1-"+gen), "k", "v")
-	})
-	t.Run("the install mark's link", func(t *testing.T) {
-		path := newStore(t)
-		l := holdLock(t, path, nil)
-		priv := filepath.Dir(copiesOf(path))
-		stop := failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
-		wantSyncErr(t, l.MarkInstall([]byte("record")), ".x.db.bolttable")
 		stop()
-		if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "record" {
-			t.Errorf("InstallMark = %q, %v, %v, want the mark whole", rec, ok, err)
-		}
-	})
-	t.Run("the install mark's removal", func(t *testing.T) {
-		path := newStore(t)
-		l := holdLock(t, path, nil)
-		if err := l.MarkInstall([]byte("record")); err != nil {
-			t.Fatal(err)
-		}
-		priv := filepath.Dir(copiesOf(path))
-		mark := filepath.Join(priv, "install.mark")
-		stop := failAfter(t, priv, func() bool { return !exists(mark)() })
-		wantSyncErr(t, l.ClearInstall(), ".x.db.bolttable")
-		stop()
-		if _, ok, err := l.InstallMark(); ok || err != nil {
-			t.Errorf("InstallMark = %v, %v, want the mark gone", ok, err)
-		}
+		wantUpdated(t, p, path, rows)
 	})
 	t.Run("a writable open's private directory", func(t *testing.T) {
 		path := newStore(t)
@@ -339,12 +314,36 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		wantBytes(t, path, before)
 		closeDB(t, openStore(t, path))
 	})
-	t.Run("a replacement's parent", func(t *testing.T) {
-		path := newStore(t)
-		l := holdLock(t, path, nil)
-		name := stageStore(t, l, "new")
-		failAfter(t, filepath.Dir(path), func() bool { return !exists(name)() })
-		wantSyncErr(t, l.Install(filepath.Base(name)), "")
-		readsKey(t, path, "new", "staged")
+	t.Run("an update's parent after its rename", func(t *testing.T) {
+		path, rows := oldPeople(t, ownMail)
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := failAfter(t, filepath.Dir(path), func() bool { fi, err := os.Stat(path); return err == nil && !os.SameFile(fi, before) })
+		p := newPeople(true)
+		db, err := p.open(t, path)
+		closeIfOpen(t, db)
+		wantSyncErr(t, err, "")
+		if !errors.Is(err, bolttable.ErrUpgrade) {
+			t.Errorf("err = %v, want ErrUpgrade", err)
+		}
+		stop()
+		wantUpdated(t, p, path, rows)
 	})
+}
+
+// wantUpdated opens path under p and requires rows whole in the grown form
+// and one copy of the file from before.
+func wantUpdated(t *testing.T, p people, path string, rows map[uint64]person) {
+	t.Helper()
+	db, err := p.open(t, path)
+	if err != nil {
+		t.Fatalf("the next open: %v", err)
+	}
+	checkGrown(t, p, db, rows)
+	closeDB(t, db)
+	if n := copyNumbers(t, path); len(n) != 1 {
+		t.Errorf("copies %v, want one", n)
+	}
 }

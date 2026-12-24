@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
@@ -94,31 +93,6 @@ func TestAfterCommitPanickingNilIsReported(t *testing.T) {
 	}
 	if ps := got.all(); len(ps) != 1 || ps[0].Panic == nil || ps[0].Panic.Value != nil {
 		t.Errorf("reports = %+v, want one report whose panic value is nil", ps)
-	}
-}
-
-func TestOnOpenHookPanickingNilClosesHandle(t *testing.T) {
-	t.Setenv("GODEBUG", "panicnil=1")
-	path, s, _ := liveStore(t)
-	l := newLive(t, path, s, storeOptions())
-	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error { panic(nil) })
-	t.Cleanup(bolttable.SetEngineClose(func(close func() error) error {
-		_ = close()
-		return syscall.EIO
-	}))
-	err := l.Open(t.Context())
-	ce, ok := errors.AsType[*bolttable.CallbackError](err)
-	if !ok || ce.Kind != bolttable.CallbackOpen {
-		t.Fatalf("Open = %v, want a *CallbackError of kind open", err)
-	}
-	if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(l.Err(), bolttable.ErrCloseFailed) {
-		t.Errorf("Open = %v and Err() = %v, want both to keep the engine close's failure", err, l.Err())
-	}
-	if pe, ok := errors.AsType[*bolttable.PanicError](err); !ok || pe.Value != nil {
-		t.Errorf("Open = %v, want a *PanicError whose value is nil", err)
-	}
-	if call := l.View(t.Context(), viewNothing); !errors.Is(call, bolttable.ErrClosed) {
-		t.Errorf("View after the failed hook = %v, want ErrClosed", call)
 	}
 }
 

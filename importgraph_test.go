@@ -36,20 +36,17 @@ const (
 // and a package with no row fails TestImportGraph, so a new package or edge
 // is added here on purpose.
 var packageImports = map[string][]string{
-	".":                     {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
-	"./ordkey":              nil,
-	"./bolttabletest":       {".", "./ordkey", "./internal/seam"},
-	"./internal/seam":       nil,
-	"./internal/nosync":     nil,
-	"./internal/ownedfile":  nil,
-	"./internal/pathfree":   nil,
-	"./internal/sealedfree": {"./internal/pathfree"},
-	"./bolthealth":          {"."},
+	".":                    {"./ordkey", "./internal/seam", "./internal/ownedfile", "./internal/pathfree"},
+	"./ordkey":             nil,
+	"./bolttabletest":      {".", "./ordkey", "./internal/seam"},
+	"./internal/seam":      nil,
+	"./internal/ownedfile": nil,
+	"./internal/pathfree":  nil,
 }
 
 // coreLinks are the module's packages a program importing just the core may
 // link (rule 1).
-var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"}
+var coreLinks = []string{".", "./ordkey", "./internal/seam", "./internal/ownedfile", "./internal/pathfree"}
 
 // coreModules are the modules besides this one a program importing just the
 // core may link (rule 1).
@@ -114,8 +111,6 @@ func importRules(packages, modules []string) []importrules.Rule {
 		// Rule 6 is added with the internal/describe package: importrules
 		// fails a pattern that names no package.
 		importrules.OnlyImports("./internal/ownedfile").Production().Because("rule 7: ownedfile imports only the standard library"),
-		importrules.OnlyFrom("github.com/cplieger/bolttable/boltwire/...").Production().Because("rule 4: no package imports the adapter module"),
-		importrules.OnlyFrom(firstParty+"health/...", "./bolthealth").Production().Because("rule 8: only bolthealth imports go/health"),
 	)
 	for _, target := range slices.Sorted(maps.Keys(packageImports)) {
 		var importers []string
@@ -219,10 +214,8 @@ func TestImportGateFindsViolations(t *testing.T) {
 		{"rule1-rule4-no-row", []string{". reaches newpkg (NeverReach", "rule 4: package ./newpkg has no row"}},
 		{"rule2", []string{"bolttabletest imports go.etcd.io/bbolt (OnlyFrom ."}},
 		{"rule3", []string{"ordkey imports " + filesafe + " (OnlyImports"}},
-		{"rule4-edge", []string{"bolttabletest imports internal/nosync (OnlyFrom"}},
-		{"rule4-adapter", []string{"bolttabletest imports github.com/cplieger/bolttable/boltwire (OnlyFrom"}},
+		{"rule4-edge", []string{"bolttabletest imports internal/pathfree (OnlyFrom"}},
 		{"rule7", []string{"internal/ownedfile imports " + filesafe + " (OnlyImports"}},
-		{"rule8", []string{"bolttabletest imports " + firstParty + "health/v2 (OnlyFrom"}},
 		{"rule9-test-file", []string{"ordkey", "imports " + httpwire + " (OnlyFrom", "rule 9: the build list holds " + httpwire}},
 		{"rule9-go-mod", []string{"rule 9: the build list holds " + sse}},
 	} {

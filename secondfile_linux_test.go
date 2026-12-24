@@ -31,7 +31,7 @@ func newPeople(grown bool) people {
 	var p people
 	p.schema = bolttable.Must(bolttable.NewSchema("app"))
 	ns := bolttable.Must(p.schema.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
-	p.table = bolttable.Must(bolttable.DefineTable(ns, 'p', "people", bolttable.Uint64Key{},
+	p.table = bolttable.Must(bolttable.DefineTable(ns, "people", bolttable.Uint64Key{},
 		bolttable.JSON[person](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.people"}))
 	if !grown {
 		return p
@@ -95,7 +95,7 @@ func oldPeople(t *testing.T, mail func(n int) string) (path string, rows map[uin
 	t.Helper()
 	p := newPeople(false)
 	path = filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, p.schema, bolttable.Options{Name: "app"}, nil)
+	db, err := createStore(t.Context(), path, p.schema, bolttable.Options{Name: "app"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,9 +156,6 @@ func copyNumbers(t *testing.T, path string) []int {
 	}
 	var out []int
 	for _, c := range copies {
-		if c.Generation != "" {
-			t.Errorf("copy %s is an install's copy", c.Path)
-		}
 		out = append(out, c.N)
 	}
 	return out

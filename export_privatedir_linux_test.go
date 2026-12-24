@@ -51,9 +51,13 @@ var PrivateDirName = privateDirName
 // FreshWorkName answers a fresh work/ name of kind.
 var FreshWorkName = freshWorkName
 
-// PublishNew publishes from (a work/ name under root) at to, syncing dir.
+// PublishNew links from (a work/ name under root) at to, syncing dir, and
+// unlinks the work/ name, as an open does with a new store.
 func PublishNew(root *os.Root, from, to string, dir, work *os.Root, l *slog.Logger) error {
-	return publishNew(dirOf(root), from, to, dirOf(dir), dirOf(work), l)
+	if err := linkNew(dirOf(root), from, to, dirOf(dir), l); err != nil {
+		return err
+	}
+	return unlinkWork(dirOf(root), from, dirOf(work))
 }
 
 // PublishReplace renames from over to in anchor, syncing anchor and work.

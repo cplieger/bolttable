@@ -42,13 +42,13 @@ func declareThings[V any](t *testing.T, st thingStructures) (*bolttable.Schema, 
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
-	things := bolttable.Must(bolttable.DefineTable(ns, 't', "things", bolttable.StringKey{}, bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.things"}))
-	parts := bolttable.Must(bolttable.DefineTable(ns, 'p', "parts", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "app.parts"}))
+	things := bolttable.Must(bolttable.DefineTable(ns, "things", bolttable.StringKey{}, bolttable.JSON[V](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.things"}))
+	parts := bolttable.Must(bolttable.DefineTable(ns, "parts", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "app.parts"}))
 	if st.unique {
 		defineIndex(t, things, "by_key", true, func(k string, _ *V) ([]bolttable.Entry, error) { return []bolttable.Entry{{Key: []byte(k)}}, nil })
 	}
 	if st.cascade {
-		_, err := bolttable.DefineCascadePrefix(things, parts, "parts", itemPrefix, bolttable.CascadeOptions[string, string, row]{Revision: "a"})
+		err := bolttable.DefineCascadePrefix(things, parts, "parts", itemPrefix)
 		mustCascade(t, err)
 	}
 	return s, things
@@ -59,7 +59,7 @@ func thingStore(t *testing.T, st thingStructures, rows map[string]thing) string 
 	t.Helper()
 	s, things := declareThings[thing](t, st)
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
+	db, err := createStore(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
 		for k, v := range rows {
 			if err := things.Put(tx, k, &v); err != nil {
 				return err
@@ -87,8 +87,8 @@ var formRefusals = []struct {
 	build  func(t *testing.T) *bolttable.Schema
 	says   string
 }{
-	{"a stored field the build lacks", thingStructures{}, thingSchema[thingLess], `field "size"`},
-	{"a field of another kind", thingStructures{}, thingSchema[thingOther], `field "size"`},
+	{"a stored field the build lacks", thingStructures{}, thingSchema[thingLess], "field size "},
+	{"a field of another kind", thingStructures{}, thingSchema[thingOther], "field size "},
 	{"a unique list the build lacks", thingStructures{unique: true}, thingSchema[thing], `unique list "by_key"`},
 	{"a cascade the build lacks", thingStructures{cascade: true}, thingSchema[thing], `app.parts with it ("parts")`},
 }
@@ -131,7 +131,7 @@ func init() {
 			path := createContract(t, storedPair())
 			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":"` + marker + `","` + marker})
 			grown := storedPair()
-			grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"})
+			grown.tables = append(grown.tables, ctable{ns: "app", id: "app.v", rev: "a"})
 			return refusedOpen(t, path, grown.schema(t), logger)
 		}},
 	)
@@ -219,7 +219,7 @@ func TestUpdateKeepsATableTheBuildLacks(t *testing.T) {
 	putRows(t, path, "app", "app.u", rows)
 	before := bolttable.DeclaredForms(storedPair().schema(t))["app.u"]
 	build := storedPair()
-	build.tables[1] = ctable{ns: "app", id: "app.v", prefix: 3, rev: "a"}
+	build.tables[1] = ctable{ns: "app", id: "app.v", rev: "a"}
 	db, _ := openUnder(t, path, build, storeOptions())
 	view(t, db, func(r *bolttable.ReadTx) {
 		if after := bolttable.StoredForms(r)["app.u"]; after != before {
@@ -242,8 +242,8 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 	declare := func(rev string) (*bolttable.Schema, *bolttable.Namespace, []*bolttable.Table[uint64, row]) {
 		s := mustSchema(t, "app")
 		ns := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
-		changed := bolttable.Must(bolttable.DefineTable(ns, 1, "changed", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: rev}), bolttable.TableOptions{ID: "app.changed"}))
-		return s, ns, []*bolttable.Table[uint64, row]{changed, mustTable(t, ns, 2, "same", bolttable.TableOptions{ID: "app.same"})}
+		changed := bolttable.Must(bolttable.DefineTable(ns, "changed", bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: rev}), bolttable.TableOptions{ID: "app.changed"}))
+		return s, ns, []*bolttable.Table[uint64, row]{changed, mustTable(t, ns, "same", bolttable.TableOptions{ID: "app.same"})}
 	}
 	ids := []string{"app.cache"}
 	wantReport := func(what string, db *bolttable.DB, emptied, toFill []string) {
@@ -255,7 +255,7 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "x.db")
 	s, _, tables := declare("a")
-	db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
+	db, err := createStore(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
 		return errors.Join(tables[0].Put(tx, 9, &row{N: 1}), tables[1].Put(tx, 9, &row{N: 1}))
 	})
 	if err != nil {

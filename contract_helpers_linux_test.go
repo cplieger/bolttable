@@ -26,38 +26,18 @@ type cns struct {
 // ctable is a table of a contract; its name is its ID and rev its value
 // codec's revision.
 type ctable struct {
-	ns     string
-	id     string
-	rev    string
-	prefix byte
+	ns  string
+	id  string
+	rev string
 }
 
-// storedPair is the stored contract most cases change: app.t at prefix 1
-// and app.u at prefix 2 in the durable namespace app.
+// storedPair is the stored contract most cases change: app.t
+// and app.u in the durable namespace app.
 func storedPair() contract {
 	return contract{
 		namespaces: []cns{{id: "app"}},
-		tables:     []ctable{{ns: "app", id: "app.t", prefix: 1, rev: "a"}, {ns: "app", id: "app.u", prefix: 2, rev: "a"}},
+		tables:     []ctable{{ns: "app", id: "app.t", rev: "a"}, {ns: "app", id: "app.u", rev: "a"}},
 	}
-}
-
-// clearable is storedPair with namespace app clearable.
-func clearable() contract {
-	c := storedPair()
-	c.namespaces[0].clearable = true
-	return c
-}
-
-// revised answers c with table id's value codec at revision rev, which no
-// step leads to.
-func (c contract) revised(id, rev string) contract {
-	c.tables = slices.Clone(c.tables)
-	for i := range c.tables {
-		if c.tables[i].id == id {
-			c.tables[i].rev = rev
-		}
-	}
-	return c
 }
 
 // schema declares c under the schema name "app".
@@ -77,7 +57,7 @@ func (c contract) declare(t *testing.T) (*bolttable.Schema, map[string]*bolttabl
 	}
 	tables := map[string]*bolttable.Table[uint64, row]{}
 	for _, d := range c.tables {
-		tb, err := bolttable.DefineTable(nss[d.ns], d.prefix, d.id, bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: d.rev}), bolttable.TableOptions{ID: d.id})
+		tb, err := bolttable.DefineTable(nss[d.ns], d.id, bolttable.Uint64Key{}, bolttable.JSON[row](bolttable.JSONOptions{Revision: d.rev}), bolttable.TableOptions{ID: d.id})
 		if err != nil {
 			t.Fatalf("DefineTable(%q): %v", d.id, err)
 		}
@@ -90,7 +70,7 @@ func (c contract) declare(t *testing.T) (*bolttable.Schema, map[string]*bolttabl
 func createContract(t *testing.T, c contract) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bolttable.Create(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
+	db, err := createStore(t.Context(), path, c.schema(t), bolttable.Options{Name: "app"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

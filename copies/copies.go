@@ -56,6 +56,7 @@ type Set struct {
 	Days int
 
 	mu      sync.Mutex // one Make at a time
+	placing sync.Mutex // one Place or TakeBack at a time, so stores never come from two copies
 	stateMu sync.Mutex
 	failed  *Failure
 }
@@ -317,13 +318,15 @@ func (s *Set) Place(ctx context.Context, name string) (Copy, error) {
 	if err != nil {
 		return c, err
 	}
+	s.placing.Lock()
+	defer s.placing.Unlock()
 	placed := false
 	for _, st := range s.Stores {
 		if st.ByCommand {
 			continue
 		}
 		if _, err := st.DB.PlaceRestore(ctx, filepath.Join(s.Path(name), st.Name)); err != nil {
-			_, cerr := s.TakeBack()
+			_, cerr := s.takeBack()
 			return c, errors.Join(err, cerr)
 		}
 		placed = true
@@ -336,6 +339,12 @@ func (s *Set) Place(ctx context.Context, name string) (Copy, error) {
 
 // TakeBack takes back what Place laid ready, and answers whether anything was.
 func (s *Set) TakeBack() (bool, error) {
+	s.placing.Lock()
+	defer s.placing.Unlock()
+	return s.takeBack()
+}
+
+func (s *Set) takeBack() (bool, error) {
 	var errs []error
 	was := false
 	for _, st := range s.Stores {

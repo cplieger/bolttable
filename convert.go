@@ -74,7 +74,7 @@ func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Code
 	}
 	d.steps = append(d.steps, &formStep{
 		from: from, fields: fields,
-		inK:  reflect.TypeFor[K1](), inV: reflect.TypeFor[V1](), outK: reflect.TypeFor[K2](), outV: reflect.TypeFor[V2](),
+		inK: reflect.TypeFor[K1](), inV: reflect.TypeFor[V1](), outK: reflect.TypeFor[K2](), outV: reflect.TypeFor[V2](),
 		parse: func(b []byte) (any, error) { return k.ParseKey(b) },
 		decode: func(b []byte) (any, error) {
 			val := new(V1)

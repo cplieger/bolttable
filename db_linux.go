@@ -394,13 +394,13 @@ func (op *opening) planningRead() error {
 	}
 	p.rewrite = p.rewrite || op.disorder && op.source == nil // an index is built anew; a damaged record says so
 	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
-		if err := op.update(p); err != nil {
-			return upgradeFailed(err)
+		rewrites := op.opts.rewrite != nil
+		err := op.update(p)
+		if err == nil && rewrites {
+			err = op.removeOld()
 		}
-		if op.opts.rewrite != nil {
-			if err := op.afresh(p); err != nil {
-				return upgradeFailed(err)
-			}
+		if err != nil {
+			return upgradeFailed(err)
 		}
 	}
 	return nil

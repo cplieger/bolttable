@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -42,12 +41,10 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 		return StoreContents{}, fileError(fileCopy, filepath.Dir(abs), err)
 	}
 	defer func() { _ = dir.Close() }()
-	root, base, part := dataDir(dir), filepath.Base(abs), filepath.Base(abs)+".part"
+	root, base := dataDir(dir), filepath.Base(abs)
+	part := freshWorkName(base) + ".part" // two calls never meet
 	if _, err := root.Lstat(base); err == nil {
 		return StoreContents{}, fileError(fileCopy, abs, fs.ErrExist)
-	}
-	if err := root.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return StoreContents{}, fileError(fileCopy, root.path(part), err)
 	}
 	defer func() { _ = root.Remove(part) }()
 	if err := db.writeCopy(ctx, root, part); err != nil {
@@ -109,7 +106,7 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error {
 			return first.stuck, err
 		}
 		_ = read.Rollback() // the store may use its old pages again
-		stuck, err := appInFile{schema: db.schema, fp: db.fp, path: db.path}.run(ctx, e, db.copied, callbackCopied)
+		stuck, err := appInFile{schema: db.schema, fp: db.fp, path: db.path, now: db.clock}.run(ctx, e, db.copied, callbackCopied)
 		if err != nil {
 			return stuck, err
 		}

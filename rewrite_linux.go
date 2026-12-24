@@ -36,9 +36,10 @@ func (op *opening) checkKey(tx *bbolt.Tx) error {
 // what fn changes in it, and then removes every older file of it that the
 // library kept. Nothing of the old content is left on purpose: it is for a
 // new key, where fn opens each sealed field with the old one and seals it with
-// the new. Options.Key names the new one. A failure, fn's included, leaves
-// everything as it was; nil means that the new file is on the disk and the
-// old ones are gone.
+// the new. Options.Key names the new one. nil means that the new file is on the
+// disk and the old ones are gone. A failure, fn's included, leaves the store as
+// it was, but for one of the last step: then the new file is in place and an
+// older one could not be removed.
 func Rewrite(ctx context.Context, path string, s *Schema, o Options, fn func(ctx context.Context, tx *Tx) error) error { //nolint:gocritic // hugeParam: Options by value, as Open takes it
 	if fn == nil {
 		return fmt.Errorf("%w: Rewrite with a nil function", ErrMisuse)
@@ -66,14 +67,16 @@ func (op *opening) hollow(tx *bbolt.Tx) bool {
 // hollowAt is hollowFrom; tests lower it.
 var hollowAt int64 = hollowFrom
 
-// afresh ends a Rewrite: the file it made holds what fn replaced in pages that
-// are free now, so it is written once more, and then the older files go.
-func (op *opening) afresh(p *plan) error {
-	op.keyID, op.opts.rewrite, op.marked = op.newKeyID(), nil, false
-	if err := op.replace(&plan{forms: p.forms, emptied: map[*Namespace]string{}}); err != nil {
+// afresh runs Rewrite's function in e, the second file, and puts a third one
+// in the store's place, written from it: what the function replaced lies in
+// free pages of e, which goes. Until then the store is untouched.
+func (op *opening) afresh(p *plan, e *bbolt.DB) error {
+	if err := op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
 		return err
 	}
-	return op.removeOld()
+	op.keyID, op.opts.rewrite, op.marked, op.source = op.newKeyID(), nil, false, e
+	defer func() { op.source = nil }()
+	return op.replace(&plan{forms: p.forms, emptied: map[*Namespace]string{}})
 }
 
 // newKeyID is the number the second file gets: the present key's for a new

@@ -116,6 +116,10 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 	defer lock.unadopt()
 	lg := quiet
 	err = lock.private(func(p *privateDir) error {
+		op := &opening{ctx: ctx, abs: lock.path, base: filepath.Base(lock.path), lock: lock, priv: p, logger: lg, marked: true}
+		if err := op.dropAlias(); err != nil && !errors.Is(err, fs.ErrNotExist) { // an update that a kill ended before its rename
+			return err
+		}
 		all, err := listCopies(lock.path)
 		if err != nil {
 			return err
@@ -133,11 +137,11 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		if err := markCopy(p.work, name, lg); err != nil {
 			return err
 		}
-		op := &opening{ctx: ctx, abs: lock.path, base: filepath.Base(lock.path), lock: lock, priv: p, logger: lg, marked: true}
 		if _, err := op.swapIn(name); err != nil {
 			return err
 		}
-		return prune(p.copies, time.Now())
+		_ = prune(p.copies, time.Now()) // the next update tries again
+		return nil
 	})
 	return c, err
 }
@@ -202,6 +206,9 @@ func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c Store
 		name := freshWorkName("restore")
 		defer func() { _ = p.work.Remove(name) }()
 		if err := copyBytes(ctx, dataDir(dir), filepath.Base(abs), p.work, name); err != nil {
+			return err
+		}
+		if err := p.remove(restoreNote); err != nil { // a note never tells of another copy than the one that lies there
 			return err
 		}
 		if err := p.root.Rename(filepath.Join(workDir, name), restoreData); err != nil {
@@ -375,8 +382,8 @@ func (op *opening) restored(r *RestoreInfo) error {
 		_ = engineClose(src.Close)
 		op.source = nil
 	}
-	if op.ctx.Err() != nil && err != nil {
-		return err // it still waits
+	if err != nil && (op.ctx.Err() != nil || op.renamed) {
+		return err // it still waits; after the rename op.engine is the replaced file, which nobody may write any more
 	}
 	r.State, r.Ended = RestoreDone, time.Now().UTC().Truncate(time.Second)
 	if err != nil {
@@ -397,7 +404,7 @@ func (op *opening) restored(r *RestoreInfo) error {
 // runInSecond calls fn, the app's part of a restore or a Rewrite, in one save
 // of the second file e.
 func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) (err error) {
-	op.stuck, err = appInFile{schema: op.schema, fp: op.fp, path: op.abs}.run(op.ctx, e, fn, kind)
+	op.stuck, err = appInFile{schema: op.schema, fp: op.fp, path: op.abs, now: op.opts.Now}.run(op.ctx, e, fn, kind)
 	return err
 }
 
@@ -406,6 +413,7 @@ type appInFile struct {
 	schema *Schema
 	fp     fingerprintKey
 	path   string // the store's, which such a function cannot open
+	now    func() time.Time
 }
 
 // run calls fn, nil for none, in one save of e. stuck reports that the
@@ -422,6 +430,9 @@ func (a appInFile) run(ctx context.Context, e *bbolt.DB, fn func(context.Context
 	defer p.rollback()
 	t := newTx(mark(ctx, marker{open: &handle{}, path: a.path}), p, a.schema)
 	t.read.fp, t.read.now = a.fp, time.Now()
+	if a.now != nil {
+		t.read.now = a.now()
+	}
 	var ferr error
 	pe := catch(func() { ferr = fn(t.Context(), t) })
 	t.read.end()

@@ -16,6 +16,7 @@ var (
 	eventEngineFileReopened = logEvent{"bolttable.engine.file_reopened", slog.LevelError}
 	eventFenceCauseDropped  = logEvent{"bolttable.fence.cause_dropped", slog.LevelWarn}
 	eventEndedLeft          = logEvent{"bolttable.ended.left", slog.LevelError}
+	eventCopiesLeft         = logEvent{"bolttable.copies.left", slog.LevelWarn}
 	eventFileReadable       = logEvent{"bolttable.file.readable_by_all", slog.LevelWarn}
 )
 

@@ -6,7 +6,7 @@ A power cut or a kill at any moment leaves the whole old or the whole new file, 
 
 ## What needs nothing
 
-A new table, index, counter, cascade or field. A field that older records lack reads as its zero value. An index whose `Revision` changed is built anew.
+A new table, index, counter, cascade or field. A field that older records lack reads as its zero value. An index whose `Revision` changed is built anew. An older program would build it back; if it must not, as with a new rule for what is unique, raise the `Form` too, with a step that answers the record as it is.
 
 A new unique index meets the records that are there. If two of them have the same key, the update is refused with their number.
 

@@ -103,8 +103,8 @@ func (op *opening) replace(p *plan) error {
 			return err
 		}
 	}
-	if err := op.runInSecond(e, op.opts.rewrite, callbackRewrite); err != nil {
-		return err
+	if op.opts.rewrite != nil {
+		return op.afresh(p, e)
 	}
 	if op.kept, err = op.keepDamaged(); err != nil {
 		return err
@@ -127,7 +127,10 @@ func (op *opening) replace(p *plan) error {
 	if op.noCopy {
 		return nil
 	}
-	return prune(op.priv.copies, time.Now())
+	if err := prune(op.priv.copies, time.Now()); err != nil { // the store is in place, so this keeps nobody from it
+		eventCopiesLeft.log(op.logger, "error", err.Error())
+	}
+	return nil
 }
 
 // fillSecond writes the whole store into e, in the form p plans.

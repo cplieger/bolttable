@@ -446,3 +446,34 @@ func TestDefineRefuses(t *testing.T) {
 	}
 	_ = reflect.TypeFor[omits]()
 }
+
+// TestSecretsInAMap: a secret that is an element of a map or a list, and no
+// field, stays when an answer is sent back; in a list without ids nobody can
+// tell which one it was, so it is asked for.
+func TestSecretsInAMap(t *testing.T) {
+	type tokens struct {
+		By   map[string]settings.Secret `json:"by"`
+		List []settings.Secret          `json:"list"`
+	}
+	s := bolttable.Must(bolttable.NewSchema("app"))
+	ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
+	all := bolttable.Must(settings.New(ns, "app.settings"))
+	sec := bolttable.Must(settings.Define(all, "tokens", settings.Options[tokens]{About: "Tokens.", Read: "r", Edit: "e"}))
+	st := bolttabletest.NewStore(t, s, bolttable.Options{})
+	c, err := sec.Save(t.Context(), st.DB, settings.Save{}, tokens{By: map[string]settings.Secret{"a": settings.NewSecret("t0ken")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := c.Shown()
+	back.By["b"] = settings.NewSecret("other")
+	if c, err = sec.Save(t.Context(), st.DB, settings.Save{}, back); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := c.Value.By["a"], c.Value.By["b"]; a.Text() != "t0ken" || b.Text() != "other" {
+		t.Errorf("the tokens after a save of what was shown: %q, %q", a.Text(), b.Text())
+	}
+	back = c.Shown()
+	back.List = []settings.Secret{{Set: true}}
+	_, err = sec.Save(t.Context(), st.DB, settings.Save{}, back)
+	faults(t, err, "list[0] secret_needed")
+}

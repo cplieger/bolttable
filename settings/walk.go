@@ -186,6 +186,10 @@ func (p *pass) merge(old, next any) {
 }
 
 func (p *pass) value(path string, old, next reflect.Value) {
+	if next.Type() == secretType { // in a list or a map
+		p.secret(path, old, next, !old.IsValid())
+		return
+	}
 	switch next.Kind() {
 	case reflect.Struct:
 		for _, m := range members(next.Type()) {

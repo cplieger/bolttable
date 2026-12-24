@@ -421,12 +421,17 @@ func elementCount(page []byte) (int, error) {
 	return n, nil
 }
 
-// span answers page[at+pos : at+pos+n], or false when it leaves the page.
-func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
+// span answers page[at+pos : at+pos+n], or false when it leaves the page or
+// does not begin at next, which it moves on: the engine writes the elements'
+// bytes one after the other behind the last element (bbolt v1.5.1
+// internal/common/inode.go, WriteInodeToPage), so a changed count, place or
+// length shows, and no element is missed without a word.
+func span(page []byte, at int, pos, n uint64, next *int) ([]byte, bool) {
 	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
-	if start > uint64(len(page)) || n > uint64(len(page))-start {
+	if start != uint64(*next) || start > uint64(len(page)) || n > uint64(len(page))-start { //nolint:gosec // next lies inside page
 		return nil, false
 	}
+	*next = int(start + n) //nolint:gosec // inside page
 	return page[start : start+n], true
 }
 
@@ -442,9 +447,10 @@ func (c *checkedPages) branchChildren(it walkItem, page []byte, stack []walkItem
 		return nil, invalidFile(faultElement, "branch page %d has no elements", it.id)
 	}
 	first := len(stack)
+	next := pageHeaderSize + n*elementSize
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		key, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])))
+		key, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])), &next)
 		if !ok {
 			return nil, invalidFile(faultElement, "page %d element %d", it.id, i)
 		}
@@ -470,14 +476,18 @@ func leafElements(page []byte) ([]leafElement, error) {
 		return nil, err
 	}
 	elems := make([]leafElement, n)
+	next := pageHeaderSize + n*elementSize
 	for i := range elems {
 		at := pageHeaderSize + i*elementSize
 		pos, ksize, vsize := uint64(le.Uint32(page[at+4:])), uint64(le.Uint32(page[at+8:])), uint64(le.Uint32(page[at+12:]))
-		kv, ok := span(page, at, pos, ksize+vsize)
+		kv, ok := span(page, at, pos, ksize+vsize, &next)
 		if !ok {
 			return nil, invalidFile(faultElement, "leaf element %d", i)
 		}
 		elems[i] = leafElement{key: kv[:ksize], value: kv[ksize:], flags: le.Uint32(page[at:])}
+	}
+	if n == 0 && bytes.ContainsFunc(page[next:], func(r rune) bool { return r != 0 }) {
+		return nil, invalidFile(faultElement, "an empty page holds something")
 	}
 	return elems, nil
 }
@@ -577,7 +587,7 @@ func branchChild(page, key []byte) (child uint64, ok bool) {
 	child = le.Uint64(page[pageHeaderSize+8:])
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		k, _ := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])))
+		k := page[at+int(le.Uint32(page[at:])):][:le.Uint32(page[at+4:])]
 		if bytes.Compare(k, key) > 0 {
 			break
 		}

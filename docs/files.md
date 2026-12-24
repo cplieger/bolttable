@@ -6,12 +6,15 @@ For a store at `/data/shop.db`:
 |---|---|---|
 | `/data/shop.db` | the store | nobody |
 | `/data/shop.db.lock` | its lock; always empty | nobody. Do not remove it while a program runs |
-| `/data/.shop.db.bolttable/copies/old-<n>` | the store from before an update or a restore | the library: the newest stays, two more for seven days |
+| `/data/.shop.db.bolttable/copies/old-<n>` | the store from before an update | the library: the newest stays, two more for seven days |
+| `/data/.shop.db.bolttable/copies/replaced-<n>` | the store that a restore or a going back replaced | the library: the newest three, for seven days |
 | `/data/.shop.db.bolttable/copies/damaged-*.jsonl` | records `Options.DropDamaged` left out, one JSON object a line | you |
 | `/data/.shop.db.bolttable/restore.db`, `restore.json` | a copy laid ready, and how the last restore ended | the library |
 | `/data/.shop.db.bolttable/work/` | files being written | the library, at every start |
 
 The library makes its files and folders for their owner alone (0600, 0700). It uses a file of another user, or one that others can read, all the same; a store that every user of the machine can read is warned of in the log. The store itself must not be a symbolic link, since an update puts a new file in its place. For the same reason a container needs the folder mounted, not the single file.
+
+The file grows in steps of 16 MB, so an almost empty store can show 16.8 MB. A store that is more than half empty, from 64 MB of empty space on, is written anew at a start.
 
 The log lines carry the store's `Name`, and never a stored key or value.
 
@@ -25,4 +28,4 @@ This holds on Linux with a local disk that does what it says when it is asked to
 
 `internal/powercut` tests it: it records the writes and syncs of a real update and a real restore and simulates power cuts from them, with the later writes partly missing or torn and the later names partly missing. It runs every week and for every change; 9,000 cuts in a row left no broken store.
 
-Every record carries a checksum over its table, key and value. A changed byte is noticed at the next read of that record, in every update and in every copy.
+Every record carries a checksum over its table, key and value. A changed byte is noticed at the next read of that record, in every update and in every copy: [When the file is damaged](damage.md).

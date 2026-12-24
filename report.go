@@ -18,8 +18,8 @@ type Report struct {
 	// earlier, that the app has not reported filled with Tx.Filled.
 	ToFill []string
 	// Damaged is how many damaged records an open with Options.DropDamaged
-	// left out, and DamagedFile the file that keeps them, one JSON object with
-	// table, key and value a line.
+	// left out, and DamagedFile the file that keeps them, one JSON object a
+	// line: the table, the key and the value in base64, and the value as text.
 	Damaged     int
 	DamagedFile string
 	// Restore is the last restore: this open's, or an earlier one's; nil when

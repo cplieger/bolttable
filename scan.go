@@ -2,6 +2,7 @@ package bolttable
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"go.etcd.io/bbolt"
@@ -43,6 +44,9 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 			return err
 		}
 		s, err := c.next()
+		if errors.Is(err, errOrder) {
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptOrder}
+		}
 		if err != nil || !s.ok {
 			return err
 		}
@@ -71,10 +75,8 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 // Scan calls fn for each entry whose index key falls in rg, in index-key order
 // and, within a key, row-key order, until fn returns false or an error. It
 // never reads rows, so it yields an entry whose row is gone or no longer
-// produces it, which Row reports. An entry that does not split, or a nested
-// bucket at an entry key, stops the scan with a *CorruptError
-// corruptIndexEntry, and a row key that does not parse with
-// corruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
+// produces it, which Row reports. A damaged entry
+// stops the scan with a *CorruptError. Errors, the context and writes in fn follow Table.Scan;
 // an fn moving a row's entry ahead in the scan's direction meets it again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
@@ -100,6 +102,9 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 			return err
 		}
 		s, err := c.next()
+		if errors.Is(err, errOrder) {
+			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: corruptOrder}
+		}
 		if err != nil || !s.ok {
 			return err
 		}
@@ -110,6 +115,7 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 		if err != nil {
 			return err
 		}
+		hit.from = c.r.state
 		if hidden, err := c.r.hides(def.table, hit.RowKey, def.table.appendKey(hit.RowKey)); err != nil {
 			return err
 		} else if hidden {
@@ -170,6 +176,9 @@ func (s *cursor) next() (visit, error) {
 		if k == nil || (!s.reverse && s.hi != nil && bytes.Compare(k, s.hi) >= 0) || (s.reverse && s.lo != nil && bytes.Compare(k, s.lo) < 0) {
 			return visit{}, nil
 		}
+		if s.last != nil && bytes.Compare(k, s.last) > 0 == s.reverse {
+			return visit{}, errOrder // a damaged page: seeking by key would miss what is behind it
+		}
 		s.last = bytes.Clone(k)
 		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
 	})
@@ -202,3 +211,5 @@ func (s *cursor) below(bound []byte) (key, value []byte) {
 	}
 	return s.c.Prev()
 }
+
+var errOrder = errors.New("keys are out of order")

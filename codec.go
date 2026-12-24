@@ -45,7 +45,8 @@ type Codec[V any] interface {
 // ErrMisuse when V holds a channel, function or complex number, a field
 // with the string option or a malformed tag name, a map key or interface
 // encoding/json cannot write and read back, or a type with its own JSON or
-// text form that does not implement SchemaDescriber. Decode reads an
+// text form that does not implement SchemaDescriber. time.Time, the types of
+// net/netip, json.Number and json.RawMessage are known and need nothing. Decode reads an
 // interface member's numbers as json.Number, so a rewrite never rounds
 // one, and refuses data after the value.
 func JSON[V any]() Codec[V] {

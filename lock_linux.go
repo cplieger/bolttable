@@ -140,6 +140,21 @@ func releaseEngineFile(f *os.File) {
 	_ = f.Close()
 }
 
+// lockLinger is how long an open that has the lease waits for the data file's
+// own lock in any case: Linux can hold it a little longer than the process that
+// was killed with it, and a Look holds it for its reading.
+const lockLinger = 2 * time.Second
+
+// lockDataSoon is lockData for a writable open, tried again for up to wait.
+func lockDataSoon(ctx context.Context, f *os.File, wait time.Duration) error {
+	for end := time.Now().Add(wait); ; time.Sleep(lockEvery) {
+		err := lockData(f, true)
+		if !errors.Is(err, ErrLocked) || time.Now().After(end) || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
 // lockData takes the data file's engine lock on f without waiting,
 // exclusive for a writable open and shared for a read-only one; a lock
 // another descriptor holds answers ErrLocked.

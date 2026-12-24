@@ -35,8 +35,9 @@ const endsIndex = "ends"
 
 // DefineEnd declares that records of t end by themselves. From its end on no
 // read answers a record any more, and a write meets it as if it were gone. The
-// open DB removes ended records in small saves soon after, with their entries
-// and what cascades from them; until then a Counter counts them. A table has
+// records that ended go with their entries and what cascades from them: up to
+// 200 at each Open, and while the DB is open within a second of their end or
+// a minute at most. Until then a Counter counts them. A table has
 // one end at most.
 func DefineEnd[K, V any](t *Table[K, V], o EndOptions[K, V]) error {
 	d := t.table()
@@ -135,8 +136,9 @@ func (tx *Tx) end(d *tableDef, key []byte, k, v any) error {
 // waits for a short one at most.
 const endsPerSave = 200
 
-// RemoveEnded removes every record that has ended by now, in small saves. The
-// open DB does so by itself; a test with its own Options.Now calls it.
+// RemoveEnded removes every record that has ended by now, in small saves. An
+// open DB does so by itself; call it where that must not wait, as in a test
+// with its own Options.Now.
 func (db *DB) RemoveEnded(ctx context.Context) error {
 	for more := true; more; {
 		if _, due, err := db.nextEnd(ctx); err != nil || !due {
@@ -265,6 +267,18 @@ func (db *DB) cleaner() {
 				wait = min(max(next.Sub(db.clock()), cleanEvery), cleanLatest)
 			}
 		}
+	}
+}
+
+// endAtOpen removes what ended before the open, one save of it, so that a
+// program that runs for a moment clears up too.
+func (db *DB) endAtOpen(ctx context.Context) {
+	_, due, err := db.nextEnd(ctx)
+	if err == nil && due {
+		err = db.Update(ctx, func(tx *Tx) error { _, err := tx.removeEnded(); return err })
+	}
+	if err != nil && ctx.Err() == nil {
+		eventEndedLeft.log(db.writer.logger, err.Error())
 	}
 }
 

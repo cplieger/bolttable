@@ -10,19 +10,17 @@ import (
 // IndexHit is one index entry as a read returns it. Its slices are the
 // caller's own copies.
 type IndexHit[K any] struct {
-	IndexKey []byte // the entry's index key, as Entry.Key held it
-	RowKey   K      // the key of the row the entry belongs to
-	Proj     []byte // the entry's projection; nil when it is empty
+	IndexKey []byte   // the entry's index key, as Entry.Key held it
+	RowKey   K        // the key of the row the entry belongs to
+	Proj     []byte   // the entry's projection; nil when it is empty
+	from     *txState // the transaction that read it
 }
 
 // Lookup returns the entry under key in a unique index. found is false,
 // with a nil error, only when the index holds no entry under key. Lookup
 // reads no row, so a hit may name a row that is not stored, or one that no
-// longer produces the entry; Row reports each as a *CorruptError
-// (corruptIndexDangling, corruptIndexStale). An entry that does not split,
-// or a nested bucket at key, answers a *CorruptError corruptIndexEntry, and
-// a row key that does not parse corruptIndexRowKey. On a non-unique index it
-// answers ErrMisuse.
+// longer produces the entry; Row reports each as a *CorruptError. An entry that is damaged answers one
+// here. On a non-unique index Lookup answers ErrMisuse.
 func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found bool, err error) {
 	if r == nil || !r.state.enter() {
 		return hit, false, errTxDone
@@ -49,17 +47,15 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	if err != nil || hidden {
 		return IndexHit[K]{}, false, err
 	}
+	hit.from = r.state
 	return hit, true, nil
 }
 
 // Row returns the row hit names, decoded as Get decodes it, only when hit's
-// entry still stands in r and the row still produces it. An entry gone or
-// naming another row answers found false and a nil error: a write in r moved
-// it. A *CorruptError answers an absent row (corruptIndexDangling), a row that
-// no longer produces the entry (corruptIndexStale), a unique entry that does
-// not split or a nested bucket at its key (corruptIndexEntry) and a row key
-// that does not parse (corruptIndexRowKey). A row that does not decode answers
-// Get's *CorruptError, and a failing or panicking extractor a *CallbackError.
+// entry still stands in r and the row still produces it. found is false
+// when a write moved the entry since hit was read, and for a record that has
+// ended meanwhile. An index or a record that is damaged answers a
+// *CorruptError, and an index function that fails a *CallbackError.
 func (ix *Index[K, V]) Row(r *ReadTx, hit IndexHit[K]) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
 		return v, false, errTxDone
@@ -81,6 +77,9 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 		return v, false, nil
 	}
 	stored, ok, err := r.entry(def, def.storedKey(hit.IndexKey, rowKey))
+	if err == nil && !ok && hit.from == r.state && !r.tx.Writable() {
+		err = &CorruptError{Namespace: d.ns.name, Table: d.name, Index: def.name, Key: r.fingerprint(rowKey), What: corruptOrder} // nothing can have moved it
+	}
 	if err != nil || !ok {
 		return v, false, err
 	}

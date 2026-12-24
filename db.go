@@ -18,7 +18,7 @@ import (
 // Open opens the store at path under s, makes it when there is none
 // (Report.New) and brings an older one to s's form (Report.Copy). A store
 // whose file is gone while copies of it are there is not made anew: that
-// answers a *FileError (fileData) wrapping fs.ErrNotExist. A zero-length or
+// answers a *FileError wrapping fs.ErrNotExist. A zero-length or
 // uninitialized file answers ErrInvalidFile. Open ends the declarations of s, holds the
 // exclusive lease on path and checks the file's pages before it answers.
 // ctx bounds the whole open; a failed open closes what it opened, in
@@ -32,6 +32,7 @@ func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	db.endAtOpen(ctx)
 	db.startCleaner()
 	return db, nil
 }
@@ -65,12 +66,13 @@ func sealForOpen(s *Schema) error {
 type DB struct {
 	onCommit    func(ctx context.Context, changes []Change)
 	lock        *Lock
-	isNew       bool          // this open made the store
-	copy        string        // the file from before this open's update, or ""
-	emptied     []string      // the namespaces the update emptied
-	damagedFile string        // where the damaged records the update left out are
-	app         string        // Options.App
-	done        chan struct{} // closed once the DB is
+	isNew       bool                                    // this open made the store
+	copy        string                                  // the file from before this open's update, or ""
+	emptied     []string                                // the namespaces the update emptied
+	damagedFile string                                  // where the damaged records the update left out are
+	app         string                                  // Options.App
+	copied      func(ctx context.Context, tx *Tx) error // Options.Copied
+	done        chan struct{}                           // closed once the DB is
 	restore     *RestoreInfo
 	restoring   sync.Mutex // one PlaceRestore or CancelRestore at a time
 	damaged     int        // how many
@@ -81,11 +83,9 @@ type DB struct {
 }
 
 // View runs fn in one read transaction over a consistent snapshot and
-// returns fn's error as is. It runs nothing and answers ctx.Err() when ctx
-// is already done, ErrMisuse for a nil fn, errReentrant for a ctx carrying
-// a transaction of the same handle or a read of another writable handle
-// (errReentrant lists the cases), and ErrClosed after Close; a fenced open
-// whose engine can begin no transaction answers its ErrWriteFenced.
+// returns fn's error as is. Every read in fn sees the same moment. A ctx that
+// has ended answers its error; a View inside a transaction of the same store,
+// or of a second store inside a read of this one, answers ErrMisuse.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
 	return db.view(ctx, fn)
 }

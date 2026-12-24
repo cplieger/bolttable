@@ -3,8 +3,8 @@
 //
 // A section is a struct. Its fields carry everything that is known about them:
 // json gives the name, min and max the limits (of a number, or the length of a
-// text, list or map), a type with a Values method the allowed words, form a
-// special kind ("address", "seconds", "minutes", "days"), restart:"true" that a
+// text, list or map), a type with a Values method the allowed words, form what
+// a page shows ("address", "seconds", "minutes", "days"; it checks nothing), restart:"true" that a
 // change works only after a restart, and for:"url" on a Secret the fields that
 // say where it is sent. A field added later has the section's default until
 // somebody saves another value. A field that goes or changes its kind needs
@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
@@ -46,9 +47,24 @@ type Faults []Fault
 func (f Faults) Error() string {
 	s := "settings: refused:"
 	for _, one := range f {
-		s += " " + one.Path + " " + one.Code + ";"
+		s += " " + one.Path + " " + one.Code + one.allowed() + ";"
 	}
 	return s[:len(s)-1]
+}
+
+// allowed says what would have been right, for a program without a page.
+func (f Fault) allowed() string {
+	switch {
+	case f.Min != nil && f.Max != nil:
+		return fmt.Sprintf(" (%d to %d)", *f.Min, *f.Max)
+	case f.Min != nil:
+		return fmt.Sprintf(" (at least %d)", *f.Min)
+	case f.Max != nil:
+		return fmt.Sprintf(" (at most %d)", *f.Max)
+	case len(f.Allowed) > 0:
+		return " (" + strings.Join(f.Allowed, ", ") + ")"
+	}
+	return ""
 }
 
 // Settings is the sections of one store file and their history.

@@ -471,7 +471,7 @@ func TestKeysOutOfOrderAreInvalid(t *testing.T) {
 		before := fileBytes(t, path)
 		db, err := bolttable.Open(t.Context(), path, build.schema(t), storeOptions())
 		closeIfOpen(t, db)
-		if !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "key order") {
+		if !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "keys out of order") {
 			t.Errorf("Open = %v, want ErrInvalidFile naming the key order", err)
 		}
 		wantNoUpdate(t, path, before)

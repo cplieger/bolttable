@@ -114,6 +114,13 @@ func (s *Set) write(ctx context.Context) (c Copy, err error) {
 		return c, err
 	}
 	made := time.Now().UTC().Truncate(time.Second)
+	for range 3 { // one name a second: a copy right after another one waits for the next
+		if _, err := os.Lstat(filepath.Join(s.Folder, made.Format(layout))); err != nil {
+			break
+		}
+		time.Sleep(time.Until(made.Add(time.Second)))
+		made = time.Now().UTC().Truncate(time.Second)
+	}
 	c = Copy{Name: made.Format(layout), App: s.App, Version: s.Version, Made: made}
 	final := filepath.Join(s.Folder, c.Name)
 	if _, err := os.Lstat(final); err == nil {

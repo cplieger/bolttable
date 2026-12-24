@@ -31,25 +31,36 @@ func (*SpaceError) Is(target error) bool { return target == ErrNoSpace }
 // Unwrap returns Err.
 func (e *SpaceError) Unwrap() error { return e.Err }
 
-// Copy is one copy the library keeps of a store file: the file from before
-// an open's update.
+// Copy is one older file of a store that the library keeps.
 type Copy struct {
-	Taken time.Time // the copy file's modification time, UTC
-	Path  string    // the copy's path, for Look
+	Taken time.Time // when the file was last written, UTC
+	Path  string    // for Look
 	N     int       // its number; a higher number is newer
+	// Replaced is set for a file that a restore or a going back replaced;
+	// GoBack passes it over. Without it the file is from before an update.
+	Replaced bool
 }
 
-// Copies lists livePath's copies, highest N first. It needs no lease and
-// creates nothing; a file with no private directory answers none.
+// Copies lists the older files of the store at livePath, the newest first. It
+// needs no lease and creates nothing.
 func Copies(livePath string) ([]Copy, error) { return listCopies(livePath) }
 
-// parseCopyName parses name exactly as old-<n>, n a decimal from 1 with no
-// leading zero.
-func parseCopyName(name string) (n int, ok bool) {
-	num, ok := strings.CutPrefix(name, "old-")
+const (
+	updatedPrefix  = "old-"      // a file from before an update
+	replacedPrefix = "replaced-" // a file a restore or a going back replaced
+)
+
+// parseCopyName parses name exactly as old-<n> or replaced-<n>, n a decimal
+// from 1 with no leading zero.
+func parseCopyName(name string) (n int, replaced, ok bool) {
+	num, ok := strings.CutPrefix(name, updatedPrefix)
+	if !ok {
+		num, ok = strings.CutPrefix(name, replacedPrefix)
+		replaced = true
+	}
 	if !ok || num == "" || num[0] == '0' || strings.ContainsFunc(num, func(c rune) bool { return c < '0' || c > '9' }) {
-		return 0, false
+		return 0, false, false
 	}
 	n, err := strconv.Atoi(num)
-	return n, err == nil
+	return n, replaced, err == nil
 }

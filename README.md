@@ -84,6 +84,7 @@ The declarations may stand at the top of a package, as here. `Open` ends them; o
 - `Report` says after `Open` what happened: new, updated, restored, emptied.
 - Copies, restore and going back after a bad update: [Copies](docs/copies.md).
 - The app's settings in the same file, with history and secrets: [Settings](docs/settings.md).
+- What to do about a damaged file: [When the file is damaged](docs/damage.md).
 - Which files lie beside the store, and what a power cut can do: [Files](docs/files.md).
 
 ## Errors
@@ -97,7 +98,7 @@ A failed call names what is wrong in its text and matches one of the package's e
 | `ErrCommitUnknown`, then `ErrWriteFenced` | the disk failed at the last step. End the program and let it start again: only a new `Open` knows what is stored. Tell the caller "not sure", never "failed" |
 | `ErrNewerBuild` | an older program meets a newer file. Start the newer one, or go back |
 | `ErrUpgradeBlocked` | the update cannot be done as declared; the file is untouched and the text says why |
-| `ErrCorrupt`, `ErrInvalidFile` | the file is damaged: restore a copy |
+| `ErrCorrupt`, `ErrInvalidFile` | the file is damaged: [restore a copy, or go on without the damaged records](docs/damage.md) |
 
 `DB.Err` fits a health check: it is nil while the store can be written. No error text holds a stored key or value, so logs can be shown.
 

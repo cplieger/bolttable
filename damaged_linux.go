@@ -5,14 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"unicode/utf8"
 )
 
 // damagedRecord is one line of the file an open with Options.DropDamaged
-// keeps the damaged records in: what the store held, byte for byte, in base64.
+// keeps the damaged records in. Key and Value are the stored bytes in base64,
+// Value without its checksum; Text is Value as text where it is one.
 type damagedRecord struct {
 	Table string `json:"table"`
 	Key   []byte `json:"key"`
 	Value []byte `json:"value"`
+	Text  string `json:"text,omitempty"`
 }
 
 // damagedFile takes the damaged records an update leaves out. It exists in
@@ -36,10 +39,11 @@ func (op *opening) drop(table string, key, value []byte) error {
 		d.f, d.enc = f, json.NewEncoder(f)
 	}
 	d.count++
-	if err := d.enc.Encode(damagedRecord{Table: table, Key: key, Value: value}); err != nil {
-		return err
+	r := damagedRecord{Table: table, Key: key, Value: value[min(recordSum, len(value)):]}
+	if utf8.Valid(r.Value) {
+		r.Text = string(r.Value)
 	}
-	return nil
+	return d.enc.Encode(r)
 }
 
 // keepDamaged makes the damaged file durable under copies/, where nothing

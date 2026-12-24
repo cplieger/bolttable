@@ -10,7 +10,7 @@ import (
 
 // Tx is a write transaction. It is valid only while the function it was
 // passed to runs; afterwards every method that returns an error answers
-// errTxDone, and Read, Context and Err answer the values they answered
+// ErrMisuse, and Read, Context and Err answer the values they answered
 // before.
 type Tx struct {
 	fault error // the first fault a mutation returned

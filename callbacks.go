@@ -23,8 +23,7 @@ func (t *Table[K, V]) ID() string {
 }
 
 // ParseKey reads a stored key of t: a Change's Key, or the RowKey of a
-// *CorruptError. A key the key codec refuses answers a *CorruptError with
-// What corruptRowKey.
+// *CorruptError. A key the key codec refuses answers a *CorruptError.
 func (t *Table[K, V]) ParseKey(stored []byte) (K, error) {
 	var zero K
 	d := t.table()

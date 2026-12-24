@@ -46,7 +46,7 @@ A namespace with `Clearable: true` holds what a scan or another server can give 
 
 ## When it does not work
 
-- **A damaged record** among those that are kept refuses the update, with its table and number. Restore a copy, or start once with `Options.DropDamaged`: the program goes on without the damaged records, which stay in a file of their own (`Report.DamagedFile`).
+- **A damaged record** among those that are kept refuses the update. Restore a copy, or go on without it: [When the file is damaged](damage.md#what-to-do).
 - **An older program** refuses a file a newer one wrote (`ErrNewerBuild`) before it writes anything. To go back, see [Copies](copies.md#going-back-after-an-update).
 - **No room:** the disk needs space for the store twice. It is checked before the update begins.
 

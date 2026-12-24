@@ -50,7 +50,9 @@ var (
 
 // Put writes v at k, replacing a stored row (an upsert), with every derived
 // effect of the table in the same transaction. A byte-identical row is
-// skipped: nothing is written and no change is recorded.
+// skipped: nothing is written and no change is recorded. A damaged stored row
+// is not replaced: Put answers its *CorruptError, since the index entries it
+// had can no longer be told.
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
 	return tx.mutate(func() error { return t.put(tx, k, v, condNone) })
 }

@@ -20,9 +20,12 @@ type TableContents struct {
 	ID      string `json:"id"`
 	Group   string `json:"group"` // the namespace's ID
 	Form    int    `json:"form"`
-	Records int    `json:"records"`            // the damaged ones included
-	Damaged int    `json:"damaged"`            // those whose checksum fails
-	LeftOut bool   `json:"left_out,omitempty"` // the copy leaves its records out
+	Records int    `json:"records"` // the damaged ones included
+	Damaged int    `json:"damaged"` // those whose checksum fails
+	// BadLists are the indexes that are out of order, or that name a record
+	// that is not there. A start with Options.DropDamaged builds them anew.
+	BadLists []string `json:"bad_lists,omitempty"`
+	LeftOut  bool     `json:"left_out,omitempty"` // the copy leaves its records out
 }
 
 // Damaged is how many damaged records c counts.
@@ -34,8 +37,8 @@ func (c *StoreContents) Damaged() int {
 	return n
 }
 
-// Look reads the store file at path whole, every page and the checksum of
-// every record, and answers what is in it. It needs no schema and writes
+// Look reads the store file at path whole, every page, the checksum of
+// every record and what every index names, and answers what is in it. It needs no schema and writes
 // nothing. A file a running program has open answers ErrLocked.
 func Look(ctx context.Context, path string) (StoreContents, error) { return look(ctx, path) }
 
@@ -44,6 +47,7 @@ func Look(ctx context.Context, path string) (StoreContents, error) { return look
 type copyMark struct {
 	Made time.Time `json:"made"`
 	App  string    `json:"app,omitempty"`
+	Back bool      `json:"back,omitempty"` // put there by GoBack: the same file stands among the older ones
 }
 
 var copyKeyName = []byte("copy")

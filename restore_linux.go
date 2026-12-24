@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -98,8 +99,9 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 
 // GoBack puts the newest file from before an update in the place of the store
 // at path, for the program that wrote it, while no program has the store
-// open. What was written since the update is not in it; the present file
-// stays as the newest copy. It answers the copy it took.
+// open. It passes over what restores replaced. What was written since the
+// update is not in it; the present file stays among the older ones. It
+// answers the file it took. lock may be nil.
 func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 	if lock == nil {
 		if lock, err = TryLockPath(path); err != nil {
@@ -117,10 +119,11 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		if err != nil {
 			return err
 		}
-		if len(all) == 0 {
+		i := slices.IndexFunc(all, func(c Copy) bool { return !c.Replaced })
+		if i < 0 {
 			return fileError(fileCopy, p.copies.path("."), fmt.Errorf("no file from before an update: %w", fs.ErrNotExist))
 		}
-		c = all[0]
+		c = all[i]
 		name := freshWorkName("back")
 		defer func() { _ = p.work.Remove(name) }()
 		if err := copyBytes(ctx, p.copies, filepath.Base(c.Path), p.work, name); err != nil {
@@ -129,9 +132,11 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		if err := markCopy(p.work, name, lg); err != nil {
 			return err
 		}
-		op := &opening{ctx: ctx, abs: lock.path, base: filepath.Base(lock.path), lock: lock, priv: p, logger: lg}
-		_, err = op.swapIn(name)
-		return err
+		op := &opening{ctx: ctx, abs: lock.path, base: filepath.Base(lock.path), lock: lock, priv: p, logger: lg, marked: true}
+		if _, err := op.swapIn(name); err != nil {
+			return err
+		}
+		return prune(p.copies, time.Now())
 	})
 	return c, err
 }
@@ -157,7 +162,7 @@ func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
 		}
 	}()
 	return e.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(libraryBucket).Put(copyKeyName, copyMark{Made: time.Now().UTC().Truncate(time.Second)}.encode())
+		return tx.Bucket(libraryBucket).Put(copyKeyName, copyMark{Made: time.Now().UTC().Truncate(time.Second), Back: true}.encode())
 	})
 }
 
@@ -378,19 +383,33 @@ func (op *opening) restored(r *RestoreInfo) error {
 }
 
 // runInSecond calls fn, the app's part of a restore or a Rewrite, in one save
-// of e, the second file.
-func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) error {
+// of the second file e.
+func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) (err error) {
+	op.stuck, err = appInFile{schema: op.schema, fp: op.fp, path: op.abs}.run(op.ctx, e, fn, kind)
+	return err
+}
+
+// appInFile runs the app's functions in a file no handle has open yet.
+type appInFile struct {
+	schema *Schema
+	fp     fingerprintKey
+	path   string // the store's, which such a function cannot open
+}
+
+// run calls fn, nil for none, in one save of e. stuck reports that the
+// engine's rollback panicked, so that e's close would wait forever.
+func (a appInFile) run(ctx context.Context, e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) (stuck bool, err error) {
 	if fn == nil {
-		return nil
+		return false, nil
 	}
 	tx, err := beginEngine(e, true)
 	if err != nil {
-		return engineFault("begin the restored file's save", err)
+		return false, engineFault("begin the save of the app's function", err)
 	}
-	p := &physical{tx: tx, panicked: func(*PanicError) { op.stuck = true }}
+	p := &physical{tx: tx, panicked: func(*PanicError) { stuck = true }}
 	defer p.rollback()
-	t := newTx(mark(op.ctx, marker{open: &handle{}, path: op.abs}), p, op.schema)
-	t.read.fp, t.read.now = op.fp, time.Now()
+	t := newTx(mark(ctx, marker{open: &handle{}, path: a.path}), p, a.schema)
+	t.read.fp, t.read.now = a.fp, time.Now()
 	var ferr error
 	pe := catch(func() { ferr = fn(t.Context(), t) })
 	t.read.end()
@@ -398,11 +417,11 @@ func (op *opening) runInSecond(e *bbolt.DB, fn func(context.Context, *Tx) error,
 		ferr = pe
 	}
 	if err := t.answer(ferr); err != nil {
-		return &CallbackError{Kind: kind, Name: op.schema.name, Err: err}
+		return stuck, &CallbackError{Kind: kind, Name: a.schema.name, Err: err}
 	}
 	if _, err := commitEngine(tx); err != nil {
-		return fmt.Errorf("%w: %w", ErrCommit, err)
+		return stuck, fmt.Errorf("%w: %w", ErrCommit, err)
 	}
 	p.ended = true
-	return nil
+	return stuck, nil
 }

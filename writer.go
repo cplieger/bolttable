@@ -12,9 +12,8 @@ import (
 // and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
 // with the fault, fn's error matching it, or both joined. Else: fn's error,
 // ErrCommit, ErrCommitUnknown, a fenced open's ErrWriteFenced, or at once
-// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
-// errReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
-// panicking engine rollback joins its *PanicError; a panic in fn propagates.
+// ErrClosed or ErrMisuse (a nil fn, an Update inside a transaction of the same
+// store, or of a second one out of the order of their paths). A panicking engine rollback joins its *PanicError; a panic in fn propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {

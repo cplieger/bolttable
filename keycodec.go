@@ -27,7 +27,7 @@ func (Uint64Key) ParseKey(b []byte) (uint64, error) {
 	return binary.BigEndian.Uint64(b), nil
 }
 
-// BytesKey stores a []byte key as is. Format "bolttable.bytes". An empty key is refused at the write with errEmptyKey.
+// BytesKey stores a []byte key as is. Format "bolttable.bytes". An empty key is refused.
 type BytesKey struct{}
 
 // Format answers the layout's name.

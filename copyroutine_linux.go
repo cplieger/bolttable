@@ -3,7 +3,6 @@ package bolttable
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"slices"
 	"syscall"
 
@@ -191,7 +190,7 @@ func (w *copyWriter) rollback() *PanicError {
 // folds two stored keys into one Put.
 func keyAbove(prev, k []byte) error {
 	if prev != nil && bytes.Compare(k, prev) <= 0 {
-		return fmt.Errorf("%w: key order", ErrInvalidFile)
+		return invalidFile(faultKeyOrder, "two whole records")
 	}
 	return nil
 }

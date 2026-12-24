@@ -82,9 +82,7 @@ func (d *tableDef) checkCounter(name, revision string, nilFn bool) string {
 }
 
 // Total returns the counter's total in r's snapshot. A stored
-// total that is missing or not 8 bytes answers a *CorruptError
-// corruptTotal naming the counter, and a missing counters bucket one with
-// corruptMissing.
+// total that is damaged answers a *CorruptError.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if r == nil || !r.state.enter() {
 		return 0, errTxDone

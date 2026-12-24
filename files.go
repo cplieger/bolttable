@@ -30,8 +30,8 @@ const (
 )
 
 // FileError reports a file or directory beside a store that bolttable
-// refused or could not make durable. It matches errFileRefused and unwraps
-// to Err, so errors.Is still matches fs.ErrNotExist and the errno.
+// refused or could not make durable. It unwraps to
+// Err, so errors.Is still matches fs.ErrNotExist and the errno.
 type FileError struct {
 	Err   error
 	Check string
@@ -56,7 +56,7 @@ func (e *FileError) Error() string {
 	return msg
 }
 
-// Is reports whether target is errFileRefused.
+// Is matches the package's own sentinel.
 func (*FileError) Is(target error) bool { return target == errFileRefused }
 
 // Unwrap returns Err.

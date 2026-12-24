@@ -139,6 +139,75 @@ func TestRewriteForANewKey(t *testing.T) {
 	})
 }
 
+// TestCopied: Options.Copied changes the copy and not the store, the copy
+// belongs to no key and has no byte left of what the function replaced, and
+// Restored seals it again under a key file that never knew the old one.
+func TestCopied(t *testing.T) {
+	k := newSealedStore(t)
+	o := k.options("one")
+	set := func(text string) func(context.Context, *bolttable.Tx) error {
+		return func(_ context.Context, tx *bolttable.Tx) error {
+			for id := uint64(1); id <= 200; id++ {
+				if err := k.rows.Put(tx, id, &sealedRow{text}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	refused := errors.New("the key file is gone")
+	o.Copied = func(context.Context, *bolttable.Tx) error { return refused }
+	db, err := bolttable.Open(t.Context(), k.path, k.s, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.put(db, 1, 200, "sealed-with-one")
+	dir := t.TempDir()
+	cp := filepath.Join(dir, "copy.db")
+	if _, err := db.CopyTo(t.Context(), cp); !errors.Is(err, refused) {
+		t.Errorf("CopyTo = %v, want the function's error", err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("a failed copy left %v, %v", left, err)
+	}
+	closeDB(t, db)
+
+	o.Copied, o.Restored = set("readable"), set("sealed-with-two")
+	if db, err = bolttable.Open(t.Context(), k.path, k.s, o); err != nil {
+		t.Fatal(err)
+	}
+	c, err := db.CopyTo(t.Context(), cp)
+	if err != nil || c.Damaged() != 0 {
+		t.Fatalf("CopyTo = %+v, %v", c, err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Errorf("beside the copy: %v, %v", left, err)
+	}
+	if b := fileBytes(t, cp); bytes.Contains(b, []byte("sealed-with-one")) || !bytes.Contains(b, []byte("readable")) {
+		t.Error("the copy holds something sealed, or not what Copied wrote")
+	}
+	view(t, db, func(r *bolttable.ReadTx) {
+		if v, _, err := k.rows.Get(r, 1); err != nil || v.Secret != "sealed-with-one" {
+			t.Errorf("the store's row = %q, %v; want it unchanged", v.Secret, err)
+		}
+	})
+	closeDB(t, db)
+
+	k.holds = map[string]bool{"two": true}
+	k.path = filepath.Join(t.TempDir(), "x.db")
+	o.Key = k.options("two").Key
+	if _, err := bolttable.Restore(t.Context(), k.path, cp, k.s, o); err != nil {
+		t.Fatalf("Restore on a new machine = %v", err)
+	}
+	db = k.open("two")
+	defer func() { closeDB(t, db) }()
+	view(t, db, func(r *bolttable.ReadTx) {
+		if v, _, err := k.rows.Get(r, 200); err != nil || v.Secret != "sealed-with-two" {
+			t.Errorf("the restored row = %q, %v", v.Secret, err)
+		}
+	})
+}
+
 // TestWrongKey: a store, and a copy, of another key file are noticed at the
 // start and not at the first field that cannot be read.
 func TestWrongKey(t *testing.T) {

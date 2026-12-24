@@ -21,29 +21,32 @@ func nextCopyNumber(copies dirRoot) (int, error) {
 	return names[0].N + 1, nil
 }
 
-// The files from before an update that stay: the newest always, up to two
-// more for seven days.
+// The older files that stay for seven days are the newest three from before an
+// update and the newest three that were replaced. The newest from before an
+// update stays for good: it is what GoBack takes.
 const (
 	keepOld    = 3
 	keepOldFor = 7 * 24 * time.Hour
 )
 
-// prune removes the files from before an update that need not stay. A file's
-// status change is when the update set it aside.
+// prune removes the older files that need not stay. A file's status change is
+// when it was set aside.
 func prune(copies dirRoot, now time.Time) error {
 	names, err := copyNames(copies)
 	if err != nil {
 		return err
 	}
-	for i, c := range names {
-		if i == 0 {
+	seen := map[bool]int{}
+	for _, c := range names {
+		seen[c.replaced]++
+		if seen[c.replaced] == 1 && !c.replaced {
 			continue
 		}
 		fi, err := copies.Lstat(c.name)
 		if err != nil {
 			return fileError(filePrivateDir, copies.path(c.name), err)
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && i < keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && seen[c.replaced] <= keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
 			continue
 		}
 		if err := copies.Remove(c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -55,8 +58,9 @@ func prune(copies dirRoot, now time.Time) error {
 
 // copyName is a name of copies/ that parses as a copy's.
 type copyName struct {
-	name string
-	N    int
+	name     string
+	N        int
+	replaced bool
 }
 
 // copyNames lists the names of dir that parse exactly as copies', highest
@@ -68,8 +72,8 @@ func copyNames(dir dirRoot) ([]copyName, error) {
 	}
 	var out []copyName
 	for _, e := range entries {
-		if n, ok := parseCopyName(e.Name()); ok {
-			out = append(out, copyName{name: e.Name(), N: n})
+		if n, replaced, ok := parseCopyName(e.Name()); ok {
+			out = append(out, copyName{name: e.Name(), N: n, replaced: replaced})
 		}
 	}
 	slices.SortFunc(out, func(a, b copyName) int { return cmp.Compare(b.N, a.N) })
@@ -117,7 +121,7 @@ func listed(copies dirRoot) ([]Copy, error) {
 		if err != nil {
 			return nil, fileError(filePrivateDir, copies.path(c.name), err)
 		}
-		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Taken: fi.ModTime().UTC()})
+		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Replaced: c.replaced, Taken: fi.ModTime().UTC()})
 	}
 	return out, nil
 }

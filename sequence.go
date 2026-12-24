@@ -10,10 +10,10 @@ import (
 
 // NextID allocates the table's next sequence value, starting at 1. It
 // never returns 0, never returns a value twice for the table, and never
-// wraps. It records no subject. The value is provisional until the call's
+// wraps. The value is provisional until the call's
 // transaction commits: a rolled-back run, a Batch rerun included, gives it
 // back, so a value is quoted outside the transaction only from AfterCommit.
-// At the top of the range it answers errSequenceExhausted, a fault.
+// At the top of the range it answers an error.
 func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 	var id uint64
 	err := tx.mutate(func() error {

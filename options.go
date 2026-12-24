@@ -35,7 +35,7 @@ type Options struct {
 	// anew. It must be short and must not block. Its context carries the
 	// committing call's values, never its cancellation, and a delivery
 	// marker: a write or a waiting call of the same handle from it
-	// answers errReentrant.
+	// answers ErrMisuse.
 	OnCommit func(ctx context.Context, changes []Change)
 
 	// faults are bolttabletest's test faults, set only through
@@ -73,6 +73,14 @@ type Options struct {
 	// back to life, such as sessions. Its writes are one save; its error
 	// refuses the restore and leaves the store as it was.
 	Restored func(ctx context.Context, tx *Tx) error
+
+	// Copied runs in every copy CopyTo makes, before the copy gets its name;
+	// the store itself does not change. There the app opens what is sealed
+	// with a key that the copy should not need, and Restored seals it again.
+	// Such a copy belongs to no key (Key.ID). Its writes are one save; its
+	// error ends the copy. The files kept from before an update are no copies
+	// and stay sealed.
+	Copied func(ctx context.Context, tx *Tx) error
 
 	// LockWait is how long the open waits for the lease; zero tries once
 	// and a negative wait is refused.

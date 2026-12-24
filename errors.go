@@ -83,8 +83,8 @@ var (
 	errFileRefused       = errors.New("bolttable: store file refused") // a *FileError
 )
 
-// CorruptError reports stored bytes that do not decode, or a derived
-// structure that contradicts its rows. It matches ErrCorrupt. Its text and
+// CorruptError reports a damaged record, or an index or counter that contradicts
+// the records. It matches ErrCorrupt. Its text and
 // every field but RowKey carry no stored bytes: a location is the name of
 // the build's declaration there, or "[*]" where the build declares none.
 // RowKey is never formatted. It does not wrap the codec's error.
@@ -95,7 +95,7 @@ type CorruptError struct {
 	Table     string // table name; empty for a namespace or library record
 	Index     string // the index, counter or grouped counter; empty for a row
 	Key       string // fingerprint of the stored key; empty when no key or no file applies
-	RowKey    []byte // the stored key for corruptRowValue, which Table.ParseKey reads; never formatted
+	RowKey    []byte // the damaged record's stored key, which Table.ParseKey reads; never formatted
 	What      string // which fault was found; never data
 }
 
@@ -127,12 +127,13 @@ func (s *Schema) descriptionFault(id string) *CorruptError {
 
 // The faults a *CorruptError names.
 const (
-	corruptRowValue      = "row does not decode"
+	corruptRowValue      = "a record is damaged, or this program cannot read it"
 	corruptRowKey        = "row key does not parse"
+	corruptOrder         = "keys are out of order"
 	corruptIndexEntry    = "index entry does not split"
 	corruptIndexRowKey   = "index entry names a row key that does not parse"
 	corruptIndexDangling = "index entry names a row that is not stored"
-	corruptIndexStale    = "index entry names a row that does not produce it"
+	corruptIndexStale    = "index entry names a row that does not produce it (if its function changed, change its Revision)"
 	corruptTotal         = "counter total does not decode"
 	corruptRecord        = "library record does not decode"
 	corruptMissing       = "recorded structure is missing"
@@ -148,12 +149,12 @@ const (
 	callbackEnded    = "ended"    // EndOptions.Ended
 	callbackRewrite  = "rewrite"  // Rewrite's function
 	callbackRestored = "restored" // Options.Restored
+	callbackCopied   = "copied"   // Options.Copied
 	callbackPrefix   = "prefix"   // a cascade's prefix function
 )
 
 // CallbackError reports a declared function that returned an error or
-// panicked. It matches errCallback and unwraps to Err. It is a plain
-// struct, so a package outside may build one with its fields.
+// panicked. It unwraps to Err.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CallbackError struct {

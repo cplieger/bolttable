@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -202,7 +203,10 @@ func (op *opening) swapIn(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	old := fmt.Sprintf("old-%d", n)
+	old := updatedPrefix + strconv.Itoa(n)
+	if op.marked {
+		old = replacedPrefix + strconv.Itoa(n)
+	}
 	if err := at("link"); err != nil {
 		return "", err
 	}
@@ -583,15 +587,13 @@ func (s *secondFile) whole(d *tableDef, rows *bbolt.Bucket, each func(key, value
 	var prev []byte
 	c := rows.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if err := keyAbove(prev, k); err != nil {
-			return err
-		}
-		prev = k
 		_, err := d.unseal(k, v)
 		switch {
-		case err == nil:
-			err = each(k, v)
-		case s.drop != nil:
+		case err == nil: // a damaged key may stand anywhere, a whole one not
+			if err = keyAbove(prev, k); err == nil {
+				prev, err = k, each(k, v)
+			}
+		case s.drop != nil && !s.p.refetch[d.ns]: // else the group is emptied
 			err = s.drop(d.id, k, v)
 		default:
 			damaged++
@@ -600,6 +602,9 @@ func (s *secondFile) whole(d *tableDef, rows *bbolt.Bucket, each func(key, value
 		if err != nil {
 			return err
 		}
+	}
+	if damaged > 0 && s.bare {
+		return fmt.Errorf("%w: table %s holds %s, so no copy is made; the guide on damage says what to do", ErrCorrupt, d.qualified(), plural(damaged, "damaged record"))
 	}
 	if damaged > 0 {
 		return fmt.Errorf("%w: table %s holds %s; restore a copy, or open once with Options.DropDamaged to go on without", ErrUpgradeBlocked, d.qualified(), plural(damaged, "damaged record"))
@@ -631,12 +636,14 @@ func (s *secondFile) index(ix *indexDef, list *sorter, path [][]byte) error {
 func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.Bucket, emit func(key, value []byte) error) error {
 	list := &sorter{create: s.sortFile}
 	defer list.close()
-	unfit := 0
+	unfit, what := 0, ""
 	err := s.whole(d, rows, func(k, v []byte) error {
 		nk, nv, ok, err := d.converted(steps, k, v)
 		switch {
 		case errors.Is(err, errUnfit):
-			unfit++
+			if unfit++; unfit == 1 {
+				what = err.Error()
+			}
 			return nil
 		case err != nil:
 			return fmt.Errorf("%w: table %s, key %s: %w", ErrUpgradeBlocked, d.qualified(), s.fp.of(k), err)
@@ -649,7 +656,7 @@ func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.B
 		return err
 	}
 	if unfit > 0 {
-		return fmt.Errorf("%w: table %s: %s of form %d with a member its value type has no place for, or of another kind", ErrUpgradeBlocked, d.qualified(), plural(unfit, "record"), steps[0].from)
+		return fmt.Errorf("%w: table %s: %s of form %d do not fit the type its step reads: %s", ErrUpgradeBlocked, d.qualified(), plural(unfit, "record"), steps[0].from, what)
 	}
 	return s.merged(d, list, emit)
 }

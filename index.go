@@ -78,9 +78,8 @@ func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
 // entries may return no entry (the row is not indexed) or several. name
 // follows the ID character rules and is unique among t's indexes. It
 // answers ErrMisuse, naming the index and the rule, for a nil table or
-// function, a name outside the rules or taken, a Revision outside the
-// declared-revision rules, an empty Revision (the message carries a fresh
-// random one to paste), or a sealed schema.
+// function, a name outside the rules or taken, a Revision that
+// is not up to 64 letters, digits, '.', '-' and '_', or a sealed schema.
 func DefineIndex[K, V any](t *Table[K, V], name string, o IndexOptions,
 	entries func(k K, v *V) ([]Entry, error),
 ) (*Index[K, V], error) {

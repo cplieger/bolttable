@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"go.etcd.io/bbolt"
 )
@@ -200,7 +201,7 @@ func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byt
 	}
 	v, err := steps[0].decode(bytes.Clone(value))
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("the record does not fit form %d: %w", steps[0].from, errUnfit)
+		return nil, nil, false, unfit(err)
 	}
 	for _, s := range steps {
 		if pe := catch(func() { k, v, err = s.convert(k, v) }); pe != nil {
@@ -225,8 +226,20 @@ func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byt
 
 var (
 	errDamaged = errors.New("bolttable: the stored record is damaged")
-	errUnfit   = errors.New("bolttable: a stored member has no place in the old value type, or has another kind there")
+	errUnfit   = errors.New("a stored field has no place in it, or another kind")
 )
+
+// unfit is errUnfit with the field's name, where encoding/json tells it: its
+// own text can hold a stored value.
+func unfit(err error) error {
+	if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field != "" {
+		return fmt.Errorf("%w (%s)", errUnfit, te.Field)
+	}
+	if _, rest, ok := strings.Cut(err.Error(), "unknown field "); ok {
+		return fmt.Errorf("%w (%s)", errUnfit, rest)
+	}
+	return errUnfit
+}
 
 // encodeChecked encodes v, a *V, under d's value limit.
 func (d *tableDef) encodeChecked(v any) ([]byte, error) {

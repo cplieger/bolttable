@@ -16,32 +16,33 @@ import (
 // opening is one open's state while its file steps run: what it holds,
 // released in reverse order when a step fails.
 type opening struct {
-	ctx     context.Context
-	schema  *Schema
-	logger  *slog.Logger
-	lock    *Lock
-	priv    *privateDir
-	file    *os.File // the data or work file until the engine takes it
-	engine  *bbolt.DB
-	source  *bbolt.DB    // a copy that is being restored, read instead of engine
-	restore *RestoreInfo // the last restore, this open's included
-	marked  bool         // the file read is a copy
-	keyID   string       // the number of its key that the file read holds
-	noCopy  bool         // the file that is replaced does not stay
-	ef      *os.File     // the descriptor the engine took
-	ws      *writeState
-	plan    *plan // the planning read's
-	abs     string
-	base    string
-	copy    string // the path of the copy the open took, if any
-	opts    Options
-	fp      fingerprintKey // the file's, which the planning step read
-	damaged damagedFile
-	stuck   bool   // the second file's engine cannot be closed: its rollback panicked
-	renamed bool   // the second file stands in the live one's place
-	isNew   bool   // the open makes the store
-	kept    string // the damaged file's path under copies/, if any
-	owned   bool
+	ctx      context.Context
+	schema   *Schema
+	logger   *slog.Logger
+	lock     *Lock
+	priv     *privateDir
+	file     *os.File // the data or work file until the engine takes it
+	engine   *bbolt.DB
+	source   *bbolt.DB    // a copy that is being restored, read instead of engine
+	restore  *RestoreInfo // the last restore, this open's included
+	marked   bool         // the file read is a copy
+	keyID    string       // the number of its key that the file read holds
+	noCopy   bool         // the file that is replaced does not stay
+	disorder bool         // keys of the live file are out of order, so it is written anew
+	ef       *os.File     // the descriptor the engine took
+	ws       *writeState
+	plan     *plan // the planning read's
+	abs      string
+	base     string
+	copy     string // the path of the copy the open took, if any
+	opts     Options
+	fp       fingerprintKey // the file's, which the planning step read
+	damaged  damagedFile
+	stuck    bool   // the second file's engine cannot be closed: its rollback panicked
+	renamed  bool   // the second file stands in the live one's place
+	isNew    bool   // the open makes the store
+	kept     string // the damaged file's path under copies/, if any
+	owned    bool
 }
 
 // openStore runs the open's file steps, or a new store's, then the planning
@@ -103,7 +104,7 @@ func (op *opening) newDB() *DB {
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		onCommit: o.OnCommit,
-		done:     make(chan struct{}), app: o.App, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
+		done:     make(chan struct{}), app: o.App, copied: o.Copied, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
 	if o.Now != nil {
@@ -165,7 +166,7 @@ func (op *opening) existing() error {
 		return err
 	}
 	op.file = f
-	if err := lockData(f, true); err != nil {
+	if err := lockDataSoon(op.ctx, f, max(op.opts.LockWait, lockLinger)); err != nil {
 		return err
 	}
 	if err := step(op.ctx, "data-file"); err != nil {
@@ -175,6 +176,7 @@ func (op *opening) existing() error {
 	if verr != nil {
 		return verr
 	}
+	op.disorder = pages.disorder
 	if err := step(op.ctx, "pages"); err != nil {
 		return err
 	}
@@ -363,6 +365,7 @@ func (op *opening) planningRead() error {
 			var m *copyMark
 			m, err = markOf(tx)
 			op.marked = m != nil || op.source != nil
+			op.noCopy = m != nil && m.Back && op.source == nil
 		}
 		if err == nil {
 			err = op.checkKey(tx)
@@ -370,7 +373,7 @@ func (op *opening) planningRead() error {
 		if err == nil {
 			op.fp = fileKey(tx)
 			p, err = compare(stored, raw, op.schema)
-			if err == nil && !p.rewrite && !op.marked && !op.opts.DropDamaged && op.hollow(tx) {
+			if err == nil && !p.rewrite && !op.marked && !op.opts.DropDamaged && !op.disorder && op.hollow(tx) {
 				p.rewrite, op.noCopy = true, true // the same records, without the empty space
 			}
 		}
@@ -389,6 +392,7 @@ func (op *opening) planningRead() error {
 	if k := op.opts.Key.ID; k != "" && k != op.keyID && op.opts.rewrite == nil && op.keyID == "" {
 		p.rewrite = p.rewrite || !op.isNew // the number goes in with the first key
 	}
+	p.rewrite = p.rewrite || op.disorder && op.source == nil // an index is built anew; a damaged record says so
 	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
 		if err := op.update(p); err != nil {
 			return upgradeFailed(err)

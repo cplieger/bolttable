@@ -1,14 +1,17 @@
 package bolttable
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -60,8 +63,68 @@ func (db *DB) CopyTo(ctx context.Context, path string) (StoreContents, error) {
 	return c, linkNew(root, part, base, root)
 }
 
-// writeCopy writes the copy as the new file name in root.
-func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err error) {
+// writeCopy writes the copy as the new file name in root. With
+// Options.Copied it first writes a whole store without a name, runs the
+// function there, and writes the copy from that one, so nothing of what the
+// function replaced is left in the copy's empty pages.
+func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error {
+	read, err := db.begin(false)
+	if err != nil {
+		return db.beginFailure("begin the copy's read", err)
+	}
+	defer func() { _ = read.Rollback() }()
+	p := &plan{emptied: map[*Namespace]string{}}
+	err = guardFault("copy", func() (err error) { _, p.forms, err = storedForms(read, db.schema); return err })
+	if err != nil {
+		return err
+	}
+	for _, ns := range db.schema.namespaces {
+		switch {
+		case ns.clearable:
+			p.emptied[ns] = "it can be fetched again, so the copy leaves it out"
+		case ns.notCopied:
+			p.emptied[ns] = "the app keeps it out of copies"
+		}
+	}
+	s := secondFile{p: p, schema: db.schema, read: read, work: root, fp: db.fp}
+	last := func(s secondFile, src *bbolt.DB) error {
+		s.bare, s.mark = true, &copyMark{Made: time.Now().UTC().Truncate(time.Second), App: db.app}
+		return db.inNewFile(root, name, func(e *bbolt.DB) (bool, error) {
+			s.w = &copyWriter{done: ctx.Done(), dst: e}
+			err := s.fill(ctx, src, "copy")
+			return s.stuck, err
+		})
+	}
+	if db.copied == nil {
+		s.keyID = string(read.Bucket(libraryBucket).Get(keyIDName))
+		return last(s, db.engine)
+	}
+	return db.inNewFile(root, name, func(e *bbolt.DB) (bool, error) {
+		if err := root.Remove(name); err != nil {
+			return false, fileError(fileCopy, root.path(name), err)
+		}
+		first := s
+		first.w = &copyWriter{done: ctx.Done(), dst: e}
+		if err := first.fill(ctx, db.engine, "copy"); err != nil {
+			return first.stuck, err
+		}
+		_ = read.Rollback() // the store may use its old pages again
+		stuck, err := appInFile{schema: db.schema, fp: db.fp, path: db.path}.run(ctx, e, db.copied, callbackCopied)
+		if err != nil {
+			return stuck, err
+		}
+		if s.read, err = beginEngine(e, false); err != nil {
+			return false, engineFault("begin the read of the copy", err)
+		}
+		defer func() { _ = s.read.Rollback() }()
+		return false, last(s, e)
+	})
+}
+
+// inNewFile calls fn with a new, empty file name in root, for its owner
+// alone, and closes it. fn reports whether the engine is stuck, so that its
+// close would wait forever.
+func (db *DB) inNewFile(root dirRoot, name string, fn func(e *bbolt.DB) (stuck bool, err error)) error {
 	f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fileError(fileCopy, root.path(name), err)
@@ -74,38 +137,15 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) (err err
 	if err != nil {
 		return err
 	}
-	var s *secondFile
-	defer func() {
-		if s != nil && s.stuck {
-			releaseEngineFile(f)
-			return
-		}
-		if cerr := engineClose(e.Close); err == nil && cerr != nil {
-			err = fmt.Errorf("%w: %w", errCloseFailed, cerr)
-		}
-	}()
-	read, err := db.begin(false)
-	if err != nil {
-		return db.beginFailure("begin the copy's read", err)
-	}
-	defer func() { _ = read.Rollback() }()
-	s = &secondFile{
-		p: &plan{emptied: map[*Namespace]string{}}, schema: db.schema, read: read, work: root, fp: db.fp, bare: true, keyID: string(read.Bucket(libraryBucket).Get(keyIDName)),
-		mark: &copyMark{Made: time.Now().UTC().Truncate(time.Second), App: db.app}, w: &copyWriter{done: ctx.Done(), dst: e},
-	}
-	err = guardFault("copy", func() (err error) { _, s.p.forms, err = storedForms(read, db.schema); return err })
-	if err != nil {
+	stuck, err := fn(e)
+	if stuck {
+		releaseEngineFile(f)
 		return err
 	}
-	for _, ns := range db.schema.namespaces {
-		switch {
-		case ns.clearable:
-			s.p.emptied[ns] = "it can be fetched again, so the copy leaves it out"
-		case ns.notCopied:
-			s.p.emptied[ns] = "the app keeps it out of copies"
-		}
+	if cerr := engineClose(e.Close); err == nil && cerr != nil {
+		err = fmt.Errorf("%w: %w", errCloseFailed, cerr)
 	}
-	return s.fill(ctx, db.engine, "copy")
+	return err
 }
 
 // openLook opens the store file at path read-only for a look into it.
@@ -198,7 +238,44 @@ func contentsOf(ctx context.Context, tx *bbolt.Tx) (StoreContents, error) {
 				t.Damaged++
 			}
 		}
+		if mark == nil {
+			for _, lists := range []map[string]string{f.Unique, f.Lists} {
+				for _, name := range slices.Sorted(maps.Keys(lists)) {
+					if !soundList(tx.Bucket([]byte(f.Group)).Bucket(id), name, hasKey(f.Unique, name)) {
+						t.BadLists = append(t.BadLists, name)
+					}
+				}
+			}
+		}
 		c.Tables = append(c.Tables, t)
 	}
 	return c, nil
+}
+
+func hasKey(m map[string]string, key string) bool { _, ok := m[key]; return ok }
+
+// soundList reports whether the index name of a table is in order and every
+// entry names a record that is there. Whether the record still belongs under
+// that key only the program's own function can tell.
+func soundList(table *bbolt.Bucket, name string, unique bool) bool {
+	list, rows := table.Bucket([]byte("i:"+name)), table.Bucket(rowsBucket)
+	if list == nil {
+		return false
+	}
+	var last []byte
+	c := list.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		rowKey, ok := uniqueRowKey(v)
+		if !unique {
+			_, rowKey, ok = splitNonUnique(k)
+		}
+		if !ok || last != nil && bytes.Compare(k, last) <= 0 {
+			return false
+		}
+		if at, _ := rows.Cursor().Seek(rowKey); !bytes.Equal(at, rowKey) {
+			return false
+		}
+		last = bytes.Clone(k)
+	}
+	return true
 }

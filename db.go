@@ -155,6 +155,7 @@ type DB struct {
 	callsMu   sync.Mutex
 	epoch     [16]byte
 	closed    atomic.Bool
+	unknown   atomic.Pointer[error] // why writes stopped (DB.stopIfUnknown)
 }
 
 // start inspects and completes the file bdb opened and starts the DB over

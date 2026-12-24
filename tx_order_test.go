@@ -227,7 +227,7 @@ func TestPanickingCallbackDoesNotWedge(t *testing.T) {
 	}
 }
 
-func TestCommitAfterSyncFailureDelivers(t *testing.T) {
+func TestWritesStopAfterUnknownCommit(t *testing.T) {
 	f := newFixture(t)
 	db := mustOpen(t, tempPath(t), f.schema, Options{})
 	var log events
@@ -242,9 +242,31 @@ func TestCommitAfterSyncFailureDelivers(t *testing.T) {
 	if got := nextTxID(t, db); got != target+1 {
 		t.Fatalf("next txid after T = %d, want %d: T's meta should be in the file", got, target+1)
 	}
-	within(t, 10*time.Second, "the write after T", func() error { return markedPut(t.Context(), db, f, 3, "C", false, &log) })
-	if got := log.all(); fmt.Sprint(got) != "[A C]" {
-		t.Errorf("callbacks = %v, want [A C]", got)
+	wantStopped(t, db, f, target+1, &log, "[A]")
+}
+
+// wantStopped checks that db writes nothing after a commit of unknown
+// outcome, by Update or Batch, still reads, and delivered only delivered.
+func wantStopped(t *testing.T, db *DB, f *fixture, next uint64, log *events, delivered string) {
+	t.Helper()
+	for _, batch := range []bool{false, true} {
+		var err error
+		within(t, 10*time.Second, "a later write", func() error {
+			err = markedPut(t.Context(), db, f, 3, "C", batch, log)
+			return nil
+		})
+		if !errors.Is(err, ErrCommit) || !errors.Is(err, errSyncInjected) {
+			t.Errorf("a later write (batch %v) = %v, want ErrCommit with the first cause", batch, err)
+		}
+	}
+	if got := nextTxID(t, db); got != next {
+		t.Errorf("next txid = %d, want %d: a later write reached the file", got, next)
+	}
+	if err := db.View(t.Context(), func(*ReadTx) error { return nil }); err != nil {
+		t.Errorf("View = %v, want reads to go on", err)
+	}
+	if got := log.all(); fmt.Sprint(got) != delivered {
+		t.Errorf("callbacks = %v, want %s", got, delivered)
 	}
 }
 
@@ -291,7 +313,7 @@ func batch4(ctx context.Context, db *DB, fn func(i int, tx *Tx) error) []error {
 	return errs
 }
 
-func TestBatchGroupFailureAbandonsOnce(t *testing.T) {
+func TestWritesStopAfterUnknownBatchCommit(t *testing.T) {
 	f := newFixture(t)
 	db := mustOpen(t, tempPath(t), f.schema, Options{})
 	oneGroup(db)
@@ -308,10 +330,8 @@ func TestBatchGroupFailureAbandonsOnce(t *testing.T) {
 		}
 	}
 	var log events
-	within(t, 10*time.Second, "the next write", func() error { return markedPut(t.Context(), db, f, 9, "9", false, &log) })
-	if got := log.all(); fmt.Sprint(got) != "[9]" {
-		t.Errorf("callbacks = %v, want [9]", got)
-	}
+	db.bolt.MaxBatchSize = 1
+	wantStopped(t, db, f, target+1, &log, "[]")
 }
 
 func TestWriteAfterCloseReturnsError(t *testing.T) {

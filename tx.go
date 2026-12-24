@@ -133,8 +133,15 @@ func (db *DB) commit(ctx context.Context, w int64, through func(func(*bbolt.Tx) 
 	}
 	release := sync.OnceFunc(func() { db.writers.Release(w) })
 	defer release()
+	if err := db.stopped(); err != nil {
+		return err
+	}
 	var last *commitSlot
 	err := through(func(btx *bbolt.Tx) error {
+		// A call that waited in bbolt while another one's outcome was lost.
+		if err := db.stopped(); err != nil {
+			return &runError{err: err}
+		}
 		last = db.slot(btx)
 		last.admits = append(last.admits, release)
 		err := fn(btx, last)
@@ -159,7 +166,32 @@ func (db *DB) commit(ctx context.Context, w int64, through func(func(*bbolt.Tx) 
 		return fmt.Errorf("%w: %w", ErrCommit, fe.err)
 	}
 	if err != nil {
+		if last != nil {
+			db.stopIfUnknown(last.txid, err)
+		}
 		return fmt.Errorf("%w: %w", ErrCommit, err)
+	}
+	return nil
+}
+
+// stopIfUnknown ends the DB's writes after a commit of transaction id failed
+// with cause, unless bbolt still serves the transaction before it: then the
+// commit failed before its meta page, and nothing of it is in the file. A
+// meta page that was written, or that bbolt cannot tell about, may be on the
+// disk or not, and a write on top of it could leave a file that is neither.
+func (db *DB) stopIfUnknown(id uint64, cause error) {
+	var served uint64
+	if err := db.bolt.View(func(btx *bbolt.Tx) error { served = txID(btx); return nil }); err == nil && served+1 == id {
+		return
+	}
+	err := fmt.Errorf("%w: an earlier commit's outcome is unknown, so nothing more is written until the file is opened again: %w", ErrCommit, cause)
+	db.unknown.CompareAndSwap(nil, &err)
+}
+
+// stopped is the error of every write after stopIfUnknown, or nil.
+func (db *DB) stopped() error {
+	if err := db.unknown.Load(); err != nil {
+		return *err
 	}
 	return nil
 }

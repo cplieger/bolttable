@@ -27,7 +27,10 @@ var (
 	// syscall.Errno, but bbolt flattens a failure to grow the file to text
 	// (https://github.com/etcd-io/bbolt/blob/v1.5.0/db.go#L1245), so a caller
 	// classing causes by errno falls back to "other" when none matches. A
-	// call on a closed DB answers ErrClosed instead.
+	// call on a closed DB answers ErrClosed instead. After a commit that
+	// failed at or after its meta page, which may be in the file or not,
+	// every later write answers it at once until the file is opened again;
+	// reads go on.
 	ErrCommit = errors.New("bolttable: commit failed")
 	// ErrPublished reports that Backup linked a complete copy at its path,
 	// then failed to remove its temporary name or to fsync the directory.

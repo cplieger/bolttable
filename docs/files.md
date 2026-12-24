@@ -23,6 +23,7 @@ The log lines carry the store's `Name`, and never a stored key or value.
 - A save that was answered with nil is on the disk, whole.
 - A save that was not answered yet is there whole or not at all.
 - An update or a restore leaves the whole old or the whole new file.
+- A full disk refuses a save, a copy, an update or a restore (`ErrCommit`, `ErrNoSpace`) and changes nothing. With room again the next save works by itself. The store opens on a full disk too, as long as it needs no update.
 
 This holds on Linux with a local disk that does what it says when it is asked to sync (ext4, XFS, btrfs, ZFS), and not on network folders. On ext4 with `fast_commit`, see "Known Issues" in bbolt's README.
 

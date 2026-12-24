@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,7 +93,7 @@ func Restore(ctx context.Context, path, from string, s *Schema, o Options) (Repo
 		err = cerr
 	}
 	if err == nil && r.Restore != nil && r.Restore.State != RestoreDone {
-		err = fmt.Errorf("%w: %s", ErrUpgradeBlocked, r.Restore.Problem)
+		err = fmt.Errorf("the copy is not in the store's place: %w", cmp.Or(r.Restore.err, ErrUpgradeBlocked))
 	}
 	return r, err
 }
@@ -304,22 +305,33 @@ func (p *privateDir) note(r *RestoreInfo) error {
 
 // endRestore notes r, or forgets the restore for a nil r, and then removes the
 // copy laid ready: in this order a power cut never makes a restore that was
-// done look like one that failed.
+// done look like one that failed. On a full disk the copy goes first, which
+// may be what fills it; a note that has no room even then is left out, since a
+// full disk must not keep the store from opening.
 func (p *privateDir) endRestore(r *RestoreInfo) error {
 	if r != nil {
-		if err := p.note(r); err != nil {
-			return err
+		err := p.note(r)
+		if diskFull(err) {
+			if err = p.remove(restoreData); err == nil && p.note(r) != nil {
+				r = nil
+			}
 		}
-	} else {
-		if err := p.root.Remove(restoreNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fileError(fileCopy, p.root.path(restoreNote), err)
-		}
-		if err := syncDir(p.root); err != nil {
+		if err != nil {
 			return err
 		}
 	}
-	if err := p.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fileError(fileCopy, p.root.path(restoreData), err)
+	if r == nil {
+		if err := p.remove(restoreNote); err != nil {
+			return err
+		}
+	}
+	return p.remove(restoreData)
+}
+
+// remove removes the file name of p, if it is there, durably.
+func (p *privateDir) remove(name string) error {
+	if err := p.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fileError(fileCopy, p.root.path(name), err)
 	}
 	return syncDir(p.root)
 }
@@ -336,8 +348,8 @@ func (op *opening) waitingRestore() (*RestoreInfo, error) {
 		return nil, nil //nolint:nilnil // nothing to apply
 	}
 	if r == nil || r.State != RestoreWaiting {
-		if err := op.priv.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) { // a power cut left it
-			return nil, fileError(fileCopy, op.priv.root.path(restoreData), err)
+		if _, err := op.priv.root.Lstat(restoreData); err == nil { // a power cut left it
+			return nil, op.priv.remove(restoreData)
 		}
 		return nil, nil //nolint:nilnil // nothing waits
 	}
@@ -368,7 +380,7 @@ func (op *opening) restored(r *RestoreInfo) error {
 	}
 	r.State, r.Ended = RestoreDone, time.Now().UTC().Truncate(time.Second)
 	if err != nil {
-		r.State, r.Problem = RestoreFailed, err.Error()
+		r.State, r.Problem, r.err = RestoreFailed, err.Error(), err
 	}
 	if nerr := op.priv.endRestore(r); nerr != nil {
 		return errors.Join(err, nerr)

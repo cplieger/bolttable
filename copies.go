@@ -22,6 +22,9 @@ type SpaceError struct {
 
 // Error prints Op, Dir, Need and Free only.
 func (e *SpaceError) Error() string {
+	if e.Need == 0 {
+		return fmt.Sprintf("%s in %s: %s, free %d bytes", ErrNoSpace.Error(), e.Dir, e.Op, e.Free)
+	}
 	return fmt.Sprintf("%s in %s: %s needs %d bytes, free %d", ErrNoSpace.Error(), e.Dir, e.Op, e.Need, e.Free)
 }
 

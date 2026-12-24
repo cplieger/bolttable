@@ -135,7 +135,7 @@ func (db *DB) inNewFile(root dirRoot, name string, fn func(e *bbolt.DB) (stuck b
 	}
 	e, err := startEngine(f, false, db.writer.logger)
 	if err != nil {
-		return err
+		return outOfSpace(err, "copy", root, 0)
 	}
 	stuck, err := fn(e)
 	if stuck {

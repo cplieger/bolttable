@@ -79,4 +79,5 @@ type RestoreInfo struct {
 	Placed  time.Time    `json:"placed"`         // when it was laid ready
 	Ended   time.Time    `json:"ended,omitzero"` // when it was done or failed
 	Problem string       `json:"problem,omitempty"`
+	err     error        // why it failed, for Restore
 }

@@ -1,11 +1,12 @@
 # Simulates power cuts in the middle of an update and a restore, from the
-# recorded writes of real ones (internal/powercut).
-name: Power cuts
+# recorded writes of real ones (internal/powercut), and fills the disk under a
+# store at work (internal/fulldisk).
+name: Power cuts and full disks
 
 on:
   pull_request:
     branches: [dev]
-    paths: ["*.go", "!*_test.go", "internal/powercut/**", go.mod, .github/workflows/powercut.yaml]
+    paths: ["*.go", "!*_test.go", "internal/powercut/**", "internal/fulldisk/**", go.mod, .github/workflows/powercut.yaml]
   schedule:
     - cron: "23 3 * * 1"
   workflow_dispatch:
@@ -33,3 +34,7 @@ jobs:
       - run: /tmp/powercut -cuts 2000
       - name: The test finds broken stores when the syncs of files are missing
         run: /tmp/powercut -cuts 200 -without-file-syncs > /dev/null
+      - name: A full disk loses nothing
+        run: |
+          sudo mkdir /mnt/small && sudo mount -t tmpfs -o size=64M,mode=1777 none /mnt/small
+          go run ./internal/fulldisk /mnt/small

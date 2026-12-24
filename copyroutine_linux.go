@@ -35,7 +35,7 @@ func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 // outOfSpace answers err as a *SpaceError when the disk or a quota is full,
 // with the free space of dir read again, else as itself.
 func outOfSpace(err error, what string, dir dirRoot, need int64) error {
-	if _, ok := errors.AsType[*SpaceError](err); ok || !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
+	if _, ok := errors.AsType[*SpaceError](err); ok || !diskFull(err) {
 		return err
 	}
 	se := &SpaceError{Err: err, Op: what, Dir: dir.path("."), Need: need}
@@ -43,6 +43,10 @@ func outOfSpace(err error, what string, dir dirRoot, need int64) error {
 		se.Free = free
 	}
 	return se
+}
+
+func diskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
 
 // copyWriter writes a copy in transactions of at most copyCommitBytes.

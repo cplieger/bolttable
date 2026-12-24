@@ -85,6 +85,7 @@ The declarations may stand at the top of a package, as here. `Open` ends them; o
 - Copies, restore and going back after a bad update: [Copies](docs/copies.md).
 - The app's settings in the same file, with history and secrets: [Settings](docs/settings.md).
 - What to do about a damaged file: [When the file is damaged](docs/damage.md).
+- Lists by date, pages, records that end, small programs: [Recipes](docs/recipes.md).
 - Which files lie beside the store, and what a power cut can do: [Files](docs/files.md).
 
 ## Errors

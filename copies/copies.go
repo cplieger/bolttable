@@ -1,0 +1,398 @@
+// Package copies keeps dated copies of an app's store files, and of files the
+// app adds, in one folder.
+//
+// Each copy is a folder named by its time in UTC, such as 20261224T163000Z. It
+// holds a bolttable copy of every store and copy.json, which is written last:
+// a folder without it is not a copy. The files are not encrypted; the folder
+// and what is in it are for their owner alone where the disk knows owners.
+package copies
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cplieger/bolttable/v2"
+)
+
+const (
+	layout  = "20060102T150405Z"
+	unready = ".part"
+	note    = "copy.json"
+)
+
+// Store is one store file of the app.
+type Store struct {
+	DB   *bolttable.DB
+	Name string // the file's name in a copy, such as "app.db"
+	// ByCommand keeps Place from restoring it: it comes back only by a command
+	// on the server (bolttable.Restore), as accounts do.
+	ByCommand bool
+}
+
+// Set is the copies of one app. Its methods are safe for concurrent use.
+type Set struct {
+	App     string // the app's name; copies of another app in the same folder are left alone
+	Version string // the app's version, for the list
+	Folder  string // made when it is missing
+	Stores  []Store
+	// Files adds files of the app to a copy before it counts as complete; it
+	// writes them into dir, which holds nothing else yet. May be nil.
+	Files func(ctx context.Context, dir string) error
+	// Days is how many days with a copy are kept, the newest copy of each and
+	// every one of the last 24 hours; 7 when 0.
+	Days int
+
+	mu      sync.Mutex // one Make at a time
+	stateMu sync.Mutex
+	failed  *Failure
+}
+
+// Copy is one complete copy.
+type Copy struct {
+	Name    string    `json:"name"` // its folder's name
+	App     string    `json:"app"`
+	Version string    `json:"version"`
+	Made    time.Time `json:"made"`
+	Files   []File    `json:"files"`
+}
+
+// File is one file of a copy.
+type File struct {
+	Name   string              `json:"name"`
+	Size   int64               `json:"size"`
+	SHA256 string              `json:"sha256"`
+	Store  *bolttable.Contents `json:"store,omitempty"` // what is in a store's copy
+}
+
+// Failure is a Make that failed.
+type Failure struct {
+	At  time.Time
+	Err error
+}
+
+// Failed answers the last Make when it failed, nil when it did not or none
+// has run in this process.
+func (s *Set) Failed() *Failure {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.failed
+}
+
+// Make makes a copy and then removes those past Days. A copy that failed
+// leaves nothing and removes nothing.
+func (s *Set) Make(ctx context.Context) (Copy, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.write(ctx)
+	if err == nil {
+		err = s.tidy(c.Made)
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.failed = nil
+	if err != nil {
+		s.failed = &Failure{At: time.Now(), Err: err}
+	}
+	return c, err
+}
+
+func (s *Set) write(ctx context.Context) (c Copy, err error) {
+	if err := os.MkdirAll(s.Folder, 0o700); err != nil {
+		return c, err
+	}
+	made := time.Now().UTC().Truncate(time.Second)
+	c = Copy{Name: made.Format(layout), App: s.App, Version: s.Version, Made: made}
+	final := filepath.Join(s.Folder, c.Name)
+	if _, err := os.Lstat(final); err == nil {
+		return c, &fs.PathError{Op: "copy", Path: final, Err: fs.ErrExist}
+	}
+	dir := final + unready
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return c, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}
+	}()
+	if s.Files != nil {
+		if err := s.Files(ctx, dir); err != nil {
+			return c, fmt.Errorf("the app's own files: %w", err)
+		}
+	}
+	if err := s.own(dir, &c); err != nil {
+		return c, err
+	}
+	for _, st := range s.Stores {
+		in, err := st.DB.CopyTo(ctx, filepath.Join(dir, st.Name))
+		if err != nil {
+			return c, err
+		}
+		f, err := fileOf(dir, st.Name)
+		if err != nil {
+			return c, err
+		}
+		f.Store = &in
+		c.Files = append(c.Files, f)
+	}
+	if err := writeNote(dir, &c); err != nil {
+		return c, err
+	}
+	if err := os.Rename(dir, final); err != nil {
+		return c, err
+	}
+	return c, syncDir(s.Folder)
+}
+
+// own lists and syncs the files the app wrote into dir.
+func (s *Set) own(dir string, c *Copy) error {
+	return filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			return syncDir(path)
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if !e.Type().IsRegular() || name == note || slices.ContainsFunc(s.Stores, func(st Store) bool { return st.Name == name }) {
+			return fmt.Errorf("the app's own files: %s cannot be in a copy", name)
+		}
+		f, err := fileOf(dir, name)
+		c.Files = append(c.Files, f)
+		return err
+	})
+}
+
+// fileOf reads and syncs the file name of dir.
+func fileOf(dir, name string) (File, error) {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return File{}, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err == nil {
+		err = f.Sync()
+	}
+	return File{Name: name, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, err
+}
+
+func writeNote(dir string, c *Copy) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, note), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(b, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// List answers the app's complete copies, the newest first. A folder that is
+// no copy of this app is passed over; a missing Folder holds none.
+func (s *Set) List() ([]Copy, error) {
+	entries, err := os.ReadDir(s.Folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Copy
+	for _, e := range entries {
+		if c, ok := s.read(e.Name()); ok {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b Copy) int { return cmp.Compare(b.Name, a.Name) })
+	return out, nil
+}
+
+// read answers the copy name when it is a complete one of this app.
+func (s *Set) read(name string) (Copy, bool) {
+	at, err := time.Parse(layout, name)
+	if err != nil {
+		return Copy{}, false
+	}
+	b, err := os.ReadFile(filepath.Join(s.Folder, name, note))
+	var c Copy
+	if err != nil || json.Unmarshal(b, &c) != nil || c.App != s.App || c.Name != name || !c.Made.Equal(at) {
+		return Copy{}, false
+	}
+	for _, f := range c.Files {
+		if !filepath.IsLocal(f.Name) {
+			return Copy{}, false
+		}
+	}
+	return c, true
+}
+
+// Path answers the folder of the copy name, which List names.
+func (s *Set) Path(name string) string { return filepath.Join(s.Folder, name) }
+
+// Check reads the copy name whole and compares it with what it was when it
+// was made: every file's checksum, and every page and record of the stores.
+func (s *Set) Check(ctx context.Context, name string) (Copy, error) {
+	c, ok := s.read(name)
+	if !ok {
+		return Copy{}, &fs.PathError{Op: "check", Path: s.Path(name), Err: errors.New("no complete copy of " + s.App)}
+	}
+	for _, f := range c.Files {
+		if err := ctx.Err(); err != nil {
+			return c, err
+		}
+		got, err := fileOf(s.Path(name), f.Name)
+		if err != nil {
+			return c, err
+		}
+		if got.SHA256 != f.SHA256 {
+			return c, &fs.PathError{Op: "check", Path: filepath.Join(s.Path(name), f.Name), Err: errors.New("is not what it was when the copy was made")}
+		}
+		if f.Store == nil {
+			continue
+		}
+		in, err := bolttable.Look(ctx, filepath.Join(s.Path(name), f.Name))
+		if err != nil {
+			return c, err
+		}
+		if n := in.Damaged(); n > 0 {
+			return c, &fs.PathError{Op: "check", Path: filepath.Join(s.Path(name), f.Name), Err: fmt.Errorf("%d damaged records", n)}
+		}
+	}
+	return c, nil
+}
+
+// Place checks the copy name and lays its stores ready, those marked
+// ByCommand left out. The app then ends and starts again, which applies them
+// (bolttable.DB.PlaceRestore), and finds the copy's folder for its own files
+// beside Report.Restore.From.
+func (s *Set) Place(ctx context.Context, name string) (Copy, error) {
+	c, err := s.Check(ctx, name)
+	if err != nil {
+		return c, err
+	}
+	placed := false
+	for _, st := range s.Stores {
+		if st.ByCommand {
+			continue
+		}
+		if _, err := st.DB.PlaceRestore(ctx, filepath.Join(s.Path(name), st.Name)); err != nil {
+			_, cerr := s.TakeBack()
+			return c, errors.Join(err, cerr)
+		}
+		placed = true
+	}
+	if !placed {
+		return c, errors.New("copies: no store of this app is restored while it runs")
+	}
+	return c, nil
+}
+
+// TakeBack takes back what Place laid ready, and answers whether anything was.
+func (s *Set) TakeBack() (bool, error) {
+	var errs []error
+	was := false
+	for _, st := range s.Stores {
+		one, err := st.DB.CancelRestore()
+		was, errs = was || one, append(errs, err)
+	}
+	return was, errors.Join(errs...)
+}
+
+// tidy removes the copies past Days and what a killed Make left.
+func (s *Set) tidy(now time.Time) error {
+	all, err := s.List()
+	if err != nil {
+		return err
+	}
+	days := map[string]bool{}
+	for _, c := range all {
+		day := c.Made.Local().Format(time.DateOnly)
+		if now.Sub(c.Made) < 24*time.Hour || !days[day] && len(days) < cmp.Or(s.Days, 7) {
+			days[day] = true
+			continue
+		}
+		if err := s.remove(c); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(s.Folder)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		stamp, ok := strings.CutSuffix(e.Name(), unready)
+		if at, perr := time.Parse(layout, stamp); ok && perr == nil && e.IsDir() && now.Sub(at) > 24*time.Hour {
+			if err := os.RemoveAll(s.Path(e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// remove removes the files c lists and its folders. A file somebody else put
+// there stays, and its folder with it.
+func (s *Set) remove(c Copy) error {
+	dir := s.Path(c.Name)
+	folders := map[string]bool{}
+	for _, f := range c.Files {
+		if err := os.Remove(filepath.Join(dir, f.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		for d := filepath.Dir(f.Name); d != "."; d = filepath.Dir(d) {
+			folders[d] = true
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, note)); err != nil {
+		return err
+	}
+	inner := make([]string, 0, len(folders))
+	for d := range folders {
+		inner = append(inner, d)
+	}
+	slices.SortFunc(inner, func(a, b string) int { return len(b) - len(a) })
+	for _, d := range append(inner, ".") {
+		_ = os.Remove(filepath.Join(dir, d)) // one that still holds something stays
+	}
+	return nil
+}

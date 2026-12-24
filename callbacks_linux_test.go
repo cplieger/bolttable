@@ -771,7 +771,7 @@ func TestPendingRemovedForCascades(t *testing.T) {
 	}
 	for i, w := range want {
 		r := removed[i]
-		if r.Table != w.table || string(r.Key) != string(w.key) || string(r.Old) != fmt.Sprintf(`{"n":%d}`, w.n) || r.Cause != bolttable.RemovedByCascade || r.Root != "app.parents" || r.Header {
+		if r.Table != w.table || string(r.Key) != string(w.key) || string(r.Old) != fmt.Sprintf(`{"n":%d}`, w.n) || r.Cause != bolttable.RemovedByCascade || r.Root != "app.parents" {
 			t.Errorf("Removed[%d] = %+v, want %s %x holding n %d, by cascade from app.parents", i, r, w.table, w.key, w.n)
 		}
 	}
@@ -785,11 +785,6 @@ func TestPendingRemovedForCascades(t *testing.T) {
 	}
 	if _, _, err := grand.DecodeRemoved(removed[0]); !errors.Is(err, bolttable.ErrMisuse) {
 		t.Errorf("DecodeRemoved of another table's Removed = %v, want ErrMisuse", err)
-	}
-	header := removed[0]
-	header.Header = true
-	if _, _, err := kids.DecodeRemoved(header); !errors.Is(err, bolttable.ErrMisuse) {
-		t.Errorf("DecodeRemoved of a header = %v, want ErrMisuse", err)
 	}
 	bad := removed[0]
 	bad.Old = []byte("{not json")

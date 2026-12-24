@@ -701,7 +701,7 @@ func (w *rowWrite) record() {
 		r.touch(w.d.subject(w.key))
 	}
 	if w.root != nil && r.removals {
-		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old), Cause: RemovedByCascade, Root: w.root.qualified()})
+		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old[min(recordSum, len(w.old)):]), Cause: RemovedByCascade, Root: w.root.qualified()})
 	}
 }
 

@@ -38,7 +38,7 @@ type Removed struct {
 	Cause RemoveCause
 	Root  string // the qualified table name of the delete or sweep root
 	Key   []byte // the stored key bytes
-	Old   []byte // the stored value bytes, checksum included; DecodeRemoved reads them
+	Old   []byte // the encoded value
 }
 
 // DecodeRemoved decodes r into a fresh key and value. A Removed of
@@ -57,7 +57,7 @@ func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocriti
 	if err != nil {
 		return zero, nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptRowKey}
 	}
-	v, err := d.value(r.Key, r.Old, false)
+	v, err := d.decode(bytes.Clone(r.Old))
 	if err != nil {
 		return zero, nil, d.undecodable(r.Key, "")
 	}

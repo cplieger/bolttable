@@ -156,7 +156,7 @@ func init() {
 		storedBytesCase{"an update refused for a member no type holds", func(t *testing.T, marker string, _ *slog.Logger) error {
 			path := oldLocks(t, false, map[string]string{marker: "x"})
 			writeEngine(t, path, func(tx *bbolt.Tx) error {
-				return tx.Bucket([]byte("app")).Bucket([]byte("app.locks")).Bucket([]byte("r")).Put(itemPrefix(marker), []byte(`{"note":"`+marker+`","`+marker+`":"`+marker+`"}`))
+				return tx.Bucket([]byte("app")).Bucket([]byte("app.locks")).Bucket([]byte("r")).Put(itemPrefix(marker), bolttable.SealRecord("app.locks", itemPrefix(marker), []byte(`{"note":"`+marker+`","`+marker+`":"`+marker+`"}`)))
 			})
 			_, err := openLocks(t, path, lockCase{form: 2})
 			if err == nil {
@@ -291,3 +291,6 @@ func TestClearableGroupIsEmptiedUntilFilled(t *testing.T) {
 	s, _, _ = declare("b")
 	wantReport("the open after Filled", openSchema(t, path, s), nil, nil)
 }
+
+// itemPrefix and itemOwns key an item's blob by the item's own key.
+func itemPrefix(k string) []byte { return bolttable.StringKey{}.AppendKey(nil, k) }

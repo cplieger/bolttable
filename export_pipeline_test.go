@@ -79,7 +79,7 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.readDerived(v, false)
+		val, err := d.value(k, v, false)
 		if err != nil {
 			return err
 		}
@@ -131,7 +131,7 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 		if err != nil {
 			return err
 		}
-		val, err := d.readDerived(v, false)
+		val, err := d.value(k, v, false)
 		if err != nil {
 			return err
 		}
@@ -169,12 +169,16 @@ func checkIndex(tb *bbolt.Bucket, d *tableDef, ix *indexDef) error {
 // StoredEntry is one stored index entry as the file holds it.
 type StoredEntry struct{ Key, Value []byte }
 
-// StoredRow answers the bytes stored at the encoded key in t's rows
-// bucket, copied, and whether a row is stored there.
+// StoredRow answers the encoded record stored at the encoded key in t's rows
+// bucket, copied and without its checksum, and whether a row is stored
+// there. A record whose checksum fails is answered as stored.
 func StoredRow(r *ReadTx, t TableRef, key []byte) ([]byte, bool) {
 	k, v := tableBucket(r.tx, t.table()).Bucket(rowsBucket).Cursor().Seek(key)
 	if !bytes.Equal(k, key) || k == nil {
 		return nil, false
+	}
+	if b, err := t.table().unseal(k, v); err == nil {
+		v = b
 	}
 	return append([]byte{}, v...), true
 }
@@ -201,10 +205,10 @@ func DeleteIndexEntry[K, V any](tx *Tx, ix *Index[K, V], key []byte) error {
 	return tableBucket(tx.read.tx, ix.def.table).Bucket(ix.def.bucket).Delete(key)
 }
 
-// PutRawRow writes value at the encoded key in t's rows bucket.
+// PutRawRow writes value, sealed, at the encoded key in t's rows bucket.
 func PutRawRow(tx *Tx, t TableRef, key, value []byte) error {
 	tx.phys.writes++
-	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, value)
+	return tableBucket(tx.read.tx, t.table()).Bucket(rowsBucket).Put(key, t.table().seal(key, value))
 }
 
 // DeleteTableBucket removes the bucket name ("r", or an index's

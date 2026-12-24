@@ -117,7 +117,7 @@ func putRows(t *testing.T, path, ns, id string, rows map[uint64]string) {
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte(ns)).Bucket([]byte(id)).Bucket([]byte("r"))
 		for _, k := range slices.Sorted(maps.Keys(rows)) {
-			if err := b.Put(u64(k), []byte(rows[k])); err != nil {
+			if err := b.Put(u64(k), bolttable.SealRecord(id, u64(k), []byte(rows[k]))); err != nil {
 				return err
 			}
 		}

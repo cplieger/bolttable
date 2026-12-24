@@ -21,7 +21,7 @@ func (r *ReadTx) Context() context.Context { return r.ctx }
 // code: what it marks, of which open and file, and whether it is a Batch
 // member's run. A marker is found by value, so a derived context keeps
 // it, and prev is the marker the context already held, from a transaction
-// of another file. open is never nil
+// of another file.
 type marker struct {
 	open  *handle
 	prev  *marker

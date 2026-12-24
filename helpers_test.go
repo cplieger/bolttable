@@ -175,14 +175,13 @@ func newRecorder() (*recorder, *slog.Logger) {
 }
 
 // setDefaultLogger makes l the process's default logger until the test
-// ends and answers the one it replaced. The default is process-wide, so
+// ends. The default is process-wide, so
 // no test that sets or reads it may run with t.Parallel.
-func setDefaultLogger(t *testing.T, l *slog.Logger) (prev *slog.Logger) {
+func setDefaultLogger(t *testing.T, l *slog.Logger) {
 	t.Helper()
-	prev = slog.Default()
+	prev := slog.Default()
 	slog.SetDefault(l)
 	t.Cleanup(func() { slog.SetDefault(prev) })
-	return prev
 }
 
 // childEnv names the action a re-executed test binary runs instead of its

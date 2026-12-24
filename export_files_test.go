@@ -54,9 +54,9 @@ func ReadLayout(r io.ReaderAt, size int64) ([]byte, bool, error) {
 	return c.layout()
 }
 
-// LibraryBucket, FingerprintKeyName and LayoutKeyName name the library
-// bucket and two of its records.
-var LibraryBucket, FingerprintKeyName, LayoutKeyName = libraryBucket, fpKeyName, layoutKeyName
+// LibraryBucket and LayoutKeyName name the library bucket and its layout
+// record.
+var LibraryBucket, LayoutKeyName = libraryBucket, layoutKeyName
 
 // DescriptorMembers answers each member's path of d with its kind.
 func DescriptorMembers(d Descriptor) map[string]string { return d.members }

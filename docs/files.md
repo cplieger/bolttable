@@ -3,7 +3,7 @@
 For a store at `/data/shop.db`:
 
 | Path | What it is | Who removes it |
-|---|---|---|
+| --- | --- | --- |
 | `/data/shop.db` | the store | nobody |
 | `/data/shop.db.lock` | its lock; always empty | nobody. Do not remove it while a program runs |
 | `/data/.shop.db.bolttable/copies/old-<n>` | the store from before an update | the library: the newest stays, two more for seven days |

@@ -45,14 +45,14 @@ func faulted(t *testing.T, err error) {
 
 // faultSchema is the tests' store schema with its table app.users;
 // widened adds app.extra, an upgrade.
-func faultSchema(t *testing.T, widened bool) (*bolttable.Schema, *bolttable.Table[uint64, row]) {
+func faultSchema(t *testing.T, widened bool) *bolttable.Schema {
 	t.Helper()
-	s, users := storeTables(t)
+	s, _ := storeTables(t)
 	if widened {
 		more := mustNamespace(t, s, "more", bolttable.NamespaceOptions{ID: "app.more"})
 		bolttable.Must(bolttable.DefineTable(more, "extra", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.extra"}))
 	}
-	return s, users
+	return s
 }
 
 func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
@@ -86,7 +86,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 	})
 	t.Run("the upgrade's commit", func(t *testing.T) {
 		path := newStore(t)
-		wide, _ := faultSchema(t, true)
+		wide := faultSchema(t, true)
 		restore := bolttable.SetCopyCommitHook(func(int) error { memoryFault(); return nil })
 		t.Cleanup(restore)
 		_, err := bolttable.Open(t.Context(), path, wide, storeOptions())
@@ -95,7 +95,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 			t.Errorf("a faulted upgrade = %v, want ErrUpgrade over the fault", err)
 		}
 		restore()
-		narrow, _ := faultSchema(t, false)
+		narrow := faultSchema(t, false)
 		closeDB(t, openSchema(t, path, narrow))
 	})
 }

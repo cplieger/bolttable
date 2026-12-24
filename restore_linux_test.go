@@ -176,7 +176,7 @@ func TestCopyRestoreGoBack(t *testing.T) {
 	want("no going back while it runs", err != nil, err)
 	v2.close()
 	g := bolttable.Must(bolttable.GoBack(ctx, path, nil))
-	r = a.open()
+	a.open()
 	want("gone back, the old program runs", a.count(a.notes) == 5 && a.hook == 1, g)
 	a.close()
 	want("an old copy in the new program", bolttable.Must(bolttable.Restore(ctx, path, cp, v2.s, v2.o)).Restore.State == bolttable.RestoreDone && v2.hook == 1)

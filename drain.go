@@ -22,8 +22,6 @@ type holder struct {
 // The kinds of holder.
 const (
 	holdView     = "View"
-	holdUpdate   = "Update"
-	holdBatch    = "Batch"
 	holdCopy     = "copy"
 	holdDelivery = "commit callback"
 	holdLibrary  = "the library"

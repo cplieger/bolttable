@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"hash/crc32"
+	"slices"
 )
 
 // recordSum is the length of the checksum a stored record starts with.
@@ -21,8 +22,7 @@ func sumOf(id string, key, value []byte) uint32 {
 
 // sealed is value as it is stored at key in the table id.
 func sealed(id string, key, value []byte) []byte {
-	b := binary.BigEndian.AppendUint32(make([]byte, 0, recordSum+len(value)), sumOf(id, key, value))
-	return append(b, value...)
+	return slices.Concat(binary.BigEndian.AppendUint32(nil, sumOf(id, key, value)), value)
 }
 
 // unsealed answers the value in stored, a part of it, when it is what was

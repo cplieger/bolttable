@@ -61,10 +61,10 @@ The declarations may stand at the top of a package, as here. `Open` ends them; o
 
 ## What there is
 
-**Declare**
+### Declare
 
-| | |
-|---|---|
+| Name | What it is |
+| --- | --- |
 | `Schema.Namespace` | a group of tables. `Clearable` says its records can be fetched again, so an update may empty it; `NotCopied` keeps them out of copies |
 | `DefineTable` | a table with a key and a value. Keys: `Uint64Key`, `Int64Key`, `StringKey`, `BytesKey`, or several parts with `OrderedKey` and package `ordkey`. Values: `JSON`, or a `Codec` of your own |
 | `DefineIndex` | a list in another order, unique or not. The function names the keys of a record |
@@ -73,13 +73,13 @@ The declarations may stand at the top of a package, as here. `Open` ends them; o
 | `DefineEnd` | when a record ends by itself, and what goes with it |
 | `DefineStep`, `DefineMerge` | how records of an earlier version become today's: [Updates](docs/updates.md) |
 
-**Read and write**
+### Read and write
 
 - `DB.View` reads one moment of the store. `DB.Update` writes one save; reads inside it go through `tx.Read()`. `DB.Batch` does the same for many small saves at once, which then share one trip to the disk; its function may run twice.
 - `Table`: `Get`, `Scan`, `Put`, `Insert` (only a new key), `UpdateExisting`, `Delete`, `NextID`, `KeepNewest`. `Index`: `Lookup`, `Scan`, `Row`, `DeleteBefore`. A `Range` walks from a key on, forwards or backwards.
 - `Options.OnCommit` hears after each save which records it changed; `Table.ParseKey` reads their keys. `Tx.AfterCommit` runs something once this save is on the disk.
 
-**Keep it safe**
+### Keep it safe
 
 - `Report` says after `Open` what happened: new, updated, restored, emptied.
 - Copies, restore and going back after a bad update: [Copies](docs/copies.md).
@@ -93,7 +93,7 @@ The declarations may stand at the top of a package, as here. `Open` ends them; o
 A failed call names what is wrong in its text and matches one of the package's errors with `errors.Is`. These ask for something:
 
 | Error | What to do |
-|---|---|
+| --- | --- |
 | `ErrConflict`, `ErrExists`, `ErrNotFound` | an answer for the person: nothing was written, and the transaction may go on |
 | `ErrCommit` | nothing was written; a full disk heals by itself |
 | `ErrCommitUnknown`, then `ErrWriteFenced` | the disk failed at the last step. End the program and let it start again: only a new `Open` knows what is stored. Tell the caller "not sure", never "failed" |

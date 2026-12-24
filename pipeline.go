@@ -12,8 +12,7 @@ import (
 type keyPath int
 
 const (
-	keyParse  keyPath = iota // ParseKey of the owned encoded key
-	keyFast                  // the caller's k: Uint64Key, StringKey and Int64Key parse their encoding to an equal key
+	keyFast   keyPath = iota // the caller's k: Uint64Key, StringKey and Int64Key parse their encoding to an equal key
 	keyBytes                 // BytesKey: the owned encoded key is k
 	keyCopied                // an encoder app code writes into (an app codec, OrderedKey): ParseKey, after encoding copies its result
 )

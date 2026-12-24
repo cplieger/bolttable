@@ -138,8 +138,6 @@ const (
 	corruptRecord        = "library record does not decode"
 	corruptMissing       = "recorded structure is missing"
 	corruptManifest      = "table description is missing or does not decode"
-	corruptDerived       = "derived structure disagrees with its rows"
-	corruptPage          = "page check failed"
 )
 
 // The kinds of declared function.

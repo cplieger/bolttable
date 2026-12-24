@@ -694,7 +694,7 @@ func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.B
 	if unfit > 0 {
 		return fmt.Errorf("%w: table %s: the step from form %d cannot read %s%s", ErrUpgradeBlocked, d.qualified(), steps[0].from, plural(unfit, "whole record"), s.misfit(d, steps[0]))
 	}
-	return s.merged(d, list, emit)
+	return merged(d, list, emit)
 }
 
 // misfit says which field the type a step reads lacks, told from the file's
@@ -712,7 +712,7 @@ func (s *secondFile) misfit(d *tableDef, from *formStep) string {
 	return ""
 }
 
-func (s *secondFile) merged(d *tableDef, list *sorter, emit func(key, value []byte) error) error {
+func merged(d *tableDef, list *sorter, emit func(key, value []byte) error) error {
 	var key, value []byte
 	repeated := 0
 	err := list.merge(func(k, v []byte) error {

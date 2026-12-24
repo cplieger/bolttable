@@ -141,7 +141,7 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 			return nil, fmt.Errorf("%w: table %s is stored in form %d, this build knows it up to form %d; use the newer build, or go back to the file from before its update",
 				ErrNewerBuild, d.qualified(), f.Form, d.form)
 		}
-		why := ""
+		var why string
 		if f.Form < d.form {
 			steps, missing := d.chain(f.Form)
 			if missing == 0 {

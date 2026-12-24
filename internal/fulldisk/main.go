@@ -22,10 +22,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type A struct {
+type before struct {
 	Text string `json:"text"`
 }
-type B struct {
+type after struct {
 	Words string `json:"words"`
 }
 
@@ -54,10 +54,10 @@ func declare[V any](form int, list func(*V) string) *app[V] {
 	a.o = bolttable.Options{Name: "full", Logger: quiet}
 	return a
 }
-func v1() *app[A] { return declare[A](1, func(a *A) string { return a.Text[:20] }) }
-func v2() *app[B] {
-	b := declare[B](2, func(b *B) string { return b.Words[:20] })
-	if err := bolttable.DefineStep(b.t, 1, bolttable.Uint64Key{}, bolttable.JSON[A](), func(k uint64, a *A) (uint64, *B, error) { return k, &B{a.Text}, nil }); err != nil {
+func v1() *app[before] { return declare[before](1, func(a *before) string { return a.Text[:20] }) }
+func v2() *app[after] {
+	b := declare[after](2, func(b *after) string { return b.Words[:20] })
+	if err := bolttable.DefineStep(b.t, 1, bolttable.Uint64Key{}, bolttable.JSON[before](), func(k uint64, a *before) (uint64, *after, error) { return k, &after{a.Text}, nil }); err != nil {
 		panic(err)
 	}
 	return b
@@ -85,7 +85,9 @@ func fill(rest int64) {
 		panic(err)
 	}
 	_, _ = f.Write(make([]byte, n)) // until nothing more fits
-	f.Close()
+	if err := f.Close(); err != nil && !errors.Is(err, unix.ENOSPC) {
+		panic(err)
+	}
 }
 func empty() { os.Remove(filepath.Join(disk, "ballast")) }
 func sum(p string) string {
@@ -150,7 +152,7 @@ func run() int { //nolint:gocognit,gocyclo // one pass whose steps stand in the 
 	for from := uint64(1); from <= records; from += 2000 {
 		if err := db.Update(ctx, func(tx *bolttable.Tx) error {
 			for i := from; i < from+2000; i++ {
-				if err := a.t.Put(tx, i, &A{text(i)}); err != nil {
+				if err := a.t.Put(tx, i, &before{text(i)}); err != nil {
 					return err
 				}
 			}
@@ -215,7 +217,7 @@ func run() int { //nolint:gocognit,gocyclo // one pass whose steps stand in the 
 			return nil
 		}, false},
 		{"new key", func(p string) error {
-			return bolttable.Rewrite(ctx, p, a.s, a.o, func(_ context.Context, tx *bolttable.Tx) error { return a.t.Put(tx, 1, &A{text(1)}) })
+			return bolttable.Rewrite(ctx, p, a.s, a.o, func(_ context.Context, tx *bolttable.Tx) error { return a.t.Put(tx, 1, &before{text(1)}) })
 		}, false},
 	}
 	for _, j := range jobs {
@@ -297,7 +299,7 @@ func run() int { //nolint:gocognit,gocyclo // one pass whose steps stand in the 
 		err := db.Update(ctx, func(tx *bolttable.Tx) error {
 			for range 40 {
 				id++
-				if err := a.t.Put(tx, id, &A{text(id)}); err != nil {
+				if err := a.t.Put(tx, id, &before{text(id)}); err != nil {
 					return err
 				}
 			}
@@ -338,7 +340,7 @@ func run() int { //nolint:gocognit,gocyclo // one pass whose steps stand in the 
 	db = bolttable.Must(bolttable.Open(ctx, p, a.s, a.o))
 	n := 0
 	err := db.View(ctx, func(r *bolttable.ReadTx) error {
-		return a.t.Scan(r, bolttable.Range{}, func(id uint64, _ *A) (bool, error) {
+		return a.t.Scan(r, bolttable.Range{}, func(id uint64, _ *before) (bool, error) {
 			n++
 			if !stored[id] {
 				bad("record %d of a failed save is there", id)

@@ -482,16 +482,15 @@ func checkFile(f *os.File) (*checkedPages, error) {
 
 // checkReadOnly takes the shared engine lock on f and validates its pages
 // and layout.
-func checkReadOnly(ctx context.Context, f *os.File) (*checkedPages, error) {
+func checkReadOnly(ctx context.Context, f *os.File) error {
 	if err := lockData(f, false); err != nil {
-		return nil, err
+		return err
 	}
 	if err := step(ctx, "data-file"); err != nil {
-		return nil, err
+		return err
 	}
-	pages, err := validate(f)
-	if err != nil {
-		return nil, err
+	if _, err := validate(f); err != nil {
+		return err
 	}
-	return pages, step(ctx, "pages")
+	return step(ctx, "pages")
 }

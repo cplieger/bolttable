@@ -19,13 +19,13 @@ func init() {
 		storedBytesCase{name: "Scan of an undecodable marked row", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := newFixture(t)
 			plantRow(t, f.db, f.users, u64(1), []byte(`{"name":`+marker))
-			_, err := scanUsers(t, f, bolttable.Range{})
+			err := scanUsers(t, f, bolttable.Range{})
 			return err
 		}},
 		storedBytesCase{name: "Scan of a marked unparsable row key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
 			f := newFixture(t)
 			plantRow(t, f.db, f.users, []byte(marker), []byte("{}"))
-			_, err := scanUsers(t, f, bolttable.Range{})
+			err := scanUsers(t, f, bolttable.Range{})
 			return err
 		}},
 		storedBytesCase{name: "Lookup of an entry naming a marked row key", run: func(t *testing.T, marker string, _ *slog.Logger) error {
@@ -66,17 +66,12 @@ func getUser(t *testing.T, f *fixture, k uint64) (v user, found bool, err error)
 	return v, found, err
 }
 
-// scanUsers answers the keys a Scan of users over rg visited.
-func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) ([]uint64, error) {
+// scanUsers scans users over rg.
+func scanUsers(t *testing.T, f *fixture, rg bolttable.Range) error {
 	t.Helper()
-	var keys []uint64
-	err := f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		return f.users.Scan(r, rg, func(k uint64, _ *user) (bool, error) {
-			keys = append(keys, k)
-			return true, nil
-		})
+	return f.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		return f.users.Scan(r, rg, func(uint64, *user) (bool, error) { return true, nil })
 	})
-	return keys, err
 }
 
 func lookup(t *testing.T, f *fixture, key []byte) (hit bolttable.IndexHit[uint64], found bool, err error) {

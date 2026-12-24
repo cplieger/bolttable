@@ -108,6 +108,17 @@ func init() {
 	)
 }
 
+// fileFingerprint answers b's keyed fingerprint in the file at path.
+func fileFingerprint(t *testing.T, path string, b []byte) string {
+	t.Helper()
+	var fp string
+	readEngine(t, path, func(tx *bbolt.Tx) error {
+		fp = bolttable.FileFingerprint(tx, b)
+		return nil
+	})
+	return fp
+}
+
 func deleteDamaged[K, V any](t *testing.T, db *bolttable.DB, tb *bolttable.Table[K, V], k K) (bool, error) {
 	t.Helper()
 	var deleted bool
@@ -882,7 +893,7 @@ func TestDeleteUnparsableRows(t *testing.T) {
 func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 	base := storedPair()
 	path := createContract(t, base)
-	putStoredRow(t, path, "app", "app.t", `{"n":1}`)
+	putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte("app")).Bucket([]byte("app.t")).Bucket([]byte("r")).Put([]byte{0, 0, 0, 0, 0, 0, 2}, []byte(`{"n":2}`))
 	})
@@ -891,14 +902,16 @@ func TestUnparsableRepairRefusesContractDifference(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Release() }()
-	changed := base.with("app.t", func(d *ctable) { d.rev = "b" })
+	changed := base.revised("app.t", "b")
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
 	n, err := bolttable.DeleteUnparsableRows(t.Context(), path, changed.schema(t), bolttable.Options{Name: "app", Lock: l}, "app.app.t")
 	if n != 0 {
 		t.Errorf("deleted %d rows, want 0", n)
 	}
-	wantContract(diff("app", "app.t", finding(bolttable.FindingCodec, "value codec bolttable.json (revision [*])")))(t, err)
+	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "app.app.t") {
+		t.Errorf("the repair = %v, want ErrUpgradeBlocked naming app.app.t", err)
+	}
 	sameTree(t, dir, before)
 }
 

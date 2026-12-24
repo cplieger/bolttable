@@ -318,7 +318,7 @@ func TestEnginePanicInCommitIsClassified(t *testing.T) {
 		db := openStore(t, path)
 		breakRootPage(t, path)
 		err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			_, err := r.Declarations()
+			_, err := r.Rev()
 			return err
 		})
 		if !errors.Is(err, bolttable.ErrInvalidFile) {

@@ -258,7 +258,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		closeIfOpen(t, db)
 		wantSyncErr(t, err, "")
 		stop()
-		readsDeclarations(t, path)
+		wantBirthRecords(t, path)
 	})
 	t.Run("a copy's link", func(t *testing.T) {
 		path := newStore(t)
@@ -347,27 +347,4 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		wantSyncErr(t, l.Install(filepath.Base(name)), "")
 		readsKey(t, path, "new", "staged")
 	})
-}
-
-// readsDeclarations requires the store at path to open with the tests'
-// declarations.
-func readsDeclarations(t *testing.T, path string) {
-	t.Helper()
-	db := openStore(t, path)
-	s := storeSchema(t)
-	want, err := s.Declarations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		got, err := r.Declarations()
-		if err == nil && !slices.Equal(got, want) {
-			err = fmt.Errorf("Declarations = %v, want %v", got, want)
-		}
-		return err
-	})
-	if err != nil {
-		t.Error(err)
-	}
-	closeDB(t, db)
 }

@@ -366,3 +366,12 @@ func TestJSONEncodesCanonicalValueTypes(t *testing.T) {
 		})
 	}
 }
+
+// zeroDescriptor is an app value codec whose Schema answers nothing.
+type zeroDescriptor struct{ appValue }
+
+func (zeroDescriptor) Schema() bolttable.Descriptor { return bolttable.Descriptor{} }
+
+func TestDefineTableRefusesZeroDescriptor(t *testing.T) {
+	wantMisuse(t, "a zero Descriptor", defineValue(t, zeroDescriptor{appValue{format: "dev.app.row"}}), `"app.tasks"`, "zero Descriptor")
+}

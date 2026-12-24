@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 )
 
 // blobFixture is a store with table app.owners keyed by Uint64Key and
@@ -456,9 +457,12 @@ func wantTooLarge(t *testing.T, f *blobFixture, n int) {
 func TestBlobsLayoutRecordedInManifest(t *testing.T) {
 	f := newBlobFixture(t, storeOptions(), 0)
 	closeDB(t, f.db)
-	if m := manifestOnFile(t, f.path, "app"); !bytes.Contains(m, []byte("opaque:test.payload")) {
-		t.Errorf("manifest/app %q does not record the layout test.payload", m)
-	}
+	readEngine(t, f.path, func(tx *bbolt.Tx) error {
+		if d := tx.Bucket(bolttable.LibraryBucket).Bucket([]byte("tables")).Get([]byte("app.blobs")); !bytes.Contains(d, []byte("opaque:test.payload")) {
+			t.Errorf("the table's description %q does not record the layout test.payload", d)
+		}
+		return nil
+	})
 }
 
 func TestBlobOverwriteSnapshot(t *testing.T) {

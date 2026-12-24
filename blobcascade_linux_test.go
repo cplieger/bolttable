@@ -4,79 +4,35 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 )
 
 // ownerBuild is one build of a schema with app.owners, an optional child
-// table app.kids (JSON values, or Blobs when blobs is set) and an optional
-// cascade owns from app.owners into it.
-type ownerBuild struct {
-	removals []bolttable.Removal
-	owner    byte   // 0 none, 'r' Owner, 'k' OwnerKey
-	revision string // the cascade's; empty declares no cascade
-	child    bool
-	blobs    bool
-}
+// table app.kids of Blobs and an optional cascade owns from app.owners into
+// it.
+type ownerBuild struct{ child, cascade bool }
 
-// schema declares b, answering the child table when it holds blobs.
+// schema declares b, answering the child table when b has one.
 func (b ownerBuild) schema(t *testing.T) (*bolttable.Schema, *bolttable.Table[[]byte, bolttable.Blob]) {
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
 	owners := mustTable(t, ns, 'o', "owners", bolttable.TableOptions{ID: "app.owners"})
-	for _, r := range b.removals {
-		if err := owners.Remove(r); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if !b.child {
 		return s, nil
 	}
-	if b.blobs {
-		blobs, err := bolttable.DefineTable(ns, 'k', "kids", bolttable.BytesKey{}, blobCodec(t), bolttable.TableOptions{ID: "app.kids"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if b.revision != "" {
-			_, err = bolttable.DefineCascadePrefix(owners, blobs, "owns", u64, bolttable.CascadeOptions[uint64, []byte, bolttable.Blob]{Revision: b.revision, OwnerKey: ownerOfBlob})
-			mustCascade(t, err)
-		}
-		return s, blobs
-	}
-	kids, err := bolttable.DefineTable(ns, 'k', "kids", bolttable.BytesKey{}, rowCodec(), bolttable.TableOptions{ID: "app.kids"})
+	blobs, err := bolttable.DefineTable(ns, 'k', "kids", bolttable.BytesKey{}, blobCodec(t), bolttable.TableOptions{ID: "app.kids"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.revision == "" {
-		return s, nil
+	if b.cascade {
+		_, err = bolttable.DefineCascadePrefix(owners, blobs, "owns", u64, bolttable.CascadeOptions[uint64, []byte, bolttable.Blob]{Revision: "a", OwnerKey: ownerOfBlob})
+		mustCascade(t, err)
 	}
-	o := bolttable.CascadeOptions[uint64, []byte, row]{Revision: b.revision}
-	switch b.owner {
-	case 'r':
-		o.Owner = func(k []byte, _ *row) (uint64, bool, error) { return ownerOfBlob(k) }
-	case 'k':
-		o.OwnerKey = ownerOfBlob
-	}
-	_, err = bolttable.DefineCascadePrefix(owners, kids, "owns", u64, o)
-	mustCascade(t, err)
-	return s, nil
-}
-
-func (b ownerBuild) open(t *testing.T, path string) (*bolttable.DB, error) {
-	t.Helper()
-	s, _ := b.schema(t)
-	return bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
-}
-
-func (b ownerBuild) opens(t *testing.T, path string) {
-	t.Helper()
-	db, err := b.open(t, path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	closeDB(t, db)
+	return s, blobs
 }
 
 func (b ownerBuild) create(t *testing.T) string {
@@ -91,59 +47,32 @@ func (b ownerBuild) create(t *testing.T) string {
 	return path
 }
 
-// refusesOn requires the open of path under b to answer a *ContractError
-// with a constraint finding for cascade owns at each of tables, in any
-// order, the directory byte-identical.
-func (b ownerBuild) refusesOn(t *testing.T, path string, tables ...string) {
+// refusesOn requires the open of path under b to be blocked for the cascade
+// owns of app.owners, the directory byte-identical.
+func (b ownerBuild) refusesOn(t *testing.T, path string) {
 	t.Helper()
 	dir := filepath.Dir(path)
 	before := snapshot(t, dir)
-	db, err := b.open(t, path)
+	s, _ := b.schema(t)
+	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if db != nil {
 		closeDB(t, db)
 	}
-	ce, ok := errors.AsType[*bolttable.ContractError](err)
-	if !ok {
-		t.Fatalf("Open = %v, want a *ContractError", err)
-	}
-	var got []string
-	for _, d := range ce.Differences {
-		for _, f := range d.Findings {
-			if f.Reason == bolttable.FindingConstraint {
-				got = append(got, d.Table)
-			}
-		}
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, slices.Sorted(slices.Values(tables))) {
-		t.Errorf("constraint findings at %q, want at %q (%+v)", got, tables, ce.Differences)
+	if !errors.Is(err, bolttable.ErrUpgradeBlocked) || !strings.Contains(err.Error(), "app.owners") || !strings.Contains(err.Error(), `"owns"`) {
+		t.Errorf("Open = %v, want ErrUpgradeBlocked naming the cascade owns of app.owners", err)
 	}
 	sameTree(t, dir, before)
-}
-
-func TestOwnerKindSwitchRefusesOpen(t *testing.T) {
-	stored := ownerBuild{child: true, owner: 'r', revision: "a"}
-	path := stored.create(t)
-	switched := ownerBuild{child: true, owner: 'k', revision: "a"}
-	switched.refusesOn(t, path, "app.owners", "app.kids")
-	tombstoned := ownerBuild{child: true, owner: 'k', revision: "b", removals: []bolttable.Removal{{Kind: bolttable.RemoveCascade, Name: "owns", Revision: "a"}}}
-	tombstoned.opens(t, path)
-	dir := filepath.Dir(path)
-	before := snapshot(t, dir)
-	tombstoned.opens(t, path)
-	sameTree(t, dir, before)
-	(ownerBuild{child: true, owner: 'r', revision: "a"}).refusesOn(t, path, "app.owners", "app.kids")
 }
 
 func TestOwnerKeyCascadeRemovedRefusesOpen(t *testing.T) {
-	path := (ownerBuild{child: true, blobs: true, revision: "a"}).create(t)
-	(ownerBuild{child: true, blobs: true}).refusesOn(t, path, "app.owners", "app.kids")
+	path := (ownerBuild{child: true, cascade: true}).create(t)
+	(ownerBuild{child: true}).refusesOn(t, path)
 }
 
 func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 	a := ownerBuild{}
 	path := a.create(t)
-	b := ownerBuild{child: true, blobs: true, revision: "a"}
+	b := ownerBuild{child: true, cascade: true}
 	s, blobs := b.schema(t)
 	db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app"})
 	if err != nil {
@@ -155,11 +84,11 @@ func TestBlobCascadeSurvivesFirstOpenRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeDB(t, db)
-	a.refusesOn(t, path, "app.owners")
+	a.refusesOn(t, path)
 }
 
 func TestBlobReferenceSurvivesRescan(t *testing.T) {
-	t.Run("a clear and a reversed rescan", testBlobRescanKeepsReference)
+	t.Run("every item deleted and a reversed rescan", testBlobRescanKeepsReference)
 	t.Run("a durable blob table owned from a clearable namespace", func(t *testing.T) {
 		s := mustSchema(t, "app")
 		scan := mustNamespace(t, s, "scan", bolttable.NamespaceOptions{ID: "scan", Clearable: true})
@@ -188,12 +117,12 @@ type itemRef struct {
 }
 
 // itemPrefix and itemOwns key an item's blob by the item's own key.
-func itemPrefix(k string) []byte { return []byte(k) }
+func itemPrefix(k string) []byte { return bolttable.StringKey{}.AppendKey(nil, k) }
 
 var itemOwns = bolttable.CascadeOptions[string, string, bolttable.Blob]{Revision: "a", OwnerKey: func(k string) (string, bool, error) { return k, true, nil }}
 
-// testBlobRescanKeepsReference clears a clearable namespace's items and
-// their OwnerKey blobs, rescans them in reversed order, and requires a
+// testBlobRescanKeepsReference deletes a clearable namespace's items and
+// with them their OwnerKey blobs, rescans them in reversed order, and requires a
 // durable namespace's reference to resolve to the same item and blob.
 func testBlobRescanKeepsReference(t *testing.T) {
 	s := mustSchema(t, "app")
@@ -226,9 +155,6 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	paths := []string{"docs/a.txt", "docs/b.txt", "docs/c.txt"}
 	scanItems := func(order []string) error {
 		return update(t, db, func(tx *bolttable.Tx) error {
-			if err := bind(tx, blobBase); err != nil {
-				return err
-			}
 			// An item holds its place in this scan; its blob holds its own
 			// content, the same in every scan.
 			for at, p := range order {
@@ -254,28 +180,27 @@ func testBlobRescanKeepsReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := update(t, db, func(tx *bolttable.Tx) error {
-		if err := bind(tx, blobBase); err != nil {
-			return err
-		}
 		// The items alone: their blobs go through the cascade.
-		if err := tx.Clear(items); err != nil {
-			return err
+		for _, p := range paths {
+			if _, err := items.Delete(tx, p); err != nil {
+				return err
+			}
 		}
-		return ackAll(tx)
+		return nil
 	}); err != nil {
-		t.Fatalf("the clear: %v", err)
+		t.Fatalf("the deletions: %v", err)
 	}
 	view(t, db, func(r *bolttable.ReadTx) {
 		for _, p := range paths {
 			if _, found, err := items.Get(r, p); err != nil || found {
-				t.Errorf("item %s after the clear = %v, %v, want gone", p, found, err)
+				t.Errorf("item %s after the deletions = %v, %v, want gone", p, found, err)
 			}
 			if _, found, err := blobs.Get(r, p); err != nil || found {
-				t.Errorf("blob %s after the clear = %v, %v, want gone through the cascade", p, found, err)
+				t.Errorf("blob %s after the deletions = %v, %v, want gone through the cascade", p, found, err)
 			}
 		}
 		if n, found, err := notes.Get(r, "kept"); err != nil || !found || n.N != 7 {
-			t.Errorf("the namespace's other table after the clear = %+v, %v, %v, want its row kept", n, found, err)
+			t.Errorf("the namespace's other table after the deletions = %+v, %v, %v, want its row kept", n, found, err)
 		}
 	})
 	reversed := slices.Clone(paths)
@@ -286,7 +211,7 @@ func testBlobRescanKeepsReference(t *testing.T) {
 	view(t, db, func(r *bolttable.ReadTx) {
 		ref, found, err := refs.Get(r, "pinned")
 		if err != nil || !found || ref.Item != "docs/a.txt" {
-			t.Fatalf("the durable reference = %+v, %v, %v, want docs/a.txt kept through the clear", ref, found, err)
+			t.Fatalf("the durable reference = %+v, %v, %v, want docs/a.txt kept through the deletions", ref, found, err)
 		}
 		// docs/a.txt was first and is now last: the key still finds it.
 		it, found, err := items.Get(r, ref.Item)

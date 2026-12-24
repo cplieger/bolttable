@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
@@ -46,19 +45,16 @@ func faulted(t *testing.T, err error) {
 	}
 }
 
-// faultSchema is the tests' store schema with its tables app.users and
-// the clearable cache.pages; widened adds app.extra, an upgrade.
-func faultSchema(t *testing.T, widened bool) (*bolttable.Schema, *bolttable.Table[uint64, row], *bolttable.Table[string, row]) {
+// faultSchema is the tests' store schema with its table app.users;
+// widened adds app.extra, an upgrade.
+func faultSchema(t *testing.T, widened bool) (*bolttable.Schema, *bolttable.Table[uint64, row]) {
 	t.Helper()
-	s := mustSchema(t, "app")
-	app := mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"})
-	cache := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "cache", Clearable: true})
-	users := bolttable.Must(bolttable.DefineTable(app, 'u', "users", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.users"}))
-	pages := bolttable.Must(bolttable.DefineTable(cache, 'p', "pages", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.pages"}))
+	s, users := storeTables(t)
 	if widened {
-		bolttable.Must(bolttable.DefineTable(app, 'x', "extra", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.extra"}))
+		more := mustNamespace(t, s, "more", bolttable.NamespaceOptions{ID: "app.more"})
+		bolttable.Must(bolttable.DefineTable(more, 'x', "extra", bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: "app.extra"}))
 	}
-	return s, users, pages
+	return s, users
 }
 
 func openFault(t *testing.T, path string, s *bolttable.Schema, retention int) *bolttable.DB {
@@ -114,17 +110,18 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 			t.Errorf("the data file after a faulted birth: %v, want none", err)
 		}
 	})
-	t.Run("the upgrade's commit point", func(t *testing.T) {
+	t.Run("the upgrade's commit", func(t *testing.T) {
 		path := newStore(t)
-		wide, _, _ := faultSchema(t, true)
-		restore := faultAt(t, "upgrade")
+		wide, _ := faultSchema(t, true)
+		restore := bolttable.SetCopyCommitHook(func(int) error { memoryFault(); return nil })
+		t.Cleanup(restore)
 		_, err := bolttable.Open(t.Context(), path, wide, storeOptions())
 		faulted(t, err)
 		if !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("a faulted upgrade = %v, want ErrUpgrade over the fault", err)
 		}
 		restore()
-		narrow, _, _ := faultSchema(t, false)
+		narrow, _ := faultSchema(t, false)
 		closeDB(t, openFault(t, path, narrow, 0))
 	})
 	for _, c := range []struct {
@@ -143,7 +140,7 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		{"change log", func(users *bolttable.Table[uint64, row]) func(*bolttable.Tx) error { return putRow(users, 1, 1) }},
 	} {
 		t.Run("the commit's "+c.site, func(t *testing.T) {
-			s, users, _ := faultSchema(t, false)
+			s, users := faultSchema(t, false)
 			db := openFault(t, newStore(t), s, 0)
 			restore := faultAt(t, c.site)
 			faulted(t, db.Update(t.Context(), c.write(users)))
@@ -156,20 +153,8 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the commit's clear acknowledgement", func(t *testing.T) {
-		s, _, pages := faultSchema(t, false)
-		db := openFault(t, newStore(t), s, 0)
-		faultAt(t, "clear acknowledgement")
-		err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := bind(tx, time.Now()); err != nil {
-				return err
-			}
-			return tx.Clear(pages)
-		})
-		faulted(t, err)
-	})
 	t.Run("the open's log trim", func(t *testing.T) {
-		s, users, _ := faultSchema(t, false)
+		s, users := faultSchema(t, false)
 		path := newStore(t)
 		db := openFault(t, path, s, 0)
 		commitRange(t, db, users, 1, 6)
@@ -177,41 +162,11 @@ func TestEngineFaultsAnswerErrReadFault(t *testing.T) {
 		faultAt(t, "log trim")
 		faulted(t, join(t, "the log trim", bolttable.WaitLogTrim, openFault(t, path, s, 2)))
 	})
-	t.Run("the retired area's deletion", func(t *testing.T) {
-		s, _, pages := faultSchema(t, false)
-		db := openFault(t, newStore(t), s, 0)
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
-			t.Fatal(err)
-		}
-		faultAt(t, "retired area")
-		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			if err := bind(tx, time.Now()); err != nil {
-				return err
-			}
-			if err := tx.Clear(pages); err != nil {
-				return err
-			}
-			return ackAll(tx)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		faulted(t, join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db))
-	})
 	t.Run("the offline row repair", func(t *testing.T) {
 		path := newStore(t)
 		faultAt(t, "row repair")
 		_, err := bolttable.DeleteUnparsableRows(t.Context(), path, storeSchema(t), lockedOptions(t, path), "app.users")
 		faulted(t, err)
-	})
-	t.Run("the layout rewrite", func(t *testing.T) {
-		path := newStore(t)
-		lock, err := bolttable.TryLockPath(path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = lock.Release() })
-		faultAt(t, "layout rewrite")
-		faulted(t, seam.RewriteLayout(lock, 0))
 	})
 }
 
@@ -365,65 +320,38 @@ func panicValue(f func()) (v any) {
 }
 
 func TestLogHandlerPanicLeavesTheOpen(t *testing.T) {
-	stamped := func(t *testing.T) (string, *bolttable.Schema) {
-		f, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
-		closeDB(t, db)
-		return f.path, readSchema(t)
-	}
-	pending := func(t *testing.T) (string, *bolttable.Schema) {
-		path := createContract(t, clearable())
-		putJournalEntry(t, path, "app", "app.t", string(bolttable.ClearCodec))
-		return path, clearable().schema(t)
-	}
-	writable := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
+	f, db := stampStore(t, make([]byte, 7), slog.New(slog.DiscardHandler))
+	closeDB(t, db)
+	path, s := f.path, readSchema(t)
+	open := func(l *slog.Logger) error {
 		db, err := bolttable.Open(t.Context(), path, s, bolttable.Options{Name: "app", Logger: l})
 		if err == nil {
 			err = db.Close(closeContext(t))
 		}
 		return err
 	}
-	readOnly := func(t *testing.T, path string, s *bolttable.Schema, l *slog.Logger) error {
-		db, err := bolttable.OpenReadOnly(t.Context(), path, s, bolttable.ReadOptions{Logger: l})
-		if err == nil {
-			err = db.Close(closeContext(t))
+	h := panicHandler{"bolttable.stamp.record_replaced"}
+	var handed []*os.File
+	restore := bolttable.SetDescriptorHook(func(event string, f *os.File) {
+		if event == "handed" {
+			handed = append(handed, f)
 		}
-		return err
+	})
+	var err error
+	v := panicValue(func() { err = open(slog.New(h)) })
+	restore()
+	if v != h {
+		t.Errorf("the open with a log handler that panics = %v, panic %v; want the handler's panic", err, v)
 	}
-	for _, arm := range []struct {
-		name, msg string
-		store     func(*testing.T) (string, *bolttable.Schema)
-		open      func(*testing.T, string, *bolttable.Schema, *slog.Logger) error
-	}{
-		{"Open warning of a malformed stamp record", "bolttable.stamp.record_replaced", stamped, writable},
-		{"Open naming a pending reset", "bolttable.reset.pending", pending, writable},
-		{"OpenReadOnly naming a pending reset", "bolttable.reset.pending", pending, readOnly},
-	} {
-		t.Run(arm.name, func(t *testing.T) {
-			path, s := arm.store(t)
-			h := panicHandler{arm.msg}
-			var handed []*os.File
-			restore := bolttable.SetDescriptorHook(func(event string, f *os.File) {
-				if event == "handed" {
-					handed = append(handed, f)
-				}
-			})
-			var err error
-			v := panicValue(func() { err = arm.open(t, path, s, slog.New(h)) })
-			restore()
-			if v != h {
-				t.Errorf("the open with a log handler that panics = %v, panic %v; want the handler's panic", err, v)
-			}
-			if len(handed) == 0 {
-				t.Error("the open handed the engine no descriptor")
-			}
-			for _, f := range handed {
-				if _, serr := f.Stat(); !errors.Is(serr, os.ErrClosed) {
-					t.Errorf("the descriptor the open handed the engine answers Stat %v after the panic, want it closed", serr)
-				}
-			}
-			if err := writable(t, path, s, slog.New(slog.DiscardHandler)); err != nil {
-				t.Errorf("the writable open after it = %v, want the store served", err)
-			}
-		})
+	if len(handed) == 0 {
+		t.Error("the open handed the engine no descriptor")
+	}
+	for _, f := range handed {
+		if _, serr := f.Stat(); !errors.Is(serr, os.ErrClosed) {
+			t.Errorf("the descriptor the open handed the engine answers Stat %v after the panic, want it closed", serr)
+		}
+	}
+	if err := open(slog.New(slog.DiscardHandler)); err != nil {
+		t.Errorf("the open after it = %v, want the store served", err)
 	}
 }

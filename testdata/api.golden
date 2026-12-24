@@ -28,11 +28,6 @@ VARIABLES
 var ErrCallback = errors.New("bolttable: declared function failed")
     ErrCallback matches a *CallbackError.
 
-var ErrClearUnacknowledged = errors.New("bolttable: clear left entries unacknowledged")
-    ErrClearUnacknowledged is the commit's answer for a transaction that called
-    Clear and left an entry its clear wrote pending. The transaction rolled
-    back, so nothing it wrote committed, the clear included.
-
 var ErrCloseFailed = errors.New("bolttable: close did not complete")
     ErrCloseFailed reports a close that did not complete: the engine's close
     failed or was never called. The handle is closed all the same, and the next
@@ -340,10 +335,6 @@ func FilesystemAt(d *os.File) (Filesystem, error)
     (O_DIRECTORY|O_NOFOLLOW), through fstatfs on its descriptor, never by a path
     lookup. It belongs to no open, so Faults.Free does not answer it.
 
-func FormatDigest(d [32]byte) string
-    FormatDigest is ParseDigest's inverse: "sha256:" and 64 lowercase hex
-    digits.
-
 func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, found bool, err error)
     GetBlobHeader reads k's stored header and the stored value's length, with
     no payload copy and no payload page read. found is false, with a nil error,
@@ -403,20 +394,6 @@ func OpenReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
     shared engine lock, tried once: a writer holding the file answers ErrLocked.
     Like Open it never creates a file; it creates no lock file or private
     directory and never writes.
-
-func OutageClass(err error) (class Class, ok bool)
-    OutageClass names why a file does not serve, for an open's failure and
-    Live.Err(), so a recovery page or a log line can show it with no error text.
-    It tests err with errors.Is against each class's sentinels in the order
-    of the constants, so an error matching two classes takes the first,
-    and a *CallbackError takes the class of a sentinel its Err wraps.
-    ok is false for nil, the caller's own error, context errors, ErrLocked,
-    ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain answers,
-    misuse and input refusals.
-
-func ParseDigest(s string) ([32]byte, error)
-    ParseDigest parses "sha256:" and 64 lowercase hex digits, the form
-    FormatDigest prints; any other string answers ErrMisuse.
 
 func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range,
 	fn func(k K, h BlobHeader) (bool, error),
@@ -627,48 +604,19 @@ const (
 )
     The outage classes.
 
+func OutageClass(err error) (class Class, ok bool)
+    OutageClass names why a file does not serve, for an open's failure and
+    Live.Err(), so a recovery page or a log line can show it with no error text.
+    It tests err with errors.Is against each class's sentinels in the order
+    of the constants, so an error matching two classes takes the first,
+    and a *CallbackError takes the class of a sentinel its Err wraps.
+    ok is false for nil, the caller's own error, context errors, ErrLocked,
+    ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain answers,
+    misuse and input refusals.
+
 func (Class) Values() []string
     Values lists the classes in the order OutageClass checks them, for a wire
     enum.
-
-type ClearBlock struct {
-	Namespace string // namespace ID
-	Table     string // table ID
-	// Why is "stored-kept" (the file stores the table as kept) or
-	// "unknown" (the file stores a table the build does not declare).
-	Why string
-}
-    ClearBlock names one member of a clear closure that cannot be cleared,
-    each ID "[*]" where the build declares none.
-
-type ClearReason string
-    ClearReason says why a table was cleared.
-
-const (
-	ClearCodec            ClearReason = "codec"             // a key or value codec differed
-	ClearDescriptorFormat ClearReason = "descriptor-format" // the stored descriptor format was unknown
-	ClearMemberKind       ClearReason = "member-kind"       // a member changed kind under one revision
-	ClearDescriptor       ClearReason = "descriptor"        // the decode pass found a stored member a rewrite would not keep, or a decode error
-	ClearCascade          ClearReason = "cascade"           // reached as a cascade child of a cleared table
-	ClearGrouped          ClearReason = "group"             // reached through a ClearGroup
-	ClearConstraint       ClearReason = "constraint"        // a constraint differed on a clearable table
-	ClearRequested        ClearReason = "requested"         // named by Tx.Clear
-	ClearLeftOut          ClearReason = "left-out"          // its namespace was left out of the copy the file was restored from (CopyOptions.LeaveOut); At is the copy's Taken
-)
-    The reasons a journal entry records.
-
-type ClearRefusedError struct {
-	Blocks []ClearBlock // sorted by namespace ID, then table ID, compared before a name reads [*]
-}
-    ClearRefusedError is Tx.Clear's answer when the stored contract blocks its
-    closure. errors.Is(err, ErrNewerBuild) holds: every block is a contract a
-    newer or other build stored.
-
-func (e *ClearRefusedError) Error() string
-    Error names each block's table, namespace and reason.
-
-func (*ClearRefusedError) Unwrap() error
-    Unwrap answers ErrNewerBuild.
 
 type ClosedError struct {
 	Store string // the open's Options.Name; empty for a ReadDB
@@ -726,26 +674,6 @@ func (e *ConflictError) Error() string
 
 func (*ConflictError) Is(target error) bool
     Is reports whether target is ErrConflict.
-
-type ContractError struct {
-	Differences []Difference // sorted by namespace ID, then table ID, so a namespace's own comes first
-	// Has unexported fields.
-}
-    ContractError refuses an open whose build does not meet the stored contract
-    of a kept table. errors.Is(err, ErrNewerBuild) holds; class newer. It is not
-    a write fence (*WriteFenceError).
-
-func (e *ContractError) Error() string
-    Error names each table by its ID, and each namespace's own difference as
-    "namespace <ID>", with its reasons. It never formats the cause, which a
-    caller reads through errors.As.
-
-func (*ContractError) Is(target error) bool
-    Is reports whether target is ErrNewerBuild.
-
-func (e *ContractError) Unwrap() error
-    Unwrap returns the *CallbackError of the first FindingCallback finding,
-    and nil for every other refusal.
 
 type Copy struct {
 	Taken      time.Time // the copy file's modification time, UTC; shown to operators only
@@ -858,9 +786,7 @@ func (db *DB) Err() error
     A released pinned DB answers ErrClosed.
 
 func (db *DB) Report(ctx context.Context) (Report, error)
-    Report returns this open's report, built now in one read transaction.
-    Its Cause is OpenStart; a Live's open names the Live's cause. It answers as
-    View does when the transaction cannot begin.
+    Report reads what the open found and did, and what is still to fill.
 
 func (db *DB) Retention() int
     Retention answers the number of newest revisions this open's log keeps:
@@ -876,9 +802,6 @@ func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error
     or ErrReentrant (a nesting its doc lists), all WriteOutcome's outcomes.
     A panicking engine rollback joins its *PanicError; a panic in fn propagates.
 
-func (db *DB) UpgradeReport() UpgradeReport
-    UpgradeReport returns what this open's upgrade did. The slices are copies.
-
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
     View runs fn in one read transaction over a consistent snapshot and returns
     fn's error as is. It runs nothing and answers ctx.Err() when ctx is already
@@ -890,21 +813,6 @@ func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error
 func (db *DB) WriteHealth() *WriteHealth
     WriteHealth answers the open's write health, which starts empty; a Live's
     open answers the Live's.
-
-type DamagedRows struct {
-	Namespace, Table string
-	Keys             []string
-	Count            int
-}
-    DamagedRows is one table's rows the decode pass skipped.
-
-type DeclarationDigest struct {
-	Namespace string   // the namespace ID
-	Digest    [32]byte // its declaration digest
-	Declared  bool     // this build declares the namespace
-}
-    DeclarationDigest is one namespace's declaration digest as a build or a file
-    holds it, with whether this build declares the namespace.
 
 type Descriptor struct {
 	// Has unexported fields.
@@ -924,17 +832,6 @@ func (d Descriptor) String() string
     "omitzero(IsZero)" as the member's tag sets them; a cycle segment's line
     holds its path alone. The zero Descriptor answers "".
 
-type Difference struct {
-	Namespace string    // namespace ID
-	Table     string    // table ID; empty for the namespace's own difference
-	Name      string    // the table's name in this build; empty for the namespace's own difference
-	Findings  []Finding // at least one, sorted by Reason, then by what each names, compared before a name reads [*]
-}
-    Difference is one table the build differs on, or a namespace's own
-    difference when Table and Name are empty: a namespace ID the file holds
-    for something else, or an unknown feature section scoped to the namespace.
-    A namespace's own findings are never repeated on its tables.
-
 type DrainError struct {
 	Err     error    // the context's error
 	Op      string   // "reopen", "close", or "crash" from bolttabletest.Crash
@@ -950,20 +847,6 @@ func (e *DrainError) Error() string
 
 func (e *DrainError) Unwrap() error
     Unwrap returns Err.
-
-type Dropped struct {
-	// Path is the member's typed path, which SchemaGolden prints:
-	// bolttable.Member("meta").Member("hold") for "meta"."hold". Its
-	// names match the stored member exactly, so Member("hold") never
-	// covers "Hold".
-	Path Path
-	// Revision is the table's value codec revision the member is dropped
-	// under, as the codec reports it ("3+j1" for JSONOptions.Revision
-	// "3"); the drop applies and reserves only while the table's value
-	// codec revision equals it.
-	Revision string
-}
-    Dropped declares a JSON member removed for good from a table's values.
 
 type Entry struct {
 	Key, Value []byte
@@ -1023,46 +906,6 @@ type Filesystem struct {
 	Enforced bool   // Type is a local filesystem that enforces POSIX owners and modes: ext4 (the one name for ext2 to ext4), xfs, btrfs, zfs, f2fs or tmpfs; never nfs, smb, cifs, fuse or unknown
 }
     Filesystem is what FilesystemAt reads of a directory's filesystem.
-
-type Finding struct {
-	Reason FindingReason
-	// Declaration in SchemaGolden's form: "unique index by_email (revision a)",
-	// `member "meta".{}."hold"`, "section [*]",
-	// "value codec bolttable.json (revision 3+j1)".
-	Declaration string
-	// Keys holds up to 8 keyed fingerprints of rows that show the finding,
-	// for decode-pass findings; empty otherwise.
-	Keys []string
-}
-    Finding is one difference, with the declaration it names. It is built
-    from the stored descriptor's and the build's declarations only,
-    and names a stored name or revision only as the build declares it there,
-    "[*]" otherwise.
-
-type FindingReason string
-    FindingReason names one way the build fails the stored contract.
-
-const (
-	FindingFeature          FindingReason = "feature"           // an unknown feature section is scoped to the table or its namespace
-	FindingDescriptorFormat FindingReason = "descriptor-format" // the stored descriptor format is unknown to this build
-	FindingCodec            FindingReason = "codec"             // a stored key or value codec the build neither uses nor converts from
-	FindingMemberKind       FindingReason = "member-kind"       // a member changed kind under the same value codec revision
-	FindingDescriptor       FindingReason = "descriptor"        // the decode pass found a stored member a rewrite would not keep, or a decode error
-	FindingConstraint       FindingReason = "constraint"        // a stored constraint the build lacks or declares differently
-	FindingReserved         FindingReason = "reserved"          // the build redeclares a reserved identity, member or table ID, or a prefix other than its table's stored one or one a stored table holds
-	FindingClearBlocked     FindingReason = "clear-blocked"     // a clear the table needs cannot run over its whole closure
-	FindingCallback         FindingReason = "callback"          // a declared function failed in the open's staging or plan pass
-	FindingPendingReset     FindingReason = "pending-reset"     // a Retire names a table with unacknowledged clears
-	FindingSealed           FindingReason = "sealed"            // the build drops Sealed from a table that holds a row no conversion rewrites at this open
-)
-    The reasons a Finding gives.
-
-type Generation [24]byte
-    Generation identifies one incarnation of a table's rows. It is opaque:
-    compare two values for equality only, and store or send it as its 24 bytes.
-    Its first 16 bytes are the open's epoch (DB.Epoch), which every open draws
-    anew; its last 8 are the table generation, which changes when the table is
-    cleared. The zero Generation is never a table's.
 
 type Goexit struct{}
     Goexit is the Value of the *PanicError the library answers when a function
@@ -1162,44 +1005,8 @@ type JSONOptions struct {
 	// Revision is this value joined to "j1", the library's revision of its
 	// JSON encoding: "a" reports "a+j1". Empty is a valid first revision.
 	Revision string
-	// Dropped lists the members removed for good from the table's values.
-	// DefineTable answers ErrMisuse for the root Path, an empty name
-	// segment or Revision, a repeated Dropped, and, under the codec's own
-	// Revision, a path the type declares (names folded as encoding/json
-	// folds them) or one whose prefix is neither an object, slice or map of
-	// the type nor another Dropped of that revision.
-	Dropped []Dropped
 }
     JSONOptions configures JSON.
-
-type JournalEntry struct {
-	// At is the clear's time: the clearing transaction's bound Op.Now for
-	// Tx.Clear, and for an open's clear one clock reading taken at its
-	// commit point. ClearLeftOut's is the copy's Taken.
-	At        time.Time
-	Namespace string // namespace ID of the table at the clear
-	Table     string // table ID
-	Reason    ClearReason
-	// Cause is the table ID whose own reason started the clear, for
-	// ClearCascade and ClearGrouped; empty otherwise.
-	Cause string
-	// Findings are the clear triggers that made the table a candidate, in
-	// the order codec, descriptor-format, member-kind, constraint,
-	// reserved, descriptor, then by what each names before a name reads
-	// [*]; the first gives Reason, ClearConstraint for a reserved one. Each
-	// Declaration names what the reading build declares at that place, [*]
-	// or a member's fingerprint elsewhere, and reads [*] for an entry an
-	// earlier tag wrote. Keys holds up to 8 row fingerprints. Empty for
-	// ClearRequested, ClearCascade, ClearGrouped and ClearLeftOut.
-	Findings []Finding
-	// Generation is this open's epoch (DB.Epoch, its first 16 bytes)
-	// with the table generation the clear committed (its last 8). The
-	// journal stores only the table half, so each open reads the same
-	// entry with its own epoch. Pass it unchanged to AckClear in this
-	// open.
-	Generation Generation
-}
-    JournalEntry is one table clear the app has not acknowledged.
 
 type KeyCodec[K any] interface {
 	// Format names the layout for good: 1 to 128 bytes of lowercase ASCII
@@ -1424,10 +1231,10 @@ type NamespaceOptions struct {
 	// ID is the namespace's declaration ID (NewSchema gives the rules). It
 	// never changes; the name may.
 	ID string
-	// Clearable declares the rows rebuildable or disposable: a format
-	// change of a table clears its group and cascade closure. The default,
-	// durable, refuses the open instead. Every table takes the namespace's
-	// kind, which is stored and compared at every open.
+	// Clearable declares that the rows can be fetched again, or lost: when
+	// one of its tables is stored in a form this build cannot convert, the
+	// open empties the whole namespace and Report.ToFill names it until
+	// Tx.Filled. Without it, such an open is refused.
 	Clearable bool
 }
     NamespaceOptions configures a namespace.
@@ -1679,19 +1486,6 @@ func (r *ReadTx) Context() context.Context
     Context returns the call's context with a marker of this transaction and its
     open.
 
-func (r *ReadTx) Declarations() ([]DeclarationDigest, error)
-    Declarations returns the declaration digest of every namespace the file
-    stores, as this transaction's snapshot holds it, sorted by namespace ID,
-    with Declared set from the open's schema. A damaged manifest answers its
-    *CorruptError.
-
-func (r *ReadTx) PendingResets() ([]JournalEntry, error)
-    PendingResets returns every unacknowledged entry, sorted by namespace ID,
-    table ID and table generation (the last 8 bytes of Generation, big-endian),
-    as this transaction sees them. Each entry's Generation carries this open's
-    epoch. An entry that does not split answers a *CorruptError (CorruptRecord);
-    after the transaction ended it answers ErrTxDone.
-
 func (r *ReadTx) Rev() (uint64, error)
     Rev returns the head revision: the newest committed one, 0 in a new file.
     It answers ErrTxDone after the transaction ended and a *CorruptError
@@ -1723,37 +1517,6 @@ func (r *ReadTx) StampHead() (head time.Time, ok bool, err error)
     *CorruptError (CorruptRecord) until a stamped commit rewrites it. It answers
     ErrTxDone after the transaction ended. It reads only: it needs no Op.
 
-func (r *ReadTx) TableGeneration(t TableRef) (Generation, error)
-    TableGeneration returns t's Generation: the open's epoch (DB.Epoch),
-    which every open changes, and the table generation set when the table was
-    created and changed when it was last cleared. A quarantined table answers
-    its Generation, since a clear is how it is recovered. It answers ErrMisuse
-    for a table of another schema; ErrUpgradePending, in a read-only open or in
-    Inspect, for a declared table the file does not store (its generation is a
-    value the upgrade would create); and ErrTxDone after the transaction ended.
-
-type Removal struct {
-	// Name is the removed declaration's name.
-	Name string
-	// Revision is the removed declaration's revision as stored. Kind,
-	// Name and Revision are the whole binding.
-	Revision string
-	Kind     RemovalKind
-}
-    Removal is a tombstone: it removes one stored constraint of a table for
-    good, and records a reservation that refuses the open of any build declaring
-    the removed constraint again.
-
-type RemovalKind uint8
-    RemovalKind names what a Removal removes.
-
-const (
-	RemoveIndex   RemovalKind = iota + 1 // a unique index; a non-unique one needs no removal
-	RemoveCascade                        // a cascade whose parent is this table
-	RemoveExpiry                         // an expiry declaration
-)
-    The kinds of Removal.
-
 type RemoveCause string
     RemoveCause says why a row in Pending.Removed was deleted.
 
@@ -1774,19 +1537,21 @@ type Removed struct {
     Removed is one row a library-started delete removed.
 
 type Report struct {
-	PendingResets []JournalEntry // ReadTx.PendingResets when the report was built
-	// Reach lists each store path (the private directory, the lock file,
-	// the data file) whose reach is wider than its owner's, or unproven, as
-	// filesafe's checks answered at this open; empty when none is.
-	Reach   []PathReach
-	Upgrade UpgradeReport
-	// UndeclaredSealed counts the tables the file stores Sealed that the
-	// build does not declare.
-	UndeclaredSealed int
-	Cause            OpenCause
-	Epoch            [16]byte // the open's epoch
+	// Copy is the path of the file from before this open's update, or ""
+	// when the open updated nothing.
+	Copy string
+	// Emptied are the IDs of the namespaces this open's update emptied.
+	Emptied []string
+	// ToFill are the IDs of the namespaces an update emptied, this one or an
+	// earlier, that the app has not reported filled with Tx.Filled.
+	ToFill []string
+	// Reach lists the private directory, the lock file and the data file
+	// whose reach is wider than their owner's, or unproven.
+	Reach []PathReach
+	Cause OpenCause
+	Epoch [16]byte // the open's epoch
 }
-    Report says what an open found and did.
+    Report is what an open found and did.
 
 type Reserved struct {
 	Kind ReservedKind
@@ -1834,13 +1599,6 @@ type Schema struct {
     immutable and backs any number of opens at once; per-open state lives on the
     DB.
 
-func (s *Schema) Declarations() ([]DeclarationDigest, error)
-    Declarations returns the declaration digest of every namespace s declares,
-    sorted by namespace ID, each with Declared true. A namespace's digest is
-    SHA-256 over its manifest's header, namespace ID and feature sections:
-    names, Silent, Sealed and generations are outside it. It seals s first and
-    answers Seal's error.
-
 func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
     Namespace declares a namespace. name follows the ID character rules,
     is unique among the schema's namespaces and may change between builds with
@@ -1850,8 +1608,7 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error)
 func (s *Schema) Seal() error
     Seal seals s once and answers that result at every call: s's first refused
     declaration, else ErrMisuse naming each rule the declarations break together
-    (clear groups, cascades, removals, blob tables) or a Schema not made by
-    NewSchema, else nil.
+    (steps, cascades, blob tables) or a Schema not made by NewSchema, else nil.
 
 func (s *Schema) Table(t TableRef) (TableInfo, bool)
     Table answers t's description and true when t is declared in s, and false
@@ -2016,13 +1773,6 @@ func (t *Table[K, V]) RaiseSequence(tx *Tx, floor uint64) error
     leaves the next NextID answering ErrSequenceExhausted. It is a mutation:
     ErrTxDone after the run.
 
-func (t *Table[K, V]) Remove(r Removal) error
-    Remove declares a tombstone on t, before its schema is sealed. It answers
-    ErrMisuse for a Kind outside RemovalKind's constants, a Name outside
-    the declaration ID rules, or a Revision that is empty or outside the
-    declared-revision rules; the seal answers ErrMisuse for one Removal declared
-    twice.
-
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error
     Scan calls fn for each row in rg, in rg's order, until fn returns false
     or an error, and returns fn's error as is. fn receives the row's key and a
@@ -2050,14 +1800,12 @@ func (t *Table[K, V]) UpdateExisting(tx *Tx, k K, v *V) error
     is skipped as Put skips it.
 
 type TableInfo struct {
-	ID         string // its declaration ID
-	Name       string
-	Namespace  string // the namespace ID
-	ClearGroup string // empty when the table is its own group
-	Prefix     byte
-	Silent     bool
-	Clearable  bool // the namespace's kind
-	Sealed     bool // TableOptions.Sealed
+	ID        string // its declaration ID
+	Name      string
+	Namespace string // the namespace ID
+	Prefix    byte
+	Silent    bool
+	Clearable bool // the namespace's kind
 }
     TableInfo describes one declared table of a schema.
 
@@ -2065,20 +1813,12 @@ type TableOptions struct {
 	// ID is the table's declaration ID, starting with its namespace ID's
 	// first segment and a dot. It never changes; the name may.
 	ID string
-	// ClearGroup, a declaration ID, names tables always cleared together,
-	// which may sit in two namespaces, each clearable. Empty means the
-	// table is its own group.
-	ClearGroup string
 	// Form is the number of the form this build stores the table's records
 	// in: 1 when zero, and one more whenever a stored record has to change.
 	// DefineStep says how; a clearable table without a step is emptied.
 	Form int
 	// Silent tables record no change-feed subjects.
 	Silent bool
-	// Sealed declares that the values hold values sealed with sealed;
-	// stored beside Silent, outside every digest. The library cannot read
-	// a codec's bytes, so every table holding a sealed value declares it.
-	Sealed bool
 	// MaxValue is the largest encoded value Put accepts, framing included,
 	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
 	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
@@ -2089,8 +1829,8 @@ type TableOptions struct {
 type TableRef interface {
 	// Has unexported methods.
 }
-    TableRef is any declared table: *Table[K, V] implements it. Calls that take
-    tables of several types (Tx.Clear, TableGeneration) take it.
+    TableRef is any declared table: *Table[K, V] implements it. DefineStep takes
+    it.
 
 type TimeKey struct{}
     TimeKey encodes a time.Time as one ordkey time component: the instant,
@@ -2116,15 +1856,6 @@ type Tx struct {
     to runs; afterwards every method that returns an error answers ErrTxDone,
     and Read, Context, Op and Err answer the values they answered before.
 
-func (tx *Tx) AckClear(namespaceID, tableID string, generation Generation) error
-    AckClear acknowledges the entry of the table whose table generation is
-    generation's last 8 bytes; pass a Generation this open's PendingResets
-    returned. It answers nil when no such entry is pending (a clean-up repeated
-    after a crash), and ErrMisuse for a table the build does not declare, the
-    zero Generation or another open's epoch half, each a clean refusal leaving
-    the transaction usable. It answers ErrTxDone after the transaction ended and
-    the poisoning fault on a poisoned transaction.
-
 func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     AfterCommit registers fn to run once after the run's commit is durable,
     after OnCommit received the run's change, in registration order. A run of
@@ -2134,16 +1865,6 @@ func (tx *Tx) AfterCommit(fn func(ctx context.Context)) error
     Its context is OnCommit's. A nil fn, or one registered in Create's init
     (whose birth commit delivers nothing), answers ErrMisuse, a fault;
     it answers ErrTxDone and the poisoning fault as Mark does.
-
-func (tx *Tx) Clear(tables ...TableRef) error
-    Clear clears the named clearable tables, a quarantined one included, and
-    every table their clear closure reaches, as the transaction's first write
-    and as an open's clear does. Each cleared table gets a reset-journal entry
-    to acknowledge with AckClear in the transaction, else its commit answers
-    ErrClearUnacknowledged. Clean refusals, the transaction usable: ErrMisuse
-    (no, repeated, kept or another schema's tables; in Batch; after a write),
-    ErrNoOp with no Op bound, ErrReentrant in a callback or an open iteration,
-    *ClearRefusedError for a blocked closure, ErrTxDone once ended.
 
 func (tx *Tx) Context() context.Context
     Context returns the call's context with a marker of this transaction and
@@ -2156,6 +1877,11 @@ func (tx *Tx) Err() error
     nil while it has none. After a fault every later mutation does nothing
     and returns this same value, reads keep working, and the transaction never
     commits.
+
+func (tx *Tx) Filled(ns *Namespace) error
+    Filled reports that the app has fetched the records of ns again after an
+    update emptied it, so Report.ToFill stops naming it. It is written with the
+    transaction.
 
 func (tx *Tx) Mark(m string) error
     Mark records m in the run's change, so the run reserves a revision even
@@ -2216,23 +1942,6 @@ func (Uint64Key) ParseKey(b []byte) (uint64, error)
 
 func (Uint64Key) Revision() string
     Revision answers "1".
-
-type UpgradeReport struct {
-	// Copy is the path of the copy the open took
-	// (<private>/copies/old-<n>), or empty.
-	Copy string
-	// Cleared holds the journal entries the open's clears wrote, each with
-	// its reason and typed findings (JournalEntry.Findings).
-	Cleared []JournalEntry
-	// Damaged lists, per table, the rows the decode pass could not parse:
-	// table ID, count, up to 8 key fingerprints.
-	Damaged []DamagedRows
-	// Attempt is the attempt number the open's library transactions ran
-	// under; 0 when the open changed nothing.
-	Attempt uint64
-}
-    UpgradeReport says what an open's upgrade did. Report, the open hook's and
-    Live.Report's, carries it.
 
 type WriteFenceError struct {
 	// Cause is the failure that fenced the open: an error wrapping
@@ -2540,14 +2249,6 @@ func (st *Store) Restart(t testing.TB)
     which takes the lease again, Setup, Live.Open with cause OpenStart).
     Live then holds the fresh handle; the closed one answers ErrClosed.
 
-
-==> github.com/cplieger/bolttable/v2/internal/crashload
-Command crashload is bolttable's crash-image suite: "crashload suite -work
-<dir>" runs the workload on a logged ext4 device and checks an image replayed
-to every log entry; "crashload record" logs one seed's run into a directory
-and "crashload replay -shard i/n" checks its share of that record's points,
-so a seed's points run as parallel jobs; "crashload run" is the workload and
-"crashload check" the check of one image.
 
 ==> github.com/cplieger/bolttable/v2/internal/nosync
 package nosync // import "github.com/cplieger/bolttable/v2/internal/nosync"
@@ -2860,351 +2561,5 @@ func (r *Reader) ReadUint64() (uint64, error)
 
 func (r *Reader) ReadUint64Desc() (uint64, error)
     ReadUint64Desc reads the next component, written by AppendUint64Desc.
-
-
-==> github.com/cplieger/bolttable/v2/snapshot
-package snapshot // import "github.com/cplieger/bolttable/v2/snapshot"
-
-Package snapshot is the store half of an app's two store files, accounts and
-product: the offline engine storecmd runs with the app stopped (OpenOffline),
-which takes both parts' leases and the key file and finishes or abandons an
-interrupted install by its marker.
-
-Status: the exports, restores, resets, checks and the running app's half are not
-yet built.
-
-VARIABLES
-
-var ErrDamaged = errors.New("snapshot: damaged")
-    ErrDamaged reports a part that is quarantined, or offline a staged file,
-    a copy, the install marker or a current file a trust reset needs that fails
-    its check (code snapshot_damaged, exit 4).
-
-var ErrUnknownPart = errors.New("snapshot: unknown part")
-    ErrUnknownPart reports a Part that is neither of the two.
-
-
-TYPES
-
-type ArchiveInfo struct {
-	Created         time.Time     // the capture instant: when both parts' reads began
-	ID              string        // the export's ID, 32 lowercase hex digits
-	App, AppVersion string        // the producing app and build (OfflineConfig's)
-	Producer        string        // the producing installation (OfflineConfig.Producer)
-	Parts           []ArchivePart // every part the export holds, in part order
-}
-    ArchiveInfo is what an export's manifest says of itself.
-
-type ArchivePart struct {
-	Part Part
-	// Namespaces names, sorted, every namespace the part's file stores, by
-	// ID, as its manifest declares them, LeftOut's included.
-	Namespaces []string
-	// LeftOut names, sorted, each clearable namespace of the part the
-	// export left out: it restores empty, with a pending reset-journal
-	// entry per table. Every other namespace was carried whole.
-	LeftOut []string
-	Bytes   int64
-}
-    ArchivePart is one part an export holds.
-
-type Offline struct {
-	// Has unexported fields.
-}
-    Offline is one storecmd process's hold on the store: both parts' leases and
-    the key file. Its methods are not for concurrent use.
-
-func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error)
-    OpenOffline checks c, answering bolttable.ErrMisuse naming each refused
-    field, takes bolttable.TryLockPath on each part's live path in part order,
-    making a missing parent at 0700, and opens the key file; a held lease
-    answers bolttable.ErrLocked naming its part or the key file. Then it
-    finishes or abandons an interrupted install (Finished), answering ErrDamaged
-    for a damaged marker or a staged entry that is no regular file, and empties
-    work/. An error frees all. No error names a path.
-
-func (o *Offline) Close() error
-    Close closes the key file and releases both leases. A second Close returns
-    nil. No error it answers names a path.
-
-func (o *Offline) Finished() (out Outcome, ok bool)
-    Finished answers the Outcome of the interrupted install OpenOffline finished
-    or abandoned (Outcome.Abandoned); ok is false when it found none.
-
-func (o *Offline) KeyFile() *sealed.KeyFile
-    KeyFile answers the key file OpenOffline opened, valid until Close; nil when
-    no part declares a sealed table, though the Offline still holds the key file
-    until Close.
-
-type OfflineConfig struct {
-	// Logger receives every command's events: snapshot's, the core's and
-	// the key file's. nil is slog.Default.
-	Logger *slog.Logger
-	// Record is the published-export record's tables, declared in
-	// Accounts.Schema.
-	Record Record
-	// KeyFile is the app's key file, an absolute path. Required.
-	KeyFile string
-	// DefaultFolder is exports under the data directory, an absolute path:
-	// the one export folder an export ever creates, and the one folder
-	// first setup reads. Required.
-	DefaultFolder string
-	// App names the app in every manifest: 1 to 64 bytes of a-z, 0-9 and
-	// '-'. A restore refuses an archive of another app. Required.
-	App string
-	// AppVersion is the build, written into every manifest as its
-	// producing build. Required, 1 to 64 printable ASCII bytes.
-	AppVersion string
-	// Producer is this installation's identity, lifecycle's setup-mark ID,
-	// 32 lowercase hex digits: written into every manifest as provenance.
-	// Only an export needs it; a restore and a reset read none.
-	Producer string
-	// Protected names every other path rule 4.10 keeps the export folder
-	// off (the admin socket's directory, the local root's key), each
-	// absolute.
-	Protected []string
-	// ConfinedRoots names every directory a product feature serves files
-	// from, browses or lets a job read or write, each absolute; no export
-	// folder is, holds or lies inside one.
-	ConfinedRoots []string
-	// Product and Accounts are the two parts. Both required.
-	Product, Accounts OfflinePart
-	// LongestTTL is the key file's expiry bound, the longest lifetime any
-	// issuer seals with the key file's own Sealer: OpenOffline opens
-	// KeyFile with sealed.WithLongestTTL(LongestTTL), and the app's live
-	// open passes the same field. Zero declares no expiring value. Not
-	// negative.
-	LongestTTL time.Duration
-	// MaxArchive bounds an archive a restore or an archive check reads, in
-	// bytes. Zero is 1 GiB; at most 1 TiB.
-	MaxArchive int64
-}
-    OfflineConfig is what storecmd runs the engine on, and what the running
-    app's Snapshot exports with.
-
-type OfflinePart struct {
-	// Schema is the build's schema of the part: every staged open of a
-	// restore, a reset or a trust reset opens with it, and the exact match
-	// compares a copy's declarations with it. Required.
-	Schema *bolttable.Schema
-	// Restore is the part's restore hook. Required: settingstore's Stage,
-	// then the app's own work, for the product part; access/store's for
-	// the accounts part.
-	Restore RestoreHook
-	// TrustReset resets the trust this part holds, on its staged file,
-	// whenever another part is installed with it. Required for the
-	// accounts part; for the product part nil when the product file holds
-	// no trust another part's install invalidates.
-	TrustReset TrustResetHook
-	// Verify is the part's own logical checks, report-only, which only
-	// store check and Snapshot.Verify run, after the core's Verify. nil:
-	// the part gets the core's Verify alone.
-	Verify VerifyHook
-	// HoldsUser answers whether the part's file holds a user, read in one
-	// View of its live file opened read-only under the held lease.
-	// Required for the accounts part, nil for the product part; its error
-	// is an accounts file that cannot be read.
-	HoldsUser func(ctx context.Context, tx *bolttable.ReadTx) (bool, error)
-	// Reseal holds the part's re-seal hooks for sealed's rotate-key, one
-	// per sealed table of Schema (TableInfo.Sealed), keyed by its
-	// declaration ID (TableInfo.ID), each built over the part's DB opened
-	// under the held lease. Its keys are exactly the part's sealed tables,
-	// and no declaration ID is sealed in both parts. nil with none.
-	Reseal map[string]func(db *bolttable.DB) sealed.ResealHook
-	// Path is the part's live path. Required, absolute.
-	Path string
-	// Op is this part's Op source, the one its live write wrapper uses (the
-	// product settingstore's Config.Op, or access/store's for accounts).
-	// The engine calls it once in each write transaction it opens on this
-	// part's files, a staged file's first among them, and binds the whole
-	// Op first, before the record step and the part's hooks, which read
-	// tx.Op() and bind none. Each part binds its own, since SetOp refuses
-	// another schema's Keep keys. nil is Op{Now: time.Now()}.
-	Op func() bolttable.Op
-	// IncludeClearable names, by ID, the clearable namespaces of Schema
-	// that every export carries; every other clearable namespace is left
-	// out, and restores empty. A durable namespace is always carried and
-	// may not be named.
-	IncludeClearable []string
-}
-    OfflinePart is one part as storecmd opens it.
-
-type Op string
-    Op names an operation.
-
-const (
-	OpRestore      Op = "restore"
-	OpReset        Op = "reset"
-	OpCheckArchive Op = "check-archive"
-)
-    The operations an Outcome names.
-
-type Outcome struct {
-	Started time.Time
-	// Archive is what the archive's manifest says of itself, read once its
-	// SHA-256 matched; nil for a restore from copies and a reset.
-	Archive *ArchiveInfo
-	Op      Op
-	// ID is the operation's ID, 32 lowercase hex digits: in the install
-	// marker, in the name of every copy the install took
-	// (old-<n>-<generation>) and in every log record.
-	ID string
-	// Parts holds every part the install replaced, in part order: each
-	// chosen part, and each part not chosen that was staged from its
-	// current file for its trust reset.
-	Parts []PartOutcome
-	// CopiesSkipped names by base name, newest first, each copy newer than
-	// the one a restore from copies took for a part, passed over because
-	// its declarations or its layout are another build's.
-	CopiesSkipped []string
-	// Abandoned is set only in the Outcome Finished answers, for an
-	// interrupted install that had not committed: OpenOffline abandoned it
-	// with nothing installed.
-	Abandoned bool
-}
-    Outcome is what an install did, or, for an archive check, would do.
-    In the Outcome Finished answers, only Op, ID, Started, each part's Part and
-    Abandoned are set, read from the install marker.
-
-type Part string
-    Part names one of an app's two store files.
-
-const (
-	PartAccounts Part = "accounts" // access/store's file
-	PartProduct  Part = "product"  // the product file, settingstore's document inside it
-)
-    The two parts, in part order.
-
-func Parts() []Part
-    Parts lists the two parts in part order: accounts, then product. Every
-    walk over parts runs in it: the archive's entries, OpenOffline's leases,
-    an install's copies, marker copies and renames, store check.
-
-type PartOutcome struct {
-	Part Part
-	// CopyUsed names by base name the copy a restore from copies took for
-	// the part; "" otherwise.
-	CopyUsed string
-	// Copy names by base name the copy the install took of the part's
-	// replaced live file (old-<n>-<generation>); "" when the path held no
-	// file, or one that did not open (damaged, or at a layout this build
-	// does not read), which CopyMissing reports.
-	Copy string
-	// Unreadable names by path, sorted, each secret the part's hooks
-	// reported installed as unreadable; storecmd prints them, and they
-	// refuse nothing.
-	Unreadable []string
-	// Orphans counts the cascade children Verify found without a parent
-	// in the staged file.
-	Orphans int
-	// Chosen is false for a part staged from its current file for its
-	// trust reset alone.
-	Chosen      bool
-	CopyMissing bool
-	// TrustReset reports that the part's TrustResetHook ran on its staged
-	// file.
-	TrustReset bool
-	// FirstStart reports a product reset that left no product file, its
-	// accounts store holding no user, so the next start is a first start.
-	FirstStart bool
-}
-    PartOutcome is what an install did to one part.
-
-type Record struct{}
-    Record is the published-export record's two tables in the accounts part:
-    the exports this installation published, keyed by base name, and the last
-    noted export attempt. Only snapshot reads or writes them.
-
-type RestoreHook func(ctx context.Context, in RestoreInput) (RestoreReport, error)
-    RestoreHook is a part's restore hook. It runs in the staged file's first
-    write transaction, under the whole Op the engine bound first from the part's
-    OfflinePart.Op, before the install marker, whether or not the current
-    file opens; its error rolls the transaction back and refuses with nothing
-    installed. Every secret of the stage is already sealed under Sealer, or kept
-    marked unreadable, by the part's restore rewrites. It writes what the part's
-    restore needs and reports each secret that does not open under Sealer.
-    storecmd implements none of a part's rules.
-
-type RestoreInput struct {
-	Tx *bolttable.Tx // the staged file's first write transaction, its Op bound
-	// Current is the part's live file, opened read-only while the command
-	// holds its lease; nil when there is none, it does not open, or the
-	// run is ExportTo's archive check or RestoreFresh.
-	Current *bolttable.ReadDB
-	// Archive is the export's manifest facts; nil for a reset and a
-	// restore from copies.
-	Archive *ArchiveInfo
-	// Sealer is the live key file's Sealer, under which every installed
-	// value ends sealed.
-	Sealer *sealed.Sealer
-	Op     Op // OpRestore, OpReset or OpCheckArchive
-	Part   Part
-}
-    RestoreInput is what a restore hook runs on.
-
-type RestoreReport struct {
-	// Unreadable names each secret of the stage that does not open under
-	// Sealer, by field path validated against the part's schema. Each is
-	// installed marked unreadable and reported in PartOutcome.Unreadable;
-	// none refuses the install.
-	Unreadable []string
-}
-    RestoreReport is what a restore hook found.
-
-type TrustResetHook func(ctx context.Context, tx *bolttable.Tx, installed Part) error
-    TrustResetHook resets the trust a part holds when the other part, installed,
-    is installed in the same install. It runs in the part's staged file's first
-    write transaction, under the whole Op the engine bound first from the
-    part's OfflinePart.Op, after its RestoreHook when the part is chosen too;
-    a part not chosen is staged from its current file for it. Its error refuses
-    the install with nothing installed.
-
-type VerifyFinding struct {
-	Check string // the hook's name for it, [a-z0-9_]+
-	Count int64  // its cases, at least 1
-}
-    VerifyFinding is one check of a verify hook that found cases.
-
-type VerifyHook func(ctx context.Context, in VerifyInput) ([]VerifyFinding, error)
-    VerifyHook is a part's own logical checks, report-only, the counterpart of
-    its RestoreHook: it runs in one read transaction of the part's file after
-    the core's Verify, opens what it must with Sealer, writes nothing, and
-    answers each check that found cases, by name and count, never a stored byte,
-    key or secret. An error is a check that could not run.
-
-type VerifyInput struct {
-	Tx     *bolttable.ReadTx
-	Sealer *sealed.Sealer // the live key file's
-}
-    VerifyInput is what a verify hook reads.
-
-
-==> github.com/cplieger/bolttable/v2/storecmd
-package storecmd // import "github.com/cplieger/bolttable/v2/storecmd"
-
-Package storecmd is an app's store command, which the app's main mounts: each
-command is a thin call of one snapshot engine method, run with the app stopped
-under OpenOffline's leases.
-
-Status: the commands (restore, reset, check, check-archive, repair, rotate-key
-and export) are not yet built.
-
-FUNCTIONS
-
-func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int
-    Run parses args before OpenOffline, so a usage error touches nothing; then
-    it runs the command, printing to stdout first what OpenOffline finished or
-    abandoned and then the command's outcome, and to stderr a refusal's cause,
-    and answers its exit code. ctx needs no deadline: main's signal context is
-    the intended one.
-
-
-TYPES
-
-type Config struct {
-	// Offline is the engine's configuration.
-	Offline snapshot.OfflineConfig
-}
-    Config is what the commands run on.
 
 

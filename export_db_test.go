@@ -58,6 +58,12 @@ func SetDescriptorHook(f func(event string, file *os.File)) (restore func()) {
 	return func() { descriptorHook = prev }
 }
 
+// CheckLayout is the check every open makes of the layout value it read.
+var CheckLayout = checkLayout
+
+// ServedLayout is the layout this build serves.
+var ServedLayout = servedLayout
+
 // SetServedLayout makes the build serve layout until restore is called.
 func SetServedLayout(layout uint32) (restore func()) {
 	prev := servedLayout

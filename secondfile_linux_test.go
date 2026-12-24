@@ -146,6 +146,24 @@ func checkGrown(t *testing.T, p people, db *bolttable.DB, rows map[uint64]person
 	}
 }
 
+// copyNumbers lists the numbers of the copies the opens of path took,
+// newest first.
+func copyNumbers(t *testing.T, path string) []int {
+	t.Helper()
+	copies, err := bolttable.Copies(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []int
+	for _, c := range copies {
+		if c.Generation != "" {
+			t.Errorf("copy %s is an install's copy", c.Path)
+		}
+		out = append(out, c.N)
+	}
+	return out
+}
+
 func TestSecondFileAddsListsAndKeepsNumbers(t *testing.T) {
 	path, rows := oldPeople(t, ownMail)
 	t.Cleanup(bolttable.SetSortBytes(1)) // every entry is a run of its own

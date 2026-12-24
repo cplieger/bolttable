@@ -83,3 +83,9 @@ func LogEventTable() []LogEventRow {
 // LibraryBucket, FingerprintKeyName and LayoutKeyName name the library
 // bucket and two of its records.
 var LibraryBucket, FingerprintKeyName, LayoutKeyName = libraryBucket, fpKeyName, layoutKeyName
+
+// FileFingerprint answers b's fingerprint under tx's file.
+func FileFingerprint(tx *bbolt.Tx, b []byte) string {
+	k := fileKey(tx)
+	return k.of(b)
+}

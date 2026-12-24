@@ -22,7 +22,7 @@ func newPoisonFixture(t *testing.T) poisonFixture {
 	t.Helper()
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "work", bolttable.NamespaceOptions{ID: "app.work"})
-	f := poisonFixture{s: s, ns: ns, tasks: mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"}), jobs: mustTable(t, ns, 2, "jobs", bolttable.TableOptions{ID: "app.work.jobs"})}
+	f := poisonFixture{s: s, ns: ns, tasks: mustTable(t, ns, 1, "tasks", bolttable.TableOptions{ID: "app.work.tasks"}), jobs: mustTable(t, ns, 2, "jobs", bolttable.TableOptions{ID: "app.work.jobs", Form: 2})}
 	blobs, err := bolttable.Blobs(bolttable.BlobOptions{Layout: "test.payload"})
 	if err != nil {
 		t.Fatal(err)
@@ -79,8 +79,11 @@ func (f poisonFixture) laters() []struct {
 			_, err := bolttable.DefineCascadeIndex(f.tasks, f.byN, "later_ix", prefix, o)
 			return err
 		}},
-		{"Remove", func() error {
-			return f.tasks.Remove(bolttable.Removal{Kind: bolttable.RemoveIndex, Name: "gone", Revision: "a"})
+		{"DefineStep", func() error {
+			return bolttable.DefineStep(f.jobs, 1, bolttable.Uint64Key{}, rowCodec(), keepRow)
+		}},
+		{"DefineMerge", func() error {
+			return bolttable.DefineMerge(f.jobs, func(_ uint64, a, _ *row) (*row, error) { return a, nil })
 		}},
 	}
 }
@@ -148,9 +151,13 @@ func (f poisonFixture) refusals() []struct {
 			_, err := bolttable.DefineCascadeIndex((*bolttable.Table[uint64, row])(nil), f.byN, "taken", prefix, o)
 			return err
 		}},
-		{"a removal of no kind", func() error {
-			return f.tasks.Remove(bolttable.Removal{Name: "taken", Revision: "a"})
+		{"a step with no function", func() error {
+			return bolttable.DefineStep[uint64, row, uint64, row](f.jobs, 1, bolttable.Uint64Key{}, rowCodec(), nil)
 		}},
+		{"a step from the table's own form", func() error {
+			return bolttable.DefineStep(f.jobs, 2, bolttable.Uint64Key{}, rowCodec(), keepRow)
+		}},
+		{"a merge with no function", func() error { return bolttable.DefineMerge(f.jobs, nil) }},
 	}
 }
 
@@ -191,7 +198,6 @@ func poisonOpens(t *testing.T, s *bolttable.Schema, path string) []struct {
 			return err
 		}},
 		{"Seal", s.Seal},
-		{"Declarations", func() error { _, err := s.Declarations(); return err }},
 	}
 }
 
@@ -248,6 +254,10 @@ func TestRefusedDeclarationPoisonsSchema(t *testing.T) {
 			{"DefineCascadeIndex", func() error {
 				_, err := bolttable.DefineCascadeIndex(noRows, (*bolttable.Index[uint64, row])(nil), "none", prefix, o)
 				return err
+			}},
+			{"DefineStep", func() error { return bolttable.DefineStep(noRows, 1, bolttable.Uint64Key{}, rowCodec(), keepRow) }},
+			{"DefineMerge", func() error {
+				return bolttable.DefineMerge(noRows, func(_ uint64, a, _ *row) (*row, error) { return a, nil })
 			}},
 			{"DefineIndexOnHeader", func() error {
 				_, err := bolttable.DefineIndexOnHeader(noBlobs, "none", bolttable.IndexOptions{Revision: "1"}, func(uint64, bolttable.BlobHeader) ([]bolttable.Entry, error) { return nil, nil })

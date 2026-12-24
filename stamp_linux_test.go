@@ -625,12 +625,12 @@ func TestDamagedStampRecordReplaced(t *testing.T) {
 }
 
 func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
-	stored := storedPair().kind("app", true)
+	stored := clearable()
 	path := createContract(t, stored)
 	writeEngine(t, path, func(tx *bbolt.Tx) error {
 		return tx.Bucket(bolttable.LibraryBucket).Put([]byte("stamp"), make([]byte, 7))
 	})
-	refusing := storedPair().kind("app", false).with("app.t", func(d *ctable) { d.rev = "b" })
+	refusing := storedPair().revised("app.t", "b")
 	for _, arm := range []struct {
 		name    string
 		c       contract
@@ -641,8 +641,8 @@ func TestRefusedOpenLogsNoStampReplacement(t *testing.T) {
 		if db != nil {
 			closeDB(t, db)
 		}
-		_, contract := errors.AsType[*bolttable.ContractError](err)
-		if handle := db != nil; handle == arm.refused || (err == nil) == arm.refused || contract != arm.refused {
+		blocked := errors.Is(err, bolttable.ErrUpgradeBlocked)
+		if handle := db != nil; handle == arm.refused || (err == nil) == arm.refused || blocked != arm.refused {
 			t.Fatalf("the %s open: a handle %v, error %v", arm.name, handle, err)
 		}
 		lines := 0

@@ -39,14 +39,11 @@ var packageImports = map[string][]string{
 	".":                     {"./ordkey", "./internal/seam", "./internal/nosync", "./internal/ownedfile", "./internal/pathfree"},
 	"./ordkey":              nil,
 	"./bolttabletest":       {".", "./ordkey", "./internal/seam"},
-	"./internal/crashload":  {".", "./bolttabletest", "./internal/nosync"},
 	"./internal/seam":       nil,
 	"./internal/nosync":     nil,
 	"./internal/ownedfile":  nil,
 	"./internal/pathfree":   nil,
 	"./internal/sealedfree": {"./internal/pathfree"},
-	"./snapshot":            {".", "./internal/pathfree", "./internal/sealedfree"},
-	"./storecmd":            {".", "./snapshot"},
 	"./bolthealth":          {"."},
 }
 
@@ -224,7 +221,6 @@ func TestImportGateFindsViolations(t *testing.T) {
 		{"rule3", []string{"ordkey imports " + filesafe + " (OnlyImports"}},
 		{"rule4-edge", []string{"bolttabletest imports internal/nosync (OnlyFrom"}},
 		{"rule4-adapter", []string{"bolttabletest imports github.com/cplieger/bolttable/boltwire (OnlyFrom"}},
-		{"rule5", []string{"internal/crashload imports internal/seam (OnlyFrom"}},
 		{"rule7", []string{"internal/ownedfile imports " + filesafe + " (OnlyImports"}},
 		{"rule8", []string{"bolttabletest imports " + firstParty + "health/v2 (OnlyFrom"}},
 		{"rule9-test-file", []string{"ordkey", "imports " + httpwire + " (OnlyFrom", "rule 9: the build list holds " + httpwire}},

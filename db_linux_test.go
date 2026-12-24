@@ -50,7 +50,7 @@ func init() {
 			if err := db.View(t.Context(), func(r *bolttable.ReadTx) error { kept = r; return nil }); err != nil {
 				t.Fatal(err)
 			}
-			_, err := kept.Declarations()
+			_, err := kept.Rev()
 			if !errors.Is(err, bolttable.ErrTxDone) {
 				t.Errorf("a ReadTx after its View: %v, want ErrTxDone", err)
 			}
@@ -825,16 +825,9 @@ func TestOpenReadOnlyCreatesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := s.Declarations()
-		if err != nil {
-			t.Fatal(err)
-		}
 		err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-			got, err := r.Declarations()
-			if err == nil && !slices.Equal(got, want) {
-				err = fmt.Errorf("Declarations = %v, want %v", got, want)
-			}
-			return err
+			wantForms(t, r, s)
+			return nil
 		})
 		if err != nil {
 			t.Error(err)

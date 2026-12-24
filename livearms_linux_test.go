@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/bolttabletest"
 )
 
 func init() {
@@ -40,7 +39,7 @@ func init() {
 	for _, c := range []struct {
 		name  string
 		class bolttable.Class
-	}{{"commit unknown", unwritable}, {"unclassed hook error", unreadable}, {"hook error over ErrCorrupt", bolttable.ClassDamaged}} {
+	}{{"hook error over ErrCommitUnknown", unwritable}, {"unclassed hook error", unreadable}, {"hook error over ErrCorrupt", bolttable.ClassDamaged}} {
 		for _, call := range []string{"write", "read"} {
 			closedCases = append(closedCases, closedCase{
 				name: "a Live whose open failed: " + c.name + ", a " + call, store: "app", class: c.class,
@@ -60,21 +59,15 @@ func failedLive(t *testing.T, how string) (*bolttable.Live, *bolttable.Table[uin
 	t.Helper()
 	path := newStore(t)
 	s, users := storeTables(t)
-	o := storeOptions()
-	if how == "commit unknown" {
-		var f metaFault
-		f.armed.Store(true)
-		o = bolttabletest.WithFaults(o, f.faults())
-		s = extendedSchema(t)
+	l := newLive(t, path, s, storeOptions())
+	cause := errors.New("hook " + hookSecret)
+	switch how {
+	case "hook error over ErrCorrupt":
+		cause = fmt.Errorf("%w: hook %s", bolttable.ErrCorrupt, hookSecret)
+	case "hook error over ErrCommitUnknown":
+		cause = fmt.Errorf("%w: hook %s", bolttable.ErrCommitUnknown, hookSecret)
 	}
-	l := newLive(t, path, s, o)
-	if how != "commit unknown" {
-		cause := errors.New("hook " + hookSecret)
-		if how == "hook error over ErrCorrupt" {
-			cause = fmt.Errorf("%w: hook %s", bolttable.ErrCorrupt, hookSecret)
-		}
-		mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error { return cause })
-	}
+	mustOnOpen(t, l, func(context.Context, *bolttable.DB, bolttable.Report) error { return cause })
 	err := l.Open(t.Context())
 	if err == nil {
 		t.Fatalf("the %s open succeeded", how)

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/internal/seam"
 	gofilesafe "github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -1087,7 +1086,7 @@ func TestTakeCopyEndsWithItsContext(t *testing.T) {
 			writeEngine(t, path, func(tx *bbolt.Tx) error {
 				v := make([]byte, 1<<20)
 				for k := range uint64(20) {
-					if err := usersRows(tx).Put(rowKey(k), v); err != nil {
+					if err := usersRows(tx).Put(u64(k), v); err != nil {
 						return err
 					}
 				}
@@ -1292,7 +1291,6 @@ func TestLockCallsLogOnTheLocksLogger(t *testing.T) {
 			_, err := l.TakeCopy(t.Context(), gen)
 			return err
 		}},
-		{"the layout rewrite", 1, func(_ *testing.T, l *bolttable.Lock) error { return seam.RewriteLayout(l, 0) }},
 	} {
 		t.Run(c.name+"'s engine opens", func(t *testing.T) {
 			path := newStore(t)

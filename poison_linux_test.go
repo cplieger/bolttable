@@ -392,8 +392,8 @@ func TestReadsWorkWhenPoisoned(t *testing.T) {
 		if after := bolttable.IndexStored(tx.Read(), s.byEmail); len(after) != len(before) {
 			t.Errorf("by_email holds %d entries after the fault, %d before", len(after), len(before))
 		}
-		if _, err := tx.Read().Declarations(); err != nil {
-			t.Errorf("Declarations on a poisoned transaction = %v, want an answer", err)
+		if _, err := tx.Read().Rev(); err != nil {
+			t.Errorf("Rev on a poisoned transaction = %v, want an answer", err)
 		}
 		return nil
 	})

@@ -342,15 +342,15 @@ func sealSchema(t *testing.T) (*bolttable.Schema, []*bolttable.Table[uint64, row
 	clearable := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
 	return s, []*bolttable.Table[uint64, row]{
 		mustTable(t, durable, 7, "users", bolttable.TableOptions{ID: "app.kept.users", Silent: true}),
-		mustTable(t, clearable, 3, "pages", bolttable.TableOptions{ID: "app.cache.pages", ClearGroup: "app.scan"}),
-		mustTable(t, clearable, 9, "secrets", bolttable.TableOptions{ID: "app.cache.secrets", Sealed: true}),
+		mustTable(t, clearable, 3, "pages", bolttable.TableOptions{ID: "app.cache.pages"}),
+		mustTable(t, clearable, 9, "secrets", bolttable.TableOptions{ID: "app.cache.secrets"}),
 	}
 }
 
 var sealSchemaInfo = []bolttable.TableInfo{
 	{ID: "app.kept.users", Name: "users", Namespace: "app.kept", Prefix: 7, Silent: true},
-	{ID: "app.cache.pages", Name: "pages", Namespace: "app.cache", Prefix: 3, Clearable: true, ClearGroup: "app.scan"},
-	{ID: "app.cache.secrets", Name: "secrets", Namespace: "app.cache", Prefix: 9, Clearable: true, Sealed: true},
+	{ID: "app.cache.pages", Name: "pages", Namespace: "app.cache", Prefix: 3, Clearable: true},
+	{ID: "app.cache.secrets", Name: "secrets", Namespace: "app.cache", Prefix: 9, Clearable: true},
 }
 
 func TestSchemaSealEarly(t *testing.T) {
@@ -415,7 +415,9 @@ func TestSchemaSealEarly(t *testing.T) {
 func TestSealOnceAnswersTheFirstResult(t *testing.T) {
 	s := mustSchema(t, "app")
 	ns := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
-	mustTable(t, ns, 1, "users", bolttable.TableOptions{ID: "app.kept.users", ClearGroup: "app.g"})
+	users := mustTable(t, ns, 1, "users", bolttable.TableOptions{ID: "app.kept.users"})
+	_, err := bolttable.DefineCascadePrefix(users, users, "self", u64, bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"})
+	mustCascade(t, err)
 	first := s.Seal()
 	wantMisuse(t, "first Seal", first, `"app.kept.users"`)
 	var wg sync.WaitGroup
@@ -427,37 +429,28 @@ func TestSealOnceAnswersTheFirstResult(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	_, err := s.Namespace("late", bolttable.NamespaceOptions{ID: "app.late"})
+	_, err = s.Namespace("late", bolttable.NamespaceOptions{ID: "app.late"})
 	wantMisuse(t, "Namespace after a failed Seal", err, "sealed")
 }
 
+// keepRow is a step that leaves the row as it is.
+func keepRow(k uint64, v *row) (uint64, *row, error) { return k, v, nil }
+
 func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
-	t.Run("group holds a kept table", func(t *testing.T) {
-		s := mustSchema(t, "app")
-		kept := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
-		cache := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
-		mustTable(t, cache, 1, "pages", bolttable.TableOptions{ID: "app.cache.pages", ClearGroup: "app.scan"})
-		mustTable(t, kept, 2, "users", bolttable.TableOptions{ID: "app.kept.users", ClearGroup: "app.scan"})
-		wantMisuse(t, "Seal", s.Seal(), `"app.kept.users"`, `"app.scan"`)
-		sealRefusalOpen(t, s)
-	})
-	t.Run("group is not an ID", func(t *testing.T) {
-		for _, group := range []string{"App", "a..b", "bolttable", strings.Repeat("g", 129)} {
-			s := mustSchema(t, "app")
-			cache := mustNamespace(t, s, "cache", bolttable.NamespaceOptions{ID: "app.cache", Clearable: true})
-			mustTable(t, cache, 1, "pages", bolttable.TableOptions{ID: "app.cache.pages", ClearGroup: group})
-			wantMisuse(t, "Seal of group "+group, s.Seal(), `"app.cache.pages"`, `"`+group+`"`)
-		}
-	})
+	prefix := func(k uint64) []byte { return u64(k) }
+	o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 	t.Run("every refusal is named", func(t *testing.T) {
 		s := mustSchema(t, "app")
 		kept := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
-		mustTable(t, kept, 1, "a", bolttable.TableOptions{ID: "app.kept.a", ClearGroup: "app.g"})
-		mustTable(t, kept, 2, "b", bolttable.TableOptions{ID: "app.kept.b", ClearGroup: "Bad"})
+		a := mustTable(t, kept, 1, "a", bolttable.TableOptions{ID: "app.kept.a"})
+		b := mustTable(t, kept, 2, "b", bolttable.TableOptions{ID: "app.kept.b", Form: 3})
+		_, err := bolttable.DefineCascadePrefix(a, a, "self", prefix, o)
+		mustCascade(t, err)
+		if err := bolttable.DefineStep(b, 1, bolttable.Uint64Key{}, rowCodec(), keepRow); err != nil {
+			t.Fatal(err)
+		}
 		wantMisuse(t, "Seal", s.Seal(), `"app.kept.a"`, `"app.kept.b"`)
 	})
-	prefix := func(k uint64) []byte { return u64(k) }
-	o := bolttable.CascadeOptions[uint64, uint64, row]{Revision: "1"}
 	t.Run("cascade from a clearable table into a kept one", func(t *testing.T) {
 		s := mustSchema(t, "app")
 		kept := mustNamespace(t, s, "kept", bolttable.NamespaceOptions{ID: "app.kept"})
@@ -522,24 +515,4 @@ func TestSealRefusesBadGroupsAndCycles(t *testing.T) {
 			t.Errorf("Seal: %v", err)
 		}
 	})
-	t.Run("a group across two clearable namespaces seals", func(t *testing.T) {
-		s := mustSchema(t, "app")
-		a := mustNamespace(t, s, "a", bolttable.NamespaceOptions{ID: "app.a", Clearable: true})
-		b := mustNamespace(t, s, "b", bolttable.NamespaceOptions{ID: "app.b", Clearable: true})
-		mustTable(t, a, 1, "x", bolttable.TableOptions{ID: "app.a.x", ClearGroup: "app.g"})
-		mustTable(t, b, 2, "y", bolttable.TableOptions{ID: "app.b.y", ClearGroup: "app.g"})
-		if err := s.Seal(); err != nil {
-			t.Errorf("Seal: %v", err)
-		}
-	})
-}
-
-func TestSealedIsStored(t *testing.T) {
-	s, _ := sealSchema(t)
-	for _, info := range s.Tables() {
-		if want := info.ID == "app.cache.secrets"; info.Sealed != want {
-			t.Errorf("%s: Sealed = %v, want %v", info.ID, info.Sealed, want)
-		}
-	}
-	t.Run("undeclared in Report", undeclaredSealedArm)
 }

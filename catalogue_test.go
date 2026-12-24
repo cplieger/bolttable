@@ -62,6 +62,8 @@ var sentinels = []sentinelRow{
 	{"ErrNotFound", bolttable.ErrNotFound, "", refused},
 	{"ErrNewerBuild", bolttable.ErrNewerBuild, bolttable.ClassNewer, refused},
 	{"ErrUpgradeBlocked", bolttable.ErrUpgradeBlocked, bolttable.ClassUpgradeBlocked, refused},
+	{"ErrUpgrade", bolttable.ErrUpgrade, unwritable, writeFault},
+	{"ErrUpgradePending", bolttable.ErrUpgradePending, "", refused},
 	{"ErrEmptyKey", bolttable.ErrEmptyKey, "", refused},
 	{"ErrTooLarge", bolttable.ErrTooLarge, "", refused},
 	{"ErrCounterRange", bolttable.ErrCounterRange, "", refused},

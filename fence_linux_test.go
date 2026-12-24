@@ -294,15 +294,15 @@ func TestFenceErrorTypes(t *testing.T) {
 	f.armed.Store(true)
 	_ = db.Update(t.Context(), putRow(users, 1, 1))
 	fe := fenceOf(t, db)
-	contract := &bolttable.ContractError{}
-	for name, err := range map[string]error{"alone": fe, "joined": errors.Join(contract, fe)} {
+	newer := &bolttable.LayoutError{Stored: 5, Served: 4}
+	for name, err := range map[string]error{"alone": fe, "joined": errors.Join(newer, fe)} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(err, bolttable.ErrWriteFenced) {
 				t.Error("errors.Is(ErrWriteFenced) = false")
 			}
 			for _, s := range []error{bolttable.ErrNewerBuild, bolttable.ErrCommit, bolttable.ErrCommitUnknown, bolttable.ErrClosed} {
 				if name == "joined" && s == bolttable.ErrNewerBuild {
-					continue // the *ContractError's own sentinel
+					continue // the *LayoutError's own sentinel
 				}
 				if errors.Is(err, s) {
 					t.Errorf("errors.Is(%v) = true, want false", s)
@@ -312,8 +312,8 @@ func TestFenceErrorTypes(t *testing.T) {
 				t.Errorf("errors.As finds %v, want the open's fence", got)
 			}
 			if name == "joined" {
-				if got, ok := errors.AsType[*bolttable.ContractError](err); !ok || got != contract {
-					t.Errorf("errors.As finds %v, want the *ContractError", got)
+				if got, ok := errors.AsType[*bolttable.LayoutError](err); !ok || got != newer {
+					t.Errorf("errors.As finds %v, want the *LayoutError", got)
 				}
 			}
 		})
@@ -588,88 +588,29 @@ func TestFencedCloseFailure(t *testing.T) {
 	t.Run("Live.Reopen", fencedCloseFailureLive)
 }
 
-// extendedSchema is the tests' store schema with one more table,
-// app.extra, so an open of a store created under the store schema writes
-// its commit point.
-func extendedSchema(t *testing.T) *bolttable.Schema {
-	t.Helper()
-	s, err := bolttable.NewSchema("app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := s.Namespace("app", bolttable.NamespaceOptions{ID: "app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache, err := s.Namespace("cache", bolttable.NamespaceOptions{ID: "cache", Clearable: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []struct {
-		ns     *bolttable.Namespace
-		prefix byte
-		name   string
-		id     string
-	}{{app, 'u', "users", "app.users"}, {app, 'e', "extra", "app.extra"}} {
-		if _, err := bolttable.DefineTable(d.ns, d.prefix, d.name, bolttable.Uint64Key{}, rowCodec(), bolttable.TableOptions{ID: d.id}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := bolttable.DefineTable(cache, 'p', "pages", bolttable.StringKey{}, rowCodec(), bolttable.TableOptions{ID: "cache.pages"}); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func TestOpenFencedByItsOwnCommit(t *testing.T) {
-	path := newStore(t)
-	var f metaFault
-	f.armed.Store(true)
-	db, err := bolttable.Open(t.Context(), path, extendedSchema(t), bolttabletest.WithFaults(storeOptions(), f.faults()))
-	if db != nil {
-		_ = db.Close(closeContext(t))
-	}
-	wantUnknown(t, "an open whose commit point is unknown", err)
-	if db != nil {
-		t.Error("the fenced open answered a *DB")
-	}
-	if _, after := f.attempts(); len(after) != 1 || !after[0].Library || after[0].N != 1 {
-		t.Errorf("AfterMeta saw %+v, want the commit point as attempt 1 of a library transaction", after)
-	}
-	t.Run("its engine close failing", func(t *testing.T) {
-		closeErr := errors.New("engine close")
-		faults := f.faults()
-		faults.Close = func() error { return closeErr }
-		db, err := bolttable.Open(t.Context(), newStore(t), extendedSchema(t), bolttabletest.WithFaults(storeOptions(), faults))
-		if db != nil {
-			_ = db.Close(closeContext(t))
-		}
-		wantUnknown(t, "the open", err)
-		if !errors.Is(err, bolttable.ErrCloseFailed) || !errors.Is(err, closeErr) {
-			t.Errorf("the open = %v, want ErrCommitUnknown joined with ErrCloseFailed over the close fault", err)
-		}
-	})
-	reopened, err := bolttable.Open(t.Context(), path, extendedSchema(t), storeOptions())
-	if err != nil {
-		t.Fatalf("the next open = %v, want the lease released", err)
-	}
-	closeDB(t, reopened)
-}
-
 func TestFaultsDescribeEachAttempt(t *testing.T) {
 	t.Cleanup(bolttable.SetBatchBounds(2, time.Hour))
 	path := newStore(t)
+	s, users := storeTables(t)
+	db := openRetention(t, path, s, 5)
+	commitRows(t, db, users, 6)
+	closeDB(t, db)
 	var f metaFault
 	faults := f.faults()
 	asked := 0
 	faults.Commit = func(context.Context) error { asked++; return nil }
-	db, err := bolttable.Open(t.Context(), path, extendedSchema(t), bolttabletest.WithFaults(storeOptions(), faults))
+	o := storeOptions()
+	o.Retention = 2
+	db, err := bolttable.Open(t.Context(), path, s, bolttabletest.WithFaults(o, faults))
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeAtEnd(t, db)
+	if err := join(t, "the log trim", bolttable.WaitLogTrim, db); err != nil {
+		t.Fatal(err)
+	}
 	if asked != 0 {
-		t.Errorf("Faults.Commit asked %d times by the open, want 0: library transactions never ask it", asked)
+		t.Errorf("Faults.Commit asked %d times by the open's log trim, want 0: library transactions never ask it", asked)
 	}
 	if err := db.Update(bolttable.WithLabel(t.Context(), "solo"), func(tx *bolttable.Tx) error { return put(tx, "a") }); err != nil {
 		t.Fatal(err)
@@ -942,41 +883,6 @@ func TestInterruptedCommitFencesWrites(t *testing.T) {
 			wantInterrupted(t, "the log trim", err, in.want)
 			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
 			reopenWrites(t, db, func() *bolttable.DB { return openRetention(t, path, s, 2) }, putRow(users, 9, 1), path)
-		})
-		t.Run("the retired area's commit, "+in.name, func(t *testing.T) {
-			s, users, pages := faultSchema(t, false)
-			path := newStore(t)
-			var armed atomic.Bool
-			restoreCommit := bolttable.SetCommitHook(func(commit func() error) error {
-				if armed.Load() {
-					return in.hook(commit)
-				}
-				return commit()
-			})
-			restoreArm := bolttable.SetRetiredTxFault(func() error { armed.Store(true); return nil })
-			restore := sync.OnceFunc(func() { restoreArm(); restoreCommit() })
-			var db *bolttable.DB
-			restoreAfterClose(t, &db, restore)
-			db = openFault(t, path, s, 0)
-			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return pages.Put(tx, "a", &row{N: 1}) }); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Update(t.Context(), func(tx *bolttable.Tx) error {
-				if err := bind(tx, time.Now()); err != nil {
-					return err
-				}
-				if err := tx.Clear(pages); err != nil {
-					return err
-				}
-				return ackAll(tx)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db)
-			restore()
-			wantInterrupted(t, "the retired area's deletion", err, in.want)
-			wantInterruptedFence(t, db, putRow(users, 9, 1), nil)
-			reopenWrites(t, db, func() *bolttable.DB { return openFault(t, path, s, 0) }, putRow(users, 9, 1), path)
 		})
 	}
 	t.Run("a returned commit error fences nothing", func(t *testing.T) {

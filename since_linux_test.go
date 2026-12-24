@@ -213,35 +213,28 @@ func TestDamagedEntryAnswersFull(t *testing.T) {
 	}
 }
 
-// putW commits row k of app.w in its own Update.
-func putW(t *testing.T, db *bolttable.DB, tables map[string]*bolttable.Table[uint64, row], k uint64) {
+// putMark logs a reserved mark at rev, the revision after the head, by hand.
+func putMark(t *testing.T, db *bolttable.DB, rev uint64) {
 	t.Helper()
-	if err := db.Update(t.Context(), putRow(tables["app.w"], k, int(k))); err != nil {
-		t.Fatal(err)
-	}
+	handEdit(t, db, func(tx *bolttable.Tx) error {
+		if err := bolttable.PutLogEntry(tx, rev, []byte{1}); err != nil {
+			return err
+		}
+		return bolttable.SetHead(tx, rev, rev)
+	})
 }
 
 func TestSinceAcrossMarks(t *testing.T) {
-	db, tables, _ := newTxClearStore(t, bolttable.Options{})
-	head0, _, _ := logState(t, db)
-	for k := uint64(5); k <= 7; k++ {
-		putW(t, db, tables, k)
+	db, users := callbackStore(t, storeOptions())
+	commitRows(t, db, users, 3)
+	const mark = 4
+	putMark(t, db, mark)
+	commitRange(t, db, users, 5, 6)
+	if head, lastMark, _ := logState(t, db); head != mark+2 || lastMark != mark {
+		t.Fatalf("the log's head is (%d, %d), want (%d, %d)", head, lastMark, mark+2, mark)
 	}
-	if err := clearIn(t, db, tables["app.t"], func(tx *bolttable.Tx) error {
-		if err := ackAll(tx); err != nil {
-			return err
-		}
-		return tables["app.w"].Put(tx, 8, &row{N: 8})
-	}); err != nil {
-		t.Fatalf("the clearing Update: %v", err)
-	}
-	putW(t, db, tables, 9)
-	mark := head0 + 4
-	if head, lastMark, _ := logState(t, db); head != head0+6 || lastMark != mark {
-		t.Fatalf("the log's head is (%d, %d), want (%d, %d)", head, lastMark, head0+6, mark)
-	}
-	wantFull(t, "Since from before the clear", since(t, db, head0, 10))
-	wantFull(t, "Since from before the clear, the clear beyond the first page", since(t, db, head0, 2))
+	wantFull(t, "Since from before the mark", since(t, db, 0, 10))
+	wantFull(t, "Since from before the mark, the mark beyond the first page", since(t, db, 0, 2))
 	wantFull(t, "Since from the revision below the mark", since(t, db, mark-1, 10))
 	wantPage(t, "Since from the mark", since(t, db, mark, 10), []uint64{mark + 1, mark + 2}, false)
 	wantPage(t, "Since from the mark, one per page", since(t, db, mark, 1), []uint64{mark + 1}, true)
@@ -270,26 +263,15 @@ func TestSincePagesAgreeInOneTransaction(t *testing.T) {
 	read(&secondRev)
 	wantPage(t, "Since from the first View's Rev", since(t, db, firstRev, 10), []uint64{2}, false)
 	wantPage(t, "Since from the second View's Rev", since(t, db, secondRev, 10), []uint64{}, false)
-	t.Run("a concurrent Tx.Clear", testPagesAcrossClear)
+	t.Run("a concurrent mark", testPagesAcrossMark)
 }
 
-// testPagesAcrossClear is TestSincePagesAgreeInOneTransaction's clear arm:
-// a Tx.Clear committed between two pages leaves one View's pages on the
-// pre-clear log and turns a later View's page Full.
-func testPagesAcrossClear(t *testing.T) {
-	db, tables, _ := newTxClearStore(t, bolttable.Options{})
-	head0, _, _ := logState(t, db)
-	for k := uint64(5); k <= 8; k++ {
-		putW(t, db, tables, k)
-	}
-	clearNow := func() {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() { done <- clearIn(t, db, tables["app.t"], ackAll) }()
-		if err := await(t, done, "the clearing Update's answer"); err != nil {
-			t.Fatalf("the clearing Update: %v", err)
-		}
-	}
+// testPagesAcrossMark is TestSincePagesAgreeInOneTransaction's mark arm: a
+// mark logged between two pages of one View leaves the View's pages the log
+// from before it and turns a later View's page Full.
+func testPagesAcrossMark(t *testing.T) {
+	db, users := callbackStore(t, storeOptions())
+	commitRows(t, db, users, 4)
 	view(t, db, func(r *bolttable.ReadTx) {
 		page := func(after uint64) bolttable.ChangePage {
 			p, err := r.Since(after, 2)
@@ -298,19 +280,14 @@ func testPagesAcrossClear(t *testing.T) {
 			}
 			return p
 		}
-		wantPage(t, "the first page", page(head0), []uint64{head0 + 1, head0 + 2}, true)
-		clearNow()
-		wantPage(t, "the second page, read after the clear in the same View", page(head0+2), []uint64{head0 + 3, head0 + 4}, false)
+		wantPage(t, "the first page", page(0), []uint64{1, 2}, true)
+		putMark(t, db, 5)
+		wantPage(t, "the second page, read after the mark in the same View", page(2), []uint64{3, 4}, false)
 	})
-	mark := head0 + 5
-	if head, lastMark, _ := logState(t, db); head != mark || lastMark != mark {
-		t.Fatalf("the log's head after the clear is (%d, %d), want the mark's (%d, %d)", head, lastMark, mark, mark)
-	}
-	putW(t, db, tables, 9)
-	putW(t, db, tables, 10)
-	wantPage(t, "the first page in its own View", since(t, db, mark, 1), []uint64{mark + 1}, true)
-	clearNow()
-	wantFull(t, "the next page in a View after the clear", since(t, db, mark+1, 1))
+	commitRange(t, db, users, 6, 7)
+	wantPage(t, "the first page in its own View", since(t, db, 5, 1), []uint64{6}, true)
+	putMark(t, db, 8)
+	wantFull(t, "the next page in a View after the second mark", since(t, db, 6, 1))
 }
 
 func TestEpochPerOpen(t *testing.T) {
@@ -333,16 +310,6 @@ func TestEpochPerOpen(t *testing.T) {
 	if first == zero || first == second || third == first || third == second {
 		t.Errorf("epochs %x, %x and the read-only open's %x, want three different nonzero values", first, second, third)
 	}
-	t.Run("a Tx.Clear keeps it", func(t *testing.T) {
-		db, tables, _ := newTxClearStore(t, bolttable.Options{})
-		before := db.Epoch()
-		if err := clearIn(t, db, tables["app.t"], ackAll); err != nil {
-			t.Fatalf("the clearing Update: %v", err)
-		}
-		if after := db.Epoch(); after != before {
-			t.Errorf("the epoch after a Tx.Clear is %x, want the open's %x", after, before)
-		}
-	})
 }
 
 func TestChangeCarriesOpenEpoch(t *testing.T) {
@@ -393,5 +360,4 @@ func TestChangeCarriesOpenEpoch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("a Tx.Clear's mark", testClearMarkEpoch)
 }

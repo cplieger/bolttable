@@ -76,7 +76,7 @@ func TestNestedTxRefused(t *testing.T) {
 				wantReentrant(t, f.db.Update(r.Context(), putInner), "Update")
 				wantReentrant(t, f.db.Batch(r.Context(), putInner), "Batch")
 				wantReentrant(t, f.db.View(r.Context(), viewNothing), "View")
-				_, err := r.Declarations()
+				_, err := r.Rev()
 				return err
 			}); err != nil {
 				t.Errorf("the outer View = %v, want it to stay usable", err)
@@ -265,7 +265,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		returnsWithin(t, "the calls on B", func() {
 			if err := a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 				refusedInRead(t, r.Context())
-				_, err := r.Declarations()
+				_, err := r.Rev()
 				return err
 			}); err != nil {
 				t.Errorf("the outer View = %v, want it to stay usable", err)

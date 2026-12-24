@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
-	"github.com/cplieger/bolttable/v2/internal/seam"
 	gofilesafe "github.com/cplieger/go/filesafe"
 )
 
@@ -267,11 +266,6 @@ func TestReachIsReportedNotRefused(t *testing.T) {
 			path, reach := reachableStore(t)
 			lock := holdLock(t, path, l)
 			return only(reach, "private_dir"), lock.ClearInstall()
-		}},
-		{"the layout rewrite", func(t *testing.T, l *slog.Logger) (want, error) {
-			path, reach := reachableStore(t)
-			lock := holdLock(t, path, l)
-			return only(reach, "private_dir"), seam.RewriteLayout(lock, 0)
 		}},
 	}
 	for _, sub := range []string{"", "work", "copies"} {

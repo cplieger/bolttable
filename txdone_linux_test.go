@@ -38,10 +38,6 @@ var txDoneCases = []txDoneCase{
 		_, _, err := tx.Read().StampHead()
 		return err
 	}},
-	{name: "ReadTx.Declarations", call: func(_ *fixture, _ *bolttable.Tx, r *bolttable.ReadTx) error {
-		_, err := r.Declarations()
-		return err
-	}},
 	{name: "Put", call: func(f *fixture, tx *bolttable.Tx, _ *bolttable.ReadTx) error {
 		return f.users.Put(tx, 7, &user{Name: "late"})
 	}},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,28 +77,25 @@ func wantNoDataFile(t *testing.T, path string) {
 	}
 }
 
-// wantBirthRecords opens path and requires the schema's declarations.
+// wantBirthRecords opens path and requires the stored description of every
+// table to be the schema's.
 func wantBirthRecords(t *testing.T, path string) {
 	t.Helper()
 	s := storeSchema(t)
-	want, err := s.Declarations()
-	if err != nil {
-		t.Fatal(err)
-	}
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
 	if err != nil {
 		t.Fatalf("Open of the created store: %v", err)
 	}
 	defer closeDB(t, db)
-	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
-		got, err := r.Declarations()
-		if err == nil && !slices.Equal(got, want) {
-			t.Errorf("Declarations = %v, want %v", got, want)
-		}
-		return err
-	})
-	if err != nil {
-		t.Error(err)
+	view(t, db, func(r *bolttable.ReadTx) { wantForms(t, r, s) })
+}
+
+// wantForms requires the description of every table stored in r's file to
+// be the one s declares.
+func wantForms(t *testing.T, r *bolttable.ReadTx, s *bolttable.Schema) {
+	t.Helper()
+	if got, want := bolttable.StoredForms(r), bolttable.DeclaredForms(s); !maps.Equal(got, want) {
+		t.Errorf("the stored tables are %v, want %v", got, want)
 	}
 }
 
@@ -211,12 +209,8 @@ func TestCreateInit(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		s := storeSchema(t)
 		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
-			got, err := tx.Read().Declarations()
-			want, _ := s.Declarations()
-			if err == nil && !slices.Equal(got, want) {
-				t.Errorf("init's Declarations = %v, want %v", got, want)
-			}
-			return err
+			wantForms(t, tx.Read(), s)
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)

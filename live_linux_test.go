@@ -947,25 +947,15 @@ func fencedCloseFailureLive(t *testing.T) {
 	}
 }
 
-// editReport changes every element of every slice r holds, nested ones
-// included.
+// editReport changes every element of every slice r holds.
 func editReport(r bolttable.Report) {
-	for _, entries := range [][]bolttable.JournalEntry{r.PendingResets, r.Upgrade.Cleared} {
-		for i := range entries {
-			entries[i].Table = "edited"
-			for j := range entries[i].Findings {
-				entries[i].Findings[j].Declaration = "edited"
-			}
+	for _, ids := range [][]string{r.Emptied, r.ToFill} {
+		for i := range ids {
+			ids[i] = "edited"
 		}
 	}
 	for i := range r.Reach {
 		r.Reach[i].Grant = "edited"
-	}
-	for i := range r.Upgrade.Damaged {
-		r.Upgrade.Damaged[i].Table = "edited"
-		for j := range r.Upgrade.Damaged[i].Keys {
-			r.Upgrade.Damaged[i].Keys[j] = "edited"
-		}
 	}
 }
 
@@ -979,60 +969,33 @@ func reportJSON(t *testing.T, r *bolttable.Report) string {
 }
 
 func TestOnOpenHooksEachGetTheirOwnReport(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		fixture func(t *testing.T) (string, *bolttable.Schema)
-		holds   func(r bolttable.Report) bool
-	}{
-		{"an open that clears a table others can reach", func(t *testing.T) (string, *bolttable.Schema) {
-			cl := clearable()
-			path := createContract(t, cl)
-			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-			openPending(t, path, revised(cl, "app.t", "b"))
-			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"n":1}`})
-			chmodPath(t, path, 0o644)
-			return path, revised(cl, "app.t", "c").schema(t)
-		}, func(r bolttable.Report) bool {
-			return len(r.PendingResets) == 2 && len(r.PendingResets[0].Findings) > 0 && len(r.Upgrade.Cleared) == 1 && len(r.Reach) > 0
-		}},
-		{"an open whose decode pass finds a damaged row", func(t *testing.T) (string, *bolttable.Schema) {
-			base := storedPair()
-			path := createContract(t, valued(base, jsonValue[metaHold]()))
-			putRows(t, path, "app", "app.t", map[uint64]string{1: `{"meta":{"x":1}}`, 2: `{"meta":`})
-			return path, valued(base, jsonValue[metaX]()).schema(t)
-		}, func(r bolttable.Report) bool {
-			return len(r.Upgrade.Damaged) == 1 && len(r.Upgrade.Damaged[0].Keys) == 1
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			path, s := c.fixture(t)
-			l := newLive(t, path, s, bolttable.Options{Name: "app"})
-			var first, second string
-			mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
-				if !c.holds(r) {
-					return fmt.Errorf("the fixture's report is %+v; the case needs its slices filled", r)
-				}
-				first = reportJSON(t, &r)
-				editReport(r)
-				return nil
-			})
-			mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
-				second = reportJSON(t, &r)
-				return nil
-			})
-			if err := l.Open(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			later, err := l.Report(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if second != first {
-				t.Errorf("the second hook read %s, want %s, untouched by the first hook's edits", second, first)
-			}
-			if got := reportJSON(t, &later); got != first {
-				t.Errorf("Live.Report after the hooks = %s, want %s, untouched by the first hook's edits", got, first)
-			}
-		})
+	path := createContract(t, clearable())
+	chmodPath(t, path+".lock", 0o644)
+	l := newLive(t, path, clearable().revised("app.t", "b").schema(t), bolttable.Options{Name: "app"})
+	var first, second string
+	mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
+		if len(r.Emptied) != 1 || len(r.ToFill) != 1 || len(r.Reach) == 0 {
+			return fmt.Errorf("the fixture's report is %+v; the test needs its slices filled", r)
+		}
+		first = reportJSON(t, &r)
+		editReport(r)
+		return nil
+	})
+	mustOnOpen(t, l, func(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
+		second = reportJSON(t, &r)
+		return nil
+	})
+	if err := l.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	later, err := l.Report(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Errorf("the second hook read %s, want %s, untouched by the first hook's edits", second, first)
+	}
+	if got := reportJSON(t, &later); got != first {
+		t.Errorf("Live.Report after the hooks = %s, want %s, untouched by the first hook's edits", got, first)
 	}
 }

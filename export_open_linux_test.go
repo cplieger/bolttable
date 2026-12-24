@@ -29,7 +29,7 @@ func SetSwapHook(h func(step string) error) { swapHook = h }
 func StoredForms(r *ReadTx) map[string]string {
 	out := map[string]string{}
 	_ = r.tx.Bucket(libraryBucket).Bucket(tablesBucket).ForEach(func(k, v []byte) error {
-		out[string(k)] = string(v)
+		out[string(k)] = string(v[recordSum:])
 		return nil
 	})
 	return out

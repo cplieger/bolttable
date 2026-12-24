@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -311,7 +312,11 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 		}
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	if err := s.table.Put(tx, key, &record[T]{Value: next, Tag: rand.Text()[:12], At: at, By: by}); err != nil {
+	stored, err := s.stored(tx.Read(), next, old.Fixed)
+	if err != nil {
+		return err
+	}
+	if err := s.table.Put(tx, key, &record[T]{Value: stored, Tag: rand.Text()[:12], At: at, By: by}); err != nil {
 		return err
 	}
 	if err := s.all.note(tx, SettingsEntry{At: at, By: by, Section: s.id, Changes: diff}); err != nil {
@@ -322,6 +327,37 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 	}
 	was := old.Value
 	return tx.AfterCommit(func(ctx context.Context) { s.o.Saved(ctx, &was, &next) })
+}
+
+// stored is next as it is written: a field the environment fixes keeps the
+// value a person gave it, which counts again when the environment lets go.
+func (s *Section[T]) stored(r *bolttable.ReadTx, next T, fixed []string) (T, error) {
+	if len(fixed) == 0 {
+		return next, nil
+	}
+	was, found, err := s.table.Get(r, key)
+	if err != nil {
+		return next, err
+	}
+	if !found {
+		was.Value = clone(s.o.Default)
+	}
+	next = clone(next)
+	keepAt("", reflect.ValueOf(&was.Value).Elem(), reflect.ValueOf(&next).Elem(), fixed)
+	return next, nil
+}
+
+// keepAt sets the fields of next that paths name to those of was.
+func keepAt(path string, was, next reflect.Value, paths []string) {
+	for _, m := range members(next.Type()) {
+		at := below(path, m.name)
+		switch from, to := was.FieldByIndex(m.Index), next.FieldByIndex(m.Index); {
+		case slices.Contains(paths, at):
+			to.Set(from)
+		case to.Kind() == reflect.Struct && to.Type() != secretType:
+			keepAt(at, from, to, paths)
+		}
+	}
 }
 
 // SettingsEntry is one save in the history.

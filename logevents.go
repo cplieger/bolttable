@@ -17,6 +17,8 @@ var (
 	eventFenceCauseDropped  = logEvent{"bolttable.fence.cause_dropped", slog.LevelWarn}
 	eventEndedLeft          = logEvent{"bolttable.ended.left", slog.LevelError}
 	eventCopiesLeft         = logEvent{"bolttable.copies.left", slog.LevelWarn}
+	eventMetaDamaged        = logEvent{"bolttable.meta.damaged", slog.LevelWarn} // the newest save may be missing
+	eventShrinkLeft         = logEvent{"bolttable.shrink.left", slog.LevelWarn}
 	eventFileReadable       = logEvent{"bolttable.file.readable_by_all", slog.LevelWarn}
 )
 

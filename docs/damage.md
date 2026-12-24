@@ -9,9 +9,9 @@ A disk, a cable or a memory chip changes a byte now and then. A power cut or a k
 - **In a copy.** `CopyTo` and `copies.Set.Make` answer `ErrCorrupt` and keep the older copies. So a daily copy finds damage within a day; show `Set.Failed` to a person.
 - **In an update.** `ErrUpgradeBlocked`, with the table and the number of damaged records. The file stays as it was.
 
-Indexes have no checksum of their own. `Index.Row` compares each entry with its record and answers `ErrCorrupt` when they do not fit; an index that is read without its records can answer something wrong.
+A counter answers `ErrCorrupt` for a damaged total, and so does a write that would change it. Indexes have no checksum of their own. `Index.Row` compares each entry with its record and answers `ErrCorrupt` when they do not fit; an index that is read without its records can answer something wrong.
 
-`bolttable.Look(ctx, path)` counts it all while the program is stopped: `Damaged` per table, and `BadLists`, the indexes that do not fit.
+`bolttable.Look(ctx, path)` counts it all while the program is stopped: `Damaged` per table, and `BadLists`, the indexes and counters that do not fit.
 
 Which record it is:
 
@@ -21,11 +21,13 @@ if ce, ok := errors.AsType[*bolttable.CorruptError](err); ok && ce.RowKey != nil
 }
 ```
 
+**The last save.** When the newest of the file's two head pages is damaged, the store opens as it was one save earlier. A power cut in the middle of a save looks the same and loses nothing that was confirmed. The log says `bolttable.meta.damaged`.
+
 ## What to do
 
 **Restore a copy** when you have a good one and can do without what was written since: [Copies](copies.md#restoring). When the store does not open at all, `bolttable.Restore` works without it. The damaged file is kept as `replaced-<n>`.
 
-**Or go on without the damaged records:** start once with `Options.DropDamaged`. The library writes the store anew from the records that are whole, and builds every index from them. `Report.Damaged` says how many are missing, and `Report.DamagedFile` keeps them, one a line:
+**Or go on without the damaged records:** start once with `Options.DropDamaged`. The library writes the store anew from the records that are whole, and builds every index and counter from them. `Report.Damaged` says how many are missing, and `Report.DamagedFile` keeps them, one a line:
 
 ```json
 {"table":"shop.users","key":"AAAAAAAAAAU=","value":"eyJuYW1lIjoiQW5uYSJ9","text":"{\"name\":\"Anna\"}"}

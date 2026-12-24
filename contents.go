@@ -23,7 +23,7 @@ type TableContents struct {
 	Records int    `json:"records"` // the damaged ones included
 	Damaged int    `json:"damaged"` // those whose checksum fails
 	// BadLists are the indexes that are out of order, or that name a record
-	// that is not there. A start with Options.DropDamaged builds them anew.
+	// that is not there, and the counters whose total is damaged. A start with Options.DropDamaged builds them anew.
 	BadLists []string `json:"bad_lists,omitempty"`
 	LeftOut  bool     `json:"left_out,omitempty"` // the copy leaves its records out
 }

@@ -119,11 +119,16 @@ func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
 	if cb == nil {
 		return 0, corrupt(corruptMissing)
 	}
-	v := cb.Get([]byte(c.name))
-	if len(v) != 8 {
+	v, err := unsealed(c.table.countersID(), []byte(c.name), cb.Get([]byte(c.name)))
+	if err != nil || len(v) != 8 {
 		return 0, corrupt(corruptTotal)
 	}
 	return int64(binary.BigEndian.Uint64(v)), nil //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+}
+
+// sealed is total as it is stored.
+func (c *counterDef) sealed(total int64) []byte {
+	return sealed(c.table.countersID(), []byte(c.name), binary.BigEndian.AppendUint64(nil, uint64(total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 }
 
 // weightOf runs c's function over one row under a recover; an error or a

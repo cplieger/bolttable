@@ -95,7 +95,8 @@ func checkCounters(tb *bbolt.Bucket, d *tableDef) error {
 	}
 	got := map[string]*big.Int{}
 	if err := cb.ForEach(func(k, v []byte) error {
-		if len(v) != 8 {
+		v, err := unsealed(d.countersID(), k, v)
+		if err != nil || len(v) != 8 {
 			return fmt.Errorf("table %s: total %q of %d bytes", d.id, k, len(v))
 		}
 		got[string(k)] = big.NewInt(int64(binary.BigEndian.Uint64(v)))

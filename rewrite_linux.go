@@ -25,7 +25,11 @@ var keyIDName = []byte("key")
 // does not have. A store without a number has no sealed field yet, or none
 // that says so.
 func (op *opening) checkKey(tx *bbolt.Tx) error {
-	op.keyID = string(tx.Bucket(libraryBucket).Get(keyIDName))
+	id, err := libraryRecord(tx, keyIDName)
+	if err != nil {
+		return err
+	}
+	op.keyID = string(id)
 	if k := op.opts.Key; k.Has != nil && op.keyID != "" && !k.Has(op.keyID) {
 		return fmt.Errorf("%w: it belongs to key %s, which the key file does not hold", ErrWrongKey, op.keyID)
 	}

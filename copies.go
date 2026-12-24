@@ -39,8 +39,9 @@ type Copy struct {
 	Taken time.Time // when the file was last written, UTC
 	Path  string    // for Look
 	N     int       // its number; a higher number is newer
-	// Replaced is set for a file that a restore or a going back replaced;
-	// GoBack passes it over. Without it the file is from before an update.
+	// Replaced is set for a file that this version of the program wrote, which a
+	// restore, a going back or a repair replaced; GoBack passes it over.
+	// Without it the file is from before an update.
 	Replaced bool
 }
 

@@ -82,20 +82,20 @@ func wantNoUpdate(t *testing.T, path string, before []byte) {
 func TestCopyNamesAreNumbered(t *testing.T) {
 	t.Run("names that do not parse are skipped and kept", func(t *testing.T) {
 		path := newStore(t)
-		others := []string{"old-007", "old-1x", "old-3-XYZ", "old-x"}
+		others := []string{"replaced-007", "replaced-1x", "old-3-XYZ", "old-x"}
 		for _, n := range others {
 			plant(t, copiesOf(path), n)
 		}
 		before := fileBytes(t, path)
 		noErr(t, rewrite(t, path, nil))
-		if m := mode(t, filepath.Join(copiesOf(path), "old-1")); m != 0o600 {
+		if m := mode(t, filepath.Join(copiesOf(path), "replaced-1")); m != 0o600 {
 			t.Errorf("the copy is %v, want a 0600 file", m)
 		}
-		if !bytes.Equal(fileBytes(t, filepath.Join(copiesOf(path), "old-1")), before) {
+		if !bytes.Equal(fileBytes(t, filepath.Join(copiesOf(path), "replaced-1")), before) {
 			t.Error("the copy is not the file from before the update")
 		}
 		noErr(t, rewrite(t, path, nil))
-		want := append([]string{"old-1", "old-2"}, others...)
+		want := append([]string{"replaced-1", "replaced-2"}, others...)
 		slices.Sort(want)
 		if got := names(t, copiesOf(path)); !slices.Equal(got, want) {
 			t.Errorf("copies/ holds %v, want %v", got, want)
@@ -111,11 +111,11 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 		before := fileBytes(t, path)
 		t.Cleanup(bolttable.SetPublishHook(func(to string) { plant(t, copiesOf(path), filepath.Base(to)) }))
 		err := rewrite(t, path, nil)
-		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", "old-1"))
+		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", "replaced-1"))
 		if !errors.Is(err, fs.ErrExist) || !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("err = %v, want fs.ErrExist under ErrUpgrade", err)
 		}
-		if got := string(fileBytes(t, filepath.Join(copiesOf(path), "old-1"))); got != "old-1" {
+		if got := string(fileBytes(t, filepath.Join(copiesOf(path), "replaced-1"))); got != "replaced-1" {
 			t.Errorf("the planted name holds %q, want it unchanged", got)
 		}
 		if !bytes.Equal(fileBytes(t, path), before) {
@@ -127,7 +127,7 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 // TestOldFilesStay: of the files from before an update the newest always
 // stays, two more for seven days, and nothing that is not one is touched.
 func TestOldFilesStay(t *testing.T) {
-	path := newStore(t)
+	path := createContract(t, storedPair())
 	dir := filepath.Dir(path)
 	plant(t, dir, "x.db.old-1")
 	plant(t, filepath.Join(dir, ".y.db.bolttable", "copies"), "old-1")
@@ -135,12 +135,9 @@ func TestOldFilesStay(t *testing.T) {
 	for _, n := range []string{"old-1", "old-2", "old-3"} {
 		plant(t, copiesOf(path), n)
 	}
-	o := storeOptions()
-	o.DropDamaged = true
-	db, err := bolttable.Open(t.Context(), path, storeSchema(t), o)
-	if err != nil {
-		t.Fatal(err)
-	}
+	build := storedPair()
+	build.tables = append(build.tables, ctable{ns: "app", id: "app.new"})
+	db, _ := openUnder(t, path, build, storeOptions())
 	closeDB(t, db)
 	if got, want := names(t, copiesOf(path)), []string{"notes", "old-2", "old-3", "old-4"}; !slices.Equal(got, want) {
 		t.Errorf("copies/ holds %v, want %v", got, want)

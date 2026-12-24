@@ -177,6 +177,9 @@ func (op *opening) existing() error {
 		return verr
 	}
 	op.disorder = pages.disorder
+	if pages.meta.lone {
+		eventMetaDamaged.log(op.logger)
+	}
 	if err := step(op.ctx, "pages"); err != nil {
 		return err
 	}
@@ -359,6 +362,7 @@ func (op *opening) birth() (err error) {
 // the comparison in one read transaction, then the update.
 func (op *opening) planningRead() error {
 	var p *plan
+	shrinks := false
 	err := readLibrary(op.from(), func(tx *bbolt.Tx) error {
 		stored, raw, err := checkLibrary(tx, op.schema)
 		if err == nil {
@@ -374,7 +378,7 @@ func (op *opening) planningRead() error {
 			op.fp = fileKey(tx)
 			p, err = compare(stored, raw, op.schema)
 			if err == nil && !p.rewrite && !op.marked && !op.opts.DropDamaged && !op.disorder && op.hollow(tx) {
-				p.rewrite, op.noCopy = true, true // the same records, without the empty space
+				shrinks = true
 			}
 		}
 		return err
@@ -393,6 +397,15 @@ func (op *opening) planningRead() error {
 		p.rewrite = p.rewrite || !op.isNew // the number goes in with the first key
 	}
 	p.rewrite = p.rewrite || op.disorder && op.source == nil // an index is built anew; a damaged record says so
+	if shrinks && !p.rewrite {
+		op.noCopy = true
+		if err := op.update(p); err != nil && (op.renamed || op.ctx.Err() != nil) {
+			return upgradeFailed(err)
+		} else if err != nil { // the store serves with its empty space
+			eventShrinkLeft.log(op.logger, "error", err.Error())
+		}
+		return nil
+	}
 	if p.rewrite || op.marked || op.opts.DropDamaged && !op.isNew {
 		rewrites := op.opts.rewrite != nil
 		err := op.update(p)

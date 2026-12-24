@@ -22,7 +22,8 @@ func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 		if err != nil {
 			return err
 		}
-		seq := rows.Sequence()
+		last, _ := rows.Cursor().Last()
+		seq := d.highestKey(rows.Sequence(), last) // the stored number has no checksum
 		if seq == math.MaxUint64 {
 			return fmt.Errorf("%w: table %s", errSequenceExhausted, d.qualified())
 		}

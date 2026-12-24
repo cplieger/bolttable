@@ -93,7 +93,11 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error {
 		})
 	}
 	if db.copied == nil {
-		s.keyID = string(read.Bucket(libraryBucket).Get(keyIDName))
+		id, err := libraryRecord(read, keyIDName)
+		if err != nil {
+			return err
+		}
+		s.keyID = string(id)
 		return last(s, db.engine)
 	}
 	return db.inNewFile(root, name, func(e *bbolt.DB) (bool, error) {
@@ -190,9 +194,9 @@ func look(ctx context.Context, path string) (c StoreContents, err error) {
 
 // markOf answers the copy mark of tx's file, nil for a store in use.
 func markOf(tx *bbolt.Tx) (*copyMark, error) {
-	v := tx.Bucket(libraryBucket).Get(copyKeyName)
+	v, err := libraryRecord(tx, copyKeyName)
 	if v == nil {
-		return nil, nil //nolint:nilnil // no mark is an ordinary answer
+		return nil, err
 	}
 	m := &copyMark{}
 	if json.Unmarshal(v, m) != nil {
@@ -246,10 +250,20 @@ func contentsOf(ctx context.Context, tx *bbolt.Tx) (StoreContents, error) {
 					}
 				}
 			}
+			for _, name := range slices.Sorted(maps.Keys(f.Counters)) {
+				if cb := tx.Bucket([]byte(f.Group)).Bucket(id).Bucket(countersBucket); cb == nil || !soundTotal(d, name, cb) {
+					t.BadLists = append(t.BadLists, name)
+				}
+			}
 		}
 		c.Tables = append(c.Tables, t)
 	}
 	return c, nil
+}
+
+func soundTotal(d *tableDef, name string, cb *bbolt.Bucket) bool {
+	_, err := unsealed(d.countersID(), []byte(name), cb.Get([]byte(name)))
+	return err == nil
 }
 
 func hasKey(m map[string]string, key string) bool { _, ok := m[key]; return ok }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -192,6 +191,28 @@ func (s *secondFile) fill(ctx context.Context, src *bbolt.DB, what string) error
 	return nil
 }
 
+// ofOlder reports whether the file about to be replaced is one an older
+// program wrote and can be gone back to.
+func (op *opening) ofOlder() bool {
+	if op.source == nil {
+		return op.plan != nil && op.plan.changed
+	}
+	older := false
+	if op.engine != nil { // a restore: the plan is about the copy
+		_ = readLibrary(op.engine, func(tx *bbolt.Tx) error {
+			stored, raw, err := checkLibrary(tx, op.schema)
+			if err == nil {
+				var p *plan
+				if p, err = compare(stored, raw, op.schema); err == nil {
+					older = p.changed
+				}
+			}
+			return err
+		})
+	}
+	return older
+}
+
 // swapIn puts the finished work/ file name in the live file's place and
 // answers where the old one stays. Both names are durable in turn, so at
 // every moment the data path names a whole file, the old or the new.
@@ -207,9 +228,9 @@ func (op *opening) swapIn(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	old := updatedPrefix + strconv.Itoa(n)
-	if op.marked {
-		old = replacedPrefix + strconv.Itoa(n)
+	old := replacedPrefix + strconv.Itoa(n)
+	if op.ofOlder() {
+		old = updatedPrefix + strconv.Itoa(n)
 	}
 	if err := at("link"); err != nil {
 		return "", err
@@ -348,7 +369,7 @@ func (s *secondFile) library() error {
 		switch {
 		case bytes.Equal(k, tablesBucket), bytes.Equal(k, copyKeyName), bytes.Equal(k, keyIDName):
 		case bytes.Equal(k, toFillBucket):
-			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why); return nil })
+			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why[recordSum:]); return nil })
 		case v == nil:
 			err = s.w.bucket(path, bytes.Clone(k), src.Bucket(k))
 		default:
@@ -362,12 +383,12 @@ func (s *secondFile) library() error {
 		fill[ns.id] = why
 	}
 	if s.keyID != "" {
-		if err := s.w.put(path, keyIDName, []byte(s.keyID)); err != nil {
+		if err := s.w.put(path, keyIDName, sealed(libraryName, keyIDName, []byte(s.keyID))); err != nil {
 			return err
 		}
 	}
 	if s.mark != nil {
-		if err := s.w.put(path, copyKeyName, s.mark.encode()); err != nil {
+		if err := s.w.put(path, copyKeyName, sealed(libraryName, copyKeyName, s.mark.encode())); err != nil {
 			return err
 		}
 	}
@@ -375,7 +396,7 @@ func (s *secondFile) library() error {
 		return err
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.p.forms)) {
-		if err := s.w.put([][]byte{libraryBucket, tablesBucket}, []byte(id), s.p.forms[id]); err != nil {
+		if err := s.w.put([][]byte{libraryBucket, tablesBucket}, []byte(id), sealed(libraryName, []byte(id), s.p.forms[id])); err != nil {
 			return err
 		}
 	}
@@ -383,7 +404,7 @@ func (s *secondFile) library() error {
 		return err
 	}
 	for _, ns := range slices.Sorted(maps.Keys(fill)) {
-		if err := s.w.put([][]byte{libraryBucket, toFillBucket}, []byte(ns), []byte(fill[ns])); err != nil {
+		if err := s.w.put([][]byte{libraryBucket, toFillBucket}, []byte(ns), sealed(libraryName, []byte(ns), []byte(fill[ns]))); err != nil {
 			return err
 		}
 	}
@@ -481,7 +502,7 @@ func (s *secondFile) table(d *tableDef) error {
 		if !ok {
 			return fmt.Errorf("%w: counter %s", errCounterRange, c.qualified())
 		}
-		if err := s.w.put(append(path, countersBucket), []byte(c.name), binary.BigEndian.AppendUint64(nil, uint64(total))); err != nil { //nolint:gosec // G115: a total is stored as an int64's two's complement bits
+		if err := s.w.put(append(path, countersBucket), []byte(c.name), c.sealed(total)); err != nil {
 			return err
 		}
 	}

@@ -134,7 +134,7 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 		if err := copyBytes(ctx, p.copies, filepath.Base(c.Path), p.work, name); err != nil {
 			return err
 		}
-		if err := markCopy(p.work, name, lg); err != nil {
+		if err := markCopy(ctx, p.work, name, lock, lg); err != nil {
 			return err
 		}
 		if _, err := op.swapIn(name); err != nil {
@@ -147,8 +147,9 @@ func GoBack(ctx context.Context, path string, lock *Lock) (c Copy, err error) {
 }
 
 // markCopy writes the copy mark into the store file name in work, so the
-// program that opens it calls its Options.Restored, as for any copy.
-func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
+// program that opens it calls its Options.Restored, as for any copy, and the
+// numbers the live file of l has given out, so none is given out twice.
+func markCopy(ctx context.Context, work dirRoot, name string, l *Lock, lg *slog.Logger) (err error) {
 	f, err := openDataFile(work.Root, name, os.O_RDWR, lg)
 	if err != nil {
 		return err
@@ -166,9 +167,31 @@ func markCopy(work dirRoot, name string, lg *slog.Logger) (err error) {
 			err = cerr
 		}
 	}()
+	given := map[string]uint64{}
+	if live, err := openSource(ctx, l.anchor, filepath.Base(l.path), lg); err == nil { // else it is lost or damaged
+		_ = readLibrary(live, func(tx *bbolt.Tx) error {
+			return eachRows(tx, func(id string, rows *bbolt.Bucket) error { given[id] = rows.Sequence(); return nil })
+		})
+		_ = engineClose(live.Close)
+	}
 	return e.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(libraryBucket).Put(copyKeyName, copyMark{Made: time.Now().UTC().Truncate(time.Second), Back: true}.encode())
+		if err := eachRows(tx, func(id string, rows *bbolt.Bucket) error { return rows.SetSequence(max(rows.Sequence(), given[id])) }); err != nil {
+			return err
+		}
+		mark := copyMark{Made: time.Now().UTC().Truncate(time.Second), Back: true}.encode()
+		return tx.Bucket(libraryBucket).Put(copyKeyName, sealed(libraryName, copyKeyName, mark))
 	})
+}
+
+// eachRows calls fn with the rows of every table tx's file describes.
+func eachRows(tx *bbolt.Tx, fn func(id string, rows *bbolt.Bucket) error) error {
+	forms, _, err := storedForms(tx, &Schema{})
+	for id, f := range forms {
+		if rows := tx.Bucket([]byte(f.Group)).Bucket([]byte(id)).Bucket(rowsBucket); rows != nil && err == nil {
+			err = fn(id, rows)
+		}
+	}
+	return err
 }
 
 func placeRestore(ctx context.Context, l *Lock, from string, s *Schema) (c StoreContents, err error) {
@@ -279,8 +302,8 @@ func readRestore(p *privateDir) (*RestoreInfo, error) {
 		return nil, fileError(fileCopy, p.root.path(restoreNote), err)
 	}
 	r := &RestoreInfo{}
-	if err := json.Unmarshal(b, r); err != nil {
-		return nil, fileError(fileCopy, p.root.path(restoreNote), err)
+	if json.Unmarshal(b, r) != nil { // it must not keep the store from opening
+		return &RestoreInfo{State: RestoreFailed, Problem: "the note of the last restore is damaged; a copy laid ready since was not used"}, nil
 	}
 	return r, nil
 }

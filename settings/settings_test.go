@@ -477,3 +477,29 @@ func TestSecretsInAMap(t *testing.T) {
 	_, err = sec.Save(t.Context(), st.DB, settings.Save{}, back)
 	faults(t, err, "list[0] secret_needed")
 }
+
+// TestFixedFieldKeepsWhatAPersonSet: what the environment fixes is shown and
+// never stored, so the person's own value counts again without it.
+func TestFixedFieldKeepsWhatAPersonSet(t *testing.T) {
+	fixed := false
+	a := start(t, settings.Options[conf]{Fix: func(v *conf) []string {
+		if !fixed {
+			return nil
+		}
+		v.Every = 9
+		return []string{"every"}
+	}})
+	v := def
+	v.Every = 5
+	a.save(t, settings.Save{}, v)
+	fixed = true
+	v = a.read(t).Value
+	v.Proxy = "changed"
+	if c := a.save(t, settings.Save{}, v); c.Value.Every != 9 || c.Value.Proxy != "changed" {
+		t.Errorf("under the environment: %+v", c.Value)
+	}
+	fixed = false
+	if c := a.read(t); c.Value.Every != 5 || c.Value.Proxy != "changed" {
+		t.Errorf("without the environment: every %d, proxy %q; want 5 and changed", c.Value.Every, c.Value.Proxy)
+	}
+}

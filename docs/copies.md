@@ -17,7 +17,7 @@ Each copy is a folder named by its time, with `copy.json` written last: a folder
 
 ## Restoring
 
-**While the program runs:** `set.Place(ctx, name)` checks the copy and lays it ready. Then end the program and start it again: `Open` brings the copy into today's form, however old it is, and puts it in the store's place. A copy that waits longer than 15 minutes is not applied. `DB.LastRestore` and `Report.Restore` say how it ended. A store marked `ByCommand` is left alone.
+**While the program runs:** `set.Place(ctx, name)` checks the copy and lays it ready. Then end the program and start it again: `Open` brings the copy into today's form, however old it is, and puts it in the store's place. A copy that waits longer than 15 minutes is not applied. `DB.LastRestore` and `Report.Restore` say how it ended. A store marked `ByCommand` is left alone. Each store applies its copy on its own; if the program is killed while `Place` runs, call `TakeBack` at the next start or look at `Report.Restore` of each.
 
 **While it does not run,** or when its file is lost: `bolttable.Restore(ctx, path, from, schema, options)`.
 

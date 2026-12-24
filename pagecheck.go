@@ -54,6 +54,8 @@ func invalidFile(check, format string, args ...any) error {
 // fileMeta is the meta page bbolt opens a file with.
 type fileMeta struct {
 	pageSize, root, freelist, pgid uint64
+
+	lone bool // the other meta page is damaged: by a power cut within a save, or later, and then the newest save may be gone
 }
 
 // checkedPages is a file whose pages passed every check, read through the
@@ -141,9 +143,9 @@ func chosenMeta(r io.ReaderAt, size uint64) (fileMeta, [2]metaRead, error) {
 	}
 	switch {
 	case okA:
-		return fileMeta{pageSize: ps, root: a.root, freelist: a.freelist, pgid: a.pgid}, reads, nil
+		return fileMeta{pageSize: ps, root: a.root, freelist: a.freelist, pgid: a.pgid, lone: !okB}, reads, nil
 	case okB:
-		return fileMeta{pageSize: ps, root: b.root, freelist: b.freelist, pgid: b.pgid}, reads, nil
+		return fileMeta{pageSize: ps, root: b.root, freelist: b.freelist, pgid: b.pgid, lone: true}, reads, nil
 	}
 	return fileMeta{}, reads, invalidFile(checkMeta, "no valid meta page at page size %d", ps)
 }
@@ -427,7 +429,7 @@ func elementCount(page []byte) (int, error) {
 // internal/common/inode.go, WriteInodeToPage), so a changed count, place or
 // length shows, and no element is missed without a word.
 func span(page []byte, at int, pos, n uint64, next *int) ([]byte, bool) {
-	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
+	start := uint64(at) + pos                                                               //nolint:gosec // at is an element's offset inside page
 	if start != uint64(*next) || start > uint64(len(page)) || n > uint64(len(page))-start { //nolint:gosec // next lies inside page
 		return nil, false
 	}
@@ -481,7 +483,7 @@ func leafElements(page []byte) ([]leafElement, error) {
 		at := pageHeaderSize + i*elementSize
 		pos, ksize, vsize := uint64(le.Uint32(page[at+4:])), uint64(le.Uint32(page[at+8:])), uint64(le.Uint32(page[at+12:]))
 		kv, ok := span(page, at, pos, ksize+vsize, &next)
-		if !ok {
+		if !ok || ksize == 0 {
 			return nil, invalidFile(faultElement, "leaf element %d", i)
 		}
 		elems[i] = leafElement{key: kv[:ksize], value: kv[ksize:], flags: le.Uint32(page[at:])}

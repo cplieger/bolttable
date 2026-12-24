@@ -105,6 +105,7 @@ type plan struct {
 	emptied  map[*Namespace]string     // the groups written empty, each with the reason
 	refetch  map[*Namespace]bool       // the groups the file and this build both call refetchable
 	rewrite  bool
+	changed  bool // the file is of another program version: its description differs from this one's
 }
 
 // compare decides from the tables stored in tx what an open under s does.
@@ -126,7 +127,7 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 		now := d.tableForm()
 		p.forms[d.id] = now.encode()
 		if !bytes.Equal(p.forms[d.id], raw[d.id]) {
-			p.rewrite = true
+			p.rewrite, p.changed = true, true
 		}
 		f := stored[d.id]
 		if f == nil {
@@ -177,7 +178,8 @@ func storedForms(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]b
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		id := string(k)
 		f := &tableForm{}
-		if v == nil || !json.Valid(v) {
+		v, err := unsealed(libraryName, k, v)
+		if err != nil {
 			return nil, nil, corrupt(id)
 		}
 		if err := decodeWhole(v, f); err != nil {

@@ -10,7 +10,7 @@ import (
 // servedLayout is the one value of the file-wide layout marker this build
 // writes and serves; a tag that adds file-wide state no manifest guards
 // serves a higher one. Tests set it to play another tag.
-var servedLayout uint32 = 4
+var servedLayout uint32 = 5
 
 // checkLayout judges the layout record an open read, ok false when the
 // key is absent: ErrFormat for none or one below the build's, ErrNewerBuild
@@ -62,5 +62,27 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]
 	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) {
 		return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
 	}
+	if b := lib.Bucket(toFillBucket); b != nil {
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if _, err := unsealed(libraryName, k, v); err != nil {
+				return nil, nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
+			}
+		}
+	}
 	return storedForms(tx, s)
+}
+
+// libraryRecord answers the library's own record name of tx's file, nil for
+// none.
+func libraryRecord(tx *bbolt.Tx, name []byte) ([]byte, error) {
+	v := tx.Bucket(libraryBucket).Get(name)
+	if v == nil {
+		return nil, nil
+	}
+	v, err := unsealed(libraryName, name, v)
+	if err != nil {
+		return nil, &CorruptError{Namespace: libraryName, What: corruptRecord}
+	}
+	return v, nil
 }

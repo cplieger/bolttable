@@ -24,7 +24,7 @@ func (b birth) records(tx *bbolt.Tx) error {
 		return err
 	}
 	if b.keyID != "" {
-		if err := lib.Put(keyIDName, []byte(b.keyID)); err != nil {
+		if err := lib.Put(keyIDName, sealed(libraryName, keyIDName, []byte(b.keyID))); err != nil {
 			return engineFault("write the key's number", err)
 		}
 	}
@@ -33,7 +33,7 @@ func (b birth) records(tx *bbolt.Tx) error {
 		return err
 	}
 	for _, d := range b.schema.tables {
-		if err := tables.Put([]byte(d.id), d.tableForm().encode()); err != nil {
+		if err := tables.Put([]byte(d.id), sealed(libraryName, []byte(d.id), d.tableForm().encode())); err != nil {
 			return engineFault("describe a table", err)
 		}
 	}
@@ -89,7 +89,7 @@ func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 		}
 	}
 	for _, c := range t.counters {
-		if err := tb.Bucket(countersBucket).Put([]byte(c.name), make([]byte, 8)); err != nil {
+		if err := tb.Bucket(countersBucket).Put([]byte(c.name), c.sealed(0)); err != nil {
 			return engineFault("write a counter total", err)
 		}
 	}

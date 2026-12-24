@@ -76,7 +76,14 @@ func DefineEnd[K, V any](t *Table[K, V], o EndOptions[K, V]) error {
 
 // endKey orders times as bytes.
 func endKey(t time.Time) []byte {
-	return binary.BigEndian.AppendUint64(nil, uint64(t.UnixNano())^1<<63) //nolint:gosec // G115: the bits, ordered
+	n := t.UnixNano()
+	switch { // beyond the years 1678 to 2262 it wraps
+	case t.Year() > 2261:
+		n = math.MaxInt64
+	case t.Year() < 1679:
+		n = math.MinInt64
+	}
+	return binary.BigEndian.AppendUint64(nil, uint64(n)^1<<63) //nolint:gosec // G115: the bits, ordered
 }
 
 func endOf(key []byte) time.Time {

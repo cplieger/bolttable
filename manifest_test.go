@@ -48,7 +48,7 @@ func opaqueDescriptor(name string) []byte {
 // reservation and an opaque value descriptor.
 func tableEntry(id string, prefix byte, valueRevision, group, layout string) []byte {
 	return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(valueRevision),
-		lds(group), uv(0), uv(0), []byte{1}, ld(opaqueDescriptor(layout)))
+		lds(group), uv(0), uv(0), []byte{1}, uv(1), ld(opaqueDescriptor(layout)))
 }
 
 func namespaceEntry(kind byte) []byte { return []byte{kind, 0, 0} }
@@ -172,10 +172,10 @@ func wantManifest(generations ...uint64) ([]byte, [32]byte) {
 		return 0
 	}
 	keys := cat(lds("app.c.keys"), ld([]byte{7}), lds("bolttable.uint64"), lds("1"), lds("bolttable.json"), lds("r2+j1"), lds(""),
-		uv(0), uv(1), dropRecord(cat(uv(5), []byte("nhold")), "r2+j1"), []byte{1}, ld(keyRowDescriptor()))
+		uv(0), uv(1), dropRecord(cat(uv(5), []byte("nhold")), "r2+j1"), []byte{1}, uv(1), ld(keyRowDescriptor()))
 	pages := cat(lds("app.c.pages"), ld([]byte{5}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"), lds(""),
 		uv(2), indexIdentity('c', "app.c.pages", "hits", "h1"), indexIdentity('u', "app.c.pages", "by_x", "u1"),
-		uv(2), removalRecord(1, "by_slug", "a", ""), removalRecord(3, "ttl", "1", ""), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+		uv(2), removalRecord(1, "by_slug", "a", ""), removalRecord(3, "ttl", "1", ""), []byte{1}, uv(1), ld(opaqueDescriptor("dev.app.v")))
 	cascade := cascadeIdentity("page_feeds", "app.c.pages", "app.c.feeds", nil, 0, "c1")
 	core := section("core",
 		entry("", cat([]byte{1}, uv(1), ld(cascade), uv(1), removalRecord(2, "owns", "1", "app.c.pages"))),
@@ -478,7 +478,7 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 func reservedManifest(namespace, table [][]byte) []byte {
 	ns := cat([]byte{0}, uv(0), uv(len(namespace)), bytes.Join(namespace, nil))
 	tb := cat(lds("app.n.t"), ld([]byte{1}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds(""), lds(""),
-		uv(0), uv(len(table)), bytes.Join(table, nil), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+		uv(0), uv(len(table)), bytes.Join(table, nil), []byte{1}, uv(1), ld(opaqueDescriptor("dev.app.v")))
 	return storedManifest([][]byte{section("core", entry("", ns), entry("app.n.t", tb))}, "app.n.t")
 }
 
@@ -531,7 +531,7 @@ func TestCodecIdentityIsRecorded(t *testing.T) {
 		indexIdentity('i', "app.c.pages", "beta", "b1"), indexIdentity('i', "app.c.pages", "zeta", "z1"),
 		indexIdentity('u', "app.c.pages", "aaa", "u2"), indexIdentity('u', "app.c.pages", "alpha", "a1"))
 	table := cat(lds("app.c.pages"), ld([]byte{5}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"),
-		lds(""), derived, uv(0), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+		lds(""), derived, uv(0), []byte{1}, uv(1), ld(opaqueDescriptor("dev.app.v")))
 	want := pagesManifest(table)
 	got := bolttable.EncodeManifest(s, "app.c", nil)
 	if !bytes.Equal(got, want) {
@@ -610,7 +610,7 @@ func TestCounterAndCascadeIdentitiesAreRecorded(t *testing.T) {
 	nsEntry := cat([]byte{1}, uv(2), ld(cascades[0]), ld(cascades[1]), uv(0))
 	plain := func(id string, prefix byte, derived []byte) []byte {
 		return cat(lds(id), ld([]byte{prefix}), lds("bolttable.uint64"), lds("1"), lds("dev.app.v"), lds("r1"),
-			lds(""), derived, uv(0), []byte{1}, ld(opaqueDescriptor("dev.app.v")))
+			lds(""), derived, uv(0), []byte{1}, uv(1), ld(opaqueDescriptor("dev.app.v")))
 	}
 	pagesDerived := cat(uv(3), indexIdentity('c', "app.c.pages", "bytes", "b1"), indexIdentity('c', "app.c.pages", "hits", "h1"),
 		indexIdentity('u', "app.c.pages", "by_x", "u1"))

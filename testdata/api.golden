@@ -75,6 +75,10 @@ var ErrCorrupt = errors.New("bolttable: stored data is corrupt")
 var ErrCounterRange = errors.New("bolttable: counter total out of range")
     ErrCounterRange reports a counter whose total would leave the int64 range.
 
+var ErrDrop = errors.New("bolttable: the step drops this record")
+    ErrDrop is a step's answer for a record that is to leave the store with the
+    update.
+
 var ErrEmptyKey = errors.New("bolttable: empty key")
     ErrEmptyKey reports an encoded row key, or a unique index key, of zero
     bytes, which the engine cannot store.
@@ -291,6 +295,23 @@ func DefineIndexOnHeader[K any](t *Table[K, Blob], name string, o IndexOptions,
     row's key and header. On a Blobs table every index, counter, grouped counter
     and expiry is a header variant. It answers ErrMisuse unless t's value codec
     is one returned by Blobs.
+
+func DefineMerge[K, V any](t *Table[K, V], fn func(k K, a, b *V) (*V, error)) error
+    DefineMerge declares how two records of t that steps bring to one key become
+    one. Without it such an update is refused. fn may be called with the result
+    of an earlier call; the order is the byte order of the stored values,
+    so a repeated update answers the same.
+
+func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Codec[V1],
+	fn func(k K1, v *V1) (K2, *V2, error),
+) error
+    DefineStep declares how a record t stored in form from becomes one of form
+    from+1. k and v are the codecs of the old form; they stay in the app for
+    as long as a file of that form may turn up. An old file runs through every
+    step from its form to TableOptions.Form in one open. fn answers the record's
+    new key and value, or ErrDrop for a record that is to go; any other error
+    refuses the update and leaves the file as it was. A stored JSON member the
+    old value type does not have refuses it too, so nothing is lost unseen.
 
 func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	k KeyCodec[K], v Codec[V], o TableOptions,
@@ -2048,6 +2069,10 @@ type TableOptions struct {
 	// which may sit in two namespaces, each clearable. Empty means the
 	// table is its own group.
 	ClearGroup string
+	// Form is the number of the form this build stores the table's records
+	// in: 1 when zero, and one more whenever a stored record has to change.
+	// DefineStep says how; a clearable table without a step is emptied.
+	Form int
 	// Silent tables record no change-feed subjects.
 	Silent bool
 	// Sealed declares that the values hold values sealed with sealed;

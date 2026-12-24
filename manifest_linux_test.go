@@ -160,7 +160,7 @@ func TestManifestRecordsEveryIdentity(t *testing.T) {
 			key  string
 			want []byte
 		}{
-			{"layout", []byte{0, 0, 0, 3}},
+			{"layout", []byte{0, 0, 0, 4}},
 			{"schema", []byte("app")},
 			{"generation", binary.BigEndian.AppendUint64(nil, 1)},
 		} {

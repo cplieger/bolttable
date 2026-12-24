@@ -50,8 +50,9 @@ type plan struct {
 	sealed        int    // how many stored Sealed tables the build does not declare
 	generation    uint64 // the raised file generation; 0 when nothing is created or cleared
 	attempt       uint64
-	silentOff     bool // a stored Silent table is declared without it
-	rewrite       bool // the open writes a second file
+	silentOff     bool                      // a stored Silent table is declared without it
+	rewrite       bool                      // the open writes a second file
+	converts      map[*tableDef][]*formStep // the steps each converted table runs through
 }
 
 func (p *plan) empty() bool {
@@ -80,7 +81,9 @@ type comparison struct {
 	candidates map[string]*clearCandidate // by table ID
 	differing  [][2]string                // the parent and child of each stored cascade the build lacks or declares otherwise
 	cleared    []clearedTable             // the tables of every closure that clears
-	key        fingerprintKey             // the file's, which keys a member's names
+	converts   map[*tableDef][]*formStep
+	formError  error          // the first table whose form this build cannot serve
+	key        fingerprintKey // the file's, which keys a member's names
 }
 
 // renderer publishes c's findings as its build reads its file.
@@ -156,7 +159,7 @@ func runComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) (*comparison, []
 func newComparison(tx *bbolt.Tx, s *Schema, stored []*manifest) *comparison {
 	c := &comparison{
 		tx: tx, s: s, ns: map[string]*manifest{}, tables: map[string]storedTable{}, key: fileKey(tx),
-		diffs: map[[2]string]*difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{},
+		diffs: map[[2]string]*difference{}, removed: map[string]bool{}, candidates: map[string]*clearCandidate{}, converts: map[*tableDef][]*formStep{},
 	}
 	for _, m := range stored {
 		c.ns[m.namespace] = m
@@ -254,6 +257,9 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 	}
 	c.features(d, st.m)
 	c.reservedMembers(d, e)
+	if !c.compareForm(d, st) {
+		return nil
+	}
 	if err := c.compareCodecs(d, st); err != nil {
 		return err
 	}
@@ -266,6 +272,33 @@ func (c *comparison) compareTable(d *tableDef, st storedTable) error {
 		}
 	}
 	return nil
+}
+
+// compareForm judges the form number d is stored in. It answers false when
+// the number decides: a newer form, a step for every older one, or an older
+// one without a step.
+func (c *comparison) compareForm(d *tableDef, st storedTable) bool {
+	stored, form := st.entry.form, uint64(d.form) //nolint:gosec // G115: a form is 1 or more
+	switch {
+	case stored == form:
+		return true
+	case stored > form:
+		c.formError = cmp.Or(c.formError, fmt.Errorf("%w: table %s is stored in form %d, this build knows it up to form %d; use the newer build, or go back to a file it has not updated",
+			ErrNewerBuild, d.qualified(), stored, form))
+		return false
+	}
+	steps, missing := d.chain(int(stored)) //nolint:gosec // G115: stored is below form, an int
+	if missing == 0 {
+		c.converts[d] = steps
+		return false
+	}
+	if c.clearableBoth(d) {
+		c.clearTrigger(d, newFinding(FindingCodec, literal(fmt.Sprintf("form %d has no step to form %d", missing, missing+1))))
+		return false
+	}
+	c.formError = cmp.Or(c.formError, fmt.Errorf("%w: table %s is stored in form %d and this build declares no step from form %d to %d",
+		ErrUpgradeBlocked, d.qualified(), stored, missing, missing+1))
+	return false
 }
 
 // structures compares d's indexes and counters with the stored ones. A
@@ -638,6 +671,9 @@ func (c *comparison) add(at Difference, f finding) {
 // refusal answers the *ContractError over every finding, else the
 // ErrUpgradeBlocked refusal of every step the tag lacks, else nil.
 func (c *comparison) refusal() error {
+	if c.formError != nil {
+		return c.formError
+	}
 	if ce := c.contractError(); ce != nil {
 		return ce
 	}
@@ -673,7 +709,7 @@ func (c *comparison) contractError() *ContractError {
 // only by the format of descriptors this build reads as stored is not
 // written.
 func (c *comparison) plan(created []*tableDef) (*plan, error) {
-	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared}
+	p := &plan{manifests: map[string][]byte{}, created: created, damaged: c.damaged, sealed: c.undeclaredSealed(), cleared: c.cleared, converts: c.converts}
 	generations := map[string]uint64{}
 	if len(created) > 0 || len(c.cleared) > 0 {
 		g := binary.BigEndian.Uint64(c.tx.Bucket(libraryBucket).Get(generationKeyName))

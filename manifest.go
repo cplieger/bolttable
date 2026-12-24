@@ -40,6 +40,7 @@ type tableEntry struct {
 	derived       []derivedID // by kind byte, then name
 	reservations  [][]byte    // records, sorted
 	descFormat    byte
+	form          uint64
 	prefix        byte
 }
 
@@ -110,7 +111,7 @@ func (s *Schema) manifestOf(ns *Namespace, generations map[string]uint64) *manif
 		m.cascadeReservations = append(m.cascadeReservations, cascades...)
 		m.tables = append(m.tables, tableEntry{
 			id: d.id, prefix: d.prefix, keyFormat: d.keyFormat, keyRevision: d.keyRevision,
-			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup,
+			valueFormat: d.valueFormat, valueRevision: d.valueRevision, clearGroup: d.clearGroup, form: uint64(d.form), //nolint:gosec // G115: a form is 1 or more
 			descFormat: newestFormat, desc: []byte(d.desc.bytes), derived: d.derived(), reservations: reservations,
 		})
 		m.records = append(m.records, tableRecord{id: d.id, name: d.name, generation: generations[d.id], silent: d.silent, sealed: d.sealed})
@@ -166,6 +167,7 @@ func (m *manifest) coreBody() []byte {
 		}
 		b = appendRecords(b, t.reservations)
 		b = append(b, t.descFormat)
+		b = binary.AppendUvarint(b, t.form)
 		entries = append(entries, scopedEntry{scope: t.id, body: appendBytes(b, t.desc)})
 	}
 	return appendEntries(nil, entries)
@@ -294,8 +296,9 @@ func readTableEntry(e scopedEntry) (tableEntry, bool) {
 	var ok bool
 	t.reservations, ok = readReservations(&r, false)
 	t.descFormat = r.byte1()
+	t.form = r.uvarint()
 	t.desc = r.bytes()
-	if !ok || !r.end() || len(prefix) != 1 || t.id != e.scope {
+	if !ok || !r.end() || len(prefix) != 1 || t.id != e.scope || t.form == 0 {
 		return t, false
 	}
 	t.prefix = prefix[0]

@@ -3,6 +3,7 @@ package bolttable
 import (
 	"cmp"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"go.etcd.io/bbolt"
@@ -17,6 +18,10 @@ type TableOptions struct {
 	// which may sit in two namespaces, each clearable. Empty means the
 	// table is its own group.
 	ClearGroup string
+	// Form is the number of the form this build stores the table's records
+	// in: 1 when zero, and one more whenever a stored record has to change.
+	// DefineStep says how; a clearable table without a step is emptied.
+	Form int
 	// Silent tables record no change-feed subjects.
 	Silent bool
 	// Sealed declares that the values hold values sealed with sealed;
@@ -72,6 +77,11 @@ type tableDef struct {
 	built         map[string]builtMember // the JSON codec's members by path; nil for an app codec
 	desc          Descriptor
 	maxValue      int
+	form          int // TableOptions.Form, 1 or more
+	steps         []*formStep
+	merge         func(k, a, b any) (any, error) // DefineMerge's, nil for none
+	keyType       reflect.Type
+	valueType     reflect.Type
 	keyPath       keyPath
 	prefix        byte
 	silent        bool
@@ -115,6 +125,9 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if r == "" && (o.MaxValue < 0 || o.MaxValue > bbolt.MaxValueSize) {
 		r = fmt.Sprintf("MaxValue %d is outside 0 to %d bytes", o.MaxValue, bbolt.MaxValueSize)
 	}
+	if r == "" && o.Form < 0 {
+		r = fmt.Sprintf("Form %d is below zero", o.Form)
+	}
 	if r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
@@ -123,6 +136,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 		ns: ns, id: o.ID, name: name, clearGroup: o.ClearGroup, prefix: prefix, silent: o.Silent, sealed: o.Sealed,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
 		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), blobs: blobs, maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
+		form: cmp.Or(o.Form, 1), keyType: reflect.TypeFor[K](), valueType: reflect.TypeFor[V](),
 		parse:     func(b []byte) (any, error) { return k.ParseKey(b) },
 		appendKey: func(key any) []byte { kk, _ := key.(K); return k.AppendKey(nil, kk) },
 		decode: func(b []byte) (any, error) {

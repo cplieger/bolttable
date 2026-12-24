@@ -250,6 +250,14 @@ func (w *copyWriter) put(path [][]byte, k, v []byte) error {
 	return engineCause(w.at(path).Put(k, v))
 }
 
+// sequence sets the sequence of the bucket at path.
+func (w *copyWriter) sequence(path [][]byte, seq uint64) error {
+	if err := w.room(8); err != nil {
+		return err
+	}
+	return engineCause(w.at(path).SetSequence(seq))
+}
+
 // room commits the open transaction when n more bytes would take it past
 // copyCommitBytes, and makes sure one is open.
 func (w *copyWriter) room(n int) error {

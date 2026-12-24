@@ -348,14 +348,10 @@ func (p *plan) clears(d *tableDef) bool {
 func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists []*sorter, sums []wide) error {
 	var damaged int
 	var first error
-	var prev []byte
-	c := rows.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if err := keyAbove(prev, k); err != nil {
-			return err
-		}
-		prev = k
+	seq := rows.Sequence()
+	each := func(k, v []byte) error {
 		key := bytes.Clone(k)
+		seq = d.highestKey(seq, key)
 		fp := func() string { return s.fp.of(key) }
 		ck, kerr := d.parse(bytes.Clone(key))
 		var cv any
@@ -367,7 +363,7 @@ func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists 
 			if damaged++; first == nil {
 				first = d.undecodable(key, fp())
 			}
-			continue
+			return nil
 		}
 		for i, ix := range d.indexes {
 			entries, err := ix.entriesOf(ck, cv, key, fp)
@@ -387,12 +383,36 @@ func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists 
 			}
 			sums[i].add(n)
 		}
-		if err := s.w.put(path, key, v); err != nil {
-			return err
-		}
+		return s.w.put(path, key, v)
+	}
+	err := s.source(d, rows, each)
+	if err == nil && seq > rows.Sequence() {
+		err = s.w.sequence(path, seq)
+	}
+	if err != nil {
+		return err
 	}
 	if damaged > 0 {
 		return fmt.Errorf("%w: table %s holds %d damaged records: %w", ErrUpgradeBlocked, d.qualified(), damaged, first)
+	}
+	return nil
+}
+
+// source hands each of d's rows to each, in key order and in d's form.
+func (s *secondFile) source(d *tableDef, rows *bbolt.Bucket, each func(key, value []byte) error) error {
+	if steps := s.p.converts[d]; len(steps) > 0 {
+		return s.convertedRows(d, steps, rows, each)
+	}
+	var prev []byte
+	c := rows.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if err := keyAbove(prev, k); err != nil {
+			return err
+		}
+		prev = k
+		if err := each(k, v); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -414,4 +434,76 @@ func (s *secondFile) index(ix *indexDef, list *sorter, path [][]byte) error {
 		err = fmt.Errorf("%w: %d records repeat a key of unique index %s", ErrUpgradeBlocked, repeated, ix.qualified())
 	}
 	return err
+}
+
+// convertedRows answers d's stored rows, run through steps, in the order of
+// their new keys, those on one key merged.
+func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.Bucket, emit func(key, value []byte) error) error {
+	list := &sorter{create: s.sortFile}
+	defer list.close()
+	var damaged, unfit int
+	var prev []byte
+	c := rows.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if err := keyAbove(prev, k); err != nil {
+			return err
+		}
+		prev = bytes.Clone(k)
+		if v == nil {
+			damaged++
+			continue
+		}
+		nk, nv, ok, err := d.converted(steps, k, v)
+		switch {
+		case errors.Is(err, errDamaged):
+			damaged++
+			continue
+		case errors.Is(err, errUnfit):
+			unfit++
+			continue
+		case err != nil:
+			return fmt.Errorf("%w: table %s, key %s: %w", ErrUpgradeBlocked, d.qualified(), s.fp.of(k), err)
+		case ok:
+			if err := list.add(nk, nv); err != nil {
+				return err
+			}
+		}
+	}
+	if damaged > 0 || unfit > 0 {
+		return fmt.Errorf("%w: table %s: %d damaged records, %d with a member that has no place in the value type of form %d",
+			ErrUpgradeBlocked, d.qualified(), damaged, unfit, steps[0].from)
+	}
+	return s.merged(d, list, emit)
+}
+
+func (s *secondFile) merged(d *tableDef, list *sorter, emit func(key, value []byte) error) error {
+	var key, value []byte
+	repeated := 0
+	err := list.merge(func(k, v []byte) error {
+		if key != nil && bytes.Equal(k, key) {
+			if d.merge == nil {
+				repeated++
+				return nil
+			}
+			m, err := d.mergeValues(key, value, v)
+			value = m
+			return err
+		}
+		if key != nil && repeated == 0 {
+			if err := emit(key, value); err != nil {
+				return err
+			}
+		}
+		key, value = k, v
+		return nil
+	})
+	switch {
+	case err != nil:
+		return err
+	case repeated > 0:
+		return fmt.Errorf("%w: table %s: %d records come to a key another one has; DefineMerge says how they become one", ErrUpgradeBlocked, d.qualified(), repeated)
+	case key != nil:
+		return emit(key, value)
+	}
+	return nil
 }

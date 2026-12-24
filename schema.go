@@ -208,6 +208,7 @@ func (s *Schema) Seal() error {
 		var refusals []string
 		for _, d := range s.tables {
 			refusals = append(refusals, d.repeatedRemovals()...)
+			refusals = append(refusals, d.stepRefusals()...)
 			switch {
 			case d.clearGroup == "":
 			case checkID(d.clearGroup) != "":

@@ -3,6 +3,7 @@ package bolttable
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"container/heap"
 	"encoding/binary"
 	"errors"
@@ -42,7 +43,13 @@ func (s *sorter) add(key, value []byte) error {
 }
 
 func (s *sorter) sort() {
-	slices.SortFunc(s.entries, func(a, b entry) int { return bytes.Compare(a.key, b.key) })
+	slices.SortFunc(s.entries, func(a, b entry) int { return compareEntries(a, b) })
+}
+
+// compareEntries orders entries by key and those of one key by value, so the
+// order never depends on where a run ended.
+func compareEntries(a, b entry) int {
+	return cmp.Or(bytes.Compare(a.key, b.key), bytes.Compare(a.value, b.value))
 }
 
 func (s *sorter) spill() error {
@@ -143,7 +150,7 @@ func (r *sortedRun) read() (bool, error) {
 type runHeap []*sortedRun
 
 func (h runHeap) Len() int           { return len(h) }
-func (h runHeap) Less(i, j int) bool { return bytes.Compare(h[i].next.key, h[j].next.key) < 0 }
+func (h runHeap) Less(i, j int) bool { return compareEntries(h[i].next, h[j].next) < 0 }
 func (h runHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *runHeap) Push(x any)        { r, _ := x.(*sortedRun); *h = append(*h, r) }
 func (h *runHeap) Pop() any {

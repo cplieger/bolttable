@@ -32,8 +32,7 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 // a panic ended the engine's Commit, which fences the open's writes. It also
 // wraps a writable open's failure to make its meta pages durable, any
 // failure of a new file's first commit, and a panicking rollback of a write-free
-// transaction or of a Batch attempt after a failed member. The cause keeps
-// its errnos and the engine's texts but no path; a page's memory fault also
+// transaction or of a Batch attempt after a failed member. A page's memory fault also
 // matches ErrReadFault. A failed remap answers ErrCommitUnknown, never this.
 var ErrCommit = errors.New("bolttable: commit failed")
 

@@ -157,7 +157,7 @@ func (op *opening) privateDir() error {
 func (op *opening) existing() error {
 	f, reach, err := openDataFile(op.lock.anchor, op.base, os.O_RDWR, op.logger)
 	if errors.Is(err, fs.ErrNotExist) {
-		return op.missing(err)
+		return op.missing()
 	}
 	if err != nil {
 		return err
@@ -245,9 +245,9 @@ func (op *opening) startEngine(f *os.File) error {
 // copy of one.
 var errNoFile = errors.New("no data file")
 
-// missing answers what an open without a data file does: errNoFile, or err,
-// the refusal, when copies show that there was one.
-func (op *opening) missing(err error) error {
+// missing answers what an open without a data file does: errNoFile, or a
+// refusal when copies show that there was one.
+func (op *opening) missing() error {
 	copies, cerr := copyNames(op.priv.copies)
 	if cerr != nil {
 		return cerr
@@ -255,7 +255,7 @@ func (op *opening) missing(err error) error {
 	if len(copies) == 0 {
 		return errNoFile
 	}
-	fe := fileError(FileData, op.abs, err)
+	fe := fileError(FileData, op.abs, fs.ErrNotExist)
 	fe.step = "it is gone and its copies are in " + op.priv.copies.path(".") + "; put one back, or remove them to begin anew"
 	return fe
 }

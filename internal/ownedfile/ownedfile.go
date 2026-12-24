@@ -15,23 +15,23 @@ type Check string
 
 // The checks Open refuses by.
 const (
-	CheckBaseName Check = "base name"     // the name is not one base name
-	CheckSymlink  Check = "symlink"       // the final name is a symlink
-	CheckRegular  Check = "regular file"  // not a regular file
-	CheckOwner    Check = "owner"         // not owned by the effective uid
+	CheckBaseName Check = "not one base name"
+	CheckSymlink  Check = "a symbolic link" // the final name
+	CheckRegular  Check = "not a regular file"
+	CheckOwner    Check = "not owned by the user this program runs as"
 	checkFstat    Check = "fstat"         // the descriptor could not be read
 	checkBlocking Check = "blocking mode" // O_NONBLOCK could not be cleared
 )
 
-// Error is a refusal: the check that refused. It carries no path and no
-// byte of the file; the caller knows which file it opened.
+// Error is a refusal: the check that refused. The caller knows
+// which file it opened.
 type Error struct {
 	Err   error // the system call's errno, for fstat and blocking mode
 	Check Check
 }
 
 func (e *Error) Error() string {
-	msg := ErrRefused.Error() + ": " + string(e.Check)
+	msg := string(e.Check)
 	if e.Err != nil {
 		msg += ": " + e.Err.Error()
 	}

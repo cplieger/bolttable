@@ -299,16 +299,24 @@ func (p *privateDir) note(r *RestoreInfo, lg *slog.Logger) error {
 	return syncDir(p.root, lg)
 }
 
-// endRestore removes the copy laid ready and notes r, or nothing for a nil r.
+// endRestore notes r, or forgets the restore for a nil r, and then removes the
+// copy laid ready: in this order a power cut never makes a restore that was
+// done look like one that failed.
 func (p *privateDir) endRestore(r *RestoreInfo, lg *slog.Logger) error {
+	if r != nil {
+		if err := p.note(r, lg); err != nil {
+			return err
+		}
+	} else {
+		if err := p.root.Remove(restoreNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fileError(FileCopy, p.root.path(restoreNote), err)
+		}
+		if err := syncDir(p.root, lg); err != nil {
+			return err
+		}
+	}
 	if err := p.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fileError(FileCopy, p.root.path(restoreData), err)
-	}
-	if r != nil {
-		return p.note(r, lg)
-	}
-	if err := p.root.Remove(restoreNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fileError(FileCopy, p.root.path(restoreNote), err)
 	}
 	return syncDir(p.root, lg)
 }
@@ -317,11 +325,14 @@ func (p *privateDir) endRestore(r *RestoreInfo, lg *slog.Logger) error {
 // that waited too long is noted as expired.
 func (op *opening) waitingRestore() (*RestoreInfo, error) {
 	r, err := readRestore(op.priv)
-	if err != nil || r == nil {
+	if err != nil {
 		return nil, err
 	}
 	op.restore = r
-	if r.State != RestoreWaiting {
+	if r == nil || r.State != RestoreWaiting {
+		if err := op.priv.root.Remove(restoreData); err != nil && !errors.Is(err, fs.ErrNotExist) { // a power cut left it
+			return nil, fileError(FileCopy, op.priv.root.path(restoreData), err)
+		}
 		return nil, nil //nolint:nilnil // nothing waits
 	}
 	if age := time.Since(r.Placed); age > restoreWait || age < -time.Minute {

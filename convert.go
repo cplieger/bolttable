@@ -19,7 +19,6 @@ var ErrDrop = errors.New("bolttable: the step drops this record")
 // formStep is one declared step of a table: how a record of one form becomes
 // one of the next.
 type formStep struct {
-	json                 bool
 	from                 int
 	inK, inV, outK, outV reflect.Type
 	parse                func([]byte) (any, error)
@@ -69,8 +68,8 @@ func DefineStep[K1, V1, K2, V2 any](t TableRef, from int, k KeyCodec[K1], v Code
 	}
 	_, isJSON := any(v).(jsonCodec[V1])
 	d.steps = append(d.steps, &formStep{
-		from: from, json: isJSON,
-		inK: reflect.TypeFor[K1](), inV: reflect.TypeFor[V1](), outK: reflect.TypeFor[K2](), outV: reflect.TypeFor[V2](),
+		from: from,
+		inK:  reflect.TypeFor[K1](), inV: reflect.TypeFor[V1](), outK: reflect.TypeFor[K2](), outV: reflect.TypeFor[V2](),
 		parse: func(b []byte) (any, error) { return k.ParseKey(b) },
 		decode: func(b []byte) (any, error) {
 			val := new(V1)
@@ -197,10 +196,7 @@ func (d *tableDef) converted(steps []*formStep, key, value []byte) (nk, nv []byt
 	}
 	k, err := steps[0].parse(bytes.Clone(key))
 	if err != nil {
-		return nil, nil, false, errDamaged
-	}
-	if !json.Valid(value) && steps[0].json {
-		return nil, nil, false, errDamaged
+		return nil, nil, false, errUnfit
 	}
 	v, err := steps[0].decode(bytes.Clone(value))
 	if err != nil {

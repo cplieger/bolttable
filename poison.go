@@ -42,7 +42,6 @@ func (tx *Tx) mutate(do func() error) error {
 	if tx.fault != nil {
 		return tx.fault
 	}
-	tx.mutated = true
 	before := tx.phys.writes
 	err := guardFault("mutation", do)
 	if r, ok := errors.AsType[refusal](err); ok {

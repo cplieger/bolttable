@@ -14,7 +14,7 @@ import (
 // errors.Is(err, ctx.Err()) holds.
 type DrainError struct {
 	Err     error    // the context's error
-	Op      string   // "reopen", "close", or "crash" from bolttabletest.Crash
+	Op      string   // "close", or "crash" from bolttabletest.Crash
 	Holders []Holder // every holder still in flight, oldest first
 }
 
@@ -31,7 +31,7 @@ func (e *DrainError) Error() string {
 // Unwrap returns Err.
 func (e *DrainError) Unwrap() error { return e.Err }
 
-// Holder is one call, transaction, pin, delivery or maintenance
+// Holder is one call, transaction, delivery or maintenance
 // operation in flight on a handle.
 type Holder struct {
 	Started time.Time
@@ -47,11 +47,8 @@ const (
 	HolderView        HolderKind = "view"
 	HolderUpdate      HolderKind = "update"
 	HolderBatch       HolderKind = "batch"
-	HolderPin         HolderKind = "pin"
-	HolderBackup      HolderKind = "backup" // a BackupTo copy
-	HolderVerify      HolderKind = "verify"
 	HolderDelivery    HolderKind = "delivery"    // OnCommit and AfterCommit functions running
-	HolderMaintenance HolderKind = "maintenance" // another Open, Reopen or Close, or a library goroutine
+	HolderMaintenance HolderKind = "maintenance" // another Close, or a library goroutine
 )
 
 // holder is one entry of an open's registry of what is in flight. pcs
@@ -59,7 +56,6 @@ const (
 // a *DrainError names the holder.
 type holder struct {
 	started time.Time
-	pin     *pinState // the pin a call through a pinned DB runs under
 	kind    HolderKind
 	label   string
 	pcs     [8]uintptr
@@ -106,9 +102,6 @@ const packagePrefix = "github.com/cplieger/bolttable/v2."
 // counts as drained, its admission kept closed.
 func (h *handle) drain(ctx context.Context, op string) error {
 	h.mu.Lock()
-	if !h.draining {
-		close(h.stop)
-	}
 	h.draining = true
 	idle := make(chan struct{})
 	if len(h.holders) == 0 {
@@ -127,12 +120,9 @@ func (h *handle) drain(ctx context.Context, op string) error {
 		h.mu.Unlock()
 		return nil
 	}
-	h.draining, h.idle, h.stop = false, nil, make(chan struct{})
+	h.draining, h.idle = false, nil
 	err := &DrainError{Op: op, Holders: h.inFlight(), Err: ctx.Err()}
 	h.mu.Unlock()
-	if h.resume != nil {
-		h.resume()
-	}
 	return err
 }
 

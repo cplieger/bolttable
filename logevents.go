@@ -17,16 +17,8 @@ const (
 	eventEntryLeft
 	eventWorkSyncFailed
 	eventEngineFileReopened
-	eventDriftFlagged
-	eventStampRecordReplaced
 	eventPanicHandlerPanicked
 	eventFenceCauseDropped
-	eventPinLeaked
-	eventResetPending
-	eventRetiredDeleted
-	eventRetiredRetried
-	eventRetiredStopped
-	eventChangelogDamaged
 	eventFileReachable
 	eventCount
 )
@@ -45,26 +37,17 @@ const (
 	fieldCode      = "code"
 	fieldLabel     = "label"
 	fieldErrorType = "error_type"
-	fieldRev       = "rev"
 )
 
 // logEvents is every event's row; an event with no row has an empty name,
 // which the test refuses.
 var logEvents = [eventCount]logEventRow{
-	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldRev, fieldLabel, "trace"}},
+	eventCallbackPanicked:     {name: "bolttable.callback.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
 	eventEntryLeft:            {name: "bolttable.entry.left", level: slog.LevelWarn, fields: []string{fieldCode}},
 	eventWorkSyncFailed:       {name: "bolttable.work.sync_failed", level: slog.LevelWarn, fields: []string{fieldErrorType}},
 	eventEngineFileReopened:   {name: "bolttable.engine.file_reopened", level: slog.LevelError},
-	eventDriftFlagged:         {name: "bolttable.drift.flagged", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
-	eventStampRecordReplaced:  {name: "bolttable.stamp.record_replaced", level: slog.LevelWarn},
-	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldRev, fieldLabel, "trace"}},
+	eventPanicHandlerPanicked: {name: "bolttable.panic_handler.panicked", level: slog.LevelError, fields: []string{fieldCode, fieldLabel, "trace"}},
 	eventFenceCauseDropped:    {name: "bolttable.fence.cause_dropped", level: slog.LevelWarn, fields: []string{fieldCode}},
-	eventPinLeaked:            {name: "bolttable.pin.leaked", level: slog.LevelWarn, fields: []string{fieldLabel, "age"}},
-	eventResetPending:         {name: "bolttable.reset.pending", level: slog.LevelWarn, fields: []string{"table_id", fieldCode}},
-	eventRetiredDeleted:       {name: "bolttable.retired.deleted", level: slog.LevelInfo, fields: []string{"rows"}},
-	eventRetiredRetried:       {name: "bolttable.retired.retried", level: slog.LevelWarn, fields: []string{fieldErrorType}},
-	eventRetiredStopped:       {name: "bolttable.retired.stopped", level: slog.LevelError, fields: []string{fieldErrorType}},
-	eventChangelogDamaged:     {name: "bolttable.changelog.damaged", level: slog.LevelWarn, fields: []string{fieldRev}},
 	eventFileReachable:        {name: "bolttable.file.reachable", level: slog.LevelWarn, fields: []string{"file", "reach"}},
 }
 

@@ -18,8 +18,6 @@ type TableOptions struct {
 	// in: 1 when zero, and one more whenever a stored record has to change.
 	// DefineStep says how; a clearable table without a step is emptied.
 	Form int
-	// Silent tables record no change-feed subjects.
-	Silent bool
 	// MaxValue is the largest encoded value Put accepts,
 	// in bytes. Zero means 16 MiB. A value below zero or above the engine's
 	// value limit (2^31 - 2 bytes) answers ErrMisuse at DefineTable.
@@ -71,27 +69,22 @@ type tableDef struct {
 	keyType       reflect.Type
 	valueType     reflect.Type
 	keyPath       keyPath
-	prefix        byte
-	silent        bool
 	copyValue     bool // the value codec is an app's: encoding copies its result
 }
 
 func (d *tableDef) info() TableInfo {
 	return TableInfo{
-		ID: d.id, Name: d.name, Namespace: d.ns.id, Prefix: d.prefix,
-		Silent: d.silent, Clearable: d.ns.clearable,
+		ID: d.id, Name: d.name, Namespace: d.ns.id, Clearable: d.ns.clearable,
 	}
 }
 
-// DefineTable declares a table in ns. prefix is the table's subject byte
-// in the change feed, unique in the schema and fixed for the table's life;
-// name follows the ID character rules, is unique in ns and may change
+// DefineTable declares a table in ns. name follows the ID character rules, is unique in ns and may change
 // between builds with no data step. It answers ErrMisuse, naming the table
 // and the rule, for a declaration outside the ID rules, a nil codec, or a
 // codec outside its Format and Revision rules. A codec is the library's
 // only when its dynamic type is one of the library's codec types, so a
 // type embedding one is an app codec.
-func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
+func DefineTable[K, V any](ns *Namespace, name string,
 	k KeyCodec[K], v Codec[V], o TableOptions,
 ) (*Table[K, V], error) {
 	if ns == nil || ns.schema == nil {
@@ -101,7 +94,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	if err := s.refuse(nil); err != nil {
 		return nil, err
 	}
-	if r := ns.checkTable(prefix, name, o.ID); r != "" {
+	if r := ns.checkTable(name, o.ID); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
 	r := checkKeyCodec(k)
@@ -118,7 +111,7 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 		return nil, s.refuse(fmt.Errorf("%w: table %q (ID %q) of namespace %q: %s", ErrMisuse, name, o.ID, ns.id, r))
 	}
 	d := &tableDef{
-		ns: ns, id: o.ID, name: name, prefix: prefix, silent: o.Silent,
+		ns: ns, id: o.ID, name: name,
 		keyFormat: k.Format(), keyRevision: k.Revision(), valueFormat: v.Format(), valueRevision: v.Revision(), desc: v.Schema(),
 		keyCodec: k, valueCodec: v, keyPath: keyPathOf(k), copyValue: !libraryValueCodec(v), maxValue: cmp.Or(o.MaxValue, defaultMaxValue),
 		form: cmp.Or(o.Form, 1), keyType: reflect.TypeFor[K](), valueType: reflect.TypeFor[V](),
@@ -132,12 +125,11 @@ func DefineTable[K, V any](ns *Namespace, prefix byte, name string,
 	}
 	s.tables = append(s.tables, d)
 	s.ids[d.id] = fmt.Sprintf("table %q of namespace %q", name, ns.id)
-	s.prefixes[prefix] = d
 	ns.tableNames[name] = true
 	return &Table[K, V]{def: d}, nil
 }
 
-func (ns *Namespace) checkTable(prefix byte, name, id string) string {
+func (ns *Namespace) checkTable(name, id string) string {
 	s := ns.schema
 	switch {
 	case s.sealed.Load():
@@ -155,9 +147,6 @@ func (ns *Namespace) checkTable(prefix byte, name, id string) string {
 	}
 	if r := s.idTaken(id); r != "" {
 		return r
-	}
-	if d, ok := s.prefixes[prefix]; ok {
-		return fmt.Sprintf("prefix 0x%02x is taken by table %q (ID %q)", prefix, d.name, d.id)
 	}
 	return ""
 }

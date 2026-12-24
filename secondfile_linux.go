@@ -25,12 +25,40 @@ func (op *opening) update(p *plan) error {
 	// One update holds little but makes much garbage, which a small computer
 	// has no room for.
 	defer debug.SetGCPercent(debug.SetGCPercent(25))
+	for {
+		err := op.replace(p)
+		g, ok := errors.AsType[*groupFault](err)
+		if !ok {
+			return err
+		}
+		// What can be fetched again never keeps a store from opening.
+		p.emptied[g.ns] = g.Error()
+	}
+}
+
+// groupFault is a fault of the records of ns, a refetchable group, which the
+// update then empties.
+type groupFault struct {
+	ns *Namespace
+	error
+}
+
+// ofRecords reports whether err is about the stored records, not about the
+// disk or the caller.
+func ofRecords(err error) bool {
+	return matchesAny(err, []error{ErrUpgradeBlocked, ErrCallback, ErrCorrupt, ErrCounterRange, ErrInvalidFile, ErrTooLarge, ErrMisuse})
+}
+
+// replace is one attempt of update.
+func (op *opening) replace(p *plan) error {
+	op.discardDamaged()
 	name := freshWorkName("next")
 	f, err := op.priv.work.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fileError(FilePrivateDir, op.priv.work.path(name), err)
 	}
-	if _, err = ownerOnly(op.logger, f, "data"); err == nil {
+	reach, err := ownerOnly(op.logger, f, "data")
+	if err == nil {
 		err = lockData(f, op.priv.work.path(name), true)
 	}
 	if err != nil {
@@ -46,6 +74,7 @@ func (op *opening) update(p *plan) error {
 	swapped := false
 	defer func() {
 		if !swapped {
+			op.discardDamaged()
 			_ = engineClose(e.Close)
 			_ = op.priv.work.Remove(name)
 		}
@@ -53,12 +82,16 @@ func (op *opening) update(p *plan) error {
 	if err := op.fillSecond(p, e); err != nil {
 		return err
 	}
+	if op.kept, err = op.keepDamaged(); err != nil {
+		return err
+	}
 	if op.copy, err = op.swapIn(name); err != nil {
 		return err
 	}
 	swapped = true
 	old := op.engine
-	op.engine, op.ef, op.pgSize = e, f, newPageSize
+	op.engine, op.ef = e, f
+	op.noteReach("data", reach)
 	if err := engineCause(engineClose(old.Close)); err != nil {
 		return fmt.Errorf("%w: %w", ErrCloseFailed, err)
 	}
@@ -86,6 +119,9 @@ func (op *opening) fillSecond(p *plan, e *bbolt.DB) error {
 	s := &secondFile{
 		p: p, schema: op.schema, read: read, work: op.priv.work, fp: op.fp,
 		w: &copyWriter{done: op.ctx.Done(), dst: e},
+	}
+	if op.opts.DropDamaged {
+		s.drop = op.drop
 	}
 	_, err = guardRead(func() (struct{}, error) { return struct{}{}, s.write() })
 	if err == nil {
@@ -176,6 +212,7 @@ type secondFile struct {
 	w      *copyWriter
 	work   dirRoot
 	fp     fingerprintKey
+	drop   func(table string, key, value []byte) error // keeps a damaged record aside; nil when one refuses the update
 }
 
 func (s *secondFile) write() error {
@@ -187,7 +224,7 @@ func (s *secondFile) write() error {
 		if bytes.Equal(ns, libraryBucket) || s.schema.declares(string(ns)) {
 			continue
 		}
-		if err := s.w.bucket(nil, bytes.Clone(ns), s.read.Bucket(ns), false); err != nil {
+		if err := s.w.bucket(nil, bytes.Clone(ns), s.read.Bucket(ns)); err != nil {
 			return err
 		}
 	}
@@ -231,12 +268,11 @@ func (s *secondFile) library() error {
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		var err error
 		switch {
-		case isLeftOut(k):
 		case bytes.Equal(k, tablesBucket):
 		case bytes.Equal(k, toFillBucket):
 			err = src.Bucket(k).ForEach(func(ns, why []byte) error { fill[string(ns)] = string(why); return nil })
 		case v == nil:
-			err = s.w.bucket(path, bytes.Clone(k), src.Bucket(k), false)
+			err = s.w.bucket(path, bytes.Clone(k), src.Bucket(k))
 		default:
 			err = s.w.put(path, k, v)
 		}
@@ -280,6 +316,9 @@ func (s *secondFile) namespace(ns *Namespace) error {
 		}
 		declared[d.id] = true
 		if err := s.table(d); err != nil {
+			if s.p.refetch[ns] && ofRecords(err) {
+				return &groupFault{ns: ns, error: err}
+			}
 			return err
 		}
 	}
@@ -292,7 +331,7 @@ func (s *secondFile) namespace(ns *Namespace) error {
 		if declared[string(id)] {
 			continue
 		}
-		if err := s.w.bucket(path, bytes.Clone(id), src.Bucket(id), false); err != nil {
+		if err := s.w.bucket(path, bytes.Clone(id), src.Bucket(id)); err != nil {
 			return err
 		}
 	}
@@ -309,7 +348,7 @@ func (s *secondFile) table(d *tableDef) error {
 	}
 	var rows *bbolt.Bucket
 	if tb := tableBucket(s.read, d); tb != nil {
-		if rows = tb.Bucket(rowsBucket); rows == nil {
+		if rows = tb.Bucket(rowsBucket); rows == nil && !s.p.clears(d) {
 			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
 		}
 	}
@@ -364,26 +403,27 @@ func (p *plan) emptiedIDs() []string {
 	return out
 }
 
-// rows copies d's rows to path and collects their entries and weights. A row
-// that does not decode refuses the update, with how many there are.
+// rows copies d's rows to path and collects their entries and weights. A
+// damaged row, and a whole one this build cannot read, refuse the update,
+// with how many there are; with drop set a damaged one is kept aside.
 func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists []*sorter, sums []wide) error {
-	var damaged int
-	var first error
+	unread := 0
 	seq := rows.Sequence()
 	each := func(k, v []byte) error {
 		key := bytes.Clone(k)
 		seq = d.highestKey(seq, key)
 		fp := func() string { return s.fp.of(key) }
-		ck, kerr := d.parse(bytes.Clone(key))
-		var cv any
-		verr := kerr
-		if v != nil && kerr == nil {
-			cv, verr = d.value(key, v, false)
+		b, err := d.unseal(key, v)
+		if err != nil {
+			return err // source hands on whole rows alone
 		}
-		if v == nil || verr != nil {
-			if damaged++; first == nil {
-				first = d.undecodable(key, fp())
-			}
+		ck, err := d.parse(bytes.Clone(key))
+		var cv any
+		if err == nil {
+			cv, err = d.decode(bytes.Clone(b))
+		}
+		if err != nil {
+			unread++
 			return nil
 		}
 		for i, ix := range d.indexes {
@@ -413,17 +453,25 @@ func (s *secondFile) rows(d *tableDef, rows *bbolt.Bucket, path [][]byte, lists 
 	if err != nil {
 		return err
 	}
-	if damaged > 0 {
-		return fmt.Errorf("%w: table %s holds %d damaged records: %w", ErrUpgradeBlocked, d.qualified(), damaged, first)
+	if unread > 0 {
+		return fmt.Errorf("%w: table %s: this build cannot read %s; raise the table's Form and declare the step", ErrUpgradeBlocked, d.qualified(), plural(unread, "whole record"))
 	}
 	return nil
 }
 
-// source hands each of d's rows to each, in key order and in d's form.
+// source hands each of d's undamaged rows to each, in key order and in d's
+// form.
 func (s *secondFile) source(d *tableDef, rows *bbolt.Bucket, each func(key, value []byte) error) error {
 	if steps := s.p.converts[d]; len(steps) > 0 {
 		return s.convertedRows(d, steps, rows, each)
 	}
+	return s.whole(d, rows, each)
+}
+
+// whole hands each of d's undamaged rows to each as stored. Damaged ones
+// refuse the update with their number, or are kept aside.
+func (s *secondFile) whole(d *tableDef, rows *bbolt.Bucket, each func(key, value []byte) error) error {
+	damaged := 0
 	var prev []byte
 	c := rows.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
@@ -431,9 +479,22 @@ func (s *secondFile) source(d *tableDef, rows *bbolt.Bucket, each func(key, valu
 			return err
 		}
 		prev = k
-		if err := each(k, v); err != nil {
+		_, err := d.unseal(k, v)
+		switch {
+		case err == nil:
+			err = each(k, v)
+		case s.drop != nil:
+			err = s.drop(d.id, k, v)
+		default:
+			damaged++
+			err = nil
+		}
+		if err != nil {
 			return err
 		}
+	}
+	if damaged > 0 {
+		return fmt.Errorf("%w: table %s holds %s; go back to a copy, or open once with Options.DropDamaged to go on without", ErrUpgradeBlocked, d.qualified(), plural(damaged, "damaged record"))
 	}
 	return nil
 }
@@ -462,37 +523,25 @@ func (s *secondFile) index(ix *indexDef, list *sorter, path [][]byte) error {
 func (s *secondFile) convertedRows(d *tableDef, steps []*formStep, rows *bbolt.Bucket, emit func(key, value []byte) error) error {
 	list := &sorter{create: s.sortFile}
 	defer list.close()
-	var damaged, unfit int
-	var prev []byte
-	c := rows.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if err := keyAbove(prev, k); err != nil {
-			return err
-		}
-		prev = bytes.Clone(k)
-		if v == nil {
-			damaged++
-			continue
-		}
+	unfit := 0
+	err := s.whole(d, rows, func(k, v []byte) error {
 		nk, nv, ok, err := d.converted(steps, k, v)
 		switch {
-		case errors.Is(err, errDamaged):
-			damaged++
-			continue
 		case errors.Is(err, errUnfit):
 			unfit++
-			continue
+			return nil
 		case err != nil:
 			return fmt.Errorf("%w: table %s, key %s: %w", ErrUpgradeBlocked, d.qualified(), s.fp.of(k), err)
 		case ok:
-			if err := list.add(nk, nv); err != nil {
-				return err
-			}
+			return list.add(nk, nv)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if damaged > 0 || unfit > 0 {
-		return fmt.Errorf("%w: table %s: %d damaged records, %d with a member that has no place in the value type of form %d",
-			ErrUpgradeBlocked, d.qualified(), damaged, unfit, steps[0].from)
+	if unfit > 0 {
+		return fmt.Errorf("%w: table %s: %s of form %d with a member its value type has no place for, or of another kind", ErrUpgradeBlocked, d.qualified(), plural(unfit, "record"), steps[0].from)
 	}
 	return s.merged(d, list, emit)
 }

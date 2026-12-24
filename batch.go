@@ -392,11 +392,11 @@ func (r *runner) runMember(m *batchCall) bool {
 		err = m.fn(t)
 		t.read.end()
 		if err == nil && t.fault == nil && m.ctx.Err() == nil {
-			err = r.db.finishRun(m.ctx, t)
+			err = r.db.commitFault(m.ctx)
 		}
 		err = t.answer(err)
 	}); pe != nil {
-		eventCallbackPanicked.log(r.db.writer.logger, "batch", "0", labelOf(m.ctx), pe.Trace)
+		eventCallbackPanicked.log(r.db.writer.logger, "batch", labelOf(m.ctx), pe.Trace)
 		m.panicked = pe
 		return true
 	}

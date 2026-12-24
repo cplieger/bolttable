@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 
 	"go.etcd.io/bbolt"
 )
@@ -36,16 +35,8 @@ func (d *tableDef) tableForm() *tableForm {
 		Key: d.keyFormat + "/" + d.keyRevision, Value: d.valueFormat + "/" + d.valueRevision,
 		Fields: map[string]string{}, Unique: map[string]string{}, Lists: map[string]string{}, Counters: map[string]string{}, Cascades: map[string]string{},
 	}
-	members, _ := decodeD1([]byte(d.desc.bytes))
-	for _, m := range members {
-		kind := m.kind
-		if m.fixed {
-			kind += "[" + strconv.Itoa(m.length) + "]"
-		}
-		if m.key != "" {
-			kind += " by " + m.key
-		}
-		f.Fields[cmp.Or(m.path.String(), "(record)")] = kind
+	for path, kind := range d.desc.members {
+		f.Fields[cmp.Or(path, "(record)")] = kind
 	}
 	for _, ix := range d.indexes {
 		if ix.unique {
@@ -106,6 +97,7 @@ type plan struct {
 	forms    map[string][]byte         // every table's description by its ID, the unknown ones as stored
 	converts map[*tableDef][]*formStep // the steps each converted table runs through
 	emptied  map[*Namespace]string     // the groups written empty, each with the reason
+	refetch  map[*Namespace]bool       // the groups the file and this build both call refetchable
 	rewrite  bool
 }
 
@@ -115,7 +107,15 @@ type plan struct {
 // form refuse the open, but for a group that can be fetched again, which is
 // emptied.
 func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*plan, error) {
-	p := &plan{forms: maps.Clone(raw), converts: map[*tableDef][]*formStep{}, emptied: map[*Namespace]string{}}
+	p := &plan{forms: maps.Clone(raw), converts: map[*tableDef][]*formStep{}, emptied: map[*Namespace]string{}, refetch: map[*Namespace]bool{}}
+	for _, ns := range s.namespaces {
+		p.refetch[ns] = ns.clearable
+	}
+	for _, d := range s.tables {
+		if f := stored[d.id]; f != nil && !f.Refetch {
+			p.refetch[d.ns] = false
+		}
+	}
 	for _, d := range s.tables {
 		now := d.tableForm()
 		p.forms[d.id] = now.encode()
@@ -146,7 +146,7 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 		}
 		switch {
 		case why == "":
-		case f.Refetch && d.ns.clearable:
+		case p.refetch[d.ns]:
 			p.emptied[d.ns] = cmp.Or(p.emptied[d.ns], fmt.Sprintf("table %s: %s", d.id, why))
 		default:
 			return nil, fmt.Errorf("%w: table %s: %s", ErrUpgradeBlocked, d.qualified(), why)
@@ -156,10 +156,11 @@ func compare(stored map[string]*tableForm, raw map[string][]byte, s *Schema) (*p
 }
 
 // storedForms reads the description of every table of the file, decoded and
-// as stored, and requires each to have its buckets.
-func storedForms(tx *bbolt.Tx) (map[string]*tableForm, map[string][]byte, error) {
+// as stored. It requires each to have its bucket and each bucket its
+// description, so no table is taken for a new one, or left, unseen.
+func storedForms(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) {
 	corrupt := func(id string) error {
-		return &CorruptError{Namespace: libraryName, Table: id, What: CorruptManifest}
+		return s.descriptionFault(id)
 	}
 	tb := tx.Bucket(libraryBucket).Bucket(tablesBucket)
 	if tb == nil {
@@ -180,6 +181,18 @@ func storedForms(tx *bbolt.Tx) (map[string]*tableForm, map[string][]byte, error)
 			return nil, nil, corrupt(id)
 		}
 		forms[id], raw[id] = f, bytes.Clone(v)
+	}
+	c = tx.Cursor()
+	for ns, _ := c.First(); ns != nil; ns, _ = c.Next() {
+		if bytes.Equal(ns, libraryBucket) {
+			continue
+		}
+		in := tx.Bucket(ns).Cursor()
+		for id, _ := in.First(); id != nil; id, _ = in.Next() {
+			if f := forms[string(id)]; f == nil || f.Group != string(ns) {
+				return nil, nil, corrupt(string(id))
+			}
+		}
 	}
 	return forms, raw, nil
 }

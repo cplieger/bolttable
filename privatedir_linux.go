@@ -258,20 +258,10 @@ func freshWorkName(kind string) string {
 // publishHook, when set by a test, runs just before a new name is linked.
 var publishHook func(to string)
 
-// publishNew publishes a synced work/ file under a new name: it links
-// from to to, both names inside root, which never replaces an existing
-// name, syncs dir, the destination's directory, then unlinks the work/
-// name. A name that exists answers a *FileError with FileData wrapping
-// fs.ErrExist and leaves it untouched; after a failed sync or unlink the
-// work/ name stays for the next writable open's clean-up.
-func publishNew(root dirRoot, from, to string, dir, work dirRoot, l *slog.Logger) error {
-	if err := linkNew(root, from, to, dir, l); err != nil {
-		return err
-	}
-	return unlinkWork(root, from, work)
-}
-
-// linkNew is publishNew's link and sync.
+// linkNew links the synced work/ file from under the new name to, both
+// inside root, which never replaces an existing name, and syncs dir, the
+// destination's directory. A name that exists answers a *FileError with
+// FileData wrapping fs.ErrExist and leaves it untouched.
 func linkNew(root dirRoot, from, to string, dir dirRoot, l *slog.Logger) error {
 	if publishHook != nil {
 		publishHook(to)
@@ -292,7 +282,8 @@ func (d dirRoot) published(to string) string {
 	return d.path(to)
 }
 
-// unlinkWork is publishNew's unlink of the published work/ name from.
+// unlinkWork removes the work/ name from of a file linkNew published. One
+// that stays goes with the next writable open's clean-up.
 func unlinkWork(root dirRoot, from string, work dirRoot) error {
 	if err := work.Remove(filepath.Base(from)); err != nil {
 		return fileError(FileCleanup, root.path(from), err)

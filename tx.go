@@ -9,16 +9,13 @@ import (
 
 // Tx is a write transaction. It is valid only while the function it was
 // passed to runs; afterwards every method that returns an error answers
-// ErrTxDone, and Read, Context, Op and Err answer the values they answered
+// ErrTxDone, and Read, Context and Err answer the values they answered
 // before.
 type Tx struct {
-	fault   error // the first fault a mutation returned
-	phys    *physical
-	op      Op
-	run     runState
-	read    ReadTx
-	opBound bool
-	mutated bool // a mutation was called, so SetOp is refused
+	fault error // the first fault a mutation returned
+	phys  *physical
+	run   runState
+	read  ReadTx
 }
 
 // Read returns a ReadTx over this transaction that sees its own writes.
@@ -30,12 +27,7 @@ type ReadTx struct {
 	ctx    context.Context //nolint:containedctx // a transaction keeps its call's context for the call's lifetime
 	tx     *bbolt.Tx
 	schema *Schema
-	state  *txState // shared with the Tx it belongs to
-	data   *dataFile
-	// refused, set on a read-only open, answers a read of a table the
-	// open did not admit, or absent for one the file does not hold.
-	damage *logDamage     // the open's, nil outside an open's calls
-	epoch  [16]byte       // the open's; zero in Create's init
+	state  *txState       // shared with the Tx it belongs to
 	fp     fingerprintKey // the file's, read once by the open or written by the birth
 }
 

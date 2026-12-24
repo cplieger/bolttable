@@ -74,14 +74,6 @@ func (d *tableDef) requireBuckets(tb *bbolt.Bucket) error {
 	return nil
 }
 
-// kind is the index's identity kind byte in the manifest.
-func (ix *indexDef) kind() byte {
-	if ix.unique {
-		return 'u'
-	}
-	return 'i'
-}
-
 // DefineIndex declares an index whose entries are computed from each row.
 // entries may return no entry (the row is not indexed) or several. name
 // follows the ID character rules and is unique among t's indexes. It
@@ -239,10 +231,10 @@ func uniqueRowKey(v []byte) (rowKey []byte, ok bool) {
 // names and its projection, each a subslice of v; ok is false for a value
 // that does not split.
 func uniqueSplit(v []byte) (rowKey, projection []byte, ok bool) {
-	r := byteReader{b: v}
-	n := r.count()
-	if r.bad {
+	n, w := binary.Uvarint(v)
+	if w <= 0 || n > uint64(len(v)-w) {
 		return nil, nil, false
 	}
-	return r.b[:n], r.b[n:], true
+	v = v[w:]
+	return v[:n], v[n:], true
 }

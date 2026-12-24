@@ -28,10 +28,10 @@ type WriteFenceError struct {
 	Labels []string
 }
 
-// Error says that writes are fenced, that a restart or a reopen is
-// required, and the cause.
+// Error says that writes are fenced, that the store has to be opened
+// again, and the cause.
 func (e *WriteFenceError) Error() string {
-	return fmt.Sprintf("%v; restart or reopen the store to write again: %v", ErrWriteFenced, e.Cause)
+	return fmt.Sprintf("%v; open the store again to write: %v", ErrWriteFenced, e.Cause)
 }
 
 // Is reports whether target is ErrWriteFenced.
@@ -39,11 +39,7 @@ func (*WriteFenceError) Is(target error) bool { return target == ErrWriteFenced 
 
 // Err reports the open's write fence: nil, or a *WriteFenceError, which
 // matches ErrWriteFenced and holds its cause in Cause without wrapping it.
-// A released pinned DB answers ErrClosed.
 func (db *DB) Err() error {
-	if db.pin.isReleased() {
-		return closedError(db.name)
-	}
 	if f := db.fenced(); f != nil {
 		return f.err
 	}
@@ -86,11 +82,9 @@ type writeState struct {
 	abandoned atomic.Bool
 }
 
-// newWriteState is an open's write state recording into h, whose fence
-// becomes the open's.
-func newWriteState(f seam.Faults, h *WriteHealth) *writeState {
-	ws := &writeState{faults: f, health: h}
-	h.fence.Store(&ws.fence)
+func newWriteState(f seam.Faults) *writeState {
+	ws := &writeState{faults: f, health: &WriteHealth{}}
+	ws.health.fence = &ws.fence
 	return ws
 }
 
@@ -112,13 +106,9 @@ func (h *handle) fenced() *fence {
 }
 
 // attempt counts one physical commit attempt of runs, under the writer.
-func (ws *writeState) attempt(runs []*Tx, library bool) seam.Commit {
+func (ws *writeState) attempt(runs []*Tx) seam.Commit {
 	ws.attempts++
-	c := seam.Commit{N: ws.attempts, Library: library}
-	if !library {
-		c.Labels = runLabels(runs)
-	}
-	return c
+	return seam.Commit{N: ws.attempts, Labels: runLabels(runs)}
 }
 
 // runLabels are the operation labels of runs' calls, in join order.
@@ -130,52 +120,35 @@ func runLabels(runs []*Tx) []string {
 	return labels
 }
 
-// latchHook, nil outside tests, is called after latch steps 2 (the gap
-// delivery appended) and 3 (the fence published).
-var latchHook func(step int)
-
-// latchUnknown is the fence latch of an unknown commit of runs, under the
-// writer: the gap delivery appended, then the fence published over its
-// completion channel, then every forming group made due. The caller
-// releases the writer and runs the delivery it answers.
-func (db *DB) latchUnknown(runs []*Tx, cause error) *delivery {
-	d := db.appendGap(runs)
-	if latchHook != nil {
-		latchHook(2)
-	}
-	db.latch(cause, "commit_unknown", runLabels(runs), d.done)
-	return d
-}
+// latchHook, nil outside tests, is called once the fence is published.
+var latchHook func()
 
 // latchFailed fences the open after p's commit failed with err, under the
-// writer: an unknown commit over its gap delivery, which it answers for
-// the caller to run once it releases the writer; a commit the engine did
-// not finish with no delivery, since bbolt's public Rollback keeps the
-// pages that commit took out of its in-memory freelist (bbolt v1.5.1
-// tx.go, nonPhysicalRollback), which a later commit would store. Any
-// other failure fences nothing.
-func (db *DB) latchFailed(p *physical, err error) *delivery {
+// writer: an unknown commit, and one the engine did not finish, since
+// bbolt's public Rollback keeps the pages that commit took out of its
+// in-memory freelist (bbolt v1.5.1 tx.go, nonPhysicalRollback), which a
+// later commit would store. Any other failure fences nothing.
+func (db *DB) latchFailed(p *physical, err error) {
 	switch {
 	case errors.Is(err, ErrCommitUnknown):
-		return db.latchUnknown(p.runs, err)
+		db.latch(err, "commit_unknown", runLabels(p.runs))
 	case p.interrupted:
-		db.latch(err, "commit_interrupted", runLabels(p.runs), db.writer.tail)
+		db.latch(err, "commit_interrupted", runLabels(p.runs))
 	}
-	return nil
 }
 
-// latch publishes the open's fence under the writer, with delivered the
-// channel a refused writer waits for. The first cause wins; a later one
-// is logged and dropped, and the fence then waits for its delivery too.
-func (db *DB) latch(cause error, code string, labels []string, delivered <-chan struct{}) {
-	f := &fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: delivered}
+// latch publishes the open's fence under the writer. A refused writer waits
+// for the chain's last delivery. The first cause wins; a later one is logged
+// and dropped.
+func (db *DB) latch(cause error, code string, labels []string) {
+	f := &fence{err: &WriteFenceError{Cause: cause, At: time.Now(), Labels: labels}, delivered: db.writer.tail}
 	if old := db.ws.fence.Load(); old != nil {
 		eventFenceCauseDropped.log(db.writer.logger, code)
 		f.err = old.err
 	}
 	db.ws.fence.Store(f)
 	if latchHook != nil {
-		latchHook(3)
+		latchHook()
 	}
 	db.writer.groupMu.Lock()
 	defer db.writer.groupMu.Unlock()
@@ -190,7 +163,7 @@ func (db *DB) latch(cause error, code string, labels []string, delivered <-chan 
 // unknown.
 func (db *DB) rollbackPanicked(pe *PanicError) {
 	db.abandon(pe)
-	db.latch(pe, "rollback_panic", nil, db.writer.tail)
+	db.latch(pe, "rollback_panic", nil)
 }
 
 // closeAnswer is a closing open's answer once its engine is closed: the

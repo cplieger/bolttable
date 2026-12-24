@@ -8,12 +8,8 @@ import (
 	"github.com/cplieger/go/slogx"
 )
 
-// ErrClosed reports a call on a closed DB or ReadDB, on a Live that is
-// closed or draining for a reopen, or on a pinned *DB after its release.
-// Every such call answers a *ClosedError, which matches ErrClosed and
-// nothing else: the failure that closed the handle is read only through
-// Live.Err, never wrapped or formatted, so the call never matches that
-// failure's sentinels. A writer that runs on its own schedule reads it
+// ErrClosed reports a call on a closed DB or ReadDB. Every such call
+// answers a *ClosedError, which matches ErrClosed and nothing else. A writer that runs on its own schedule reads it
 // as a skipped write, never as a storage fault.
 var ErrClosed = errors.New("bolttable: closed")
 
@@ -24,7 +20,7 @@ var ErrTxDone = errors.New("bolttable: transaction has ended")
 // ErrReentrant reports a call refused inside the transaction or callback it
 // runs in: it would wait for it, or begin a second transaction of the same
 // handle (View, Update or Batch with a context that carries a transaction of
-// the same handle, any open of a Live), or begin a transaction on another file
+// the same handle), or begin a transaction on another file
 // that could deadlock with it (inside a read of a writable handle, or a write
 // out of path order). Each refusal wraps it with text naming the case ("View
 // inside a transaction of the same handle; use tx.Read()", "transaction on
@@ -35,7 +31,7 @@ var ErrReentrant = errors.New("bolttable: call refused inside the transaction or
 // nothing of it is visible: the next commit may succeed, unless a fault or
 // a panic ended the engine's Commit, which fences the open's writes. It also
 // wraps a writable open's failure to make its meta pages durable, any
-// failure of Create's first commit, and a panicking rollback of a write-free
+// failure of a new file's first commit, and a panicking rollback of a write-free
 // transaction or of a Batch attempt after a failed member. The cause keeps
 // its errnos and the engine's texts but no path; a page's memory fault also
 // matches ErrReadFault. A failed remap answers ErrCommitUnknown, never this.
@@ -45,12 +41,10 @@ var ErrCommit = errors.New("bolttable: commit failed")
 // write, or whose outcome the meta check cannot read (a failed remap
 // among them), so it may be visible and may be durable. Its AfterCommit
 // functions never run, the open is fenced, and the library never
-// replays the write; a write under it is resent only under a key whose
-// record in boltwire's Keyed records store commits with the effect. It
-// never matches ErrCommit.
+// replays the write. It never matches ErrCommit.
 var ErrCommitUnknown = errors.New("bolttable: commit outcome unknown")
 
-// ErrWriteFenced reports an open that refuses writes until it is reopened,
+// ErrWriteFenced reports an open that refuses writes until it is opened again,
 // after a commit whose outcome is unknown, a commit the engine did not
 // finish, or a rollback that panicked (WriteFenceError.Cause holds which).
 // ErrWriteFenced and a *WriteFenceError never match ErrClosed, ErrCommit or
@@ -61,11 +55,9 @@ var ErrWriteFenced = errors.New("bolttable: writes fenced after a storage failur
 // bucket, an earlier or foreign layout, or another schema's name.
 var ErrFormat = errors.New("bolttable: file has another layout or schema")
 
-// ErrNewerBuild reports a stored contract this build does not meet: a
-// table difference that refuses the open (*ContractError), a blocked
-// clear (*ClearRefusedError), or a file whose layout is above the
-// build's (*LayoutError).
-var ErrNewerBuild = errors.New("bolttable: build does not meet the table's stored contract")
+// ErrNewerBuild reports a file a newer build wrote: a table in a form above
+// this build's, or a file layout above it (*LayoutError).
+var ErrNewerBuild = errors.New("bolttable: a newer build wrote the file")
 
 // ErrCorrupt matches a *CorruptError.
 var ErrCorrupt = errors.New("bolttable: stored data is corrupt")
@@ -102,9 +94,8 @@ var ErrCounterRange = errors.New("bolttable: counter total out of range")
 
 // ErrMisuse reports a call the API's contract forbids: a nil value, a
 // table, index or counter of another schema, Lookup on a non-unique
-// index, a call BeforeCommit may not make, an empty mark, an invalid
-// subject, a nil AfterCommit function, Close on a pinned DB, an invalid
-// declaration, an invalid Op or a second SetOp, or invalid Options. The
+// index, a nil AfterCommit function, an invalid declaration, or invalid
+// Options. The
 // message names the rule and the field or declaration.
 var ErrMisuse = errors.New("bolttable: invalid call")
 
@@ -151,36 +142,24 @@ var ErrReadFault = errors.New("bolttable: a page of the store file could not be 
 // ErrFileRefused matches a *FileError.
 var ErrFileRefused = errors.New("bolttable: store file refused")
 
-// ErrUpgrade reports an upgrade at open that failed for a storage reason:
-// too little space, an I/O error, a copy that could not be written, or a
-// commit that failed. Alone, it changed no live table. Joined with
-// ErrCommitUnknown, the retirement of an earlier attempt, a staging chunk
-// or the commit point may have committed: reopen and read the stored
-// contract and PendingResets before retrying.
+// ErrUpgrade reports an update at open that failed for a storage reason:
+// too little space, an I/O error or a rename. The file is as it was, or whole
+// in its new form when only the sync after the rename failed.
 var ErrUpgrade = errors.New("bolttable: upgrade failed")
 
-// ErrUpgradeBlocked reports declarations that cannot be applied to this
-// file as they stand: a staged open would leave an index quarantined, a
-// conversion cannot be applied as declared, or the open needs an
-// upgrade step this development build lacks. A retry fails the same way
-// until the build or the file changes.
-var ErrUpgradeBlocked = errors.New("bolttable: upgrade blocked by the declarations")
+// ErrUpgradeBlocked reports a file this build cannot bring into its form: a
+// step is missing or failed, a record is damaged, or a new unique index meets
+// repeated keys. The text says which. The file is untouched, and a retry
+// fails the same way until the build or the file changes.
+var ErrUpgradeBlocked = errors.New("bolttable: the file cannot be updated")
 
-// ErrUpgradePending answers a read, in a read-only open or in
-// Options.Inspect, of a table or structure the build's declaration would
-// change before serving it: a table to be cleared or converted, an index or
-// counter to be built or rebuilt. A declared table the file does not store
-// reads empty.
-var ErrUpgradePending = errors.New("bolttable: upgrade pending")
+// ErrUpgradePending answers a read-only open of a file this build has to
+// update first, which a writable open does.
+var ErrUpgradePending = errors.New("bolttable: the file is to be updated first")
 
 // ErrSequenceExhausted reports a table whose sequence is at its
-// maximum, or a file whose commit stamp is.
+// maximum, so NextID has no number left.
 var ErrSequenceExhausted = errors.New("bolttable: sequence exhausted")
-
-// ErrNoOp reports Stamp, Tx.Clear, or a write to an expiring table, with
-// no Op bound to the transaction, or a write to, or a step, Current or
-// Next over, a retention table with no Op.Keep entry.
-var ErrNoOp = errors.New("bolttable: no Op bound to the transaction")
 
 // ErrNoSpace reports that the filesystem holding the store lacks the
 // bytes an operation needs.
@@ -188,10 +167,9 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 
 // CorruptError reports stored bytes that do not decode, or a derived
 // structure that contradicts its rows. It matches ErrCorrupt. Its text and
-// every field but Subject carry no stored bytes: a location is the name of
+// every field but RowKey carry no stored bytes: a location is the name of
 // the build's declaration there, or "[*]" where the build declares none.
-// Subject holds the row's prefix and stored key and is never formatted. It
-// does not wrap the codec's error.
+// RowKey is never formatted. It does not wrap the codec's error.
 //
 //nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
@@ -199,7 +177,7 @@ type CorruptError struct {
 	Table     string      // table name; empty for a namespace or library record
 	Index     string      // the index, counter or grouped counter; empty for a row
 	Key       string      // fingerprint of the stored key; empty when no key or no file applies
-	Subject   Subject     // the row's key for CorruptRowValue, which Table.Key reads back; never formatted
+	RowKey    []byte      // the stored key for CorruptRowValue, which Table.ParseKey reads; never formatted
 	What      CorruptWhat // which fault was found; never data
 }
 
@@ -216,47 +194,17 @@ func (*CorruptError) Is(target error) bool { return target == ErrCorrupt }
 // nothing it matches at that place.
 const unnamed = "[*]"
 
-// manifestFault is the CorruptManifest error of the stored namespace nsID
-// and, unless tableID is empty, its table tableID, each named as s
-// declares it there.
-func (s *Schema) manifestFault(nsID, tableID string) *CorruptError {
-	ce := &CorruptError{Namespace: unnamed, What: CorruptManifest}
-	if ns := s.namespaceOf(nsID); ns != nil {
-		ce.Namespace = ns.name
-	}
-	if tableID != "" {
+// descriptionFault is the CorruptManifest error of the table stored under
+// id, "" for the whole list of descriptions, named as s declares it.
+func (s *Schema) descriptionFault(id string) *CorruptError {
+	ce := &CorruptError{Namespace: libraryName, What: CorruptManifest}
+	if id != "" {
 		ce.Table = unnamed
-		if d := s.tableOf(nsID, tableID); d != nil {
-			ce.Table = d.name
+		if i := slices.IndexFunc(s.tables, func(d *tableDef) bool { return d.id == id }); i >= 0 {
+			ce.Namespace, ce.Table = s.tables[i].ns.name, s.tables[i].name
 		}
 	}
 	return ce
-}
-
-// namespaceOf answers the namespace s declares under id, nil for none or
-// a nil s.
-func (s *Schema) namespaceOf(id string) *Namespace {
-	if s == nil {
-		return nil
-	}
-	i := slices.IndexFunc(s.namespaces, func(ns *Namespace) bool { return ns.id == id })
-	if i < 0 {
-		return nil
-	}
-	return s.namespaces[i]
-}
-
-// tableOf answers the table s declares under id in namespace ns, nil for
-// none or a nil s.
-func (s *Schema) tableOf(ns, id string) *tableDef {
-	if s == nil {
-		return nil
-	}
-	i := slices.IndexFunc(s.tables, func(d *tableDef) bool { return d.ns.id == ns && d.id == id })
-	if i < 0 {
-		return nil
-	}
-	return s.tables[i]
 }
 
 // CorruptWhat names the fault a *CorruptError found. Its only values are
@@ -274,8 +222,7 @@ const (
 	CorruptTotal         CorruptWhat = "counter total does not decode"
 	CorruptRecord        CorruptWhat = "library record does not decode"
 	CorruptMissing       CorruptWhat = "recorded structure is missing"
-	CorruptManifest      CorruptWhat = "manifest does not decode"
-	CorruptLog           CorruptWhat = "change log is damaged"
+	CorruptManifest      CorruptWhat = "table description is missing or does not decode"
 	CorruptDerived       CorruptWhat = "derived structure disagrees with its rows"
 	CorruptPage          CorruptWhat = "page check failed"
 )
@@ -287,20 +234,9 @@ type CallbackKind string
 
 // The kinds of declared function.
 const (
-	CallbackIndex     CallbackKind = "index"     // an index's entries
-	CallbackCounter   CallbackKind = "counter"   // a counter's weight
-	CallbackGroup     CallbackKind = "group"     // a grouped counter's memberships
-	CallbackLease     CallbackKind = "lease"     // Lease.At and WarnAt
-	CallbackRetention CallbackKind = "retention" // Retention.Since
-	CallbackExpire    CallbackKind = "expire"    // OnExpire and OnWarn
-	CallbackOwner     CallbackKind = "owner"     // a cascade's Owner or OwnerKey
-	CallbackPrefix    CallbackKind = "prefix"    // a cascade's prefix function
-	CallbackTag       CallbackKind = "tag"       // changefeed's tag function
-	CallbackParents   CallbackKind = "parents"   // changefeed's parents function
-	CallbackCheck     CallbackKind = "check"     // a Schema.DefineCheck function
-	CallbackConvert   CallbackKind = "convert"   // a Convert function
-	CallbackOpen      CallbackKind = "open"      // a Live.OnOpen hook
-	CallbackCreate    CallbackKind = "create"    // Create's init function
+	CallbackIndex   CallbackKind = "index"   // an index's entries
+	CallbackCounter CallbackKind = "counter" // a counter's weight
+	CallbackPrefix  CallbackKind = "prefix"  // a cascade's prefix function
 )
 
 // CallbackError reports a declared function that returned an error or
@@ -429,4 +365,10 @@ func parenthesized(parts []string) string {
 		return ""
 	}
 	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+// undecodable is the CorruptRowValue error of the row at key; fp is the
+// key's fingerprint.
+func (d *tableDef) undecodable(key []byte, fp string) *CorruptError {
+	return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp, RowKey: slices.Clone(key), What: CorruptRowValue}
 }

@@ -64,13 +64,13 @@ func (e *ClosedError) Error() string {
 // Is reports whether target is ErrClosed.
 func (*ClosedError) Is(target error) bool { return target == ErrClosed }
 
-// OutageClass names why a file does not serve, for an open's failure and
-// Live.Err(), so a recovery page or a log line can show it with no error
+// OutageClass names why a file does not serve, for an open's failure
+// or DB.Err, so a recovery page or a log line can show it with no error
 // text. It tests err with errors.Is against each class's sentinels in the
 // order of the constants, so an error matching two classes takes the
 // first, and a *CallbackError takes the class of a sentinel its Err wraps.
 // ok is false for nil, the caller's own error, context errors, ErrLocked,
-// ErrNoSpace, ErrUpgradePending, ErrClearUnacknowledged, the domain
+// ErrNoSpace, ErrUpgradePending, the domain
 // answers, misuse and input refusals.
 func OutageClass(err error) (class Class, ok bool) {
 	for _, c := range outageClasses {
@@ -88,7 +88,7 @@ func OutageClass(err error) (class Class, ok bool) {
 // OutcomeCorruptRow takes ErrCorrupt, and ErrInvalidFile outside a commit;
 // OutcomeRefused takes every other error: a clean refusal, the caller's own
 // error, another fault that poisoned the transaction before its commit,
-// ErrClearUnacknowledged, ErrLocked and ErrClosed.
+// ErrLocked and ErrClosed.
 type Outcome int
 
 // The outcomes of a write.
@@ -110,8 +110,7 @@ var writeFaults = []error{
 // the corrupt rows, and like OutageClass it descends into a *CallbackError.
 // Only ErrCommitUnknown may have committed: it is the fault a helper ends
 // the process for. errors.Is still reaches a fault's errno, and only a
-// *CorruptError, which errors.As reaches, names a location. On a Live closed
-// by a failure, Live.Err answers the cause for OutageClass. ErrFormat,
+// *CorruptError, which errors.As reaches, names a location. ErrFormat,
 // ErrUpgradeBlocked, ErrUpgradePending and ErrNoSpace answer no write.
 func WriteOutcome(err error) Outcome {
 	switch {

@@ -31,11 +31,10 @@ type FileCheck string
 const (
 	FileLock       FileCheck = "lock file refused"            // <path>.lock: a symlink, not a regular file, not owned, or its directory missing
 	FilePrivateDir FileCheck = "private directory refused"    // .<base>.bolttable, its work or its copies directory: not a directory, a symlink, not owned, or changed between its check and its open; or a copy that pruning could not remove
-	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing at Open or OpenReadOnly (fs.ErrNotExist) or present at Create (fs.ErrExist); or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
+	FileData       FileCheck = "data path refused"            // the data path: a symlink, not a regular file or not owned; missing (fs.ErrNotExist) at OpenReadOnly, or at Open while copies of it are there; or a name bolttable publishes that already exists; or its meta pages could not be made durable at a writable open
 	FileSync       FileCheck = "directory sync failed"        // a new name, or the parent of a replaced one, could not be made durable
 	FileCleanup    FileCheck = "disposable files not removed" // the work directory could not be read or emptied
-	FileReplace    FileCheck = "data file not replaced"       // a compaction's or storecmd's rename over the data path failed, or Install's name is missing from work/
-	FileInstall    FileCheck = "install unfinished"           // an install mark stands: a storecmd install was interrupted; the next store command finishes it, or abandons it when it had not committed
+	FileReplace    FileCheck = "data file not replaced"       // an update's rename over the data path failed
 )
 
 // FileError reports a file or directory beside a store that bolttable
@@ -95,8 +94,8 @@ var freeSentinels = []error{
 	ErrFormat, ErrNewerBuild, ErrCorrupt, ErrCallback, ErrConflict, ErrExists, ErrNotFound,
 	ErrEmptyKey, ErrTooLarge, ErrCounterRange, ErrMisuse, ErrCloseFailed, ErrInternal,
 	ErrLocked, ErrInvalidFile, ErrReadFault, ErrFileRefused, ErrUpgrade, ErrUpgradeBlocked,
-	ErrUpgradePending, ErrSequenceExhausted, ErrNoOp, ErrNoSpace,
-	errNotDurable, errMarkTooLarge, errAfterMetaFault, errAbandoned, errFileAskedAgain,
+	ErrUpgradePending, ErrSequenceExhausted, ErrNoSpace,
+	errNotDurable, errAfterMetaFault, errAbandoned, errFileAskedAgain,
 	ownedfile.ErrRefused,
 }
 
@@ -107,7 +106,6 @@ var reasons = []struct {
 	reason string
 }{
 	{errNotDurable, errNotDurable.Error()},
-	{errMarkTooLarge, errMarkTooLarge.Error()},
 	{filesafe.ErrSymlinkTarget, "a symlink"},
 	{filesafe.ErrNotRegular, "not a regular file"},
 	{filesafe.ErrNotDirectory, "not a directory"},
@@ -233,11 +231,8 @@ func TryLockPath(path string, logger *slog.Logger) (*Lock, error) {
 }
 
 // Release releases the lease. A second Release returns nil. While an open
-// DB runs under the Lock or a Live holds it, Release answers ErrMisuse and
-// the lease stays held. A Live holds an adopted Lock until its terminal
-// Close (one answering nil or the engine close's error) and holds nothing
-// after it, so Release then succeeds; a Close whose deadline passes in
-// the drain (a *DrainError) keeps the handle serving and the Lock held.
+// DB runs under the Lock, Release answers ErrMisuse and the lease stays
+// held.
 func (l *Lock) Release() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -269,7 +264,7 @@ func (l *Lock) adopt(abs string) error {
 	case l.path != abs:
 		return fmt.Errorf("%w: Options.Lock holds another path", ErrMisuse)
 	case l.adopted:
-		return fmt.Errorf("%w: another DB or Live runs under Options.Lock", ErrLocked)
+		return fmt.Errorf("%w: another DB runs under Options.Lock", ErrLocked)
 	}
 	l.adopted = true
 	return nil
@@ -388,17 +383,17 @@ type fingerprintKey [32]byte
 
 // newFingerprintKey draws a file's key and writes it in the birth
 // transaction tx.
-func newFingerprintKey(tx *bbolt.Tx) (fingerprintKey, error) {
+func newFingerprintKey(tx *bbolt.Tx) error {
 	var k fingerprintKey
 	_, _ = rand.Read(k[:])
 	lib, err := tx.CreateBucketIfNotExists(libraryBucket)
 	if err != nil {
-		return k, engineFault("create the library bucket", err)
+		return engineFault("create the library bucket", err)
 	}
 	if err := lib.Put(fpKeyName, k[:]); err != nil {
-		return k, engineFault("write the fingerprint key", err)
+		return engineFault("write the fingerprint key", err)
 	}
-	return k, nil
+	return nil
 }
 
 // of answers key's fingerprint: the first 8 bytes, in lowercase hex, of

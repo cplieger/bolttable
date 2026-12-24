@@ -21,8 +21,8 @@ func (r *ReadTx) Context() context.Context { return r.ctx }
 // code: what it marks, of which open and file, and whether it is a Batch
 // member's run. A marker is found by value, so a derived context keeps
 // it, and prev is the marker the context already held, from a transaction
-// of another file. open is nil for Create's birth transaction, which has
-// no open yet.
+// of another file. open is never nil
+//
 type marker struct {
 	open  *handle
 	prev  *marker
@@ -37,7 +37,6 @@ const (
 	markWrite    markKind = iota // a write transaction
 	markRead                     // a read transaction
 	markDelivery                 // a commit callback's context: writes and waits are refused, reads admitted
-	markHook                     // an open hook's context: reads and writes admitted, waits refused
 )
 
 type markerKey struct{}
@@ -53,33 +52,21 @@ func markerOf(ctx context.Context) *marker {
 	return m
 }
 
-// owns reports whether m names h, or another open of the Live h serves,
-// so a context of one open of a Live is refused by every other.
-func (h *handle) owns(m *marker) bool {
-	return m.open == h || h.live != nil && m.open != nil && m.open.live == h.live
-}
-
 // refuseNested checks ctx's markers before h admits call, a read or a
-// write.
-func (h *handle) refuseNested(ctx context.Context, call string, write bool) error {
-	return refuseNested(ctx, h.owns, h.path, call, write)
-}
-
-// refuseNested checks ctx's markers before a read or a write call on the file
-// at path, owns telling which markers are the calling handle's. A transaction
+// write. A transaction
 // of the same handle waits on itself, and a write from a commit callback waits
 // for its own delivery. On another file, a Batch member's write would repeat
 // when its fn runs again; a transaction inside a read of a writable handle, or
 // a write inside an outer write whose path sorts at or after path, can
 // deadlock with a commit growing the other file's mapping. A ReadDB never
-// commits, and an open hook's context is admitted.
-func refuseNested(ctx context.Context, owns func(*marker) bool, path, call string, write bool) error {
+// commits.
+func (h *handle) refuseNested(ctx context.Context, call string, write bool) error {
 	batch, inRead, outOfOrder := false, false, false
 	for m := markerOf(ctx); m != nil; m = m.prev {
-		if !owns(m) {
+		if m.open != h {
 			batch = batch || m.batch
 			inRead = inRead || m.kind == markRead && m.open.ws != nil
-			outOfOrder = outOfOrder || write && m.kind == markWrite && path <= m.path
+			outOfOrder = outOfOrder || write && m.kind == markWrite && h.path <= m.path
 			continue
 		}
 		if err := refuseSameHandle(m, call, write); err != nil {
@@ -101,7 +88,6 @@ func refuseNested(ctx context.Context, owns func(*marker) bool, path, call strin
 // call's own handle, or nil when m admits it.
 func refuseSameHandle(m *marker, call string, write bool) error {
 	switch {
-	case m.kind == markHook:
 	case m.kind == markDelivery && write:
 		return fmt.Errorf("%w: %s inside a commit callback of the same handle", ErrReentrant, call)
 	case m.kind == markDelivery:
@@ -116,14 +102,8 @@ func refuseSameHandle(m *marker, call string, write bool) error {
 // refuseWait checks ctx's markers before a call that waits for every call
 // in flight on h, the one ctx came from included.
 func (h *handle) refuseWait(ctx context.Context, call string) error {
-	return refuseWait(ctx, h.owns, call)
-}
-
-// refuseWait checks ctx's markers before a call that waits for every
-// call in flight on a handle, owns telling which markers are its own.
-func refuseWait(ctx context.Context, owns func(*marker) bool, call string) error {
 	for m := markerOf(ctx); m != nil; m = m.prev {
-		if owns(m) {
+		if m.open == h {
 			return fmt.Errorf("%w: %s from inside a transaction or callback of the same handle", ErrReentrant, call)
 		}
 	}

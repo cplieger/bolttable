@@ -2,18 +2,12 @@ package bolttable
 
 import (
 	"bytes"
-	"cmp"
-	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"os"
 	"slices"
 	"syscall"
 
-	"github.com/cplieger/go/filesafe"
 	"go.etcd.io/bbolt"
-	"golang.org/x/sys/unix"
 )
 
 // copyCommitBytes bounds the keys and values one commit of a copy writes;
@@ -24,134 +18,19 @@ const copyCommitBytes = 16 << 20
 // copy's engine, from 1; an error it answers replaces the commit.
 var copyCommitHook func(n int) error
 
-// commitPending commits a copy's pending file; a test replaces it.
-var commitPending = func(ctx context.Context, pf *filesafe.PendingFile) error {
-	_, err := pf.Commit(ctx)
-	return err
-}
-
-// errCopyEnded stops a copy's walk whose context is done; writeCopy
+// errCopyEnded stops a copy whose context is done; fillSecond
 // answers the context's error in its place.
 var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
-// The library bucket's keys of an upgrade or a clear in progress, which
-// no copy holds.
-var leftOut = [][]byte{[]byte("staging"), []byte("retired"), []byte("attempt")}
-
-// copyStore is the copy routine over src, a
-// read-only open: it checks work's free space for the copy, walks one
-// read of src into a pending file in work through an engine of its own,
-// ends the read once the walk has written its last key, and commits the
-// file to a fresh work/<kind>-<n> name, which it answers. op
-// names the operation in a *SpaceError. Every failure discards the
-// pending file.
-func copyStore(ctx context.Context, src *bbolt.DB, work dirRoot, kind, op string, lg *slog.Logger) (string, error) {
-	read, err := beginEngine(src, false)
-	if err != nil {
-		return "", engineFault("begin the copy's read", err)
-	}
-	defer func() { _ = read.Rollback() }()
-	need, err := guardRead(func() (int64, error) { return copyEstimate(src, read), nil })
-	if err != nil {
-		return "", err
-	}
-	avail, err := freeSpace(work.Name())
-	if err != nil {
-		return "", err
-	}
-	if avail < need {
-		return "", &SpaceError{Op: op, Need: need, Free: avail}
-	}
-	name := freshWorkName(kind)
-	// The pending file's create, the engine's writes and the commit's
-	// syncs can each meet a full filesystem. err is projected already.
-	failed := func(step string, err error) error {
-		err = spaceError(err)
-		se, ok := errors.AsType[*SpaceError](err)
-		if !ok {
-			return fmt.Errorf("bolttable: %s the copy: %w", step, err)
-		}
-		se.Op, se.Need = op, need
-		var ferr error
-		if se.Free, ferr = freeSpace(work.Name()); ferr != nil {
-			se.Free = 0
-		}
-		return err
-	}
-	pf, err := filesafe.NewPendingFileInRoot(ctx, work.Root, name, filesafe.WithMode(0o600), filesafe.WithLogger(lg))
-	if err != nil {
-		return "", failed("create", free(err))
-	}
-	defer func() { _ = pf.Cleanup() }()
-	err = writeCopy(ctx, read, pf.File, lg)
-	_ = read.Rollback()
-	if err != nil {
-		return "", failed("write", err)
-	}
-	if err := commitPending(ctx, pf); err != nil {
-		return "", failed("commit", free(err))
-	}
-	return name, nil
-}
-
-// copyEstimate is the copy's need: read's in-use pages, less those of
-// the library bucket's left-out buckets, times the page size, plus the
-// engine's growth step. Over a 1 GiB mapping, bbolt v1.5.1 grows a file
-// to the size a commit needs plus AllocSize (db.go grow and growSize).
+// copyEstimate is what a second file needs: read's in-use pages times the
+// page size, plus the engine's growth step. Over a 1 GiB mapping, bbolt
+// v1.5.1 grows a file to the size a commit needs plus AllocSize (db.go grow
+// and growSize).
 func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	ps := int64(src.Info().PageSize)
 	st := src.Stats()
 	pages := read.Size()/ps - int64(st.FreePageN) - int64(st.PendingPageN)
-	if lib := read.Bucket(libraryBucket); lib != nil {
-		for _, k := range leftOut {
-			if b := lib.Bucket(k); b != nil {
-				s := b.Stats()
-				pages -= int64(s.BranchPageN + s.BranchOverflowN + s.LeafPageN + s.LeafOverflowN)
-			}
-		}
-	}
 	return max(pages, 0)*ps + int64(src.AllocSize)
-}
-
-// writeCopy writes every bucket, key, value and bucket sequence read
-// reaches into dst in key order, leaving out the left-out keys, through an
-// engine of its own on a close-on-exec duplicate of dst's descriptor,
-// closed on every way out while dst stays open for its publication.
-// Each engine and system call's error is projected where it is made, and
-// the library's own refusals pass whole; an open or write that answers
-// ENOSPC or EDQUOT is a *SpaceError for the caller to complete, beside the
-// engine rollback's panic if there was one.
-func writeCopy(ctx context.Context, read *bbolt.Tx, dst *os.File, lg *slog.Logger) (err error) {
-	fd, err := unix.FcntlInt(dst.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		return free(err)
-	}
-	f := os.NewFile(uintptr(fd), dst.Name())
-	e, err := startEngine(f, false, lg)
-	if err != nil {
-		return spaceError(err)
-	}
-	w := &copyWriter{done: ctx.Done(), dst: e}
-	defer func() {
-		if pe := w.rollback(); pe != nil {
-			// The engine's close would wait forever on the writer lock the
-			// panic left held.
-			releaseEngineFile(f)
-			err = errors.Join(err, pe)
-			return
-		}
-		if cerr := engineCause(engineClose(e.Close)); err == nil && cerr != nil {
-			err = cerr
-		}
-	}()
-	_, err = guardRead(func() (struct{}, error) { return struct{}{}, w.walk(read) })
-	if errors.Is(err, errCopyEnded) {
-		err = cmp.Or(ctx.Err(), err)
-	}
-	if err == nil {
-		err = w.commit()
-	}
-	return spaceError(err)
 }
 
 // spaceError answers err, a projected error, as a *SpaceError when it
@@ -168,7 +47,7 @@ func spaceError(err error) error {
 }
 
 // copyWriter writes a copy in transactions of at most copyCommitBytes.
-// done is the copy's context's Done: the walk runs under guardRead, which
+// done is the copy's context's Done: it runs under guardRead, which
 // would answer a panic of the caller's ctx.Err as ErrInvalidFile.
 type copyWriter struct {
 	done    <-chan struct{}
@@ -178,29 +57,9 @@ type copyWriter struct {
 	pending int
 }
 
-// walk copies every top-level bucket of read.
-func (w *copyWriter) walk(read *bbolt.Tx) error {
-	c := read.Cursor()
-	var prev []byte
-	for k, _ := c.First(); k != nil; k, _ = c.Next() {
-		if err := keyAbove(prev, k); err != nil {
-			return err
-		}
-		prev = k
-		b := read.Bucket(k)
-		if b == nil {
-			return fmt.Errorf("%w: a top-level key is no bucket", ErrInvalidFile)
-		}
-		if err := w.bucket(nil, k, b, bytes.Equal(k, libraryBucket)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // bucket creates the bucket name with src's sequence below path and
-// copies src's keys into it; library is set for the library bucket.
-func (w *copyWriter) bucket(path [][]byte, name []byte, src *bbolt.Bucket, library bool) error {
+// copies src's keys into it.
+func (w *copyWriter) bucket(path [][]byte, name []byte, src *bbolt.Bucket) error {
 	if err := w.create(path, name, src.Sequence()); err != nil {
 		return err
 	}
@@ -212,9 +71,8 @@ func (w *copyWriter) bucket(path [][]byte, name []byte, src *bbolt.Bucket, libra
 		prev = k
 		switch {
 		case err != nil:
-		case library && isLeftOut(k):
 		case v == nil:
-			err = w.bucket(path, k, src.Bucket(k), false)
+			err = w.bucket(path, k, src.Bucket(k))
 		default:
 			err = w.put(path, k, v)
 		}
@@ -336,8 +194,4 @@ func keyAbove(prev, k []byte) error {
 		return fmt.Errorf("%w: key order", ErrInvalidFile)
 	}
 	return nil
-}
-
-func isLeftOut(k []byte) bool {
-	return slices.ContainsFunc(leftOut, func(l []byte) bool { return bytes.Equal(k, l) })
 }

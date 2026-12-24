@@ -52,7 +52,7 @@ var (
 
 // Put writes v at k, replacing a stored row (an upsert), with every derived
 // effect of the table in the same transaction. A byte-identical row is
-// skipped: nothing is written and no subject is recorded.
+// skipped: nothing is written and no change is recorded.
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error {
 	return tx.mutate(func() error { return t.put(tx, k, v, condNone) })
 }
@@ -142,9 +142,6 @@ func (tx *Tx) admit(d *tableDef, nilValue bool) error {
 		return fmt.Errorf("%w: a write to a table of another schema", ErrMisuse)
 	case nilValue:
 		return fmt.Errorf("%w: a Put of a nil value (table %s)", ErrMisuse, d.qualified())
-	}
-	if err := tx.refuseInBeforeCommit(d); err != nil {
-		return err
 	}
 	return d.requireBuckets(tableBucket(tx.read.tx, d))
 }
@@ -247,8 +244,7 @@ func (d *tableDef) canonicalKey(key []byte, k any) (any, error) {
 type rowWrite struct {
 	tx     *Tx
 	d      *tableDef
-	root   *tableDef // a cascade child's: the table of the delete that reached it
-	k      any       // the caller's key
+	k      any // the caller's key
 	tb     *bbolt.Bucket
 	fp     string
 	key    []byte
@@ -262,7 +258,6 @@ type rowWrite struct {
 	found  bool
 	delete bool
 	hasFP  bool
-	nested bool // a nested bucket stands at key: DeleteDamaged removes it
 }
 
 // entryWrite is one planned index write: a Put of value at key in ix's
@@ -403,7 +398,7 @@ func (w *rowWrite) closure(ck any) ([]*rowWrite, error) {
 				return nil, err
 			}
 			for _, h := range hits {
-				child := &rowWrite{tx: w.tx, d: cs.child, root: w.d, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
+				child := &rowWrite{tx: w.tx, d: cs.child, tb: tableBucket(w.tx.read.tx, cs.child), key: h.key, old: h.value, found: true, delete: true}
 				if err := child.plan(h.k, h.v, nil); err != nil {
 					return nil, err
 				}
@@ -458,8 +453,7 @@ type totalWrite struct {
 }
 
 // totals answers each changed counter's new total: its stored total, read
-// once, plus every delta of ops summed exactly, range-checked once. A
-// counter whose drift flag is set keeps no stored total, so it gets none.
+// once, plus every delta of ops summed exactly, range-checked once.
 func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	sums := map[*counterDef]*wide{}
 	var order []*counterDef
@@ -479,7 +473,7 @@ func (w *rowWrite) totals(ops []*rowWrite) ([]totalWrite, error) {
 	for _, c := range order {
 		a := sums[c]
 		cb := tableBucket(w.tx.read.tx, c.table).Bucket(countersBucket)
-		if a.zero() || c.flagged(cb) {
+		if a.zero() {
 			continue
 		}
 		stored, err := c.stored(cb)
@@ -655,25 +649,18 @@ func (ix *indexDef) holder(rowKey, stored []byte, found, nested bool, indexKey [
 }
 
 // apply writes the row, then each index's planned writes, and records
-// the row's subject and, for a cascade child, its Removed copy. An engine
-// error here is a fault the library's checks prevent.
+// the change. An engine error here is a fault the library's checks prevent.
 func (w *rowWrite) apply() error {
-	if err := w.tx.refuseInBeforeCommit(w.d); err != nil {
-		return err
-	}
-	w.record()
+	w.tx.run.changed(w.d, w.key)
 	rows := w.tb.Bucket(rowsBucket)
 	var err error
-	switch {
-	case w.nested:
-		err = rows.DeleteBucket(w.key)
-	case w.delete:
+	if w.delete {
 		err = rows.Delete(w.key)
-	default:
+	} else {
 		err = rows.Put(w.key, w.value)
 	}
 	if err = w.tx.wrote(rowsBucket, err); err != nil {
-		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply, or removed as nested
+		return engineFault("write a row", err) // a nested bucket at w.key is answered before apply
 	}
 	for _, e := range w.writes {
 		ib := w.tb.Bucket(e.ix.bucket)
@@ -690,19 +677,6 @@ func (w *rowWrite) apply() error {
 		return w.tx.setSequence(w.tb.Bucket(rowsBucket), w.seq)
 	}
 	return nil
-}
-
-// record notes the row write in its run: the subject of a non-silent
-// table's row, and a cascade child's stored bytes when BeforeCommit reads
-// them.
-func (w *rowWrite) record() {
-	r := &w.tx.run
-	if !w.d.silent {
-		r.touch(w.d.subject(w.key))
-	}
-	if w.root != nil && r.removals {
-		r.removed = append(r.removed, Removed{Table: w.d.qualified(), Key: bytes.Clone(w.key), Old: bytes.Clone(w.old[min(recordSum, len(w.old)):]), Cause: RemovedByCascade, Root: w.root.qualified()})
-	}
 }
 
 // wrote counts one engine bucket write that answered err.

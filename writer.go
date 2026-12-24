@@ -35,9 +35,6 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if err := db.refuseNested(ctx, call, true); err != nil {
 		return nil, err
 	}
-	if db.pin.isReleased() {
-		return nil, closedError(db.name)
-	}
 	if f := db.fenced(); f != nil {
 		return nil, f.refuse(ctx)
 	}
@@ -45,7 +42,7 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if call == "Batch" {
 		kind = HolderBatch
 	}
-	c, ok := db.admit(ctx, kind, db.pin)
+	c, ok := db.admit(ctx, kind)
 	if !ok {
 		return nil, closedError(db.name)
 	}
@@ -60,7 +57,6 @@ type writer struct {
 	tail    <-chan struct{} // closed once the chain's last delivery has finished; written under the writer
 	forming *group
 	logger  *slog.Logger
-	last    lastStamp
 	groupMu sync.Mutex
 }
 
@@ -133,9 +129,9 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	return err
 }
 
-// runUpdate runs fn in a Tx over p, ends the Tx, then runs its finish
-// step and the commit fault, so a call a leaked goroutine still had in
-// progress has finished, its fault and subjects part of the run; a run
+// runUpdate runs fn in a Tx over p, ends the Tx, then asks the commit
+// fault, so a call a leaked goroutine still had in progress has finished, its
+// fault and changes part of the run; a run
 // that succeeded joins p's runs.
 func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
 	t := db.newRun(ctx, p, batch)
@@ -143,7 +139,7 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 	err := fn(t)
 	t.read.end()
 	if err == nil && t.fault == nil && ctx.Err() == nil {
-		err = db.finishRun(ctx, t)
+		err = db.commitFault(ctx)
 	}
 	if err = t.answer(err); err == nil {
 		p.runs = append(p.runs, t)
@@ -151,13 +147,9 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 	return err
 }
 
-// finishRun is a run's finish step, then Faults.Commit asked with the
-// call's ctx: its error fails the run as ErrCommit, a storage failure of
-// the open's write health.
-func (db *DB) finishRun(ctx context.Context, t *Tx) error {
-	if err := t.finish(db.hooks.before); err != nil {
-		return err
-	}
+// commitFault is Faults.Commit asked with a run's ctx: its error fails the
+// run as ErrCommit, a storage failure of the open's write health.
+func (db *DB) commitFault(ctx context.Context) error {
 	if db.ws.faults.Commit == nil {
 		return nil
 	}
@@ -172,9 +164,7 @@ func (db *DB) finishRun(ctx context.Context, t *Tx) error {
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
-	t.read.epoch, t.read.fp = db.epoch, db.fp
-	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
-	t.read.damage = db.damage
-	t.read.data = db.data
+	t.read.fp = db.fp
+	t.run.caller = ctx
 	return t
 }

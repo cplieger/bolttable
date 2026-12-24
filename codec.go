@@ -64,13 +64,9 @@ type JSONOptions struct {
 // one, and refuses data after the value.
 func JSON[V any](o JSONOptions) Codec[V] {
 	t := reflect.TypeFor[V]()
-	w, err := walkJSON(t)
+	desc, err := describeJSON(t)
 	_, canonical := any(*new(V)).(Canonical[V])
-	c := jsonCodec[V]{revision: o.Revision, descErr: err, canonical: canonical && t.Kind() != reflect.Pointer}
-	if err == nil {
-		c.desc = newDescriptor(w.members)
-	}
-	return c
+	return jsonCodec[V]{revision: o.Revision, desc: desc, descErr: err, canonical: canonical && t.Kind() != reflect.Pointer}
 }
 
 // Canonical is a value type with one canonical form per meaning, which
@@ -186,7 +182,7 @@ func checkValueCodec[V any](v Codec[V]) string {
 		}
 		return ""
 	}
-	if v.Schema() == (Descriptor{}) {
+	if len(v.Schema().members) == 0 {
 		return "the value codec's Schema answers the zero Descriptor, which describes nothing"
 	}
 	return codecRule("value", v.Format(), v.Revision())

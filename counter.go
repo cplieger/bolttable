@@ -7,12 +7,11 @@ import (
 	"math/bits"
 	"slices"
 
-	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
 // countersBucket is a table's counters bucket: one key per counter name,
-// its 8-byte big-endian total, and c:<name>, the counter's drift flag.
+// its 8-byte big-endian total.
 var countersBucket = []byte("c")
 
 // CounterOptions configures a counter.
@@ -96,11 +95,8 @@ func persistedRevision(revision, options string) string {
 	return ""
 }
 
-// Total returns the counter's total in r's snapshot. While the counter's
-// drift flag is set, it sums the weights of the table's rows instead of
-// reading the stored total, and answers a row's *CorruptError, a weight's
-// *CallbackError or ErrCounterRange rather than a partial sum. A stored
-// total read that is missing or not 8 bytes answers a *CorruptError
+// Total returns the counter's total in r's snapshot. A stored
+// total that is missing or not 8 bytes answers a *CorruptError
 // CorruptTotal naming the counter, and a missing counters bucket one with
 // CorruptMissing.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
@@ -119,77 +115,13 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if err != nil || absent {
 		return 0, err
 	}
-	type read struct {
-		total   int64
-		flagged bool
-	}
-	got, err := engineRead(func() (read, error) {
+	return engineRead(func() (int64, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {
-			return read{}, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
+			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
 		}
-		cb := tb.Bucket(countersBucket)
-		if d.flagged(cb) {
-			return read{flagged: true}, nil
-		}
-		total, serr := d.stored(cb)
-		return read{total: total}, serr
+		return d.stored(tb.Bucket(countersBucket))
 	})
-	if err != nil || !got.flagged {
-		return got.total, err
-	}
-	return d.sumRows(r)
-}
-
-// flagKey is the counter's drift flag in its table's counters bucket,
-// empty-valued and present only while set. A counter name holds no ':',
-// so it never equals a total's key.
-func (c *counterDef) flagKey() []byte { return []byte("c:" + c.name) }
-
-// flagged reports whether c's drift flag is set in its counters bucket cb.
-func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
-	if cb == nil {
-		return false
-	}
-	_, ok := seekExact(cb, c.flagKey())
-	return ok
-}
-
-// sumRows answers the exact sum of c's weights over the rows of its
-// table in r, each key parsed and value decoded afresh outside the engine
-// read.
-func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
-	d := c.table
-	var sum wide
-	cur := &cursor{r: r, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
-	for {
-		s, err := cur.next()
-		if err != nil {
-			return 0, err
-		}
-		if !s.ok {
-			break
-		}
-		fp := func() string { return r.fingerprint(s.key) }
-		key, err := d.parse(s.key)
-		if err != nil {
-			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
-		}
-		val, err := d.value(s.key, s.value, true)
-		if err != nil || s.nested {
-			return 0, d.undecodable(s.key, fp())
-		}
-		w, err := c.weightOf(key, val, fp)
-		if err != nil {
-			return 0, err
-		}
-		sum.add(w)
-	}
-	total, ok := sum.total(0)
-	if !ok {
-		return 0, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
-	}
-	return total, nil
 }
 
 func (c *Counter[K, V]) name() string {
@@ -275,26 +207,3 @@ func (a *wide) total(stored int64) (int64, bool) {
 // skipDeleteTotals, a test seam zero outside tests, makes the next that
 // many row deletes write no counter total.
 var skipDeleteTotals int
-
-func init() {
-	seam.DescribeCounter = func(c any) (seam.Declaration, bool) {
-		d, ok := c.(interface {
-			declaration() (seam.Declaration, bool)
-		})
-		if !ok {
-			return seam.Declaration{}, false
-		}
-		return d.declaration()
-	}
-}
-
-func (c *Counter[K, V]) declaration() (seam.Declaration, bool) {
-	if c == nil || c.def == nil {
-		return seam.Declaration{}, false
-	}
-	d := c.def
-	return seam.Declaration{
-		Schema: d.table.ns.schema, Table: &Table[K, V]{def: d.table}, Key: d.table.appendKey,
-		Name: d.qualified(), Revision: d.revision,
-	}, true
-}

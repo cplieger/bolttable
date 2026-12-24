@@ -5,32 +5,22 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
-	"slices"
 
 	"go.etcd.io/bbolt"
 )
 
 // physical is one engine write transaction and what it keeps across the
-// runs it holds: the count of engine writes they made, the drift flags
-// they wrote and the stamp the first stamping run fixed. last is the
-// open's, nil for Create's birth transaction, which no stamp precedes.
+// runs it holds.
 type physical struct {
 	tx       *bbolt.Tx
-	last     *lastStamp
 	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
 	rolled   *PanicError       // that panic: the call that owns p answers it, a DB's fence carries it
-	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
 	runs     []*Tx             // the runs that succeeded in this transaction, in join order
-	head     head              // the head as the last run reserved it, read once
-	stamp    int64
-	writes   int
-	keep     uint64 // the handle's, which logChange and logMark trim by
+	writes   int               // the engine writes its runs made
 	ended    bool
 	// interrupted: a fault or a panic ended the engine's Commit, which the
 	// meta check read as not committed.
 	interrupted bool
-	stamped     bool
-	headRead    bool
 }
 
 // Test seams, nil outside tests: txIDHook sees the ID of every engine
@@ -60,7 +50,7 @@ func (h *handle) beginWrite() (*physical, error) {
 	if txIDHook != nil {
 		txIDHook(tx.ID())
 	}
-	return &physical{tx: tx, keep: h.keep, panicked: h.abandon}, nil
+	return &physical{tx: tx, panicked: h.abandon}, nil
 }
 
 // abandon marks h's engine abandoned after its rollback panicked: the
@@ -68,40 +58,26 @@ func (h *handle) beginWrite() (*physical, error) {
 func (h *handle) abandon(*PanicError) { h.ws.abandoned.Store(true) }
 
 // beginWrite begins a write transaction of the DB's writer, which the
-// caller holds, over the open's last stamp.
+// caller holds.
 func (db *DB) beginWrite() (*physical, error) {
 	p, err := db.handle.beginWrite()
 	if err != nil {
 		return nil, err
 	}
-	p.last, p.panicked = &db.writer.last, db.rollbackPanicked
+	p.panicked = db.rollbackPanicked
 	return p, nil
 }
 
-// commit is the commit step under the writer for p's runs: the stamp
-// record, then the engine commit, then one drift.flagged line per table
-// whose flags the commit made durable, the open's last stamp, and the
-// commit's delivery appended to the chain, all before the caller releases
-// the writer and runs the delivery. A failed or unknown commit logs no
-// line, leaves the last stamp unchanged and delivers no run; latchFailed
-// fences the open after an unknown or interrupted one. The caller joins
-// a rollback's panic into the answer (physical.answer).
+// commit is the commit step under the writer for p's runs: the engine
+// commit, then its delivery appended to the chain, before the caller
+// releases the writer and runs the delivery. A failed or unknown commit
+// delivers no run; latchFailed fences the open after an unknown or
+// interrupted one. The caller joins a rollback's panic into the answer
+// (physical.answer).
 func (db *DB) commit(p *physical) (*delivery, error) {
-	if err := p.writeStamp(); err != nil {
-		p.rollback()
+	if err := db.handle.commit(p); err != nil {
+		db.latchFailed(p, err)
 		return db.writer.waiting(db), err
-	}
-	if err := db.handle.commit(p, false); err != nil {
-		if d := db.latchFailed(p, err); d != nil {
-			return d, err
-		}
-		return db.writer.waiting(db), err
-	}
-	for _, f := range p.flagged {
-		eventDriftFlagged.log(db.writer.logger, f.table, f.code)
-	}
-	if p.stamped {
-		db.writer.last = lastStamp{ms: p.stamp, ok: true}
 	}
 	return db.appendDelivery(p.runs), nil
 }
@@ -162,7 +138,7 @@ var errAfterMetaFault = fmt.Errorf("%w: the sync after the meta write failed (a 
 // answers nil, since bbolt v1.5.1's Tx.Commit syncs the freelist and meta
 // pages even when nothing changed (tx.go, commitFreelist); a panic in that
 // rollback answers ErrCommit, beside which the caller joins the panic.
-func (h *handle) commit(p *physical, library bool) error {
+func (h *handle) commit(p *physical) error {
 	if p.writes == 0 {
 		p.rollback()
 		if p.rolled != nil {
@@ -171,7 +147,7 @@ func (h *handle) commit(p *physical, library bool) error {
 		return nil
 	}
 	ws := h.ws
-	a := ws.attempt(p.runs, library)
+	a := ws.attempt(p.runs)
 	if ws.faults.BeforeMeta != nil {
 		ws.faults.BeforeMeta(a)
 	}
@@ -196,17 +172,6 @@ func (h *handle) commit(p *physical, library bool) error {
 	}
 	ws.health.failed(err)
 	return err
-}
-
-// driftFlag is one table's drift-flag write: its ID and the cause's word.
-type driftFlag struct{ table, code string }
-
-// flag records that this transaction wrote table's drift flags for code,
-// once per table.
-func (p *physical) flag(table, code string) {
-	if !slices.ContainsFunc(p.flagged, func(f driftFlag) bool { return f.table == table }) {
-		p.flagged = append(p.flagged, driftFlag{table: table, code: code})
-	}
 }
 
 // commitEngine commits tx, through commitHook when a test set one.

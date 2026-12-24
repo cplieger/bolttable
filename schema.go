@@ -18,7 +18,6 @@ import (
 type Schema struct {
 	ids        map[string]string // every namespace and table ID, to the declaration holding it
 	nsNames    map[string]bool
-	prefixes   map[byte]*tableDef
 	sealErr    error
 	refused    error
 	name       string
@@ -41,7 +40,7 @@ func NewSchema(name string) (*Schema, error) {
 		return nil, fmt.Errorf("%w: schema name %q: %s", ErrMisuse, name, r)
 	}
 	return &Schema{
-		name: name, ids: map[string]string{}, nsNames: map[string]bool{}, prefixes: map[byte]*tableDef{},
+		name: name, ids: map[string]string{}, nsNames: map[string]bool{},
 	}, nil
 }
 
@@ -159,9 +158,7 @@ type TableInfo struct {
 	ID        string // its declaration ID
 	Name      string
 	Namespace string // the namespace ID
-	Prefix    byte
-	Silent    bool
-	Clearable bool // the namespace's kind
+	Clearable bool   // the namespace's kind
 }
 
 // Tables answers every declared table of s in declaration order. Called

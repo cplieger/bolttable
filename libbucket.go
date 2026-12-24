@@ -67,7 +67,7 @@ var (
 type entry struct{ key, value []byte }
 
 // checkLibrary is the open's planning read of the library bucket: the
-// schema name (ErrFormat for another), the fixed-width records
+// schema name (ErrFormat for another), the fingerprint key
 // (CorruptRecord) and every table's description. It writes nothing.
 func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]byte, error) {
 	lib := tx.Bucket(libraryBucket)
@@ -80,8 +80,5 @@ func checkLibrary(tx *bbolt.Tx, s *Schema) (map[string]*tableForm, map[string][]
 	if len(lib.Get(fpKeyName)) != len(fingerprintKey{}) {
 		return nil, nil, &CorruptError{Namespace: libraryName, What: CorruptRecord}
 	}
-	if _, err := checkedHead(tx); err != nil {
-		return nil, nil, err
-	}
-	return storedForms(tx)
+	return storedForms(tx, s)
 }

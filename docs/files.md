@@ -14,7 +14,7 @@ For a store at `/data/shop.db`:
 
 The library makes its files and folders for their owner alone (0600, 0700). It uses a file of another user, or one that others can read, all the same; a store that every user of the machine can read is warned of in the log. The store itself must not be a symbolic link, since an update puts a new file in its place. For the same reason a container needs the folder mounted, not the single file.
 
-The file grows in steps of 16 MB, so an almost empty store can show 16.8 MB. A store that is more than half empty, from 64 MB of empty space on, is written anew at a start, if there is room.
+The file grows in steps of 1 MB, so an almost empty store shows a little more than that; a copy has just the size of its content. A store that is more than half empty, from 64 MB of empty space on, is written anew at a start, if there is room.
 
 The log lines carry the store's `Name`, and never a stored key or value.
 

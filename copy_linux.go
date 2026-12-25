@@ -215,6 +215,7 @@ func (db *DB) inNewFile(root dirRoot, name string, fn func(e *bbolt.DB) (stuck b
 	if err != nil {
 		return outOfSpace(err, "copy", root, 0)
 	}
+	e.AllocSize = 0 // a copy never grows again
 	stuck, err := fn(e)
 	if stuck {
 		releaseEngineFile(f)

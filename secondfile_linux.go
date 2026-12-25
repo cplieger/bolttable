@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -244,10 +243,11 @@ func (op *opening) swapIn(name string) (string, error) { //nolint:gocognit // on
 	if err != nil {
 		return "", err
 	}
-	old := replacedPrefix + strconv.Itoa(n)
+	prefix := replacedPrefix
 	if op.ofOlder() {
-		old = updatedPrefix + strconv.Itoa(n)
+		prefix = updatedPrefix
 	}
+	old := copyFileName(prefix, n, time.Now())
 	if err := at("link"); err != nil {
 		return "", err
 	}

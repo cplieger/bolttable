@@ -29,8 +29,7 @@ const (
 	keepOldFor = 7 * 24 * time.Hour
 )
 
-// prune removes the older files that need not stay. A file's status change is
-// when it was set aside.
+// prune removes the older files that need not stay.
 func prune(copies dirRoot, now time.Time) error {
 	names, err := copyNames(copies)
 	if err != nil {
@@ -46,7 +45,7 @@ func prune(copies dirRoot, now time.Time) error {
 		if err != nil {
 			return fileError(filePrivateDir, copies.path(c.name), err)
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && seen[c.replaced] <= keepOld && now.Sub(time.Unix(st.Ctim.Unix())) < keepOldFor {
+		if seen[c.replaced] <= keepOld && now.Sub(c.aside(fi)) < keepOldFor {
 			continue
 		}
 		if err := copies.Remove(c.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -58,9 +57,19 @@ func prune(copies dirRoot, now time.Time) error {
 
 // copyName is a name of copies/ that parses as a copy's.
 type copyName struct {
+	kept     time.Time // when it was put aside, zero when the name does not say
 	name     string
 	N        int
 	replaced bool
+}
+
+// aside is when the file was put aside: as its name says, or else its last
+// status change.
+func (c *copyName) aside(fi fs.FileInfo) time.Time {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && c.kept.IsZero() {
+		return time.Unix(st.Ctim.Unix())
+	}
+	return c.kept
 }
 
 // copyNames lists the names of dir that parse exactly as copies', highest
@@ -72,8 +81,8 @@ func copyNames(dir dirRoot) ([]copyName, error) {
 	}
 	var out []copyName
 	for _, e := range entries {
-		if n, replaced, ok := parseCopyName(e.Name()); ok {
-			out = append(out, copyName{name: e.Name(), N: n, replaced: replaced})
+		if c, ok := parseCopyName(e.Name()); ok {
+			out = append(out, c)
 		}
 	}
 	slices.SortFunc(out, func(a, b copyName) int { return cmp.Compare(b.N, a.N) })
@@ -121,7 +130,7 @@ func listed(copies dirRoot) ([]Copy, error) {
 		if err != nil {
 			return nil, fileError(filePrivateDir, copies.path(c.name), err)
 		}
-		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Replaced: c.replaced, Taken: fi.ModTime().UTC()})
+		out = append(out, Copy{Path: joinRoot(copies.Root, c.name), N: c.N, Replaced: c.replaced, Taken: fi.ModTime().UTC(), Kept: c.kept})
 	}
 	return out, nil
 }

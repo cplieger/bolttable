@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -58,6 +59,32 @@ func names(t *testing.T, dir string) []string {
 	return out
 }
 
+// numbered is names without the times at which files were put aside.
+func numbered(t *testing.T, dir string) []string {
+	t.Helper()
+	out := names(t, dir)
+	for i, n := range out {
+		out[i] = asideTime.ReplaceAllString(n, "$1")
+	}
+	slices.Sort(out)
+	return out
+}
+
+var asideTime = regexp.MustCompile(`^((?:old|replaced)-\d+)-\d{8}T\d{6}Z$`)
+
+// aside is the path of the file that the store at path put aside under name,
+// such as "old-1", its time left out.
+func aside(t *testing.T, path, name string) string {
+	t.Helper()
+	for _, n := range names(t, copiesOf(path)) {
+		if asideTime.ReplaceAllString(n, "$1") == name {
+			return filepath.Join(copiesOf(path), n)
+		}
+	}
+	t.Fatalf("copies/ holds %v, want %s", names(t, copiesOf(path)), name)
+	return ""
+}
+
 func fileBytes(t testing.TB, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -82,22 +109,22 @@ func wantNoUpdate(t *testing.T, path string, before []byte) {
 func TestCopyNamesAreNumbered(t *testing.T) {
 	t.Run("names that do not parse are skipped and kept", func(t *testing.T) {
 		path := newStore(t)
-		others := []string{"replaced-007", "replaced-1x", "old-3-XYZ", "old-x"}
+		others := []string{"replaced-007", "replaced-1x", "old-3-XYZ", "old-x", "old-3-20261225", "old-3-20261225T140000Z-1"}
 		for _, n := range others {
 			plant(t, copiesOf(path), n)
 		}
 		before := fileBytes(t, path)
 		noErr(t, rewrite(t, path, nil))
-		if m := mode(t, filepath.Join(copiesOf(path), "replaced-1")); m != 0o600 {
+		if m := mode(t, aside(t, path, "replaced-1")); m != 0o600 {
 			t.Errorf("the copy is %v, want a 0600 file", m)
 		}
-		if !bytes.Equal(fileBytes(t, filepath.Join(copiesOf(path), "replaced-1")), before) {
+		if !bytes.Equal(fileBytes(t, aside(t, path, "replaced-1")), before) {
 			t.Error("the copy is not the file from before the update")
 		}
 		noErr(t, rewrite(t, path, nil))
 		want := append([]string{"replaced-1", "replaced-2"}, others...)
 		slices.Sort(want)
-		if got := names(t, copiesOf(path)); !slices.Equal(got, want) {
+		if got := numbered(t, copiesOf(path)); !slices.Equal(got, want) {
 			t.Errorf("copies/ holds %v, want %v", got, want)
 		}
 		for _, n := range others {
@@ -111,11 +138,12 @@ func TestCopyNamesAreNumbered(t *testing.T) {
 		before := fileBytes(t, path)
 		t.Cleanup(bolttable.SetPublishHook(func(to string) { plant(t, copiesOf(path), filepath.Base(to)) }))
 		err := rewrite(t, path, nil)
-		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", "replaced-1"))
+		planted := aside(t, path, "replaced-1")
+		fileErr(t, err, bolttable.FileData, filepath.Join(".x.db.bolttable", "copies", filepath.Base(planted)))
 		if !errors.Is(err, fs.ErrExist) || !errors.Is(err, bolttable.ErrUpgrade) {
 			t.Errorf("err = %v, want fs.ErrExist under ErrUpgrade", err)
 		}
-		if got := string(fileBytes(t, filepath.Join(copiesOf(path), "replaced-1"))); got != "replaced-1" {
+		if got := string(fileBytes(t, planted)); got != filepath.Base(planted) {
 			t.Errorf("the planted name holds %q, want it unchanged", got)
 		}
 		if !bytes.Equal(fileBytes(t, path), before) {
@@ -139,14 +167,14 @@ func TestOldFilesStay(t *testing.T) {
 	build.tables = append(build.tables, ctable{ns: "app", id: "app.new"})
 	db, _ := openUnder(t, path, build, storeOptions())
 	closeDB(t, db)
-	if got, want := names(t, copiesOf(path)), []string{"notes", "old-2", "old-3", "old-4"}; !slices.Equal(got, want) {
+	if got, want := numbered(t, copiesOf(path)), []string{"notes", "old-2", "old-3", "old-4"}; !slices.Equal(got, want) {
 		t.Errorf("copies/ holds %v, want %v", got, want)
 	}
 	if a, b := names(t, filepath.Join(dir, ".y.db.bolttable", "copies")), names(t, dir); len(a) != 1 || !slices.Contains(b, "x.db.old-1") {
 		t.Errorf("another store's copies are %v and the directory holds %v, want both files kept", a, b)
 	}
 	noErr(t, bolttable.PruneAt(copiesOf(path), time.Now().Add(8*24*time.Hour)))
-	if got, want := names(t, copiesOf(path)), []string{"notes", "old-4"}; !slices.Equal(got, want) {
+	if got, want := numbered(t, copiesOf(path)), []string{"notes", "old-4"}; !slices.Equal(got, want) {
 		t.Errorf("eight days later copies/ holds %v, want %v", got, want)
 	}
 }
@@ -155,7 +183,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	path := newStore(t)
 	copies := copiesOf(path)
 	at := map[string]time.Time{}
-	for i, n := range []string{"old-1", "old-3", "old-20", "old-01", "old-2.tmp", "old-3-XYZ"} {
+	for i, n := range []string{"old-1", "old-3-20261130T091500Z", "old-20", "old-01", "old-2.tmp", "old-3-XYZ", "old-4-20261399T000000Z"} {
 		plant(t, copies, n)
 		mt := time.Date(2026, 12, 1, 10, i, 0, 0, time.FixedZone("CET", 3600))
 		noErr(t, os.Chtimes(filepath.Join(copies, n), mt, mt))
@@ -167,7 +195,7 @@ func TestCopiesListsNewestFirst(t *testing.T) {
 	}
 	want := []bolttable.Copy{
 		{Path: filepath.Join(copies, "old-20"), N: 20, Taken: at["old-20"]},
-		{Path: filepath.Join(copies, "old-3"), N: 3, Taken: at["old-3"]},
+		{Path: filepath.Join(copies, "old-3-20261130T091500Z"), N: 3, Taken: at["old-3-20261130T091500Z"], Kept: time.Date(2026, 11, 30, 9, 15, 0, 0, time.UTC)},
 		{Path: filepath.Join(copies, "old-1"), N: 1, Taken: at["old-1"]},
 	}
 	if !slices.Equal(got, want) {
@@ -506,5 +534,45 @@ func TestKeysOutOfOrderAreRefused(t *testing.T) {
 				refused(t, path, lacksU(), bolttable.ErrInvalidFile, "keys out of order")
 			}
 		})
+	}
+}
+
+// TestKeptTellsWhichStoresAnUpdateChanged: an app with two stores goes back with
+// the one its last update changed; the other one's older file is of an older
+// update, which its time says, whatever the disk's own times are.
+func TestKeptTellsWhichStoresAnUpdateChanged(t *testing.T) {
+	kept := func(path string) time.Time {
+		t.Helper()
+		all, err := bolttable.Copies(path)
+		if err != nil || len(all) == 0 {
+			t.Fatalf("Copies = %v, %v", all, err)
+		}
+		return all[0].Kept
+	}
+	dir := t.TempDir()
+	data, accounts := filepath.Join(dir, "app.db"), filepath.Join(dir, "accounts.db")
+	from := time.Now().UTC().Truncate(time.Second)
+	for _, path := range []string{data, accounts} {
+		a := declareNotes[note1](t, path, "1", 1)
+		a.open()
+		a.close()
+		a = withStep(t, path)
+		a.open()
+		a.close()
+		if k := kept(path); k.Before(from) || k.After(time.Now()) {
+			t.Errorf("%s was put aside at %v, want between %v and now", filepath.Base(path), k, from)
+		}
+	}
+	// The accounts' update was half a year ago. A restored folder has new times.
+	then := time.Now().UTC().AddDate(0, -6, 0).Truncate(time.Second)
+	noErr(t, os.Rename(aside(t, accounts, "old-1"), filepath.Join(copiesOf(accounts), "old-1-"+then.Format("20060102T150405Z"))))
+	now := time.Now()
+	noErr(t, os.Chtimes(aside(t, accounts, "old-1"), now, now))
+	if k := kept(accounts); !k.Equal(then) || kept(data).Sub(k) < 24*time.Hour {
+		t.Errorf("the accounts were put aside at %v and the data at %v, want half a year between them", k, kept(data))
+	}
+	c, err := bolttable.GoBack(t.Context(), data, nil)
+	if err != nil || c.Kept.Before(from) {
+		t.Errorf("GoBack = %+v, %v; want the time of the file it took", c, err)
 	}
 }

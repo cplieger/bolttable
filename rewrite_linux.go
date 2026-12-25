@@ -99,7 +99,7 @@ func (op *opening) removeOld() error {
 		return fileError(fileCleanup, op.priv.copies.path("."), err)
 	}
 	for _, e := range entries {
-		if _, _, old := parseCopyName(e.Name()); old || strings.HasPrefix(e.Name(), "damaged-") {
+		if _, old := parseCopyName(e.Name()); old || strings.HasPrefix(e.Name(), "damaged-") {
 			if err := op.priv.copies.Remove(e.Name()); err != nil {
 				return fileError(fileCleanup, op.priv.copies.path(e.Name()), err)
 			}

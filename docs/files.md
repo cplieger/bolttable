@@ -6,8 +6,8 @@ For a store at `/data/shop.db`:
 | --- | --- | --- |
 | `/data/shop.db` | the store | nobody |
 | `/data/shop.db.lock` | its lock; always empty | nobody. Do not remove it while a program runs |
-| `/data/.shop.db.bolttable/copies/old-<n>` | the store from before an update | the library: the newest stays, two more for seven days |
-| `/data/.shop.db.bolttable/copies/replaced-<n>` | the store that a restore, a going back or a repair replaced | the library: the newest three, for seven days |
+| `/data/.shop.db.bolttable/copies/old-<n>-<time>` | the store from before an update | the library: the newest stays, two more for seven days |
+| `/data/.shop.db.bolttable/copies/replaced-<n>-<time>` | the store that a restore, a going back or a repair replaced | the library: the newest three, for seven days |
 | `/data/.shop.db.bolttable/copies/damaged-*.jsonl` | records `Options.DropDamaged` left out, one JSON object a line | you |
 | `/data/.shop.db.bolttable/restore.db`, `restore.json` | a copy laid ready, and how the last restore ended | the library |
 | `/data/.shop.db.bolttable/work/` | files being written | the library, at every start |

@@ -78,7 +78,7 @@ func TestDamagedRecordRefusesUntilDropped(t *testing.T) {
 	}
 	delete(rows, 2)
 	r := reportOf(t, db)
-	if r.Damaged != 1 || r.Copy != filepath.Join(copiesOf(path), "old-1") || filepath.Dir(r.DamagedFile) != copiesOf(path) {
+	if r.Damaged != 1 || r.Copy != aside(t, path, "old-1") || filepath.Dir(r.DamagedFile) != copiesOf(path) {
 		t.Errorf("Report = %+v, want one damaged record, the old file and the damaged file in copies/", r)
 	}
 	if !bytes.Equal(fileBytes(t, r.Copy), before) {
@@ -124,7 +124,7 @@ func TestDropDamagedWithNothingDamaged(t *testing.T) {
 	if got := p.rows(t, db); !maps.Equal(got, rows) {
 		t.Errorf("rows %v, want %v", got, rows)
 	}
-	if n := names(t, copiesOf(path)); !slices.Equal(n, []string{"replaced-1"}) {
+	if n := numbered(t, copiesOf(path)); !slices.Equal(n, []string{"replaced-1"}) {
 		t.Errorf("copies/ holds %v, want the old file alone", n)
 	}
 }

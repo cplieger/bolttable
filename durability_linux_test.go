@@ -224,7 +224,7 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	})
 	t.Run("an update's copy link", func(t *testing.T) {
 		path, rows := oldPeople(t, ownMail)
-		stop := failAfter(t, copiesOf(path), exists(filepath.Join(copiesOf(path), "old-1")))
+		stop := failAfter(t, copiesOf(path), func() bool { return slices.Contains(numbered(t, copiesOf(path)), "old-1") })
 		p := newPeople(true)
 		db, err := p.open(t, path)
 		closeIfOpen(t, db)

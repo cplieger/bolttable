@@ -56,6 +56,8 @@ Options{
 
 `bolttable.GoBack(ctx, path, nil)`, with the program stopped, puts the file from before the last update back, for the older program. What was written since is not in it; that file stays too, as `Replaced`. A restore in between does not matter: `GoBack` always takes the newest file from before an update.
 
+An app with several stores goes back with those its last update changed, and leaves the others: `Copies(path)` says of each older file when it was put aside (`Kept`), and the stores one start updated have times close together. Else a store the update did not touch would be set back to an update of long ago.
+
 ## Looking into a file
 
 `bolttable.Look(ctx, path)` reads a store or a copy whole and says what is in it: when it was made, by which version, how many records per table, how many are damaged. It needs no schema and changes nothing.

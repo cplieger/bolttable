@@ -37,8 +37,13 @@ func (e *SpaceError) Unwrap() error { return e.Err }
 // Copy is one older file of a store that the library keeps.
 type Copy struct {
 	Taken time.Time // when the file was last written, UTC
-	Path  string    // for Look
-	N     int       // its number; a higher number is newer
+	// Kept is when the file was put aside, UTC, as its name says. Stores that one
+	// start updated have times close together, so an app with several goes back
+	// with those its last update changed and leaves the others. The zero time
+	// for a file of a version that did not write it down.
+	Kept time.Time
+	Path string // for Look
+	N    int    // its number; a higher number is newer
 	// Replaced is set for a file that this version of the program wrote, which a
 	// restore, a going back or a repair replaced; GoBack passes it over.
 	// Without it the file is from before an update.
@@ -54,17 +59,33 @@ const (
 	replacedPrefix = "replaced-" // a file a restore or a going back replaced
 )
 
-// parseCopyName parses name exactly as old-<n> or replaced-<n>, n a decimal
-// from 1 with no leading zero.
-func parseCopyName(name string) (n int, replaced, ok bool) {
-	num, ok := strings.CutPrefix(name, updatedPrefix)
+// asideLayout is how a name says when its file was put aside.
+const asideLayout = "20060102T150405Z"
+
+// copyFileName names the file number n that is put aside now.
+func copyFileName(prefix string, n int, now time.Time) string {
+	return prefix + strconv.Itoa(n) + "-" + now.UTC().Format(asideLayout)
+}
+
+// parseCopyName parses name exactly as old-<n>-<time> or replaced-<n>-<time>, n
+// a decimal from 1 with no leading zero. Earlier versions left out the time.
+func parseCopyName(name string) (c copyName, ok bool) {
+	c.name = name
+	rest, ok := strings.CutPrefix(name, updatedPrefix)
 	if !ok {
-		num, ok = strings.CutPrefix(name, replacedPrefix)
-		replaced = true
+		rest, ok = strings.CutPrefix(name, replacedPrefix)
+		c.replaced = true
 	}
+	num, at, timed := strings.Cut(rest, "-")
 	if !ok || num == "" || num[0] == '0' || strings.ContainsFunc(num, func(c rune) bool { return c < '0' || c > '9' }) {
-		return 0, false, false
+		return copyName{}, false
 	}
-	n, err := strconv.Atoi(num)
-	return n, replaced, err == nil
+	var err error
+	if timed {
+		if c.kept, err = time.Parse(asideLayout, at); err != nil {
+			return copyName{}, false
+		}
+	}
+	c.N, err = strconv.Atoi(num)
+	return c, err == nil
 }

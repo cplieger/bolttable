@@ -36,6 +36,17 @@ Declare the sections before the store is opened, like tables.
 - **Fixed by the environment:** `Options.Fix` sets such fields and names them; they are shown and refuse a change.
 - **For a form or a description:** `all.Sections()` lists every field with its kind, limits and default, without a file.
 
+## As calls of an app
+
+An app on [go/api](https://github.com/cplieger/go/tree/dev/api) has the calls ready in [go/parts/settings](https://github.com/cplieger/go/tree/dev/parts): read, save and try for each section, and the list of sections, the history, export, import and the settings from a copy for all together.
+
+Whoever writes them by hand turns two errors of `Save`, `Try` and `Import` into answers for the person:
+
+- **`Faults`**, taken out with `errors.As`: the value was refused. Each `Fault` names the field (`Path`), why (`Code`), and the limits or the allowed words. Show them beside the fields. As a status, 400.
+- **`ErrStale`:** somebody saved since the caller read. Answer the section as it is now and let the person decide. As a status, 409, or 412 for a call with `If-Match`: `Current.Tag` serves as the ETag.
+
+Any other error is the app's own, or one of the [store's](../README.md#errors).
+
 ## A section that changes
 
 A new field needs nothing: it has its default until somebody saves another value. A field that goes, or changes its kind or its meaning, needs the next `Form` and a step from the old one. A file and an export of any earlier version go through the same steps.

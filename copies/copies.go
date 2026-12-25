@@ -63,11 +63,11 @@ type Set struct {
 	failed  *Failure
 }
 
-// Copy is one complete copy.
+// Copy is one complete copy of the app's data.
 type Copy struct {
-	Name    string     `json:"name"` // its folder's name
+	Name    string     `json:"name"` // the time it was made, and its folder's name
 	App     string     `json:"app"`
-	Version string     `json:"version"`
+	Version string     `json:"version"` // of the app that made it
 	Made    time.Time  `json:"made"`
 	Files   []CopyFile `json:"files"`
 }
@@ -79,7 +79,7 @@ type CopyFile struct {
 	Name   string                   `json:"name"`
 	Size   int64                    `json:"size"`
 	SHA256 string                   `json:"sha256"`
-	Store  *bolttable.StoreContents `json:"store,omitempty"` // what is in a store's copy
+	Store  *bolttable.StoreContents `json:"store,omitempty"` // what is in it, for a store of records
 }
 
 // Failure is a Make that failed.

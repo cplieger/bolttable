@@ -17,8 +17,9 @@ import (
 
 // Secret is a text that can be set and replaced, never read back. An answer
 // says {"set":true} or {}. What is sent back like that, or left out, leaves it
-// as it is; {"value":"..."} sets it and {"clear":true} removes it. It prints
-// and logs without its text.
+// as it is; {"value":"..."} sets it and {"clear":true} removes it.
+//
+// It prints and logs without its text.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
 type Secret struct {
@@ -543,24 +544,27 @@ func each(v reflect.Value, fn func(reflect.Value)) {
 	}
 }
 
-// SettingsSection is what a section says about itself, without a file.
+// SettingsSection describes one section of the settings: what it is for, who may
+// read and change it, and its fields.
 type SettingsSection struct { //nolint:revive // the page code made from these types has all names in one space
 	Name   string          `json:"name"`
 	About  string          `json:"about"`
-	Read   string          `json:"read"` // the permission
-	Edit   string          `json:"edit"` // the permission
+	Read   string          `json:"read"` // the permission that reads it
+	Edit   string          `json:"edit"` // the permission that changes it
 	Fields []SettingsField `json:"fields"`
 }
 
-// SettingsField is one field of a section.
+// SettingsField describes one field of a section.
+//
+// Kind is the word of the form tag where the field has one.
 type SettingsField struct { //nolint:revive // the page code made from these types has all names in one space
 	Path    string          `json:"path"` // "sites[].url" for the entries of a list
-	Kind    string          `json:"kind"` // text, number, switch, choice, choices, secret, list, map, object, or the form tag's word
+	Kind    string          `json:"kind"` // text, number, switch, choice, choices, secret, list, map, object, or a finer word such as address or minutes
 	Min     *int64          `json:"min,omitempty"`
 	Max     *int64          `json:"max,omitempty"`
 	Allowed []string        `json:"allowed,omitempty"`
-	Default json.RawMessage `json:"default,omitempty"` // for a field outside of lists
-	For     []string        `json:"for,omitempty"`     // a secret's address fields, beside it
+	Default json.RawMessage `json:"default,omitempty"` // left out for the fields of a list's entries
+	For     []string        `json:"for,omitempty"`     // for a secret: the fields beside it that say where it is sent
 	Restart bool            `json:"restart,omitempty"` // a change works only after a restart
 }
 

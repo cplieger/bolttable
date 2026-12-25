@@ -33,10 +33,12 @@ const kept = 200
 // was written; read again.
 var ErrStale = errors.New("settings: the section was saved meanwhile")
 
-// Fault is one field that was refused, in the form of api's Field.
+// Fault is one field that was refused, and why.
+//
+// It has the form of a field in the refusals of package api.
 type Fault struct {
 	Path    string   `json:"path"`
-	Code    string   `json:"code"` // out_of_range, not_allowed, repeated, fixed, secret_needed, or the app's own
+	Code    string   `json:"code"` // out_of_range, not_allowed, repeated, fixed, secret_needed, or one of the app's own
 	Min     *int64   `json:"min,omitempty"`
 	Max     *int64   `json:"max,omitempty"`
 	Allowed []string `json:"allowed,omitempty"`
@@ -381,15 +383,15 @@ func keepAt(path string, was, next reflect.Value, paths []string) {
 	}
 }
 
-// SettingsEntry is one save in the history.
+// SettingsEntry is one save of settings in the history.
 type SettingsEntry struct { //nolint:revive // the page code made from these types has all names in one space
 	At      time.Time        `json:"at"`
-	By      string           `json:"by"`
+	By      string           `json:"by"` // who saved
 	Section string           `json:"section"`
 	Changes []SettingsChange `json:"changes"`
 }
 
-// SettingsChange is one changed field. A secret's change says only that it changed.
+// SettingsChange is one changed field. Of a secret it says only that it changed.
 type SettingsChange struct { //nolint:revive // the page code made from these types has all names in one space
 	Path   string          `json:"path"`
 	Old    json.RawMessage `json:"old,omitempty"` // left out for something new
@@ -421,21 +423,23 @@ func (s *Settings) History(ctx context.Context, db *bolttable.DB) (out []Setting
 	return out, err
 }
 
-// SettingsFile is an export: every section without the texts of its secrets.
+// SettingsFile is an export of all settings, without the texts of the secrets.
+//
+// Settings is the prefix New was given.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
 type SettingsFile struct { //nolint:revive // the page code made from these types has all names in one space
-	Settings string                     `json:"settings"` // the prefix New was given
+	Settings string                     `json:"settings"` // which app's settings they are; an import refuses another app's
 	Made     time.Time                  `json:"made"`
 	Sections map[string]SettingsContent `json:"sections"`
 }
 
-// SettingsContent is one section of a SettingsFile. A secret that is set reads {"set":true};
-// add "value" to it by hand to bring it along.
+// SettingsContent is one section of an export. A secret that is set reads
+// {"set":true}; add "value" to it by hand to bring it along.
 //
 //nolint:govet // fieldalignment: the fields stand in the order they are read in
 type SettingsContent struct { //nolint:revive // the page code made from these types has all names in one space
-	Form  int             `json:"form"`
+	Form  int             `json:"form"` // the number of the value's form; an older one is converted
 	Value json.RawMessage `json:"value"`
 }
 
@@ -457,8 +461,8 @@ func (s *Settings) Export(ctx context.Context, db *bolttable.DB) (SettingsFile, 
 
 // SettingsImport is what an import changes, or would change.
 type SettingsImport struct { //nolint:revive // the page code made from these types has all names in one space
-	Changes []SettingsChange `json:"changes"`         // each path begins with its section
-	Missing []string         `json:"missing_secrets"` // not in the file and not stored for that address: save them afterwards
+	Changes []SettingsChange `json:"changes"`         // each path begins with the name of its section
+	Missing []string         `json:"missing_secrets"` // secrets that have to be entered afterwards
 }
 
 // Import brings in f, an export of this or an earlier version, as one save:

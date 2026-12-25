@@ -23,9 +23,18 @@ Each copy is a folder named by its time, with `copy.json` written last: a folder
 
 The file that was there stays among `Copies(path)`, marked `Replaced`. Numbers from `NextID` go on above both files, so none is given out twice.
 
+**Only a part of it:** `db.ReadCopy(ctx, path, tables, fn)` shows some tables of a copy in today's form while the program runs, and `fn` may write what it wants into the store. The settings have it ready: [Settings](settings.md).
+
+```go
+c, err := set.Check(ctx, name)
+if err == nil {
+	_, err = all.FromCopy(ctx, db, who, filepath.Join(set.Path(c.Name), "shop.db"), false)
+}
+```
+
 **By hand:** stop the program, put the copy in the file's place, start. The mark makes `Open` treat it the same way.
 
-`Options.Restored` runs in the restored file before it takes the store's place. End there what must not come back to life, such as sessions. If it fails, the old file stays.
+`Options.Restored` runs in the restored file before it takes the store's place, and in what `ReadCopy` shows. End there what must not come back to life, such as sessions. If it fails, the old file stays.
 
 ## Sealed fields
 

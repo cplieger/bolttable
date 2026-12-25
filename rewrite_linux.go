@@ -23,19 +23,18 @@ type Key struct {
 
 var keyIDName = []byte("key")
 
-// checkKey refuses a store whose sealed fields belong to a key Options.Key
-// does not have. A store without a number has no sealed field yet, or none
-// that says so.
-func (op *opening) checkKey(tx *bbolt.Tx) error {
+// of answers the number of the key the sealed fields of tx's file belong to,
+// and refuses one k does not have. A file without a number has no sealed field
+// yet, or none that says so.
+func (k Key) of(tx *bbolt.Tx) (string, error) {
 	id, err := libraryRecord(tx, keyIDName)
 	if err != nil {
-		return err
+		return "", err
 	}
-	op.keyID = string(id)
-	if k := op.opts.Key; k.Has != nil && op.keyID != "" && !k.Has(op.keyID) {
-		return fmt.Errorf("%w: it belongs to key %s, which the key file does not hold", ErrWrongKey, op.keyID)
+	if k.Has != nil && len(id) > 0 && !k.Has(string(id)) {
+		return "", fmt.Errorf("%w: it belongs to key %s, which the key file does not hold", ErrWrongKey, id)
 	}
-	return nil
+	return string(id), nil
 }
 
 // Rewrite writes the store at path anew while no program has it open, with

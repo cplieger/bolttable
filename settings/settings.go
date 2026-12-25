@@ -83,6 +83,8 @@ type section interface {
 	form() int
 	export(r *bolttable.ReadTx) (json.RawMessage, error)
 	load(ctx context.Context, db *bolttable.DB, form int, raw json.RawMessage) (ready, error)
+	ref() bolttable.TableRef
+	again(ctx context.Context, db *bolttable.DB, r *bolttable.ReadTx) (one ready, found bool, err error)
 	About() SettingsSection
 }
 
@@ -96,7 +98,9 @@ type ready struct {
 
 // New declares the settings in ns, which must keep its records. Their tables
 // are named by prefix, which starts with ns's ID's first part, such as
-// "app.settings".
+// "app.settings": that of a section has the ID prefix.section in every version,
+// so StoreContents tells whether a copy holds a section somebody saved. The
+// history is prefix.history.
 func New(ns *bolttable.Namespace, prefix string) (*Settings, error) {
 	h, err := bolttable.DefineTable(ns, "settings-history", bolttable.Uint64Key{}, bolttable.JSON[SettingsEntry](), bolttable.TableOptions{ID: prefix + ".history"})
 	return &Settings{ns: ns, history: h, prefix: prefix}, err
@@ -190,16 +194,19 @@ func Step[Old, New, T any](sec *Section[T], from int, oldDefault Old, fn func(Ol
 // Current is a section as it stands, with its secrets.
 type Current[T any] struct {
 	Value T
-	Tag   string // of this content: it stays over a restart
+	Tag   string // of this content: it stays over a restart; "default" until somebody saves
 	At    time.Time
-	By    string   // empty for the default
+	By    string   // empty until somebody saves
 	Fixed []string // the paths of the fields the environment fixes
 }
 
 // Shown is the value without its secrets' texts, for an answer.
 func (c *Current[T]) Shown() T { return masked(c.Value) }
 
-const key = "current"
+const (
+	key     = "current"
+	unsaved = "default" // the Tag of a section nobody has saved
+)
 
 // In reads the section in r.
 func (s *Section[T]) In(r *bolttable.ReadTx) (Current[T], error) {
@@ -209,7 +216,7 @@ func (s *Section[T]) In(r *bolttable.ReadTx) (Current[T], error) {
 	}
 	c := Current[T]{Value: v.Value, Tag: v.Tag, At: v.At, By: v.By}
 	if !found {
-		c = Current[T]{Value: clone(s.o.Default), Tag: "default"}
+		c = Current[T]{Value: clone(s.o.Default), Tag: unsaved}
 	}
 	filled(&c.Value)
 	if s.o.Fix != nil {
@@ -262,7 +269,9 @@ func (s *Section[T]) checked(ctx context.Context, p *pass, old *Current[T], next
 }
 
 // Save checks next whole and writes it as one save with its history entry. A
-// secret left out stays; Secret says how one is set or cleared. A refusal is
+// secret left out stays; Secret says how one is set or cleared. A save without
+// a change writes nothing, but for the first one: a section somebody saved as it
+// was by default says so, without a history entry. A refusal is
 // Faults, ErrStale or the error of Within, and nothing is written.
 func (s *Section[T]) Save(ctx context.Context, db *bolttable.DB, save Save, next T) (Current[T], error) {
 	old, err := s.Read(ctx, db)
@@ -276,7 +285,7 @@ func (s *Section[T]) Save(ctx context.Context, db *bolttable.DB, save Save, next
 	if next, err = s.checked(ctx, &p, &old, next); err != nil {
 		return old, err
 	}
-	err = db.Update(ctx, func(tx *bolttable.Tx) error { return s.put(ctx, tx, &old, next, save.By) })
+	err = db.Update(ctx, func(tx *bolttable.Tx) error { return s.put(ctx, tx, &old, next, nil, save.By) })
 	if err != nil {
 		return old, err
 	}
@@ -298,8 +307,10 @@ func (s *Section[T]) Rewrite(tx *bolttable.Tx, fn func(v *T) error) error {
 	return s.table.Put(tx, key, &r)
 }
 
-// put writes next when the section is still old and next differs from it.
-func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T], next T, by string) error {
+// put writes next when the section is still old and next differs from it. as is
+// next without what the environment fixes, nil when it is to be told from the
+// store.
+func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T], next T, as *T, by string) error {
 	now, err := s.In(tx.Read())
 	if err != nil {
 		return err
@@ -308,8 +319,8 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 		return ErrStale
 	}
 	diff := changes(&old.Value, &next)
-	if len(diff) == 0 {
-		return nil
+	if len(diff) == 0 && now.Tag != unsaved {
+		return nil // the first save counts also when it is the default: somebody has decided
 	}
 	if s.o.Within != nil {
 		if fail := s.o.Within(ctx, tx, &old.Value, &next); fail != nil {
@@ -317,15 +328,20 @@ func (s *Section[T]) put(ctx context.Context, tx *bolttable.Tx, old *Current[T],
 		}
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	stored, err := s.stored(tx.Read(), next, old.Fixed)
-	if err != nil {
+	if as == nil {
+		stored, err := s.stored(tx.Read(), next, old.Fixed)
+		if err != nil {
+			return err
+		}
+		as = &stored
+	}
+	if err := s.table.Put(tx, key, &record[T]{Value: *as, Tag: rand.Text()[:12], At: at, By: by}); err != nil {
 		return err
 	}
-	if err := s.table.Put(tx, key, &record[T]{Value: stored, Tag: rand.Text()[:12], At: at, By: by}); err != nil {
-		return err
-	}
-	if err := s.all.note(tx, SettingsEntry{At: at, By: by, Section: s.id, Changes: diff}); err != nil {
-		return err
+	if len(diff) > 0 {
+		if err := s.all.note(tx, SettingsEntry{At: at, By: by, Section: s.id, Changes: diff}); err != nil {
+			return err
+		}
 	}
 	if s.o.Saved == nil {
 		return nil
@@ -449,18 +465,17 @@ type SettingsImport struct { //nolint:revive // the page code made from these ty
 // all or nothing. A section f leaves out stays. With dry it only answers what
 // it would change. A secret that is only marked as set stays when the store
 // has it for the same address, and is Missing else.
-func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f SettingsFile, dry bool) (SettingsImport, error) { //nolint:gocognit // one pass whose steps stand in the order they happen
+func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f SettingsFile, dry bool) (SettingsImport, error) {
 	out := SettingsImport{Changes: []SettingsChange{}, Missing: []string{}}
 	if f.Settings != s.prefix {
 		return out, fmt.Errorf("settings: the file is an export of %q, not of %q", f.Settings, s.prefix)
 	}
-	var all []ready
-	var faults Faults
 	for name := range f.Sections {
 		if !slices.ContainsFunc(s.sections, func(sec section) bool { return sec.name() == name }) {
 			return out, fmt.Errorf("settings: the file has a section %q this version does not know", name)
 		}
 	}
+	all := map[string]ready{}
 	for _, sec := range s.sections {
 		c, ok := f.Sections[sec.name()]
 		if !ok {
@@ -470,6 +485,48 @@ func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f Se
 		if err != nil {
 			return out, fmt.Errorf("settings: section %s: %w", sec.name(), err)
 		}
+		all[sec.name()] = one
+	}
+	return s.bring(ctx, db, by, all, dry)
+}
+
+// FromCopy brings back the settings alone from the copy of the store at path,
+// a file of bolttable.DB.CopyTo or of a copies.Set, while the app runs: every
+// section the copy has a record of is as it was then, its secrets too, in one
+// save, and everything else in the store stays. A section the copy has none of
+// stays, and one this version no longer has is left out. As with a whole restore
+// the values are not checked anew, but Within can refuse. With dry it only
+// answers what it would change.
+func (s *Settings) FromCopy(ctx context.Context, db *bolttable.DB, by, path string, dry bool) (SettingsImport, error) {
+	tables := make([]bolttable.TableRef, len(s.sections))
+	for i, sec := range s.sections {
+		tables[i] = sec.ref()
+	}
+	all := map[string]ready{}
+	err := db.ReadCopy(ctx, path, tables, func(r *bolttable.ReadTx) error {
+		for _, sec := range s.sections {
+			one, found, err := sec.again(ctx, db, r)
+			if err != nil {
+				return fmt.Errorf("settings: section %s: %w", sec.name(), err)
+			}
+			if found {
+				all[sec.name()] = one
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return SettingsImport{Changes: []SettingsChange{}, Missing: []string{}}, err
+	}
+	return s.bring(ctx, db, by, all, dry)
+}
+
+// bring writes the values in all, by their sections, as one save.
+func (s *Settings) bring(ctx context.Context, db *bolttable.DB, by string, all map[string]ready, dry bool) (SettingsImport, error) { //nolint:gocognit // one pass whose steps stand in the order they happen
+	out := SettingsImport{Changes: []SettingsChange{}, Missing: []string{}}
+	var faults Faults
+	for _, sec := range s.sections {
+		one := all[sec.name()]
 		for _, x := range one.faults {
 			x.Path = sec.name() + "." + x.Path
 			faults = append(faults, x)
@@ -481,18 +538,19 @@ func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f Se
 		for _, m := range one.missing {
 			out.Missing = append(out.Missing, sec.name()+"."+m)
 		}
-		all = append(all, one)
 	}
 	if len(faults) > 0 {
 		return out, faults
 	}
-	if dry {
+	if dry || len(all) == 0 {
 		return out, nil
 	}
 	return out, db.Update(ctx, func(tx *bolttable.Tx) error {
-		for _, one := range all {
-			if err := one.write(tx, by); err != nil {
-				return err
+		for _, sec := range s.sections {
+			if one, ok := all[sec.name()]; ok {
+				if err := one.write(tx, by); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -501,6 +559,8 @@ func (s *Settings) Import(ctx context.Context, db *bolttable.DB, by string, f Se
 
 func (s *Section[T]) name() string { return s.id }
 func (s *Section[T]) form() int    { return s.o.Form }
+
+func (s *Section[T]) ref() bolttable.TableRef { return s.table }
 
 func (s *Section[T]) export(r *bolttable.ReadTx) (json.RawMessage, error) {
 	c, err := s.In(r)
@@ -540,6 +600,27 @@ func (s *Section[T]) load(ctx context.Context, db *bolttable.DB, form int, raw j
 	}
 	return ready{
 		diff: changes(&old.Value, &next), missing: p.missing,
-		write: func(tx *bolttable.Tx, by string) error { return s.put(ctx, tx, &old, next, by) },
+		write: func(tx *bolttable.Tx, by string) error { return s.put(ctx, tx, &old, next, nil, by) },
 	}, err
+}
+
+// again is the section's record in r, a copy's, on its way back.
+func (s *Section[T]) again(ctx context.Context, db *bolttable.DB, r *bolttable.ReadTx) (one ready, found bool, err error) {
+	v, found, err := s.table.Get(r, key)
+	if err != nil || !found {
+		return ready{}, false, err
+	}
+	old, err := s.Read(ctx, db)
+	if err != nil {
+		return ready{}, false, err
+	}
+	filled(&v.Value)
+	next := clone(v.Value)
+	if s.o.Fix != nil {
+		s.o.Fix(&next)
+	}
+	return ready{
+		diff:  changes(&old.Value, &next),
+		write: func(tx *bolttable.Tx, by string) error { return s.put(ctx, tx, &old, next, &v.Value, by) },
+	}, true, nil
 }

@@ -73,7 +73,9 @@ type Options struct {
 	// takes the store's place: after a restore, after GoBack, and for a copy
 	// somebody put in place by hand. There the app ends what must not come
 	// back to life, such as sessions. Its writes are one save; its error
-	// refuses the restore and leaves the store as it was.
+	// refuses the restore and leaves the store as it was. It also runs in the
+	// file ReadCopy makes for a moment, where the tables nobody asked for are
+	// empty; so it does nothing outside of tx.
 	Restored func(ctx context.Context, tx *Tx) error
 
 	// Copied runs in every copy CopyTo makes, before the copy gets its name;

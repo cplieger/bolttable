@@ -174,7 +174,12 @@ func (op *opening) from() *bbolt.DB { return cmp.Or(op.source, op.engine) }
 
 // fill writes the whole store of src, which s reads, into s's file.
 func (s *secondFile) fill(ctx context.Context, src *bbolt.DB, what string) error {
-	need, err := guardRead(func() (int64, error) { return copyEstimate(src, s.read), nil })
+	need, err := guardRead(func() (int64, error) {
+		if s.p.only != nil {
+			return 0, nil // a few of its records; the disk says when it is full
+		}
+		return copyEstimate(src, s.read), nil
+	})
 	if err != nil {
 		return err
 	}
@@ -333,7 +338,7 @@ func (s *secondFile) write() error {
 	}
 	c := s.read.Cursor()
 	for ns, _ := c.First(); ns != nil; ns, _ = c.Next() {
-		if bytes.Equal(ns, libraryBucket) || s.schema.declares(string(ns)) {
+		if bytes.Equal(ns, libraryBucket) || s.schema.declares(string(ns)) || s.p.only != nil {
 			continue
 		}
 		if err := s.w.bucket(nil, bytes.Clone(ns), s.read.Bucket(ns)); err != nil {
@@ -450,7 +455,7 @@ func (s *secondFile) namespace(ns *Namespace) error { //nolint:gocognit // one p
 	}
 	c := src.Cursor()
 	for id, _ := c.First(); id != nil; id, _ = c.Next() {
-		if declared[string(id)] {
+		if declared[string(id)] || s.p.only != nil {
 			continue
 		}
 		if err := s.w.bucket(path, bytes.Clone(id), src.Bucket(id)); err != nil {
@@ -540,7 +545,9 @@ func (s *secondFile) lastNumber(d *tableDef, rows *bbolt.Bucket) uint64 {
 }
 
 // clears reports whether the plan empties d.
-func (p *plan) clears(d *tableDef) bool { return p.emptied[d.ns] != "" }
+func (p *plan) clears(d *tableDef) bool {
+	return p.emptied[d.ns] != "" || p.only != nil && !p.only[d]
+}
 
 // emptiedIDs answers the emptied groups, sorted.
 func (p *plan) emptiedIDs() []string {

@@ -729,3 +729,47 @@ func TestSecretForASecretAddress(t *testing.T) {
 	}
 	whole(c, "https://two")
 }
+
+// TestTryOfItsOwn: Options.Try runs in a try, with the stored secrets and what
+// was stored, and only for a value that Check lets through; a save never runs it.
+func TestTryOfItsOwn(t *testing.T) {
+	type seen struct{ old, next, key string }
+	var tried []seen
+	var no []settings.Fault
+	checks := 0
+	a := start(t, settings.Options[conf]{
+		Check: func(_ context.Context, _, next *conf) []settings.Fault {
+			checks++
+			if next.Proxy == "dead" {
+				return []settings.Fault{{Path: "proxy", Code: "no_answer"}}
+			}
+			return nil
+		},
+		Try: func(_ context.Context, old, next *conf) []settings.Fault {
+			tried = append(tried, seen{old.Proxy, next.Proxy, next.Token.Text()})
+			return no
+		},
+	})
+	v := def
+	v.Token = settings.NewSecret("t0ken")
+	c := a.save(t, settings.Save{}, v)
+	next := c.Shown()
+	next.Proxy = "new"
+	got, err := a.conf.Try(t.Context(), a.DB, settings.Save{}, next)
+	if err != nil || got.Token.Text() != "t0ken" || len(tried) != 1 || tried[0] != (seen{"none", "new", "t0ken"}) {
+		t.Errorf("Try = %+v, %v, and Options.Try saw %+v", got, err, tried)
+	}
+	no = []settings.Fault{{Path: "token", Code: "key_refused"}}
+	_, err = a.conf.Try(t.Context(), a.DB, settings.Save{}, next)
+	faults(t, err, "token key_refused")
+	next.Proxy = "dead"
+	_, err = a.conf.Try(t.Context(), a.DB, settings.Save{}, next)
+	faults(t, err, "proxy no_answer")
+	next.Proxy = "new"
+	if c = a.save(t, settings.Save{}, next); c.Value.Proxy != "new" {
+		t.Errorf("a save that a try would refuse = %+v", c.Value)
+	}
+	if len(tried) != 2 || checks != 5 {
+		t.Errorf("Options.Try ran %d times and Check %d times, want 2 and 5", len(tried), checks)
+	}
+}

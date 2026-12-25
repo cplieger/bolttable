@@ -122,6 +122,11 @@ type Options[T any] struct {
 	// Check looks at a value whose limits hold, before the save and outside of
 	// it, so it may ask another server. old is what is stored. May be nil.
 	Check func(ctx context.Context, old, next *T) []Fault
+	// Try runs after Check in a try of the section and never in a save: for what a
+	// person wants to see when they press "try", and nobody at each save, such as
+	// a message to a channel. old lets it leave out what did not change. Its
+	// faults are answered like those of Check. May be nil.
+	Try func(ctx context.Context, old, next *T) []Fault
 	// Within runs inside the save, under Save's context, for a rule over other
 	// tables of the file or a line in a log of the app's own; its error refuses
 	// the save. May be nil.
@@ -244,15 +249,22 @@ type Save struct {
 	KeepSecrets bool
 }
 
-// Try checks next as Save does and answers it with the stored secrets filled
-// in, without a write: for "test this connection".
+// Try checks next as Save does, runs Options.Try, and answers next with the
+// stored secrets filled in, without a write: for "test this connection".
 func (s *Section[T]) Try(ctx context.Context, db *bolttable.DB, save Save, next T) (T, error) {
 	old, err := s.Read(ctx, db)
 	if err != nil {
 		return next, err
 	}
 	p := pass{keep: save.KeepSecrets}
-	return s.checked(ctx, &p, &old, next)
+	next, err = s.checked(ctx, &p, &old, next)
+	if err != nil || s.o.Try == nil {
+		return next, err
+	}
+	if f := Faults(s.o.Try(ctx, &old.Value, &next)); len(f) > 0 {
+		return next, f
+	}
+	return next, nil
 }
 
 func (s *Section[T]) checked(ctx context.Context, p *pass, old *Current[T], next T) (T, error) {

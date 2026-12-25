@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -207,5 +208,112 @@ func TestDaysKept(t *testing.T) {
 		if _, err := os.Stat(a.set.Path(kept)); err != nil {
 			t.Errorf("%s was removed: %v", kept, err)
 		}
+	}
+}
+
+// change flips a bit in the file name of the copy.
+func change(t *testing.T, a *app, copied, name string) {
+	t.Helper()
+	path := filepath.Join(a.set.Path(copied), name)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-1] ^= 1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDamageInAStoreNobodyTakes: a restore of the data does not fail for the
+// accounts, which it leaves alone; whoever checks everything hears of them.
+func TestDamageInAStoreNobodyTakes(t *testing.T) {
+	a := start(t)
+	put(t, a.data.DB, a.notes, 1, "before")
+	c, err := a.set.Make(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, a.data.DB, a.notes, 1, "after")
+	change(t, a, c.Name, "accounts.db")
+	if _, err := a.set.Check(t.Context(), c.Name); err == nil {
+		t.Error("Check of the whole copy = nil")
+	}
+	if _, err := a.set.Check(t.Context(), c.Name, "data.db", filepath.Join("chats", "one.txt")); err != nil {
+		t.Errorf("Check of the whole files = %v", err)
+	}
+	for _, name := range []string{"accounts.db", "nothing.db"} {
+		if _, err := a.set.Check(t.Context(), c.Name, name); err == nil {
+			t.Errorf("Check of %s = nil", name)
+		}
+	}
+	if _, err := a.set.Place(t.Context(), c.Name); err != nil {
+		t.Fatal(err)
+	}
+	a.data.Restart(t)
+	if got := text(t, a.data.DB, a.notes); got != "before" {
+		t.Errorf("the data after the restart = %q, want the copy's", got)
+	}
+}
+
+// TestFailedPlaceLeavesTheEarlierOne: a second Place that fails does not take
+// the first one back, whose caller was told that it waits; but stores never wait
+// from two copies.
+func TestFailedPlaceLeavesTheEarlierOne(t *testing.T) {
+	a := start(t)
+	put(t, a.data.DB, a.notes, 1, "before")
+	good, err := a.set.Make(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// newer makes a copy in which the store named has a form this version does
+	// not know, so laying it ready is refused.
+	newer := func(name string) copies.Copy {
+		t.Helper()
+		s := bolttable.Must(bolttable.NewSchema(name))
+		ns := bolttable.Must(s.Namespace(name, bolttable.NamespaceOptions{ID: name}))
+		bolttable.Must(bolttable.DefineTable(ns, "rows", bolttable.Uint64Key{}, bolttable.JSON[row](), bolttable.TableOptions{ID: name + ".rows", Form: 2}))
+		st := bolttabletest.NewStore(t, s, bolttable.Options{})
+		set := &copies.Set{App: "trial", Version: "2.0", Folder: a.set.Folder, Stores: []copies.Store{{DB: a.data.DB, Name: "data.db"}, {DB: a.accounts.DB, Name: "accounts.db"}}}
+		set.Stores[slices.IndexFunc(set.Stores, func(x copies.Store) bool { return x.Name == name+".db" })].DB = st.DB
+		c, err := set.Make(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	waits := func(st *bolttabletest.Store) string {
+		t.Helper()
+		r, err := st.DB.LastRestore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r == nil || r.State != bolttable.RestoreWaiting {
+			return ""
+		}
+		return filepath.Base(filepath.Dir(r.From))
+	}
+	if _, err := a.set.Place(t.Context(), good.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.set.Place(t.Context(), newer("data").Name); !errors.Is(err, bolttable.ErrNewerBuild) {
+		t.Errorf("Place of a newer copy = %v, want ErrNewerBuild", err)
+	}
+	if _, err := a.set.Place(t.Context(), "no such copy"); err == nil {
+		t.Error("Place of no copy = nil")
+	}
+	if got := waits(a.data); got != good.Name {
+		t.Errorf("waiting: %q, want still the first one, %q", got, good.Name)
+	}
+	// With two stores of which the first has been replaced already, nothing waits.
+	a.set.Stores[1].ByCommand = false
+	if _, err := a.set.Place(t.Context(), good.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.set.Place(t.Context(), newer("accounts").Name); !errors.Is(err, bolttable.ErrNewerBuild) {
+		t.Errorf("Place of a copy whose second store is newer = %v, want ErrNewerBuild", err)
+	}
+	if d, acc := waits(a.data), waits(a.accounts); d != "" || acc != "" {
+		t.Errorf("waiting: %q and %q, want nothing of either copy", d, acc)
 	}
 }

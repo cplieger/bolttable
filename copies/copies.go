@@ -283,55 +283,80 @@ func (s *Set) Path(name string) string { return filepath.Join(s.Folder, name) }
 
 // Check reads the copy name whole and compares it with what it was when it
 // was made: every file's checksum, and every page and record of the stores.
-func (s *Set) Check(ctx context.Context, name string) (Copy, error) {
+// With files it reads those alone, named as in Copy.Files: for whoever takes
+// one store out of a copy, to whom damage in another one does not matter.
+func (s *Set) Check(ctx context.Context, name string, files ...string) (Copy, error) {
 	c, ok := s.read(name)
 	if !ok {
 		return Copy{}, &fs.PathError{Op: "check", Path: s.Path(name), Err: errors.New("no complete copy of " + s.App)} //nolint:goconst // a word of the output
 	}
+	for _, one := range files {
+		if !slices.ContainsFunc(c.Files, func(f CopyFile) bool { return f.Name == one }) {
+			return c, &fs.PathError{Op: "check", Path: filepath.Join(s.Path(name), one), Err: errors.New("is no file of this copy")}
+		}
+	}
 	for _, f := range c.Files {
+		if len(files) > 0 && !slices.Contains(files, f.Name) {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return c, err
 		}
-		got, err := fileOf(s.Path(name), f.Name)
-		if err != nil {
+		if err := s.checkFile(ctx, name, f); err != nil {
 			return c, err
-		}
-		if got.SHA256 != f.SHA256 {
-			return c, &fs.PathError{Op: "check", Path: filepath.Join(s.Path(name), f.Name), Err: errors.New("is not what it was when the copy was made")}
-		}
-		if f.Store == nil {
-			continue
-		}
-		in, err := bolttable.Look(ctx, filepath.Join(s.Path(name), f.Name))
-		if err != nil {
-			return c, err
-		}
-		if n := in.Damaged(); n > 0 {
-			return c, &fs.PathError{Op: "check", Path: filepath.Join(s.Path(name), f.Name), Err: fmt.Errorf("%d damaged records", n)}
 		}
 	}
 	return c, nil
 }
 
+// checkFile reads the file f of the copy name whole.
+func (s *Set) checkFile(ctx context.Context, name string, f CopyFile) error {
+	path := filepath.Join(s.Path(name), f.Name)
+	got, err := fileOf(s.Path(name), f.Name)
+	if err != nil {
+		return err
+	}
+	if got.SHA256 != f.SHA256 {
+		return &fs.PathError{Op: "check", Path: path, Err: errors.New("is not what it was when the copy was made")}
+	}
+	if f.Store == nil {
+		return nil
+	}
+	in, err := bolttable.Look(ctx, path)
+	if err != nil {
+		return err
+	}
+	if n := in.Damaged(); n > 0 {
+		return &fs.PathError{Op: "check", Path: path, Err: fmt.Errorf("%d damaged records", n)}
+	}
+	return nil
+}
+
 // Place checks the copy name and lays its stores ready, those marked
-// ByCommand left out. The app then ends and starts again, which applies them
-// (bolttable.DB.PlaceRestore), and finds the copy's folder for its own files
-// beside Report.Restore.From.
+// ByCommand left out, in the check too. The app then ends and starts again,
+// which applies them (bolttable.DB.PlaceRestore), and finds the copy's folder
+// for its own files beside Report.Restore.From. When it fails, a copy that an
+// earlier Place laid ready still waits, unless one of its stores had been
+// replaced by then: then nothing waits any more.
 func (s *Set) Place(ctx context.Context, name string) (Copy, error) {
-	c, err := s.Check(ctx, name)
+	c, err := s.checkTaken(ctx, name)
 	if err != nil {
 		return c, err
 	}
 	s.placing.Lock()
 	defer s.placing.Unlock()
 	placed := false
-	for _, st := range s.Stores {
+	for i := range s.Stores {
+		st := &s.Stores[i]
 		if st.ByCommand {
 			continue
 		}
-		if _, err := st.DB.PlaceRestore(ctx, filepath.Join(s.Path(name), st.Name)); err != nil {
-			_, cerr := s.takeBack()
-			return c, errors.Join(err, cerr)
+		if untouched, err := st.lay(ctx, s.Path(name)); err != nil {
+			if placed || !untouched {
+				_, cerr := s.takeBack()
+				err = errors.Join(err, cerr)
+			}
+			return c, err
 		}
 		placed = true
 	}
@@ -339,6 +364,42 @@ func (s *Set) Place(ctx context.Context, name string) (Copy, error) {
 		return c, errors.New("copies: no store of this app is restored while it runs")
 	}
 	return c, nil
+}
+
+// checkTaken checks what Place takes of the copy name.
+func (s *Set) checkTaken(ctx context.Context, name string) (Copy, error) {
+	c, ok := s.read(name)
+	taken := []string{}
+	for _, f := range c.Files {
+		if !slices.ContainsFunc(s.Stores, func(st Store) bool { return st.ByCommand && st.Name == f.Name }) {
+			taken = append(taken, f.Name)
+		}
+	}
+	if ok && len(taken) == 0 {
+		return c, nil
+	}
+	return s.Check(ctx, name, taken...)
+}
+
+// lay lays the store's file in the copy at dir ready. untouched reports for a
+// failure that what waited before still waits.
+func (st *Store) lay(ctx context.Context, dir string) (untouched bool, err error) {
+	was, err := st.DB.LastRestore()
+	if err != nil {
+		return true, err
+	}
+	if _, err = st.DB.PlaceRestore(ctx, filepath.Join(dir, st.Name)); err == nil {
+		return false, nil
+	}
+	now, lerr := st.DB.LastRestore()
+	return lerr == nil && sameRestore(was, now), err
+}
+
+func sameRestore(a, b *bolttable.RestoreInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.State == b.State && a.From == b.From && a.Placed.Equal(b.Placed)
 }
 
 // TakeBack takes back what Place laid ready, and answers whether anything was.

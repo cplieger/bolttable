@@ -70,15 +70,21 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 	})
 }
 
-// admitRead admits a read of d: a declaration of this open's schema.
-func (r *ReadTx) admitRead(d *tableDef, what string) error {
-	if d == nil || d.ns.schema != r.schema {
-		return fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
+// admitRead admits a read of d by a call that entered r: a declaration
+// of this open's schema. On a read-only open it answers the refusal of a
+// table the open did not admit, and absent for a declared table the file
+// does not hold, which reads as empty.
+func (r *ReadTx) admitRead(d *tableDef, what string) (absent bool, err error) {
+	switch {
+	case d == nil || d.ns.schema != r.schema:
+		return false, fmt.Errorf("%w: %s of a declaration of another schema", ErrMisuse, what)
+	case r.refused != nil:
+		return r.refused(d)
 	}
-	return nil
+	return false, nil
 }
 
-// rows answers d's rows bucket, a *CorruptError corruptMissing naming d
+// rows answers d's rows bucket, a *CorruptError CorruptMissing naming d
 // when it is missing.
 func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 	if tb := tableBucket(r.tx, d); tb != nil {
@@ -86,13 +92,15 @@ func (r *ReadTx) rows(d *tableDef) (*bbolt.Bucket, error) {
 			return b, nil
 		}
 	}
-	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptMissing}
+	return nil, &CorruptError{Namespace: d.ns.name, Table: d.name, What: CorruptMissing}
 }
 
-// storedRow is a value read by key, copied; found is false when there is none.
+// storedRow is a row read by key: its value, copied, found false when no
+// row is stored, nested for a nested bucket at the key.
 type storedRow struct {
-	value []byte
-	found bool
+	value  []byte
+	found  bool
+	nested bool
 }
 
 // row reads the row at key in d's rows bucket.
@@ -102,22 +110,41 @@ func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
 		if err != nil {
 			return storedRow{}, err
 		}
-		v, found := seekExact(rows, key)
-		return storedRow{value: v, found: found}, nil
+		v, found, nested := rowAt(rows, key)
+		return storedRow{value: v, found: found, nested: nested}, nil
 	})
 }
 
+// nestedAt reports whether the cursor's entry k, v of rows is a nested
+// bucket, which no table holds.
+func nestedAt(rows *bbolt.Bucket, k, v []byte) bool { return v == nil && rows.Bucket(k) != nil }
+
+// rowAt answers the row stored at key in rows, copied, by a cursor's exact
+// match; nested reports a nested bucket at key, which no table holds.
+func rowAt(rows *bbolt.Bucket, key []byte) (value []byte, found, nested bool) {
+	k, v := rows.Cursor().Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		return nil, false, false
+	}
+	if nestedAt(rows, k, v) {
+		return nil, true, true
+	}
+	return append([]byte{}, v...), true, false
+}
+
 // Get returns the row at k. found is false, with a nil error, only when no
-// row is stored at k. A stored row that does not decode answers its *CorruptError. v is decoded into a fresh value from a
+// row is stored at k. A stored row that does not decode, or a nested bucket
+// at k, answers its *CorruptError. v is decoded into a fresh value from a
 // copy of the stored bytes.
 func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if r == nil || !r.state.enter() {
-		return v, false, errTxDone
+		return v, false, ErrTxDone
 	}
 	defer r.state.exit()
 	d := t.table()
-	if fail := r.admitRead(d, "Get"); fail != nil {
-		return v, false, fail
+	absent, err := r.admitRead(d, "Get")
+	if err != nil || absent {
+		return v, false, err
 	}
 	key, err := t.encodeKey(k)
 	if err != nil {
@@ -127,13 +154,27 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if err != nil || !got.found {
 		return v, false, err
 	}
-	val, err := d.value(key, got.value, true)
-	if err != nil {
+	if got.nested {
 		return v, false, d.undecodable(key, r.fingerprint(key))
 	}
-	if d.over(k, val, r.now) {
-		return v, false, nil
+	val, err := d.decode(got.value)
+	if err != nil {
+		return v, false, d.badValue(key, r.fingerprint(key), err)
 	}
 	pv, _ := val.(*V)
 	return *pv, true, nil
+}
+
+// rowAt is the package rowAt for d's rows: a Blobs table's row keeps only
+// its header's bytes copied. mapped is the engine's stored value, valid
+// until the transaction's next write.
+func (d *tableDef) rowAt(rows *bbolt.Bucket, key []byte) (value, mapped []byte, found, nested bool) {
+	k, v := rows.Cursor().Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		return nil, nil, false, false
+	}
+	if nestedAt(rows, k, v) {
+		return nil, nil, true, true
+	}
+	return append([]byte{}, d.headerPrefix(v)...), v, true, false
 }

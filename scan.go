@@ -2,7 +2,6 @@ package bolttable
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 
 	"go.etcd.io/bbolt"
@@ -11,18 +10,19 @@ import (
 // Scan calls fn for each row in rg, in rg's order, until fn returns false or
 // an error, and returns fn's error as is. fn receives the row's key and a
 // value decoded into a fresh V, which fn may keep. A key that does not
-// parse or a value that does not decode stops the
+// parse, a value that does not decode or a nested bucket at a key stops the
 // scan with its *CorruptError. When r's context ends, Scan stops within
 // 256 rows and answers its error. Inside a write transaction fn may write: the
 // scan goes on after the last key it visited, in the transaction's current
 // state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
-		return errTxDone
+		return ErrTxDone
 	}
 	defer r.state.exit()
 	d := t.table()
-	if err := r.admitRead(d, "Scan"); err != nil {
+	absent, err := r.admitRead(d, "Scan")
+	if err != nil || absent {
 		return err
 	}
 	if fn == nil {
@@ -37,28 +37,25 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
 const scanContextRows = 256
 
 // scanRows is Scan's walk of d's rows through c.
-func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error { //nolint:gocognit // one pass whose steps stand in the order they happen
+func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)) error {
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
 			return err
 		}
 		s, err := c.next()
-		if errors.Is(err, errOrder) {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, What: corruptOrder}
-		}
 		if err != nil || !s.ok {
 			return err
 		}
 		k, err := d.parse(s.key)
 		if err != nil {
-			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: corruptRowKey}
+			return &CorruptError{Namespace: d.ns.name, Table: d.name, Key: c.r.fingerprint(s.key), What: CorruptRowKey}
 		}
-		val, err := d.value(s.key, s.value, true)
-		if err != nil {
+		if s.nested {
 			return d.undecodable(s.key, c.r.fingerprint(s.key))
 		}
-		if d.over(k, val, c.r.now) {
-			continue
+		val, err := d.decode(s.value)
+		if err != nil {
+			return d.badValue(s.key, c.r.fingerprint(s.key), err)
 		}
 		kk, _ := k.(K)
 		pv, _ := val.(*V)
@@ -71,16 +68,19 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 // Scan calls fn for each entry whose index key falls in rg, in index-key order
 // and, within a key, row-key order, until fn returns false or an error. It
 // never reads rows, so it yields an entry whose row is gone or no longer
-// produces it, which Row reports. A damaged entry
-// stops the scan with a *CorruptError. Errors, the context and writes in fn follow Table.Scan;
+// produces it, which Row reports. An entry that does not split, or a nested
+// bucket at an entry key, stops the scan with a *CorruptError
+// CorruptIndexEntry, and a row key that does not parse with
+// CorruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
 // an fn moving a row's entry ahead in the scan's direction meets it again.
 func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
-		return errTxDone
+		return ErrTxDone
 	}
 	defer r.state.exit()
 	def := ix.index()
-	if err := r.admitIndex(def, "Index.Scan"); err != nil {
+	absent, err := r.admitIndex(def, "Index.Scan")
+	if err != nil || absent {
 		return err
 	}
 	if fn == nil {
@@ -91,27 +91,21 @@ func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool,
 }
 
 // scanEntries is Index.Scan's walk of def's entries through c.
-func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocognit // one pass whose steps stand in the order they happen
+func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool, error)) error {
 	for n := 0; ; n++ {
 		if err := c.contextEnded(n); err != nil {
 			return err
 		}
 		s, err := c.next()
-		if errors.Is(err, errOrder) {
-			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: corruptOrder}
-		}
 		if err != nil || !s.ok {
 			return err
+		}
+		if s.nested {
+			return &CorruptError{Namespace: def.table.ns.name, Table: def.table.name, Index: def.name, What: CorruptIndexEntry}
 		}
 		hit, err := hitOf[K](c.r, def, s.key, s.value)
 		if err != nil {
 			return err
-		}
-		hit.from = c.r.state
-		if hidden, err := c.r.hides(def.table, hit.RowKey, def.table.appendKey(hit.RowKey)); err != nil {
-			return err
-		} else if hidden {
-			continue
 		}
 		if more, err := fn(hit); err != nil || !more {
 			return err
@@ -126,15 +120,19 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 type cursor struct {
 	r       *ReadTx
 	bucket  func() (*bbolt.Bucket, error)
+	b       *bbolt.Bucket
 	c       *bbolt.Cursor
 	lo, hi  []byte
 	last    []byte // nil before the first step: a stored key is never empty
 	reverse bool
+	header  bool // copy only a Blobs row's header, with the stored length
 }
 
 // visit is one stored entry, copied; ok is false past the range's end.
 type visit struct {
 	key, value []byte
+	size       int // the stored value's length, set by a header-only cursor
+	nested     bool
 	ok         bool
 }
 
@@ -156,7 +154,7 @@ func (s *cursor) next() (visit, error) {
 			if err != nil {
 				return visit{}, err
 			}
-			s.c = b.Cursor()
+			s.b, s.c = b, b.Cursor()
 			k, v = s.seek()
 		case s.reverse:
 			k, v = s.c.Prev()
@@ -166,11 +164,11 @@ func (s *cursor) next() (visit, error) {
 		if k == nil || (!s.reverse && s.hi != nil && bytes.Compare(k, s.hi) >= 0) || (s.reverse && s.lo != nil && bytes.Compare(k, s.lo) < 0) {
 			return visit{}, nil
 		}
-		if s.last != nil && bytes.Compare(k, s.last) > 0 == s.reverse {
-			return visit{}, errOrder // a damaged page: seeking by key would miss what is behind it
-		}
 		s.last = bytes.Clone(k)
-		return visit{key: bytes.Clone(k), value: bytes.Clone(v), ok: true}, nil
+		if s.header {
+			return headerVisit(s.b, k, v), nil
+		}
+		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
 	})
 }
 
@@ -201,5 +199,3 @@ func (s *cursor) below(bound []byte) (key, value []byte) {
 	}
 	return s.c.Prev()
 }
-
-var errOrder = errors.New("keys are out of order")

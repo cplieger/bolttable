@@ -1,12 +1,16 @@
-// Package bolttable keeps an app's data in one bbolt file as typed tables.
+// Package bolttable stores typed tables in one bbolt file.
 //
-// A program declares its tables, their indexes, counters and what is deleted
-// with what, and opens the file. Every write keeps all of it in step, in one
-// save. When a later version of the program declares something else, Open
-// brings the file along: it writes a second one, checks it and puts it in the
-// first one's place, which stays as a copy.
-//
-// Start with NewSchema, Schema.Namespace, DefineTable and Open; DB.View reads
-// and DB.Update writes. Package settings keeps settings in the same file,
-// package copies makes dated copies of it.
+// An error the package returns is the caller's own error, returned as is
+// from a function passed to the call; a context error; or an error matching
+// a sentinel of the package through errors.Is. Beside them stand an error
+// matching errors.ErrUnsupported on a big-endian host, and a *PanicError
+// whose Value is Goexit{} for a grouped call whose function called
+// runtime.Goexit. A declared function's failure is a *CallbackError,
+// unwrapping to its own error or its panic's *PanicError.
+// No engine error reaches a caller unless a function the caller passed
+// returned it, and no message the package builds holds stored keys or
+// values or the text of a declared function's error or panic value.
+// OutageClass names why a file does not serve, for a recovery page, a
+// store-status view or a log line, not a health check; WriteOutcome
+// classes a write's answer for an app's one write helper.
 package bolttable

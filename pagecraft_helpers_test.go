@@ -178,6 +178,8 @@ func (c *craft) bytes() []byte {
 func writeCraft(t testing.TB, b []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	noErr(t, os.WriteFile(path, b, 0o600))
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }

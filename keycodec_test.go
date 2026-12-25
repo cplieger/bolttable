@@ -5,11 +5,29 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/ordkey"
 )
+
+func TestLibraryKeyCodecIdentities(t *testing.T) {
+	for _, c := range []struct {
+		format, revision, want string
+	}{
+		{bolttable.Uint64Key{}.Format(), bolttable.Uint64Key{}.Revision(), "bolttable.uint64"},
+		{bolttable.BytesKey{}.Format(), bolttable.BytesKey{}.Revision(), "bolttable.bytes"},
+		{bolttable.StringKey{}.Format(), bolttable.StringKey{}.Revision(), "bolttable.string"},
+		{bolttable.Int64Key{}.Format(), bolttable.Int64Key{}.Revision(), "bolttable.int64"},
+		{bolttable.TimeKey{}.Format(), bolttable.TimeKey{}.Revision(), "bolttable.time"},
+	} {
+		if c.format != c.want || c.revision != "1" {
+			t.Errorf("format %q revision %q, want %q revision 1", c.format, c.revision, c.want)
+		}
+	}
+}
 
 // roundTrip checks that k encodes after dst's bytes to want and parses back
 // to k.
@@ -38,6 +56,13 @@ func TestLibraryKeyCodecLayouts(t *testing.T) {
 	roundTrip(t, bolttable.StringKey{}, "a\x00b", ordkey.AppendString(nil, "a\x00b"), eq)
 	roundTrip(t, bolttable.Int64Key{}, math.MinInt64, ordkey.AppendInt64(nil, math.MinInt64), eq)
 	roundTrip(t, bolttable.Int64Key{}, -1, ordkey.AppendInt64(nil, -1), eq)
+	at := time.Date(2026, 12, 9, 10, 0, 0, 5, time.FixedZone("x", 3600))
+	roundTrip(t, bolttable.TimeKey{}, at, ordkey.AppendTime(nil, at), func(a, b time.Time) bool { return a.Equal(b) })
+
+	parsed, err := bolttable.TimeKey{}.ParseKey(bolttable.TimeKey{}.AppendKey(nil, at))
+	if err != nil || parsed.Location() != time.UTC || !parsed.Equal(at) {
+		t.Errorf("TimeKey keeps only the instant: ParseKey = %v (%v), %v", parsed, parsed.Location(), err)
+	}
 }
 
 func mustHex(t *testing.T, s string) []byte {
@@ -47,6 +72,31 @@ func mustHex(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestLibraryKeyCodecsSortAsTheirKeys(t *testing.T) {
+	ints := []int64{math.MinInt64, -2, -1, 0, 1, math.MaxInt64}
+	var enc [][]byte
+	for _, v := range ints {
+		enc = append(enc, bolttable.Int64Key{}.AppendKey(nil, v))
+	}
+	if !slices.IsSortedFunc(enc, bytes.Compare) {
+		t.Error("Int64Key's bytes do not sort as the integers")
+	}
+	enc = enc[:0]
+	for _, v := range []uint64{0, 1, 255, 256, math.MaxUint64} {
+		enc = append(enc, bolttable.Uint64Key{}.AppendKey(nil, v))
+	}
+	if !slices.IsSortedFunc(enc, bytes.Compare) {
+		t.Error("Uint64Key's bytes do not sort as the integers")
+	}
+	enc = enc[:0]
+	for _, v := range []string{"", "\x00", "a", "a\x00", "ab", "b"} {
+		enc = append(enc, bolttable.StringKey{}.AppendKey(nil, v))
+	}
+	if !slices.IsSortedFunc(enc, bytes.Compare) {
+		t.Error("StringKey's bytes do not sort as the strings")
+	}
 }
 
 func TestLibraryKeyCodecsRefuseOtherLayouts(t *testing.T) {
@@ -62,6 +112,9 @@ func TestLibraryKeyCodecsRefuseOtherLayouts(t *testing.T) {
 	str := ordkey.AppendString(nil, "a")
 	if _, err := (bolttable.Int64Key{}).ParseKey(str); !errors.Is(err, ordkey.ErrMalformed) {
 		t.Errorf("Int64Key of a string component: %v, want ErrMalformed", err)
+	}
+	if _, err := (bolttable.TimeKey{}).ParseKey(str); !errors.Is(err, ordkey.ErrMalformed) {
+		t.Errorf("TimeKey of a string component: %v, want ErrMalformed", err)
 	}
 	if _, err := (bolttable.StringKey{}).ParseKey(ordkey.AppendStringDesc(nil, "a")); !errors.Is(err, ordkey.ErrMalformed) {
 		t.Errorf("StringKey of a descending component: %v, want ErrMalformed", err)
@@ -79,7 +132,7 @@ func appendPair(dst []byte, k pair) []byte {
 }
 
 func TestOrderedKeyRefusesTrailingBytes(t *testing.T) {
-	firstOnly := bolttable.OrderedKey("dev.app.pair", appendPair,
+	firstOnly := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.pair"}, appendPair,
 		func(r *ordkey.Reader) (pair, error) {
 			a, err := r.ReadString()
 			return pair{A: a}, err
@@ -87,7 +140,7 @@ func TestOrderedKeyRefusesTrailingBytes(t *testing.T) {
 	if _, err := firstOnly.ParseKey(appendPair(nil, pair{"a", 1})); !errors.Is(err, ordkey.ErrTrailing) {
 		t.Errorf("ParseKey of a key with an unread component: %v, want ErrTrailing", err)
 	}
-	full := bolttable.OrderedKey("dev.app.pair", appendPair,
+	full := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.pair"}, appendPair,
 		func(r *ordkey.Reader) (pair, error) {
 			a, err := r.ReadString()
 			if err != nil {
@@ -102,7 +155,7 @@ func TestOrderedKeyRefusesTrailingBytes(t *testing.T) {
 		t.Errorf("ParseKey = %v, %v; want %v", got, err, k)
 	}
 	parseErr := errors.New("parse")
-	failing := bolttable.OrderedKey("dev.app.pair", appendPair,
+	failing := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.pair"}, appendPair,
 		func(*ordkey.Reader) (pair, error) { return pair{A: "partial"}, parseErr })
 	if got, err := failing.ParseKey(appendPair(nil, k)); !errors.Is(err, parseErr) || got != (pair{}) {
 		t.Errorf("ParseKey of a failing parseKey = %v, %v; want the zero key and its error", got, err)
@@ -111,7 +164,7 @@ func TestOrderedKeyRefusesTrailingBytes(t *testing.T) {
 
 func TestOrderedKeyParsesACopy(t *testing.T) {
 	var kept *ordkey.Reader
-	c := bolttable.OrderedKey("dev.app.str", ordkey.AppendString,
+	c := bolttable.OrderedKey(bolttable.OrderedKeyOptions{Format: "dev.app.str"}, ordkey.AppendString,
 		func(r *ordkey.Reader) (string, error) {
 			kept = r
 			return "x", nil
@@ -123,18 +176,5 @@ func TestOrderedKeyParsesACopy(t *testing.T) {
 	clear(stored)
 	if s, err := kept.ReadString(); err != nil || s != "abc" {
 		t.Errorf("the kept Reader read %q, %v after the caller's bytes changed; want the bytes ParseKey was given", s, err)
-	}
-}
-
-// TestLibraryCodecNamesStay: every table of every file names its codecs, so
-// another name for one reads as another layout.
-func TestLibraryCodecNamesStay(t *testing.T) {
-	for want, got := range map[string]string{
-		"bolttable.uint64": bolttable.Uint64Key{}.Format(), "bolttable.bytes": bolttable.BytesKey{}.Format(), "bolttable.string": bolttable.StringKey{}.Format(),
-		"bolttable.int64": bolttable.Int64Key{}.Format(), "bolttable.json": bolttable.JSON[row]().Format(),
-	} {
-		if got != want {
-			t.Errorf("format %q, want %q", got, want)
-		}
 	}
 }

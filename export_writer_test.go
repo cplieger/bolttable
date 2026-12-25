@@ -18,18 +18,34 @@ func BatchBounds() (int, time.Duration) { return batchSize, batchDelay }
 
 // SetCommitHook makes every engine Commit go through f, which gets the
 // engine's own Commit.
-func SetCommitHook(f func(commit func() error) error) (restore func()) { return swap(&commitHook, f) }
+func SetCommitHook(f func(commit func() error) error) (restore func()) {
+	prev := commitHook
+	commitHook = f
+	return func() { commitHook = prev }
+}
 
 // SetBeginHook makes every engine transaction begin answer f's error
 // when it is not nil.
-func SetBeginHook(f func() error) (restore func()) { return swap(&beginHook, f) }
+func SetBeginHook(f func() error) (restore func()) {
+	prev := beginHook
+	beginHook = f
+	return func() { beginHook = prev }
+}
 
 // SetTxIDRecorder calls f with the ID of every engine write transaction
 // a writer begins.
-func SetTxIDRecorder(f func(id int)) (restore func()) { return swap(&txIDHook, f) }
+func SetTxIDRecorder(f func(id int)) (restore func()) {
+	prev := txIDHook
+	txIDHook = f
+	return func() { txIDHook = prev }
+}
 
 // SetRunnerHook calls f as each group's runner starts.
-func SetRunnerHook(f func()) (restore func()) { return swap(&runnerHook, f) }
+func SetRunnerHook(f func()) (restore func()) {
+	prev := runnerHook
+	runnerHook = f
+	return func() { runnerHook = prev }
+}
 
 // TxID answers the engine transaction ID tx runs in.
 func TxID(tx *Tx) int { return tx.read.tx.ID() }
@@ -78,49 +94,8 @@ func CallsInFlight(db *DB) int {
 	return len(db.holders)
 }
 
-// SetLatchHook calls f once the open's fence is published.
-func SetLatchHook(f func()) (restore func()) { return swap(&latchHook, f) }
-
-// SetRollbackPanicFirst makes every engine rollback of a write transaction
-// panic before it runs, leaving the engine's writer lock held, until
-// restore is called.
-func SetRollbackPanicFirst() (restore func()) {
-	prev := rollbackHook
-	rollbackHook = func(func() error) error { panic("engine rollback") }
-	return func() { rollbackHook = prev }
-}
-
-// SetRollbackPanicWith makes every engine rollback of a write
-// transaction panic with v after it ran, until restore is called.
-func SetRollbackPanicWith(v any) (restore func()) {
-	prev := rollbackHook
-	rollbackHook = func(rollback func() error) error {
-		_ = rollback()
-		panic(v)
-	}
-	return func() { rollbackHook = prev }
-}
-
-// SetRollbackPanic makes every engine rollback of a write transaction
-// panic after it ran, until restore is called.
-func SetRollbackPanic() (restore func()) {
-	prev := rollbackHook
-	rollbackHook = func(rollback func() error) error {
-		_ = rollback()
-		panic("engine rollback")
-	}
-	return func() { rollbackHook = prev }
-}
-
 // CommitKnown is the meta check's classifier: true when the ID the engine
 // serves after a failed Commit places the failure before the meta write.
 func CommitKnown(served, attempted int) bool {
 	return classifyMeta(served, attempted) == commitKnown
-}
-
-// swap sets *p to v until restore is called.
-func swap[T any](p *T, v T) (restore func()) {
-	prev := *p
-	*p = v
-	return func() { *p = prev }
 }

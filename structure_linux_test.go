@@ -51,7 +51,7 @@ func tagEntries(_ uint64, v *user) ([]bolttable.Entry, error) {
 
 func usersTable(t *testing.T, ns *bolttable.Namespace) *bolttable.Table[uint64, user] {
 	t.Helper()
-	tb, err := bolttable.DefineTable(ns, "users", bolttable.Uint64Key{}, bolttable.JSON[user](), bolttable.TableOptions{ID: "app.users"})
+	tb, err := bolttable.DefineTable(ns, 'u', "users", bolttable.Uint64Key{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.users"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func createWith(t *testing.T, o bolttable.Options, define func(ns *bolttable.Nam
 	s := mustSchema(t, "app")
 	define(mustNamespace(t, s, "app", bolttable.NamespaceOptions{ID: "app"}))
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := createStore(t.Context(), path, s, o, nil)
+	db, err := bolttable.Create(t.Context(), path, s, o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,18 +91,24 @@ func declareFixture(t *testing.T, f *fixture, ns *bolttable.Namespace) {
 	f.byTag = defineIndex(t, f.users, "by_tag", false, tagEntries)
 	f.count = defineCounter(t, f.users, "count", func(uint64, *user) (int64, error) { return 1, nil })
 	f.tags = defineCounter(t, f.users, "tags", func(_ uint64, v *user) (int64, error) { return int64(len(v.Tags)), nil })
-	f.notes = bolttable.Must(bolttable.DefineTable(ns, "notes", bolttable.BytesKey{}, bolttable.JSON[user](), bolttable.TableOptions{ID: "app.notes"}))
+	var err error
+	if f.notes, err = bolttable.DefineTable(ns, 'n', "notes", bolttable.BytesKey{}, bolttable.JSON[user](bolttable.JSONOptions{}), bolttable.TableOptions{ID: "app.notes"}); err != nil {
+		t.Fatal(err)
+	}
 	defineCounter(t, f.notes, "count", func([]byte, *user) (int64, error) { return 1, nil })
-	noErr(t, bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64))
+	_, err = bolttable.DefineCascadePrefix(f.users, f.notes, "notes", u64, cascadeOptions[uint64, []byte, user]())
+	mustCascade(t, err)
 }
 
 // view runs fn in a View of db, failing the test on View's error.
 func view(t *testing.T, db *bolttable.DB, fn func(r *bolttable.ReadTx)) {
 	t.Helper()
-	noErr(t, db.View(t.Context(), func(r *bolttable.ReadTx) error {
+	if err := db.View(t.Context(), func(r *bolttable.ReadTx) error {
 		fn(r)
 		return nil
-	}))
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // wantClean fails the test unless db's indexes and counters hold exactly
@@ -137,14 +143,16 @@ func TestEveryWritePathKeepsStructureClean(t *testing.T) {
 	for _, p := range writePaths {
 		t.Run(p.name, func(t *testing.T) {
 			f := newFixture(t)
-			noErr(t, f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
 				for k, v := range seedRows {
 					if err := f.users.Put(tx, k, &v); err != nil {
 						return err
 					}
 				}
 				return nil
-			}))
+			}); err != nil {
+				t.Fatal(err)
+			}
 			wantClean(t, f.db)
 			p.run(t, f)
 			wantClean(t, f.db)

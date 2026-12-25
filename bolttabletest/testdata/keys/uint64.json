@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "kind": "keys",
+  "format": "bolttable.uint64",
+  "revision": "1",
+  "cases": [
+    {
+      "name": "max",
+      "bytes": "ffffffffffffffff"
+    },
+    {
+      "name": "mixed",
+      "bytes": "0102030405060708"
+    },
+    {
+      "name": "one",
+      "bytes": "0000000000000001"
+    },
+    {
+      "name": "zero",
+      "bytes": "0000000000000000"
+    }
+  ]
+}

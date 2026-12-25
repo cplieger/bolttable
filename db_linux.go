@@ -106,7 +106,7 @@ func (op *opening) newDB() *DB {
 	db := &DB{
 		handle: newHandle(op.engine, op.schema, op.abs, o.Name), lock: op.lock, ownLock: op.owned, writer: newWriter(op.logger),
 		onCommit: o.OnCommit,
-		done:     make(chan struct{}), app: o.App, copied: o.Copied, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
+		done:     make(chan struct{}), app: o.App, copied: o.Copied, restored: o.Restored, key: o.Key, restore: op.restore, isNew: op.isNew, copy: op.copy, emptied: op.plan.emptiedIDs(), damaged: op.damaged.count, damagedFile: op.kept,
 	}
 	db.fp, db.ws, db.file = op.fp, op.ws, op.ef
 	if o.Now != nil {
@@ -413,8 +413,8 @@ func (op *opening) read(tx *bbolt.Tx) (hollow bool, err error) {
 	}
 	op.marked = m != nil || op.source != nil
 	op.noCopy = m != nil && m.Back && op.source == nil
-	if fail := op.checkKey(tx); fail != nil {
-		return false, fail
+	if op.keyID, err = op.opts.Key.of(tx); err != nil {
+		return false, err
 	}
 	op.fp = fileKey(tx)
 	op.plan, err = compare(stored, raw, op.schema)

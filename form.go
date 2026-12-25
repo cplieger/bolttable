@@ -106,6 +106,7 @@ type plan struct {
 	converts map[*tableDef][]*formStep // the steps each converted table runs through
 	emptied  map[*Namespace]string     // the groups written empty, each with the reason
 	refetch  map[*Namespace]bool       // the groups the file and this build both call refetchable
+	only     map[*tableDef]bool        // the tables whose records are wanted, nil for all
 	changed  bool                      // the file is of another program version: its description differs from this one's
 }
 

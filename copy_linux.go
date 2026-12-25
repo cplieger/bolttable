@@ -122,6 +122,83 @@ func (db *DB) writeCopy(ctx context.Context, root dirRoot, name string) error { 
 	})
 }
 
+// ReadCopy calls fn with some tables of the copy at path as they would be
+// after a restore, while the store goes on as it is: in the build's form,
+// however old the copy is, with Options.Restored run. Only the records of
+// tables are there, every other table is empty: a large copy costs little more
+// than being read once, and a damaged record elsewhere in it does not matter.
+// fn may write what it read into the store. A copy that a restore would refuse
+// is refused here too.
+func (db *DB) ReadCopy(ctx context.Context, path string, tables []TableRef, fn func(r *ReadTx) error) error { //nolint:gocognit // one pass whose steps stand in the order they happen
+	if err := db.refuseNested(ctx, "ReadCopy", false); err != nil {
+		return err
+	}
+	only := map[*tableDef]bool{}
+	for _, t := range tables {
+		if t == nil || t.table() == nil || t.table().ns.schema != db.schema {
+			return fmt.Errorf("%w: ReadCopy of a table of another schema", ErrMisuse)
+		}
+		only[t.table()] = true
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: ReadCopy with a nil function", ErrMisuse)
+	}
+	h, ok := db.admit(holdCopy)
+	if !ok {
+		return closedError(db.name)
+	}
+	defer db.leave(h)
+	src, err := openLook(ctx, path, quiet)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = engineClose(src.Close) }()
+	s := secondFile{schema: db.schema}
+	err = readLibrary(src, func(tx *bbolt.Tx) (fail error) {
+		s.fp = fileKey(tx)
+		s.p, fail = db.planOf(tx)
+		return fail
+	})
+	if err != nil {
+		return err
+	}
+	s.p.only, s.p.refetch = only, nil
+	if s.read, err = beginEngine(src, false); err != nil {
+		return engineFault("begin the read of the copy", err)
+	}
+	defer func() { _ = s.read.Rollback() }()
+	return db.lock.private(func(p *privateDir) error {
+		s.work = p.work
+		name := freshWorkName("read")
+		return db.inNewFile(p.work, name, func(e *bbolt.DB) (bool, error) {
+			if fail := p.work.Remove(name); fail != nil { // nothing is left of it, however this ends
+				return false, fileError(fileCopy, p.work.path(name), fail)
+			}
+			s.w = &copyWriter{done: ctx.Done(), dst: e}
+			if fail := s.fill(ctx, src, "copy"); fail != nil {
+				return s.stuck, fail
+			}
+			in := appInFile{schema: db.schema, fp: s.fp, path: db.path, now: db.clock}
+			if stuck, fail := in.run(ctx, e, db.restored, callbackRestored); fail != nil {
+				return stuck, fail
+			}
+			return false, in.read(ctx, e, fn)
+		})
+	})
+}
+
+// planOf is what a restore of tx's file would do, or its refusal.
+func (db *DB) planOf(tx *bbolt.Tx) (*plan, error) {
+	stored, raw, err := checkLibrary(tx, db.schema)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.key.of(tx); err != nil {
+		return nil, err
+	}
+	return compare(stored, raw, db.schema)
+}
+
 // inNewFile calls fn with a new, empty file name in root, for its owner
 // alone, and closes it. fn reports whether the engine is stuck, so that its
 // close would wait forever.

@@ -74,6 +74,8 @@ type DB struct {
 	damagedFile string                                  // where the damaged records the update left out are
 	app         string                                  // Options.App
 	copied      func(ctx context.Context, tx *Tx) error // Options.Copied
+	restored    func(ctx context.Context, tx *Tx) error // Options.Restored
+	key         Key                                     // Options.Key
 	done        chan struct{}                           // closed once the DB is
 	restore     *RestoreInfo
 	restoring   sync.Mutex // one PlaceRestore or CancelRestore at a time

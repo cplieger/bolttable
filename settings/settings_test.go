@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -502,4 +503,165 @@ func TestFixedFieldKeepsWhatAPersonSet(t *testing.T) {
 	if c := a.read(t); c.Value.Every != 5 || c.Value.Proxy != "changed" {
 		t.Errorf("without the environment: every %d, proxy %q; want 5 and changed", c.Value.Every, c.Value.Proxy)
 	}
+}
+
+// TestFromCopy: the settings of a copy come back as they were, secrets and
+// all, in one save with its history, and nothing else does.
+func TestFromCopy(t *testing.T) {
+	refuse, fixed := error(nil), false
+	declare2 := func() (*bolttable.Schema, *settings.Settings, *settings.Section[conf], *settings.Section[conf], *bolttable.Table[uint64, site]) {
+		s, all, sec := declare(t, settings.Options[conf]{
+			Within: func(context.Context, *bolttable.Tx, *conf, *conf) error { return refuse },
+			Fix: func(v *conf) []string {
+				if !fixed {
+					return nil
+				}
+				v.Every = 9
+				return []string{"every"}
+			},
+		})
+		more := bolttable.Must(settings.Define(all, "more", settings.Options[conf]{Default: def}))
+		ns := bolttable.Must(s.Namespace("data", bolttable.NamespaceOptions{ID: "app.data"}))
+		return s, all, sec, more, bolttable.Must(bolttable.DefineTable(ns, "data", bolttable.Uint64Key{}, bolttable.JSON[site](), bolttable.TableOptions{ID: "app.rows"}))
+	}
+	put := func(st *bolttabletest.Store, data *bolttable.Table[uint64, site], name string) {
+		t.Helper()
+		if err := st.DB.Update(t.Context(), func(tx *bolttable.Tx) error { return data.Put(tx, 1, &site{Name: name}) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _, sec, _, data := declare2()
+	st := bolttabletest.NewStore(t, s, bolttable.Options{})
+	v := def
+	v.Every, v.Token = 20, settings.NewSecret("t0ken")
+	v.Sites = []site{{Name: "one", URL: "http://one", Key: settings.NewSecret("k1")}}
+	if _, err := sec.Save(t.Context(), st.DB, settings.Save{By: "ann"}, v); err != nil {
+		t.Fatal(err)
+	}
+	put(st, data, "of then")
+	cp := filepath.Join(t.TempDir(), "copy.db")
+	c, err := st.DB.CopyTo(t.Context(), cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := []string{}
+	for _, x := range c.Tables {
+		if x.Records > 0 {
+			saved = append(saved, x.ID)
+		}
+	}
+	if !slices.Equal(saved, []string{"app.rows", "app.settings.history", "app.settings.search"}) {
+		t.Errorf("the copy holds records of %q", saved)
+	}
+
+	// A new machine with settings of its own.
+	s, all, sec, more, data := declare2()
+	st = bolttabletest.NewStore(t, s, bolttable.Options{})
+	put(st, data, "of now")
+	now := def
+	now.Every, now.Proxy, now.Sites = 30, "mine", []site{{Name: "two", URL: "http://two", Key: settings.NewSecret("k2")}}
+	if _, err = sec.Save(t.Context(), st.DB, settings.Save{By: "bob"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = more.Save(t.Context(), st.DB, settings.Save{By: "bob"}, now); err != nil {
+		t.Fatal(err)
+	}
+	dry, err := all.FromCopy(t.Context(), st.DB, "cem", cp, true)
+	if err != nil || len(dry.Changes) == 0 || len(dry.Missing) != 0 {
+		t.Fatalf("a dry run = %+v, %v", dry, err)
+	}
+	if raw, _ := json.Marshal(dry); strings.Contains(string(raw), "t0ken") || strings.Contains(string(raw), "k1") {
+		t.Errorf("the answer shows a secret: %s", raw)
+	}
+	refuse = errors.New("the rule")
+	if _, err = all.FromCopy(t.Context(), st.DB, "cem", cp, false); !errors.Is(err, refuse) {
+		t.Errorf("FromCopy = %v, want the refusal of Within", err)
+	}
+	refuse = nil
+	if got, err := sec.Read(t.Context(), st.DB); err != nil || got.Value.Every != 30 {
+		t.Errorf("after a dry run and a refusal: %+v, %v", got.Value, err)
+	}
+	fixed = true
+	if _, err = all.FromCopy(t.Context(), st.DB, "cem", cp, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sec.Read(t.Context(), st.DB); err != nil || got.Value.Every != 9 {
+		t.Errorf("under the environment: every %d, %v; want 9", got.Value.Every, err)
+	}
+	fixed = false
+	got, err := sec.Read(t.Context(), st.DB)
+	if err != nil || got.By != "cem" || got.Value.Every != 20 || got.Value.Proxy != "none" || got.Value.Token.Text() != "t0ken" || len(got.Value.Sites) != 1 || got.Value.Sites[0].Key.Text() != "k1" {
+		t.Errorf("the section = %+v by %s, %v; want it as in the copy", got.Value, got.By, err)
+	}
+	if other, err := more.Read(t.Context(), st.DB); err != nil || other.By != "bob" || other.Value.Every != 30 {
+		t.Errorf("a section the copy has no record of = %+v by %s, %v; want it left alone", other.Value, other.By, err)
+	}
+	if h, err := all.History(t.Context(), st.DB); err != nil || len(h) != 3 || h[0].By != "cem" || h[0].Section != "search" {
+		t.Errorf("history = %+v, %v; want one more entry", h, err)
+	}
+	if err := st.DB.View(t.Context(), func(r *bolttable.ReadTx) error {
+		x, _, err := data.Get(r, 1)
+		if x.Name != "of now" {
+			t.Errorf("the app's own record = %q, want it left alone", x.Name)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := all.FromCopy(t.Context(), st.DB, "cem", cp, false); err != nil || len(again.Changes) != 0 {
+		t.Errorf("once more = %+v, %v; want nothing to change", again, err)
+	}
+}
+
+// TestFromAnOlderCopy: a copy of an earlier form goes through its steps.
+func TestFromAnOlderCopy(t *testing.T) {
+	a := start(t, settings.Options[conf]{})
+	v := def
+	v.Every, v.Token = 20, settings.NewSecret("t0ken")
+	a.save(t, settings.Save{By: "ann"}, v)
+	cp := filepath.Join(t.TempDir(), "copy.db")
+	if _, err := a.DB.CopyTo(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	s := bolttable.Must(bolttable.NewSchema("app"))
+	ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
+	all := bolttable.Must(settings.New(ns, "app.settings"))
+	sec := bolttable.Must(settings.Define(all, "search", settings.Options[conf2]{Default: conf2{Level: "low", Seconds: 900, Colour: "blue"}, Form: 2}))
+	if err := settings.Step(sec, 1, def, func(c conf) (conf2, error) {
+		return conf2{Level: c.Level, Seconds: c.Every * 60, Token: c.Token, Colour: "red"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := bolttabletest.NewStore(t, s, bolttable.Options{})
+	if _, err := all.FromCopy(t.Context(), st.DB, "", cp, false); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := sec.Read(t.Context(), st.DB); err != nil || c.Value.Seconds != 1200 || c.Value.Token.Text() != "t0ken" || c.Value.Colour != "red" {
+		t.Errorf("after the older copy = %+v, %v", c.Value, err)
+	}
+}
+
+// TestFirstSaveOfTheDefault: whoever is content with the default has decided
+// so, which the section says from then on; nothing changed, so the history has
+// no entry, and later saves without a change write nothing.
+func TestFirstSaveOfTheDefault(t *testing.T) {
+	a := start(t, settings.Options[conf]{})
+	c := a.read(t)
+	if c.Tag != "default" || c.By != "" {
+		t.Errorf("before: tag %q by %q", c.Tag, c.By)
+	}
+	first := a.save(t, settings.Save{By: "ann", Tag: c.Tag}, c.Shown())
+	if first.By != "ann" || first.At.IsZero() || first.Tag == "default" {
+		t.Errorf("after the first save: by %q at %v, tag %q", first.By, first.At, first.Tag)
+	}
+	if again := a.save(t, settings.Save{By: "bob"}, first.Shown()); again.By != "ann" || again.Tag != first.Tag {
+		t.Errorf("after a save without a change: by %q, tag %q", again.By, again.Tag)
+	}
+	if h, err := a.all.History(t.Context(), a.DB); err != nil || len(h) != 0 {
+		t.Errorf("history = %+v, %v; want none", h, err)
+	}
+	v := first.Value
+	v.Every = 0
+	_, err := a.conf.Save(t.Context(), a.DB, settings.Save{}, v)
+	faults(t, err, "every out_of_range")
 }

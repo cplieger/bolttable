@@ -441,6 +441,19 @@ type appInFile struct {
 	now    func() time.Time
 }
 
+// read calls fn in one read of e.
+func (a appInFile) read(ctx context.Context, e *bbolt.DB, fn func(*ReadTx) error) error {
+	tx, err := beginEngine(e, false)
+	if err != nil {
+		return engineFault("begin the read for the app's function", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	r := newReadTx(mark(ctx, marker{open: &handle{}, path: a.path, kind: markRead}), tx, a.schema)
+	defer r.end()
+	r.fp, r.now = a.fp, a.now()
+	return fn(r)
+}
+
 // run calls fn, nil for none, in one save of e. stuck reports that the
 // engine's rollback panicked, so that e's close would wait forever.
 func (a appInFile) run(ctx context.Context, e *bbolt.DB, fn func(context.Context, *Tx) error, kind string) (stuck bool, err error) {

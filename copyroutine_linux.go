@@ -22,14 +22,13 @@ var copyCommitHook func(n int) error
 var errCopyEnded = errors.New("bolttable: the copy's context ended")
 
 // copyEstimate is what a second file needs: read's in-use pages times the
-// page size, plus the engine's growth step. Over a 1 GiB mapping, bbolt
-// v1.5.1 grows a file to the size a commit needs plus AllocSize (db.go grow
-// and growSize).
+// page size, plus one growth step. Over a 1 GiB mapping, bbolt v1.5.1 grows a
+// file to the size a commit needs plus AllocSize (db.go grow and growSize).
 func copyEstimate(src *bbolt.DB, read *bbolt.Tx) int64 {
 	ps := int64(src.Info().PageSize)
 	st := src.Stats()
 	pages := read.Size()/ps - int64(st.FreePageN) - int64(st.PendingPageN)
-	return max(pages, 0)*ps + int64(src.AllocSize)
+	return max(pages, 0)*ps + growStep
 }
 
 // outOfSpace answers err as a *SpaceError when the disk or a quota is full,

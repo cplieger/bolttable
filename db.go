@@ -348,6 +348,11 @@ func engineOptions(f *os.File, readOnly bool, l *slog.Logger) *bbolt.Options {
 	}
 }
 
+// growStep is how much a store file grows at once beyond what a save needs: the
+// engine's own 16 MB made every small store and copy that large to look at.
+// Each step costs one more sync.
+const growStep = 1 << 20
+
 // startEngine opens the engine on f with the fixed options, and owns f
 // from the call on. A failed open has closed f when the engine took it; a
 // memory fault while the engine reads the file is errReadFault and any
@@ -380,6 +385,7 @@ func startEngine(f *os.File, readOnly bool, l *slog.Logger) (*bbolt.DB, error) {
 	if err != nil {
 		return nil, engineOpenError(err)
 	}
+	e.AllocSize = growStep
 	return e, nil
 }
 

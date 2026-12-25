@@ -1,21 +1,23 @@
 package bolttable
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"math/bits"
 	"slices"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
 // countersBucket is a table's counters bucket: one key per counter name,
-// its 8-byte big-endian total.
+// its 8-byte big-endian total, and c:<name>, the counter's drift flag.
 var countersBucket = []byte("c")
 
 // CounterOptions configures a counter.
 type CounterOptions struct {
-	Revision string // changes whenever weight changes what it returns for a stored row
+	Revision string // never empty; changes whenever weight changes what it returns for a stored row
 }
 
 // Counter is a declared counter of a table whose keys are K and values V.
@@ -28,6 +30,7 @@ type counterDef struct {
 	fn       func(k, v any) (int64, error) // the declared function over K and *V
 	name     string
 	revision string
+	onHeader bool // a header variant: fn reads a Blobs row's BlobHeader
 }
 
 func (c *counterDef) qualified() string { return qualified(c.table.ns.name, c.table.name, c.name) }
@@ -37,11 +40,12 @@ func (c *counterDef) qualified() string { return qualified(c.table.ns.name, c.ta
 // character rules and is unique among t's counters. It answers ErrMisuse,
 // naming the counter and the rule, for a nil table or function, a name
 // outside the rules or taken, a Revision outside the declared-revision
-// rules, or a sealed schema.
+// rules, an empty Revision (the message carries a fresh random one to
+// paste), or a sealed schema.
 func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 	weight func(k K, v *V) (int64, error),
 ) (*Counter[K, V], error) {
-	return defineCounter(t, name, o, weight == nil, func(k, v any) (int64, error) {
+	return defineCounter(t, name, o, false, weight == nil, func(k, v any) (int64, error) {
 		kk, _ := k.(K)
 		vv, _ := v.(*V)
 		return weight(kk, vv)
@@ -50,7 +54,7 @@ func DefineCounter[K, V any](t *Table[K, V], name string, o CounterOptions,
 
 // defineCounter declares a counter whose function fn takes what
 // defineIndex's does.
-func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, nilFn bool, fn func(k, v any) (int64, error)) (*Counter[K, V], error) {
+func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, onHeader, nilFn bool, fn func(k, v any) (int64, error)) (*Counter[K, V], error) {
 	d := t.table()
 	if d == nil {
 		return nil, fmt.Errorf("%w: counter %q: the table is nil or was not made by DefineTable", ErrMisuse, name)
@@ -62,7 +66,7 @@ func defineCounter[K, V any](t *Table[K, V], name string, o CounterOptions, nilF
 	if r := d.checkCounter(name, o.Revision, nilFn); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: counter %q of table %q: %s", ErrMisuse, name, d.id, r))
 	}
-	c := &counterDef{table: d, name: name, revision: o.Revision, fn: fn}
+	c := &counterDef{table: d, name: name, revision: o.Revision, fn: fn, onHeader: onHeader}
 	d.counters = append(d.counters, c)
 	return &Counter[K, V]{def: c}, nil
 }
@@ -78,14 +82,31 @@ func (d *tableDef) checkCounter(name, revision string, nilFn bool) string {
 	case slices.ContainsFunc(d.counters, func(c *counterDef) bool { return c.name == name }):
 		return "the name is taken by another counter of the table"
 	}
-	return checkRevision(revision)
+	return persistedRevision(revision, "CounterOptions")
 }
 
-// Total returns the counter's total in r's snapshot. A stored
-// total that is damaged answers a *CorruptError.
+// persistedRevision answers what is wrong with a persisted callback's
+// revision: an empty one carries a fresh random revision to declare.
+func persistedRevision(revision, options string) string {
+	if revision == "" {
+		return fmt.Sprintf("a persisted callback's revision is never empty; declare a new one, such as %s{Revision: %q}", options, rand.Text()[:16])
+	}
+	if r := checkRevision(revision); r != "" {
+		return fmt.Sprintf("revision %q: %s", revision, r)
+	}
+	return ""
+}
+
+// Total returns the counter's total in r's snapshot. While the counter's
+// drift flag is set, it sums the weights of the table's rows instead of
+// reading the stored total, and answers a row's *CorruptError, a weight's
+// *CallbackError or ErrCounterRange rather than a partial sum. A stored
+// total read that is missing or not 8 bytes answers a *CorruptError
+// CorruptTotal naming the counter, and a missing counters bucket one with
+// CorruptMissing.
 func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if r == nil || !r.state.enter() {
-		return 0, errTxDone
+		return 0, ErrTxDone
 	}
 	defer r.state.exit()
 	var d *counterDef
@@ -95,13 +116,81 @@ func (c *Counter[K, V]) Total(r *ReadTx) (int64, error) {
 	if d == nil || d.table.ns.schema != r.schema {
 		return 0, fmt.Errorf("%w: Total of a counter of another schema (%s)", ErrMisuse, c.name())
 	}
-	return engineRead(func() (int64, error) {
+	absent, err := r.admitRead(d.table, "Total")
+	if err != nil || absent {
+		return 0, err
+	}
+	type read struct {
+		total   int64
+		flagged bool
+	}
+	got, err := engineRead(func() (read, error) {
 		tb := tableBucket(r.tx, d.table)
 		if tb == nil {
-			return 0, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: corruptMissing}
+			return read{}, &CorruptError{Namespace: d.table.ns.name, Table: d.table.name, What: CorruptMissing}
 		}
-		return d.stored(tb.Bucket(countersBucket))
+		cb := tb.Bucket(countersBucket)
+		if d.flagged(cb) {
+			return read{flagged: true}, nil
+		}
+		total, serr := d.stored(cb)
+		return read{total: total}, serr
 	})
+	if err != nil || !got.flagged {
+		return got.total, err
+	}
+	return d.sumRows(r)
+}
+
+// flagKey is the counter's drift flag in its table's counters bucket,
+// empty-valued and present only while set. A counter name holds no ':',
+// so it never equals a total's key.
+func (c *counterDef) flagKey() []byte { return []byte("c:" + c.name) }
+
+// flagged reports whether c's drift flag is set in its counters bucket cb.
+func (c *counterDef) flagged(cb *bbolt.Bucket) bool {
+	if cb == nil {
+		return false
+	}
+	_, ok := seekExact(cb, c.flagKey())
+	return ok
+}
+
+// sumRows answers the exact sum of c's weights over the rows of its
+// table in r, each key parsed and value decoded afresh outside the engine
+// read.
+func (c *counterDef) sumRows(r *ReadTx) (int64, error) {
+	d := c.table
+	var sum wide
+	cur := &cursor{r: r, header: d.blobs, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}
+	for {
+		s, err := cur.next()
+		if err != nil {
+			return 0, err
+		}
+		if !s.ok {
+			break
+		}
+		fp := func() string { return r.fingerprint(s.key) }
+		key, err := d.parse(s.key)
+		if err != nil {
+			return 0, &CorruptError{Namespace: d.ns.name, Table: d.name, Key: fp(), What: CorruptRowKey}
+		}
+		val, err := d.readDerived(s.value, true)
+		if err != nil || s.nested {
+			return 0, d.undecodable(s.key, fp())
+		}
+		w, err := c.weightOf(key, val, fp)
+		if err != nil {
+			return 0, err
+		}
+		sum.add(w)
+	}
+	total, ok := sum.total(0)
+	if !ok {
+		return 0, fmt.Errorf("%w: counter %s", ErrCounterRange, c.qualified())
+	}
+	return total, nil
 }
 
 func (c *Counter[K, V]) name() string {
@@ -113,22 +202,17 @@ func (c *Counter[K, V]) name() string {
 
 // stored reads the counter's total from its table's counters bucket cb.
 func (c *counterDef) stored(cb *bbolt.Bucket) (int64, error) {
-	corrupt := func(what string) error {
+	corrupt := func(what CorruptWhat) error {
 		return &CorruptError{Namespace: c.table.ns.name, Table: c.table.name, Index: c.name, What: what}
 	}
 	if cb == nil {
-		return 0, corrupt(corruptMissing)
+		return 0, corrupt(CorruptMissing)
 	}
-	v, err := unsealed(c.table.countersID(), []byte(c.name), cb.Get([]byte(c.name)))
-	if err != nil || len(v) != 8 {
-		return 0, corrupt(corruptTotal)
+	v := cb.Get([]byte(c.name))
+	if len(v) != 8 {
+		return 0, corrupt(CorruptTotal)
 	}
 	return int64(binary.BigEndian.Uint64(v)), nil //nolint:gosec // G115: a total is stored as an int64's two's complement bits
-}
-
-// sealed is total as it is stored.
-func (c *counterDef) sealed(total int64) []byte {
-	return sealed(c.table.countersID(), []byte(c.name), binary.BigEndian.AppendUint64(nil, uint64(total))) //nolint:gosec // G115: a total is stored as an int64's two's complement bits
 }
 
 // weightOf runs c's function over one row under a recover; an error or a
@@ -140,7 +224,7 @@ func (c *counterDef) weightOf(k, v any, fp func() string) (int64, error) {
 		err = pe
 	}
 	if err != nil {
-		return 0, &CallbackError{Kind: callbackCounter, Name: c.qualified(), Key: fp(), Err: err}
+		return 0, &CallbackError{Kind: CallbackCounter, Name: c.qualified(), Key: fp(), Err: err}
 	}
 	return w, nil
 }
@@ -187,4 +271,31 @@ func (a *wide) total(stored int64) (int64, bool) {
 		return 0, false
 	}
 	return int64(sum.lo), true //nolint:gosec // G115: in range, checked above
+}
+
+// skipDeleteTotals, a test seam zero outside tests, makes the next that
+// many row deletes write no counter total.
+var skipDeleteTotals int
+
+func init() {
+	seam.DescribeCounter = func(c any) (seam.Declaration, bool) {
+		d, ok := c.(interface {
+			declaration() (seam.Declaration, bool)
+		})
+		if !ok {
+			return seam.Declaration{}, false
+		}
+		return d.declaration()
+	}
+}
+
+func (c *Counter[K, V]) declaration() (seam.Declaration, bool) {
+	if c == nil || c.def == nil {
+		return seam.Declaration{}, false
+	}
+	d := c.def
+	return seam.Declaration{
+		Schema: d.table.ns.schema, Table: &Table[K, V]{def: d.table}, Key: d.table.appendKey,
+		Name: d.qualified(), Revision: d.revision,
+	}, true
 }

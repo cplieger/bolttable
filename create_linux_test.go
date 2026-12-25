@@ -1,13 +1,15 @@
 package bolttable_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -15,22 +17,39 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
-// sealRefusalOpen runs an Open over s, a schema that does not seal, and
+func init() {
+	outageClassCases = append(outageClassCases,
+		outageClassCase{"ErrInternal from a prevented engine error", func(t *testing.T) error {
+			t.Cleanup(bolttable.SetBucketFault(bolterrors.ErrBucketExists))
+			db, err := bolttable.Create(t.Context(), filepath.Join(t.TempDir(), "x.db"), storeSchema(t), storeOptions(), nil)
+			closeIfOpen(t, db)
+			if !errors.Is(err, bolttable.ErrInternal) || errors.Is(err, bolterrors.ErrBucketExists) {
+				t.Errorf("Create = %v, want ErrInternal with no engine error in its chain", err)
+			}
+			if err != nil && !strings.Contains(err.Error(), bolterrors.ErrBucketExists.Error()) {
+				t.Errorf("%q does not keep the engine's text", err)
+			}
+			return err
+		}, unreadable},
+	)
+}
+
+// sealRefusalOpen runs a Create over s, a schema that does not seal, and
 // requires Seal's error and an empty directory.
 func sealRefusalOpen(t *testing.T, s *bolttable.Schema) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := createStore(t.Context(), filepath.Join(dir, "x.db"), s, storeOptions(), nil)
+	db, err := bolttable.Create(t.Context(), filepath.Join(dir, "x.db"), s, storeOptions(), nil)
 	closeIfOpen(t, db)
 	if err != s.Seal() {
-		t.Errorf("Open = %v, want Seal's error", err)
+		t.Errorf("Create = %v, want Seal's error", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {
-		t.Errorf("an Open refused for its schema left %v", entries)
+		t.Errorf("a Create refused for its schema left %v", entries)
 	}
 }
 
@@ -57,38 +76,87 @@ func wantNoDataFile(t *testing.T, path string) {
 	}
 }
 
-// wantBirthRecords opens path and requires the stored description of every
-// table to be the schema's.
+// wantBirthRecords opens path and requires the schema's declarations.
 func wantBirthRecords(t *testing.T, path string) {
 	t.Helper()
 	s := storeSchema(t)
+	want, err := s.Declarations()
+	if err != nil {
+		t.Fatal(err)
+	}
 	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
 	if err != nil {
 		t.Fatalf("Open of the created store: %v", err)
 	}
 	defer closeDB(t, db)
-	view(t, db, func(r *bolttable.ReadTx) { wantForms(t, r, s) })
-}
-
-// wantForms requires the description of every table stored in r's file to
-// be the one s declares.
-func wantForms(t *testing.T, r *bolttable.ReadTx, s *bolttable.Schema) {
-	t.Helper()
-	if got, want := bolttable.StoredForms(r), bolttable.DeclaredForms(s); !maps.Equal(got, want) {
-		t.Errorf("the stored tables are %v, want %v", got, want)
+	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		got, err := r.Declarations()
+		if err == nil && !slices.Equal(got, want) {
+			t.Errorf("Declarations = %v, want %v", got, want)
+		}
+		return err
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 
-func TestNewStoreBirth(t *testing.T) {
-	t.Run("a bucket the engine says is there", func(t *testing.T) {
+func TestCreateInit(t *testing.T) {
+	t.Run("an init error", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
-		defer bolttable.SetBucketFault(bolterrors.ErrBucketExists)()
-		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		appErr := errors.New("app")
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { return appErr })
 		closeIfOpen(t, db)
-		if !errors.Is(err, bolttable.ErrInternal) {
-			t.Errorf("Open = %v, want ErrInternal", err)
+		if err != appErr {
+			t.Errorf("Create = %v, want init's error as is", err)
 		}
 		wantNoDataFile(t, path)
+		if w := workEntries(t, path); len(w) != 0 {
+			t.Errorf("work/ holds %v", w)
+		}
+	})
+	t.Run("an init panic", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(*bolttable.Tx) error { panic("boom") })
+		closeIfOpen(t, db)
+		ce, ok := errors.AsType[*bolttable.CallbackError](err)
+		if !ok || ce.Kind != bolttable.CallbackCreate {
+			t.Fatalf("Create = %v, want a *CallbackError of kind create", err)
+		}
+		pe, ok := errors.AsType[*bolttable.PanicError](err)
+		if !ok || pe.Value != "boom" || pe.Trace == "" {
+			t.Fatalf("Create = %v, want a *PanicError holding the value and a trace", err)
+		}
+		if first, _, _ := strings.Cut(pe.Trace, "\n"); !strings.Contains(first, "TestCreateInit") || strings.HasPrefix(first, "runtime.") {
+			t.Errorf("Trace's first frame is %q, want the init function", first)
+		}
+		wantNoDataFile(t, path)
+		if w := workEntries(t, path); len(w) != 0 {
+			t.Errorf("work/ holds %v", w)
+		}
+	})
+	t.Run("a fault after the birth commit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		injected := errors.New("stopped before the link")
+		restore := bolttable.SetOpenStepHook(func(step string) error {
+			if step == "birth" {
+				return injected
+			}
+			return nil
+		})
+		t.Cleanup(restore)
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		restore()
+		closeIfOpen(t, db)
+		if !errors.Is(err, injected) {
+			t.Fatalf("Create = %v, want the injected fault", err)
+		}
+		wantNoDataFile(t, path)
+		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatalf("the next Create: %v", err)
+		}
+		closeDB(t, db)
 	})
 	t.Run("a rollback that panics after a failed birth commit", func(t *testing.T) {
 		var failed error = syscall.EIO
@@ -120,30 +188,92 @@ func TestNewStoreBirth(t *testing.T) {
 				}
 				done := make(chan created, 1)
 				go func() {
-					db, err := createStore(t.Context(), path, s, storeOptions(), nil)
+					db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
 					done <- created{db, err}
 				}()
-				got := await(t, done, "Open's answer after closing an engine whose rollback panicked")
+				got := await(t, done, "Create's answer after closing an engine whose rollback panicked")
 				restore()
 				closeIfOpen(t, got.db)
-				if vs := panicValues(got.err); !slices.Equal(vs, c.panics) {
-					t.Errorf("Open = %v with panics %v, want %v", got.err, vs, c.panics)
-				}
-				for _, is := range c.is {
-					if !errors.Is(got.err, is) {
-						t.Errorf("Open = %v, want it to match %v", got.err, is)
-					}
-				}
+				wantPanicked(t, "Create", got.err, c.is, c.panics)
 				if _, err := engineFile.Stat(); !errors.Is(err, os.ErrClosed) {
-					t.Errorf("the engine's descriptor after the failed Open: Stat = %v, want it closed", err)
+					t.Errorf("the engine's descriptor after the failed Create: Stat = %v, want it closed", err)
 				}
 				wantNoDataFile(t, path)
-				db, err := createStore(t.Context(), path, s, storeOptions(), nil)
+				db, err := bolttable.Create(t.Context(), path, s, storeOptions(), nil)
 				if err != nil {
-					t.Fatalf("the next Open, which needs the lease released: %v", err)
+					t.Fatalf("the next Create, which needs the lease released: %v", err)
 				}
 				closeDB(t, db)
 			})
+		}
+	})
+	t.Run("init reads the birth records", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s := storeSchema(t)
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), func(tx *bolttable.Tx) error {
+			got, err := tx.Read().Declarations()
+			want, _ := s.Declarations()
+			if err == nil && !slices.Equal(got, want) {
+				t.Errorf("init's Declarations = %v, want %v", got, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+		wantBirthRecords(t, path)
+	})
+	t.Run("a row init wrote reads after a later Open", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s, users := storeTables(t)
+		db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeDB(t, db)
+		wantInitRow(t, path)
+	})
+	t.Run("the birth commit runs BeforeCommit and delivers nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		s, users := storeTables(t)
+		var before, delivered atomic.Int64
+		o := storeOptions()
+		o.BeforeCommit = func(_ *bolttable.Tx, p *bolttable.Pending) ([]bolttable.Subject, error) {
+			before.Add(1)
+			return p.Touched, nil
+		}
+		o.OnCommit = func(context.Context, bolttable.Change) { delivered.Add(1) }
+		db, err := bolttable.Create(t.Context(), path, s, o, writeInitRow(users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		view(t, db, func(r *bolttable.ReadTx) {
+			if head, _, revs, err := bolttable.LogRevisions(r); err != nil || head != 1 || !slices.Equal(revs, []uint64{1}) {
+				t.Errorf("head %d, log %v (%v), want the birth's row logged at revision 1", head, revs, err)
+			}
+		})
+		closeDB(t, db)
+		if before.Load() != 1 || delivered.Load() != 0 {
+			t.Errorf("BeforeCommit ran %d times and OnCommit %d, want once and never", before.Load(), delivered.Load())
+		}
+		wantInitRow(t, path)
+	})
+	t.Run("an AfterCommit in init", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		var ran atomic.Bool
+		var answered error
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), func(tx *bolttable.Tx) error {
+			answered = tx.AfterCommit(func(context.Context) { ran.Store(true) })
+			return answered
+		})
+		closeIfOpen(t, db)
+		if !errors.Is(answered, bolttable.ErrMisuse) || err != answered {
+			t.Errorf("AfterCommit in init = %v and Create = %v, want ErrMisuse answered by Create", answered, err)
+		}
+		wantNoDataFile(t, path)
+		if ran.Load() {
+			t.Error("init's AfterCommit function ran")
 		}
 	})
 }
@@ -158,6 +288,31 @@ func storeTables(t testing.TB) (*bolttable.Schema, *bolttable.Table[uint64, row]
 	return s, users
 }
 
+// writeInitRow is a Create init that writes users' row 1.
+func writeInitRow(users *bolttable.Table[uint64, row]) func(*bolttable.Tx) error {
+	return func(tx *bolttable.Tx) error { return users.Put(tx, 1, &row{N: 41}) }
+}
+
+// wantInitRow opens path and requires the row writeInitRow wrote.
+func wantInitRow(t *testing.T, path string) {
+	t.Helper()
+	s, users := storeTables(t)
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	if err != nil {
+		t.Fatalf("Open of the created store: %v", err)
+	}
+	defer closeDB(t, db)
+	var got row
+	var found bool
+	err = db.View(t.Context(), func(r *bolttable.ReadTx) (err error) {
+		got, found, err = users.Get(r, 1)
+		return err
+	})
+	if err != nil || !found || got.N != 41 {
+		t.Errorf("Get of init's row = %+v, %v, %v, want {N:41}", got, found, err)
+	}
+}
+
 func TestNewStoreAppearsWhole(t *testing.T) {
 	steps := openSteps[1].steps
 	linked := slices.Index(steps, "link")
@@ -165,10 +320,11 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 		t.Run("a fault after "+step, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "x.db")
 			failAt(t, step, errors.New("injected"))
-			db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
+			s, users := storeTables(t)
+			db, err := bolttable.Create(t.Context(), path, s, storeOptions(), writeInitRow(users))
 			closeIfOpen(t, db)
 			if err == nil {
-				t.Fatal("Open answered nil")
+				t.Fatal("Create answered nil")
 			}
 			bolttable.SetOpenStepHook(nil)
 			if i < linked {
@@ -176,8 +332,11 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 				return
 			}
 			wantBirthRecords(t, path)
+			wantInitRow(t, path)
 			var st syscall.Stat_t
-			noErr(t, syscall.Stat(path, &st))
+			if err := syscall.Stat(path, &st); err != nil {
+				t.Fatal(err)
+			}
 			if st.Nlink != 1 {
 				t.Errorf("the data file has %d links after the next open, want 1", st.Nlink)
 			}
@@ -186,19 +345,102 @@ func TestNewStoreAppearsWhole(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a zero-length file at the path", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "x.db")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		closeIfOpen(t, db)
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("Open = %v, want ErrInvalidFile", err)
+		}
+		db, err = bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		closeIfOpen(t, db)
+		fileErr(t, err, bolttable.FileData, "")
+		if !errors.Is(err, fs.ErrExist) {
+			t.Errorf("Create = %v, want fs.ErrExist", err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
+			t.Errorf("the zero-length file is now %v (%v)", fi, err)
+		}
+	})
 }
 
 func TestNewStoreNameIsDurable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "x.db")
-	s := recordSyncs(t)
-	linkedAt := -1
-	t.Cleanup(bolttable.SetPublishHook(func(to string) {
-		if to == "x.db" {
-			linkedAt = len(s.synced())
+	t.Run("the parent is synced after the link", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "x.db")
+		s := recordSyncs(t)
+		linkedAt := -1
+		t.Cleanup(bolttable.SetPublishHook(func(to string) {
+			if to == "x.db" {
+				linkedAt = len(s.synced())
+			}
+		}))
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}))
-	openStore(t, path)
-	if synced := s.synced(); linkedAt < 0 || !slices.Contains(synced[linkedAt:], filepath.Dir(path)) {
-		t.Errorf("syncs %v, link after %d: want the parent synced after the link", synced, linkedAt)
+		synced := s.synced()
+		closeDB(t, db)
+		if linkedAt < 0 || !slices.Contains(synced[linkedAt:], dir) {
+			t.Errorf("syncs %v, link after %d: want the parent synced after the link", synced, linkedAt)
+		}
+	})
+	t.Run("a failed parent sync", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "x.db")
+		s := recordSyncs(t)
+		var cause error = syscall.EIO
+		restore := bolttable.SetPublishHook(func(to string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.fail[dir] = cause
+		})
+		t.Cleanup(restore)
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		restore()
+		closeIfOpen(t, db)
+		fileErr(t, err, bolttable.FileSync, "")
+		if !errors.Is(err, cause) {
+			t.Errorf("err = %v, want the sync's cause", err)
+		}
+		s.mu.Lock()
+		delete(s.fail, dir)
+		before := len(s.dirs)
+		s.mu.Unlock()
+		wantBirthRecords(t, path)
+		if !slices.Contains(s.synced()[before:], dir) {
+			t.Error("the next Open did not sync the parent")
+		}
+	})
+	t.Run("Open syncs the parent", func(t *testing.T) {
+		path := newStore(t)
+		s := recordSyncs(t)
+		openStore(t, path)
+		if !slices.Contains(s.synced(), filepath.Dir(path)) {
+			t.Errorf("syncs %v, want the parent", s.synced())
+		}
+	})
+}
+
+// wantPanicked requires err to match every error in is and to hold the
+// *bolttable.PanicError values panics, in tree order.
+func wantPanicked(t *testing.T, call string, err error, is []error, panics []any) {
+	t.Helper()
+	var got []any
+	eachInTree(err, func(e error) {
+		if pe, ok := e.(*bolttable.PanicError); ok {
+			got = append(got, pe.Value)
+		}
+	})
+	if !slices.Equal(got, panics) {
+		t.Errorf("%s = %v with panics %v, want %v", call, err, got, panics)
+	}
+	for _, want := range is {
+		if !errors.Is(err, want) {
+			t.Errorf("%s = %v, want it to match %v", call, err, want)
+		}
 	}
 }

@@ -2,12 +2,10 @@ package bolttable_test
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +27,9 @@ func checkFile(t *testing.T, b []byte) error {
 	}
 	defer func() { _ = f.Close() }()
 	_, cerr := bolttable.CheckPages(f, int64(len(b)))
-	wantBytes(t, path, b)
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, b) {
+		t.Errorf("the file changed under the check (%v)", err)
+	}
 	return cerr
 }
 
@@ -55,6 +55,57 @@ func refusedNaming(t *testing.T, err error, check string) {
 }
 
 const overlapsReserved = "reachable page overlaps a meta or freelist page"
+
+func TestWalkRefusesFreelistOverlap(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		build func() *craft
+		check string
+	}{
+		{"a leaf overflow span covering the freelist page", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 2, freelist: 3, pgid: 4}
+			c.leaf(2, 1, elem{key: []byte("k"), value: []byte("v")})
+			c.freelistPage(3, 0)
+			return c
+		}, overlapsReserved},
+		{"a branch child on the freelist's overflow page", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 4, freelist: 2, pgid: 6}
+			c.freelistPage(2, 1)
+			c.branch(4, child{[]byte("a"), 5}, child{[]byte("m"), 3})
+			c.leaf(5, 0, elem{key: []byte("a"), value: []byte("v")})
+			return c
+		}, overlapsReserved},
+		{"a branch child on meta page 1", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 4, freelist: 2, pgid: 6}
+			c.freelistPage(2, 0)
+			c.branch(4, child{[]byte("a"), 5}, child{[]byte("m"), 1})
+			c.leaf(5, 0, elem{key: []byte("a"), value: []byte("v")})
+			return c
+		}, overlapsReserved},
+		{"a freelist span reaching the high-water mark", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 2, freelist: 3, pgid: 4}
+			c.leaf(2, 0)
+			c.freelistPage(3, 1)
+			return c
+		}, "freelist check"},
+	} {
+		t.Run(c.name, func(t *testing.T) { refusedNaming(t, checkFile(t, c.build().bytes()), c.check) })
+	}
+}
+
+func TestWalkChecksPageIdentity(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		page uint64
+	}{{"freelist header", 2}, {"leaf header", 3}} {
+		t.Run(c.name, func(t *testing.T) {
+			cr := baseCraft()
+			cr.leaf(3, 0, elem{key: []byte("k"), value: []byte("v")})
+			le.PutUint64(cr.pages[c.page], 9)
+			refusedNaming(t, checkFile(t, cr.bytes()), "page id")
+		})
+	}
+}
 
 // smallPages is a valid file of pgid 512-byte pages, a size bbolt opens
 // only when the file holds the 4 KiB it reads for the first meta page.
@@ -235,6 +286,9 @@ func TestPageReadFailureRefuses(t *testing.T) {
 			if !errors.Is(err, syscall.EIO) {
 				t.Errorf("err = %v, want the read's EIO", err)
 			}
+			if _, ok := errors.AsType[*fs.PathError](err); ok || strings.Contains(fmt.Sprintf("%+v", err), path) {
+				t.Errorf("err = %+v, want the errno without the read's path", err)
+			}
 		})
 	}
 }
@@ -246,6 +300,117 @@ func rechecksum(m []byte) {
 	le.PutUint64(m[56:], h.Sum64())
 }
 
+func TestWalkRefusals(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		build func() *craft
+		check string
+	}{
+		{"a page reached twice", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
+			c.freelistPage(2, 0)
+			c.branch(3, child{[]byte("a"), 4}, child{[]byte("m"), 4})
+			c.leaf(4, 0, elem{key: []byte("a"), value: []byte("v")})
+			return c
+		}, "page reached twice"},
+		{"a branch that reaches itself", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
+			c.freelistPage(2, 0)
+			c.branch(3, child{[]byte("a"), 3})
+			return c
+		}, "page reached twice"},
+		{"a child at the high-water mark", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
+			c.freelistPage(2, 0)
+			c.branch(3, child{[]byte("a"), 4})
+			return c
+		}, "page past the high-water mark"},
+		{"an overflow span reaching the high-water mark", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
+			c.freelistPage(2, 0)
+			c.leaf(3, 1, elem{key: []byte("a"), value: []byte("v")})
+			c.pages[3] = c.pages[3][:craftPageSize]
+			return c
+		}, "page past the high-water mark"},
+		{"a root on a page of another type", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
+			c.freelistPage(2, 0)
+			c.page(3, metaFlag, 0, 0)
+			return c
+		}, "page type"},
+		{"an element count past its page", func() *craft {
+			c := baseCraft()
+			c.page(3, leafFlag, 300, 0)
+			return c
+		}, "element past its page"},
+		{"a branch with no elements", func() *craft {
+			c := baseCraft()
+			c.page(3, branchFlag, 0, 0)
+			return c
+		}, "element past its page"},
+		{"a key past its page", func() *craft {
+			c := baseCraft()
+			c.leaf(3, 0, elem{key: []byte("a"), value: []byte("v")})
+			le.PutUint32(c.pages[3][16+8:], craftPageSize)
+			return c
+		}, "element past its page"},
+		{"a branch key past its page", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
+			c.freelistPage(2, 0)
+			c.branch(3, child{[]byte("a"), 4})
+			c.leaf(4, 0)
+			le.PutUint32(c.pages[3][16:], craftPageSize)
+			return c
+		}, "element past its page"},
+		{"a sub-bucket value shorter than its header", func() *craft {
+			c := baseCraft()
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: []byte{1, 2, 3}})
+			return c
+		}, "element past its page"},
+		{"an inline page whose elements pass its value", func() *craft {
+			c := baseCraft()
+			v := bucketValue(0, elem{key: []byte("k"), value: []byte("v")})
+			le.PutUint16(v[16+10:], 9)
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
+			return c
+		}, "element past its page"},
+		{"an inline page of another type", func() *craft {
+			c := baseCraft()
+			v := bucketValue(0, elem{key: []byte("k"), value: []byte("v")})
+			le.PutUint16(v[16+8:], branchFlag)
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
+			return c
+		}, "page type"},
+		{"an inline page with a duplicate key", func() *craft {
+			c := baseCraft()
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
+				elem{key: []byte("k"), value: []byte("1")}, elem{key: []byte("k"), value: []byte("2")})})
+			return c
+		}, "key order"},
+		{"an inline page with keys out of order", func() *craft {
+			c := baseCraft()
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
+				elem{key: []byte("b"), value: []byte("1")}, elem{key: []byte("a"), value: []byte("2")})})
+			return c
+		}, "key order"},
+		{"a sub-bucket root in the freelist", func() *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
+			c.freelistPage(2, 0, 4)
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(4)})
+			c.leaf(4, 0)
+			return c
+		}, "freelist overlaps reachable page"},
+		{"a bucket nested in an inline page reaching a reserved page", func() *craft {
+			c := baseCraft()
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
+				elem{bucket: true, key: []byte("inner"), value: bucketValue(2)})})
+			return c
+		}, overlapsReserved},
+	} {
+		t.Run(c.name, func(t *testing.T) { refusedNaming(t, checkFile(t, c.build().bytes()), c.check) })
+	}
+}
+
 // engineFile builds a bbolt file with fill and answers its bytes.
 func engineFile(t testing.TB, fill func(tx *bbolt.Tx) error) []byte {
 	t.Helper()
@@ -255,10 +420,17 @@ func engineFile(t testing.TB, fill func(tx *bbolt.Tx) error) []byte {
 		t.Fatal(err)
 	}
 	if fill != nil {
-		noErr(t, db.Update(fill))
+		if err := db.Update(fill); err != nil {
+			t.Fatal(err)
+		}
 	}
-	noErr(t, db.Close())
-	b := fileBytes(t, path)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return b
 }
 
@@ -297,7 +469,9 @@ func manyLevels(tx *bbolt.Tx) error {
 
 func TestWalkAcceptsEngineFiles(t *testing.T) {
 	t.Run("a new file", func(t *testing.T) {
-		noErr(t, checkFile(t, engineFile(t, nil)))
+		if err := checkFile(t, engineFile(t, nil)); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("a multi-level file with sub-buckets, overflow values and free pages", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
@@ -305,7 +479,9 @@ func TestWalkAcceptsEngineFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		noErr(t, db.Update(manyLevels))
+		if err := db.Update(manyLevels); err != nil {
+			t.Fatal(err)
+		}
 		err = db.Update(func(tx *bbolt.Tx) error {
 			b := tx.Bucket([]byte("app"))
 			for i := 0; i < 5000; i += 3 {
@@ -318,9 +494,16 @@ func TestWalkAcceptsEngineFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		noErr(t, db.Close())
-		b := fileBytes(t, path)
-		noErr(t, checkFile(t, b))
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkFile(t, b); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("a crafted file the engine reads", func(t *testing.T) {
 		c := baseCraft()
@@ -328,7 +511,9 @@ func TestWalkAcceptsEngineFiles(t *testing.T) {
 		c.leaf(3, 0, elem{key: []byte("a"), value: []byte("1")}, elem{bucket: true, key: []byte("b"), value: bucketValue(4)})
 		c.leaf(4, 0, elem{key: []byte("in"), value: []byte("2")})
 		b := c.bytes()
-		noErr(t, checkFile(t, b))
+		if err := checkFile(t, b); err != nil {
+			t.Fatal(err)
+		}
 		db, err := bbolt.Open(writeCraft(t, b), 0o600, &bbolt.Options{ReadOnly: true})
 		if err != nil {
 			t.Fatal(err)
@@ -410,227 +595,5 @@ func TestLayoutReadThroughCheckedPages(t *testing.T) {
 				t.Errorf("ReadLayout = %x, %v, want %x, %v", got, ok, layout, c.found)
 			}
 		})
-	}
-}
-
-// craftCases are more files the page checks refuse, which every open meets
-// too.
-var craftCases = []struct {
-	name  string
-	build func() *craft
-	check string
-}{
-	{"a leaf overflow span covering the freelist page", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 2, freelist: 3, pgid: 4}
-		c.leaf(2, 1, elem{key: []byte("k"), value: []byte("v")})
-		c.freelistPage(3, 0)
-		return c
-	}, overlapsReserved},
-	{"a branch child on the freelist's overflow page", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 4, freelist: 2, pgid: 6}
-		c.freelistPage(2, 1)
-		c.branch(4, child{[]byte("a"), 5}, child{[]byte("m"), 3})
-		c.leaf(5, 0, elem{key: []byte("a"), value: []byte("v")})
-		return c
-	}, overlapsReserved},
-	{"a branch child on meta page 1", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 4, freelist: 2, pgid: 6}
-		c.freelistPage(2, 0)
-		c.branch(4, child{[]byte("a"), 5}, child{[]byte("m"), 1})
-		c.leaf(5, 0, elem{key: []byte("a"), value: []byte("v")})
-		return c
-	}, overlapsReserved},
-	{"a freelist span reaching the high-water mark", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 2, freelist: 3, pgid: 4}
-		c.leaf(2, 0)
-		c.freelistPage(3, 1)
-		return c
-	}, "freelist check"},
-	{"a page reached twice", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
-		c.freelistPage(2, 0)
-		c.branch(3, child{[]byte("a"), 4}, child{[]byte("m"), 4})
-		c.leaf(4, 0, elem{key: []byte("a"), value: []byte("v")})
-		return c
-	}, "page reached twice"},
-	{"a branch that reaches itself", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
-		c.freelistPage(2, 0)
-		c.branch(3, child{[]byte("a"), 3})
-		return c
-	}, "page reached twice"},
-	{"a child at the high-water mark", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
-		c.freelistPage(2, 0)
-		c.branch(3, child{[]byte("a"), 4})
-		return c
-	}, "page past the high-water mark"},
-	{"an overflow span reaching the high-water mark", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
-		c.freelistPage(2, 0)
-		c.leaf(3, 1, elem{key: []byte("a"), value: []byte("v")})
-		c.pages[3] = c.pages[3][:craftPageSize]
-		return c
-	}, "page past the high-water mark"},
-	{"a root on a page of another type", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 4}
-		c.freelistPage(2, 0)
-		c.page(3, metaFlag, 0, 0)
-		return c
-	}, "page type"},
-	{"an element count past its page", func() *craft {
-		c := baseCraft()
-		c.page(3, leafFlag, 300, 0)
-		return c
-	}, "element past its page"},
-	{"a branch with no elements", func() *craft {
-		c := baseCraft()
-		c.page(3, branchFlag, 0, 0)
-		return c
-	}, "element past its page"},
-	{"a key past its page", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{key: []byte("a"), value: []byte("v")})
-		le.PutUint32(c.pages[3][16+8:], craftPageSize)
-		return c
-	}, "element past its page"},
-	{"a branch key past its page", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
-		c.freelistPage(2, 0)
-		c.branch(3, child{[]byte("a"), 4})
-		c.leaf(4, 0)
-		le.PutUint32(c.pages[3][16:], craftPageSize)
-		return c
-	}, "element past its page"},
-	{"a sub-bucket value shorter than its header", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: []byte{1, 2, 3}})
-		return c
-	}, "element past its page"},
-	{"an inline page whose elements pass its value", func() *craft {
-		c := baseCraft()
-		v := bucketValue(0, elem{key: []byte("k"), value: []byte("v")})
-		le.PutUint16(v[16+10:], 9)
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
-		return c
-	}, "element past its page"},
-	{"an inline page of another type", func() *craft {
-		c := baseCraft()
-		v := bucketValue(0, elem{key: []byte("k"), value: []byte("v")})
-		le.PutUint16(v[16+8:], branchFlag)
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
-		return c
-	}, "page type"},
-	{"a sub-bucket root in the freelist", func() *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
-		c.freelistPage(2, 0, 4)
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(4)})
-		c.leaf(4, 0)
-		return c
-	}, "freelist overlaps reachable page"},
-	{"a bucket nested in an inline page reaching a reserved page", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0,
-			elem{bucket: true, key: []byte("inner"), value: bucketValue(2)})})
-		return c
-	}, overlapsReserved},
-	{"a freelist page with another page's number", func() *craft {
-		c := baseCraft()
-		le.PutUint64(c.pages[2], 9)
-		return c
-	}, "page id"},
-	{"a leaf page with another page's number", func() *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{key: []byte("k"), value: []byte("v")})
-		le.PutUint64(c.pages[3], 9)
-		return c
-	}, "page id"},
-}
-
-func init() {
-	for _, c := range craftCases {
-		pageCheckCases = append(pageCheckCases, pageCheckCase{name: c.name, bytes: func() []byte { return c.build().bytes() }, check: c.check})
-	}
-}
-
-// TestKeysOutOfOrderAreNoted: keys that do not rise within a page, or leave
-// the bounds their branch page gives them, are noted and no refusal.
-func TestKeysOutOfOrderAreNoted(t *testing.T) {
-	leaf := func(keys ...string) (e []elem) {
-		for _, k := range keys {
-			e = append(e, elem{key: []byte(k), value: []byte("v")})
-		}
-		return e
-	}
-	inline := func(keys ...string) *craft {
-		c := baseCraft()
-		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: bucketValue(0, leaf(keys...)...)})
-		return c
-	}
-	tree := func(second string, one, two []elem) *craft {
-		c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 6}
-		c.freelistPage(2, 0)
-		c.branch(3, child{[]byte("b"), 4}, child{[]byte(second), 5})
-		c.leaf(4, 0, one...)
-		c.leaf(5, 0, two...)
-		return c
-	}
-	for _, c := range []struct {
-		name string
-		c    *craft
-		want bool
-	}{
-		{"an inline page in order", inline("a", "b"), false},
-		{"an inline page with a key twice", inline("k", "k"), true},
-		{"an inline page out of order", inline("b", "a"), true},
-		{"a tree in order", tree("m", leaf("b", "c"), leaf("m", "n")), false},
-		{"a page that begins above its branch key", tree("m", leaf("c"), leaf("n")), false},
-		{"a page that begins below its branch key", tree("m", leaf("a", "c"), leaf("m")), true},
-		{"a page that reaches the next one's key", tree("m", leaf("b", "m"), leaf("m")), true},
-		{"a branch page out of order", tree("a", leaf("b"), leaf("m")), true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			b := c.c.bytes()
-			if got, err := bolttable.Disorder(bytes.NewReader(b), int64(len(b))); err != nil || got != c.want {
-				t.Errorf("disorder = %v, %v; want %v", got, err, c.want)
-			}
-		})
-	}
-}
-
-// TestRealFilesAreInOrder: whatever is put and deleted, no file the engine
-// writes is taken for one out of order.
-func TestRealFilesAreInOrder(t *testing.T) {
-	r := rand.New(rand.NewPCG(1, 1))
-	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := bbolt.Open(path, 0o600, &bbolt.Options{NoSync: true})
-	noErr(t, err)
-	defer func() { _ = db.Close() }()
-	for round := range 120 {
-		noErr(t, db.Update(func(tx *bbolt.Tx) error {
-			b, err := tx.CreateBucketIfNotExists([]byte{'a' + byte(r.IntN(3))})
-			if err != nil {
-				return err
-			}
-			for range r.IntN(600) {
-				k := binary.BigEndian.AppendUint64(nil, uint64(r.IntN(5000)))
-				if r.IntN(5) == 0 {
-					k = append(k, make([]byte, r.IntN(900))...)
-				}
-				if r.IntN(100) < 30+round%60 {
-					err = b.Delete(k)
-				} else {
-					err = b.Put(k, make([]byte, r.IntN(300)))
-				}
-				if err != nil {
-					return err
-				}
-			}
-			return nil
-		}))
-		b := fileBytes(t, path)
-		if got, err := bolttable.Disorder(bytes.NewReader(b), int64(len(b))); err != nil || got {
-			t.Fatalf("round %d: disorder = %v, %v", round, got, err)
-		}
 	}
 }

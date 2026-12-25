@@ -11,9 +11,10 @@ import (
 // ending in the writer wait, or after fn and before the commit, rolls back
 // and answers ctx.Err(); the commit never reads ctx. A poisoned Tx rolls back
 // with the fault, fn's error matching it, or both joined. Else: fn's error,
-// ErrCommit, ErrCommitUnknown, a fenced open's ErrWriteFenced, or at once
-// ErrClosed or ErrMisuse (a nil fn, an Update inside a transaction of the same
-// store, or of a second one out of the order of their paths). A panicking engine rollback joins its *PanicError; a panic in fn propagates.
+// ErrCommit, ErrCommitUnknown, a fenced open's *WriteFenceError, or at once
+// ErrClosed, ErrMisuse (a nil fn, a Batch member's ctx on another file) or
+// ErrReentrant (a nesting its doc lists), all WriteOutcome's outcomes. A
+// panicking engine rollback joins its *PanicError; a panic in fn propagates.
 func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	c, err := db.admitWrite(ctx, "Update", fn)
 	if err != nil {
@@ -34,10 +35,17 @@ func (db *DB) admitWrite(ctx context.Context, call string, fn func(*Tx) error) (
 	if err := db.refuseNested(ctx, call, true); err != nil {
 		return nil, err
 	}
+	if db.pin.isReleased() {
+		return nil, closedError(db.name)
+	}
 	if f := db.fenced(); f != nil {
 		return nil, f.refuse(ctx)
 	}
-	c, ok := db.admit(call)
+	kind := HolderUpdate
+	if call == "Batch" {
+		kind = HolderBatch
+	}
+	c, ok := db.admit(ctx, kind, db.pin)
 	if !ok {
 		return nil, closedError(db.name)
 	}
@@ -52,6 +60,7 @@ type writer struct {
 	tail    <-chan struct{} // closed once the chain's last delivery has finished; written under the writer
 	forming *group
 	logger  *slog.Logger
+	last    lastStamp
 	groupMu sync.Mutex
 }
 
@@ -124,9 +133,9 @@ func (db *DB) update(ctx context.Context, fn func(*Tx) error, batch bool) (err e
 	return err
 }
 
-// runUpdate runs fn in a Tx over p, ends the Tx, then asks the commit
-// fault, so a call a leaked goroutine still had in progress has finished, its
-// fault and changes part of the run; a run
+// runUpdate runs fn in a Tx over p, ends the Tx, then runs its finish
+// step and the commit fault, so a call a leaked goroutine still had in
+// progress has finished, its fault and subjects part of the run; a run
 // that succeeded joins p's runs.
 func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, batch bool) error {
 	t := db.newRun(ctx, p, batch)
@@ -134,7 +143,7 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 	err := fn(t)
 	t.read.end()
 	if err == nil && t.fault == nil && ctx.Err() == nil {
-		err = db.commitFault(ctx)
+		err = db.finishRun(ctx, t)
 	}
 	if err = t.answer(err); err == nil {
 		p.runs = append(p.runs, t)
@@ -142,15 +151,22 @@ func (db *DB) runUpdate(ctx context.Context, p *physical, fn func(*Tx) error, ba
 	return err
 }
 
-// commitFault is Faults.Commit asked with a run's ctx: its error fails the
-// run as ErrCommit, kept for DB.Err.
-func (db *DB) commitFault(ctx context.Context) error {
+// finishRun is a run's finish step, then Faults.Commit asked with the
+// call's ctx: its error fails the run as ErrCommit, a storage failure of
+// the open's write health.
+func (db *DB) finishRun(ctx context.Context, t *Tx) error {
+	if err := t.finish(db.hooks.before); err != nil {
+		return err
+	}
+	if err := t.clearAcknowledged(); err != nil {
+		return err
+	}
 	if db.ws.faults.Commit == nil {
 		return nil
 	}
 	if ferr := db.ws.faults.Commit(ctx); ferr != nil {
 		err := fmt.Errorf("%w: a commit fault: %w", ErrCommit, ferr)
-		db.ws.failed.Store(&err)
+		db.ws.health.failed(err)
 		return err
 	}
 	return nil
@@ -159,7 +175,9 @@ func (db *DB) commitFault(ctx context.Context) error {
 // newRun is a run's Tx over p for the call whose context is ctx.
 func (db *DB) newRun(ctx context.Context, p *physical, batch bool) *Tx {
 	t := newTx(mark(ctx, marker{open: &db.handle, path: db.path, batch: batch}), p, db.schema)
-	t.read.fp, t.read.now = db.fp, db.clock()
-	t.run.caller = ctx
+	t.read.epoch, t.read.fp = db.epoch, db.fp
+	t.run.caller, t.run.removals = ctx, db.hooks.before != nil
+	t.read.damage = db.damage
+	t.read.data = db.data
 	return t
 }

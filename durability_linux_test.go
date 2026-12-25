@@ -54,8 +54,8 @@ func wantMetaRefusal(t *testing.T, err, cause error) {
 	if !errors.Is(err, bolttable.ErrCommit) || !errors.Is(err, cause) {
 		t.Errorf("err = %v, want ErrCommit and %v", err, cause)
 	}
-	if !strings.Contains(err.Error(), "the meta pages are not durable") {
-		t.Errorf("err = %v, want its text to name the durable-meta step", err)
+	if c, ok := bolttable.OutageClass(err); !ok || c != bolttable.ClassUnwritable {
+		t.Errorf("OutageClass = %q, %v, want unwritable", c, ok)
 	}
 }
 
@@ -69,7 +69,10 @@ func wantBytes(t *testing.T, path string, want []byte) {
 func TestDurableMetaStep(t *testing.T) {
 	t.Run("both meta pages written with their validated bytes, then one sync, before the engine", func(t *testing.T) {
 		path := newStore(t)
-		before := fileBytes(t, path)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		ps := pageSizeOf(before)
 		m := recordMetaStep(t, nil, nil)
 		closeDB(t, openStore(t, path))
@@ -92,20 +95,33 @@ func TestDurableMetaStep(t *testing.T) {
 	} {
 		t.Run(c.name+" refuses the open", func(t *testing.T) {
 			path := newStore(t)
-			before := fileBytes(t, path)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 			m := recordMetaStep(t, c.writeErr, c.syncErr)
 			db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 			closeIfOpen(t, db)
 			wantMetaRefusal(t, err, syscall.EIO)
+			_, pathErr := errors.AsType[*fs.PathError](err)
+			_, sysErr := errors.AsType[*os.SyscallError](err)
+			if pathErr || sysErr || strings.Contains(fmt.Sprintf("%v %+v", err, errors.Unwrap(err)), "s3cr3t") {
+				t.Errorf("err = %v reaches the failed call's path", err)
+			}
 			if slices.Contains(m.events, "handed") {
 				t.Error("the engine took the descriptor after the step failed")
 			}
 			wantBytes(t, path, before)
 		})
 	}
-	t.Run("an Open of a missing store and a Look write nothing", func(t *testing.T) {
+	t.Run("OpenReadOnly and Create write nothing", func(t *testing.T) {
 		m := recordMetaStep(t, nil, nil)
-		if _, err := bolttable.Look(t.Context(), newStore(t)); err != nil {
+		path := newStore(t)
+		db, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(closeContext(t)); err != nil {
 			t.Fatal(err)
 		}
 		if slices.ContainsFunc(m.events, func(e string) bool { return e != "handed" }) {
@@ -119,7 +135,9 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	db := openStore(t, path)
 	for _, k := range keys {
-		noErr(t, db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }))
+		if err := db.Update(t.Context(), func(tx *bolttable.Tx) error { return put(tx, k) }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	closeDB(t, db)
 }
@@ -128,7 +146,10 @@ func commitKeys(t *testing.T, path string, keys ...string) {
 // newer one for -1) and leaves its checksum as it was.
 func tearMeta(t *testing.T, path string, i int) {
 	t.Helper()
-	b := fileBytes(t, path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ps := pageSizeOf(b)
 	txid := func(i int64) int64 { return i*ps + 16 + 48 }
 	if i < 0 {
@@ -139,7 +160,9 @@ func tearMeta(t *testing.T, path string, i int) {
 	}
 	at := txid(int64(i))
 	binary.LittleEndian.PutUint64(b[at:], binary.LittleEndian.Uint64(b[at:])+2)
-	noErr(t, os.WriteFile(path, b, 0o600))
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTornMetaFallsBack(t *testing.T) {
@@ -147,8 +170,16 @@ func TestTornMetaFallsBack(t *testing.T) {
 		path := newStore(t)
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, -1)
-		if _, err := bolttable.Look(t.Context(), path); err != nil {
-			t.Errorf("Look: %v", err)
+		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.View(t.Context(), func(tx *bolttable.ReadTx) error { return earlierCommit(tx) })
+		if err != nil {
+			t.Errorf("OpenReadOnly: %v", err)
+		}
+		if err := r.Close(closeContext(t)); err != nil {
+			t.Fatal(err)
 		}
 		db := openStore(t, path)
 		if err := db.View(t.Context(), earlierCommit); err != nil {
@@ -160,14 +191,21 @@ func TestTornMetaFallsBack(t *testing.T) {
 		commitKeys(t, path, "a", "b")
 		tearMeta(t, path, 0)
 		tearMeta(t, path, 1)
-		before := fileBytes(t, path)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
 		if !errors.Is(err, bolttable.ErrInvalidFile) {
 			t.Errorf("Open = %v, want ErrInvalidFile", err)
 		}
-		if _, err := bolttable.Look(t.Context(), path); !errors.Is(err, bolttable.ErrInvalidFile) {
-			t.Errorf("Look = %v, want ErrInvalidFile", err)
+		r, err := bolttable.OpenReadOnly(t.Context(), path, storeSchema(t), bolttable.ReadOptions{})
+		if r != nil {
+			_ = r.Close(closeContext(t))
+		}
+		if !errors.Is(err, bolttable.ErrInvalidFile) {
+			t.Errorf("OpenReadOnly = %v, want ErrInvalidFile", err)
 		}
 		wantBytes(t, path, before)
 	})
@@ -216,25 +254,53 @@ func TestSyncFailureOutcomes(t *testing.T) {
 	t.Run("a new store's link", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "x.db")
 		stop := failAfter(t, filepath.Dir(path), exists(path))
-		db, err := createStore(t.Context(), path, storeSchema(t), storeOptions(), nil)
+		db, err := bolttable.Create(t.Context(), path, storeSchema(t), storeOptions(), nil)
 		closeIfOpen(t, db)
 		wantSyncErr(t, err, "")
 		stop()
-		wantBirthRecords(t, path)
+		readsDeclarations(t, path)
 	})
-	t.Run("an update's copy link", func(t *testing.T) {
-		path, rows := oldPeople(t, ownMail)
-		stop := failAfter(t, copiesOf(path), func() bool { return slices.Contains(numbered(t, copiesOf(path)), "old-1") })
-		p := newPeople(true)
-		db, err := p.open(t, path)
-		closeIfOpen(t, db)
+	t.Run("a copy's link", func(t *testing.T) {
+		path := newStore(t)
+		rawPut(t, path, "k", "v")
+		l := holdLock(t, path, nil)
+		failAfter(t, copiesOf(path), func() bool { return true })
+		_, err := l.TakeCopy(t.Context(), gen)
 		wantSyncErr(t, err, filepath.Join(".x.db.bolttable", "copies"))
+		readsKey(t, filepath.Join(copiesOf(path), "old-1-"+gen), "k", "v")
+	})
+	t.Run("the install mark's link", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path, nil)
+		priv := filepath.Dir(copiesOf(path))
+		stop := failAfter(t, priv, exists(filepath.Join(priv, "install.mark")))
+		wantSyncErr(t, l.MarkInstall([]byte("record")), ".x.db.bolttable")
 		stop()
-		wantUpdated(t, p, path, rows)
+		if rec, ok, err := l.InstallMark(); err != nil || !ok || string(rec) != "record" {
+			t.Errorf("InstallMark = %q, %v, %v, want the mark whole", rec, ok, err)
+		}
+	})
+	t.Run("the install mark's removal", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path, nil)
+		if err := l.MarkInstall([]byte("record")); err != nil {
+			t.Fatal(err)
+		}
+		priv := filepath.Dir(copiesOf(path))
+		mark := filepath.Join(priv, "install.mark")
+		stop := failAfter(t, priv, func() bool { return !exists(mark)() })
+		wantSyncErr(t, l.ClearInstall(), ".x.db.bolttable")
+		stop()
+		if _, ok, err := l.InstallMark(); ok || err != nil {
+			t.Errorf("InstallMark = %v, %v, want the mark gone", ok, err)
+		}
 	})
 	t.Run("a writable open's private directory", func(t *testing.T) {
 		path := newStore(t)
-		before := fileBytes(t, path)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		stop := failAfter(t, filepath.Dir(path), func() bool { return true })
 		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
 		closeIfOpen(t, db)
@@ -255,36 +321,53 @@ func TestSyncFailureOutcomes(t *testing.T) {
 		closeIfOpen(t, db)
 		wantSyncErr(t, err, "")
 	})
-	t.Run("an update's parent after its rename", func(t *testing.T) {
-		path, rows := oldPeople(t, ownMail)
-		before, err := os.Stat(path)
+	t.Run("the durable-meta step", func(t *testing.T) {
+		path := newStore(t)
+		before, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop := failAfter(t, filepath.Dir(path), func() bool { fi, err := os.Stat(path); return err == nil && !os.SameFile(fi, before) })
-		p := newPeople(true)
-		db, err := p.open(t, path)
+		restore := bolttable.SetDataSyncHook(func() error { return syscall.EIO })
+		t.Cleanup(restore)
+		db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+		restore()
 		closeIfOpen(t, db)
-		wantSyncErr(t, err, "")
-		if !errors.Is(err, bolttable.ErrUpgrade) {
-			t.Errorf("err = %v, want ErrUpgrade", err)
+		wantMetaRefusal(t, err, syscall.EIO)
+		if !strings.Contains(err.Error(), "the meta pages are not durable") {
+			t.Errorf("err = %v, want its text to name the durable-meta step", err)
 		}
-		stop()
-		wantUpdated(t, p, path, rows)
+		wantBytes(t, path, before)
+		closeDB(t, openStore(t, path))
+	})
+	t.Run("a replacement's parent", func(t *testing.T) {
+		path := newStore(t)
+		l := holdLock(t, path, nil)
+		name := stageStore(t, l, "new")
+		failAfter(t, filepath.Dir(path), func() bool { return !exists(name)() })
+		wantSyncErr(t, l.Install(filepath.Base(name)), "")
+		readsKey(t, path, "new", "staged")
 	})
 }
 
-// wantUpdated opens path under p and requires rows whole in the grown form
-// and one copy of the file from before.
-func wantUpdated(t *testing.T, p people, path string, rows map[uint64]person) {
+// readsDeclarations requires the store at path to open with the tests'
+// declarations.
+func readsDeclarations(t *testing.T, path string) {
 	t.Helper()
-	db, err := p.open(t, path)
+	db := openStore(t, path)
+	s := storeSchema(t)
+	want, err := s.Declarations()
 	if err != nil {
-		t.Fatalf("the next open: %v", err)
+		t.Fatal(err)
 	}
-	checkGrown(t, p, db, rows)
+	err = db.View(t.Context(), func(r *bolttable.ReadTx) error {
+		got, err := r.Declarations()
+		if err == nil && !slices.Equal(got, want) {
+			err = fmt.Errorf("Declarations = %v, want %v", got, want)
+		}
+		return err
+	})
+	if err != nil {
+		t.Error(err)
+	}
 	closeDB(t, db)
-	if n := copyNumbers(t, path); len(n) != 1 {
-		t.Errorf("copies %v, want one", n)
-	}
 }

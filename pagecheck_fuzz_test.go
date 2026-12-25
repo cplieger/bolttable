@@ -74,7 +74,9 @@ func fuzzFile(ps uint32, root, freelist, pgid uint64, flags, count uint16, overf
 func assertBoltWalks(t *testing.T, data []byte, synced bool) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.db")
-	noErr(t, os.WriteFile(path, data, 0o600))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if v := recover(); v != nil {

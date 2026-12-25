@@ -10,14 +10,15 @@ import (
 
 // Schema is the set of declarations one file is opened with, made by
 // NewSchema. Declarations are made on one goroutine before the first seal
-// (an open), and every later declaration answers
+// (Seal, Declarations or an open), and every later declaration answers
 // ErrMisuse. The first declaration refused before the seal is kept: every
-// later declaration and open answer its error. After sealing a Schema
+// later declaration, Seal and open answer its error. After sealing a Schema
 // is immutable and backs any number of opens at once; per-open state lives
 // on the DB.
 type Schema struct {
 	ids        map[string]string // every namespace and table ID, to the declaration holding it
 	nsNames    map[string]bool
+	prefixes   map[byte]*tableDef
 	sealErr    error
 	refused    error
 	name       string
@@ -40,7 +41,7 @@ func NewSchema(name string) (*Schema, error) {
 		return nil, fmt.Errorf("%w: schema name %q: %s", ErrMisuse, name, r)
 	}
 	return &Schema{
-		name: name, ids: map[string]string{}, nsNames: map[string]bool{},
+		name: name, ids: map[string]string{}, nsNames: map[string]bool{}, prefixes: map[byte]*tableDef{},
 	}, nil
 }
 
@@ -49,16 +50,11 @@ type NamespaceOptions struct {
 	// ID is the namespace's declaration ID (NewSchema gives the rules). It
 	// never changes; the name may.
 	ID string
-	// Clearable declares that the rows can be fetched again, or lost: when
-	// one of its tables is stored in a form this build cannot convert, the
-	// open empties the whole namespace and Report.ToFill names it until
-	// Tx.Filled. Without it, such an open is refused.
+	// Clearable declares the rows rebuildable or disposable: a format
+	// change of a table clears its group and cascade closure. The default,
+	// durable, refuses the open instead. Every table takes the namespace's
+	// kind, which is stored and compared at every open.
 	Clearable bool
-	// NotCopied keeps the records out of every copy, though an update keeps
-	// them, such as open tabs or a key that is better typed anew. After a
-	// restore the namespace is empty and Report.ToFill names it. A clearable
-	// namespace is never copied.
-	NotCopied bool
 }
 
 // Namespace is a group of tables stored in one top-level bucket named by
@@ -69,7 +65,6 @@ type Namespace struct {
 	id         string
 	name       string
 	clearable  bool
-	notCopied  bool
 }
 
 // Namespace declares a namespace. name follows the ID character rules, is
@@ -87,7 +82,7 @@ func (s *Schema) Namespace(name string, o NamespaceOptions) (*Namespace, error) 
 	if r := s.checkNamespace(name, o.ID); r != "" {
 		return nil, s.refuse(fmt.Errorf("%w: namespace %q (ID %q): %s", ErrMisuse, name, o.ID, r))
 	}
-	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, notCopied: o.NotCopied, tableNames: map[string]bool{}}
+	ns := &Namespace{schema: s, id: o.ID, name: name, clearable: o.Clearable, tableNames: map[string]bool{}}
 	s.namespaces = append(s.namespaces, ns)
 	s.nsNames[name] = true
 	s.ids[o.ID] = fmt.Sprintf("namespace %q", name)
@@ -159,11 +154,48 @@ func (s *Schema) idTaken(id string) string {
 	return ""
 }
 
-// seal seals s once and answers that result at every call: s's first
+// TableInfo describes one declared table of a schema.
+type TableInfo struct {
+	ID         string // its declaration ID
+	Name       string
+	Namespace  string // the namespace ID
+	ClearGroup string // empty when the table is its own group
+	Prefix     byte
+	Silent     bool
+	Clearable  bool // the namespace's kind
+	Sealed     bool // TableOptions.Sealed
+}
+
+// Tables answers every declared table of s in declaration order. Called
+// before Seal it answers the declarations so far and must run on the
+// declaring goroutine; after Seal the list is final and safe for
+// concurrent use.
+func (s *Schema) Tables() []TableInfo {
+	out := make([]TableInfo, len(s.tables))
+	for i, d := range s.tables {
+		out[i] = d.info()
+	}
+	return out
+}
+
+// Table answers t's description and true when t is declared in s, and
+// false for a table of another schema, under Tables' rules.
+func (s *Schema) Table(t TableRef) (TableInfo, bool) {
+	if t == nil {
+		return TableInfo{}, false
+	}
+	d := t.table()
+	if d == nil || d.ns.schema != s {
+		return TableInfo{}, false
+	}
+	return d.info(), true
+}
+
+// Seal seals s once and answers that result at every call: s's first
 // refused declaration, else ErrMisuse naming each rule the declarations
-// break together (steps, cascades) or a
+// break together (clear groups, cascades, removals, blob tables) or a
 // Schema not made by NewSchema, else nil.
-func (s *Schema) seal() error {
+func (s *Schema) Seal() error {
 	s.sealOnce.Do(func() {
 		s.sealed.Store(true)
 		if s.ids == nil {
@@ -175,9 +207,17 @@ func (s *Schema) seal() error {
 		}
 		var refusals []string
 		for _, d := range s.tables {
-			refusals = append(refusals, d.stepRefusals()...)
+			refusals = append(refusals, d.repeatedRemovals()...)
+			switch {
+			case d.clearGroup == "":
+			case checkID(d.clearGroup) != "":
+				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group name follows the declaration ID rules", d.id, d.clearGroup))
+			case !d.ns.clearable:
+				refusals = append(refusals, fmt.Sprintf("table %q: ClearGroup %q: a group holds only tables of clearable namespaces", d.id, d.clearGroup))
+			}
 		}
 		refusals = append(refusals, s.cascadeRefusals()...)
+		refusals = append(refusals, s.headerOnlyRefusals()...)
 		if len(refusals) > 0 {
 			s.sealErr = fmt.Errorf("%w: schema %q does not seal: %s", ErrMisuse, s.name, strings.Join(refusals, "; "))
 		}

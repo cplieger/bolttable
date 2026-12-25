@@ -1,43 +1,90 @@
 package bolttable
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 
 	"go.etcd.io/bbolt"
 )
 
-// birth is a new store's first transaction: the library bucket and its
-// records, and every declared table, empty.
-type birth struct {
-	schema *Schema
-	keyID  string
+// Create makes a new store at path under s, mode 0600, and opens it as
+// Open does. A data path that exists answers a *FileError (FileData)
+// wrapping fs.ErrExist, the file untouched. The store is built in work/
+// and linked whole; init, when not nil, runs in its birth transaction, so
+// the file appears only with init's rows. init's error is returned as is,
+// a poisoned Tx's answer as Update gives it, and its panic as a
+// *CallbackError of kind CallbackCreate, each linking nothing. A failure
+// after the link leaves a complete store for Open.
+func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+	o, err := admitOpen(s, &o)
+	if err != nil {
+		return nil, err
+	}
+	return openStore(ctx, path, s, &o, &birth{schema: s, init: init, before: o.BeforeCommit, keep: o.retention()}, openAs{})
 }
 
-// records writes the library bucket's records, then every table's description and buckets.
-func (b birth) records(tx *bbolt.Tx) error {
-	if err := newFingerprintKey(tx); err != nil {
+// birth is a new store's birth transaction: the library bucket and the
+// records it adds at creation, every declared namespace's manifest and
+// buckets, then init's rows.
+type birth struct {
+	schema *Schema
+	init   func(*Tx) error
+	before beforeCommitFunc
+	data   *dataFile      // the work/ file the birth writes
+	keep   uint64         // Options.retention, which the logged birth trims by
+	fp     fingerprintKey // the one records wrote
+}
+
+// write runs the birth of the store at path in tx, which the caller
+// commits or rolls back; init's Tx context is ctx with a marker of no open.
+func (b *birth) write(ctx context.Context, path string, tx *bbolt.Tx) error {
+	if err := guardFault("birth records", func() error { return b.records(tx) }); err != nil {
 		return err
 	}
+	if b.init == nil {
+		return nil
+	}
+	t := newTx(mark(ctx, marker{path: path}), &physical{tx: tx, keep: b.keep}, b.schema)
+	t.run.birth, t.run.removals = true, b.before != nil
+	t.read.data, t.read.fp = b.data, b.fp
+	defer t.read.end()
+	initErr := runInit(b.init, t)
+	t.read.end()
+	if initErr == nil && t.fault == nil {
+		initErr = runInit(func(t *Tx) error { return t.finish(b.before) }, t)
+	}
+	if err := t.answer(initErr); err != nil {
+		return err
+	}
+	return t.phys.writeStamp()
+}
+
+// records writes the schema's own records: the library bucket's, then
+// every namespace's manifest and buckets.
+func (b *birth) records(tx *bbolt.Tx) error {
+	fp, ferr := newFingerprintKey(tx)
+	if ferr != nil {
+		return ferr
+	}
+	b.fp = fp
 	lib := tx.Bucket(libraryBucket)
 	if err := b.libraryRecords(lib); err != nil {
 		return err
 	}
-	if b.keyID != "" {
-		if err := lib.Put(keyIDName, sealed(libraryName, keyIDName, []byte(b.keyID))); err != nil {
-			return engineFault("write the key's number", err)
-		}
-	}
-	tables, err := createBucket(lib, tablesBucket)
+	manifests, err := createBucket(lib, manifestBucket)
 	if err != nil {
 		return err
 	}
+	generations := map[string]uint64{}
 	for _, d := range b.schema.tables {
-		if err := tables.Put([]byte(d.id), sealed(libraryName, []byte(d.id), d.tableForm().encode())); err != nil {
-			return engineFault("describe a table", err)
-		}
+		generations[d.id] = 1
 	}
 	for _, ns := range b.schema.namespaces {
+		m, _ := b.schema.manifestOf(ns, generations).encode()
+		if err := manifests.Put([]byte(ns.id), m); err != nil {
+			return engineFault("write a manifest", err)
+		}
 		if err := b.namespaceBuckets(tx, ns); err != nil {
 			return err
 		}
@@ -45,11 +92,14 @@ func (b birth) records(tx *bbolt.Tx) error {
 	return nil
 }
 
-// libraryRecords writes the layout and the schema's name.
-func (b birth) libraryRecords(lib *bbolt.Bucket) error {
+// libraryRecords writes the file-wide generation counter at 1, the
+// generation of every table the birth creates, so no stored table has
+// generation zero.
+func (b *birth) libraryRecords(lib *bbolt.Bucket) error {
 	for _, r := range []struct{ key, value []byte }{
 		{layoutKeyName, binary.BigEndian.AppendUint32(nil, servedLayout)},
 		{schemaKeyName, []byte(b.schema.name)},
+		{generationKeyName, binary.BigEndian.AppendUint64(nil, 1)},
 	} {
 		if err := lib.Put(r.key, r.value); err != nil {
 			return engineFault("write a library record", err)
@@ -60,7 +110,7 @@ func (b birth) libraryRecords(lib *bbolt.Bucket) error {
 
 // namespaceBuckets creates ns's bucket, and in it each table's bucket with
 // its rows bucket and each index's bucket.
-func (b birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
+func (b *birth) namespaceBuckets(tx *bbolt.Tx, ns *Namespace) error {
 	nsb, err := createBucket(tx, []byte(ns.id))
 	if err != nil {
 		return err
@@ -89,7 +139,7 @@ func tableBuckets(nsb *bbolt.Bucket, t *tableDef) error {
 		}
 	}
 	for _, c := range t.counters {
-		if err := tb.Bucket(countersBucket).Put([]byte(c.name), c.sealed(0)); err != nil {
+		if err := tb.Bucket(countersBucket).Put([]byte(c.name), make([]byte, 8)); err != nil {
 			return engineFault("write a counter total", err)
 		}
 	}
@@ -116,8 +166,19 @@ func createBucket(parent bucketMaker, name []byte) (*bbolt.Bucket, error) {
 	return b, nil
 }
 
+// runInit runs Create's init; a panic answers a *CallbackError of kind
+// CallbackCreate.
+func runInit(init func(*Tx) error, tx *Tx) error {
+	var err error
+	if pe := catch(func() { err = init(tx) }); pe != nil {
+		return &CallbackError{Kind: CallbackCreate, Err: pe}
+	}
+	return err
+}
+
 // engineFault is an engine error the library's own structure prevents:
-// a defect, answered as errInternal wrapping it.
+// a defect, answered as ErrInternal wrapping its projection (engineCause),
+// whose errnos stay in the chain and whose engine sentinels stay text.
 func engineFault(what string, err error) error {
-	return fmt.Errorf("%w: %s: %w", errInternal, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrInternal, what, engineCause(err))
 }

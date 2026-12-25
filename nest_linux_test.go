@@ -45,7 +45,7 @@ func TestNestedTxRefused(t *testing.T) {
 				if err := w(t.Context(), f.db, func(tx *bolttable.Tx) error {
 					err := f.db.View(tx.Context(), viewNothing)
 					wantReentrant(t, err, "View")
-					if err != nil && (!strings.Contains(err.Error(), "use tx.Read()") || !strings.Contains(err.Error(), "same handle")) {
+					if err != nil && !strings.Contains(err.Error(), "use tx.Read()") {
 						t.Errorf("View inside a write = %v, want the text to point at tx.Read()", err)
 					}
 					wantReentrant(t, f.db.View(tx.Read().Context(), viewNothing), "View")
@@ -76,7 +76,7 @@ func TestNestedTxRefused(t *testing.T) {
 				wantReentrant(t, f.db.Update(r.Context(), putInner), "Update")
 				wantReentrant(t, f.db.Batch(r.Context(), putInner), "Batch")
 				wantReentrant(t, f.db.View(r.Context(), viewNothing), "View")
-				_, err := f.count.Total(r)
+				_, err := r.Declarations()
 				return err
 			}); err != nil {
 				t.Errorf("the outer View = %v, want it to stay usable", err)
@@ -93,6 +93,45 @@ func TestNestedTxRefused(t *testing.T) {
 			})
 		})
 	})
+	t.Run("a delivery's context of an earlier open of a Live", func(t *testing.T) {
+		l, users := openLive(t, storeOptions())
+		kept := make(chan context.Context, 1)
+		if err := l.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { kept <- ctx })); err != nil {
+			t.Fatal(err)
+		}
+		ctx := <-kept
+		if err := l.Reopen(closeContext(t)); err != nil {
+			t.Fatal(err)
+		}
+		db, release, err := l.Pin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		returnsWithin(t, "the writes from the kept context", func() {
+			viaLive := l.Update(ctx, putRow(users, 2, 2))
+			direct := db.Update(ctx, putRow(users, 2, 2))
+			for _, err := range []error{viaLive, direct} {
+				wantReentrant(t, err, "Update")
+				if err != nil && !strings.Contains(err.Error(), "of the same handle") {
+					t.Errorf("Update from an earlier open's delivery = %v, want the text to name the same handle", err)
+				}
+			}
+			if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
+				t.Errorf("Live.Update = %v, the new open's DB.Update = %v, want one answer", viaLive, direct)
+			}
+		})
+	})
+	t.Run("the texts name the handle", func(t *testing.T) {
+		_ = f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			for _, err := range []error{f.db.View(tx.Context(), viewNothing), f.db.Update(tx.Context(), putInner)} {
+				if err == nil || !strings.Contains(err.Error(), "inside a transaction of the same handle") {
+					t.Errorf("a nested call = %v, want the text to name a transaction of the same handle", err)
+				}
+			}
+			return nil
+		})
+	})
 	view(t, f.db, func(r *bolttable.ReadTx) {
 		for _, k := range []uint64{1, 2} {
 			if _, ok := bolttable.StoredRow(r, f.users, u64(k)); !ok {
@@ -101,6 +140,21 @@ func TestNestedTxRefused(t *testing.T) {
 		}
 		if _, ok := bolttable.StoredRow(r, f.users, u64(90)); ok {
 			t.Error("a refused inner write committed")
+		}
+	})
+	path := f.path
+	closeDB(t, f.db)
+	ro, err := bolttable.OpenReadOnly(t.Context(), path, readSchema(t), bolttable.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Close(closeContext(t)) }()
+	returnsWithin(t, "a View inside a read-only View", func() {
+		if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
+			wantReentrant(t, ro.View(r.Context(), viewNothing), "View")
+			return nil
+		}); err != nil {
+			t.Error(err)
 		}
 	})
 }
@@ -171,6 +225,26 @@ func TestNestingOnAnotherFileAllowed(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a write inside a ReadDB's read", func(t *testing.T) {
+		live, other := newFixture(t), newFixture(t)
+		closeDB(t, other.db)
+		ro, err := bolttable.OpenReadOnly(t.Context(), other.path, readSchema(t), bolttable.ReadOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ro.Close(closeContext(t)) }()
+		before := servedID(t, live.db)
+		returnsWithin(t, "the Update inside a read-only View", func() {
+			if err := ro.View(t.Context(), func(r *bolttable.ReadTx) error {
+				return live.db.Update(r.Context(), func(tx *bolttable.Tx) error { return live.users.Put(tx, 1, &user{Name: "live"}) })
+			}); err != nil {
+				t.Errorf("an Update on the live file inside a ReadDB's View = %v, want nil", err)
+			}
+		})
+		if after := servedID(t, live.db); after != before+1 {
+			t.Errorf("the live file's served transaction ID moved from %d to %d, want one commit", before, after)
+		}
+	})
 }
 
 func TestCrossFileNestingRefused(t *testing.T) {
@@ -191,7 +265,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		returnsWithin(t, "the calls on B", func() {
 			if err := a.db.View(t.Context(), func(r *bolttable.ReadTx) error {
 				refusedInRead(t, r.Context())
-				_, err := a.count.Total(r)
+				_, err := r.Declarations()
 				return err
 			}); err != nil {
 				t.Errorf("the outer View = %v, want it to stay usable", err)
@@ -201,7 +275,7 @@ func TestCrossFileNestingRefused(t *testing.T) {
 	t.Run("inside a delivery's read", func(t *testing.T) {
 		delivered := make(chan struct{})
 		returnsWithin(t, "the delivery", func() {
-			noErr(t, a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+			if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
 				return tx.AfterCommit(func(ctx context.Context) {
 					defer close(delivered)
 					if err := a.db.View(ctx, func(r *bolttable.ReadTx) error {
@@ -211,7 +285,9 @@ func TestCrossFileNestingRefused(t *testing.T) {
 						t.Errorf("the delivery's View = %v, want nil", err)
 					}
 				})
-			}))
+			}); err != nil {
+				t.Fatal(err)
+			}
 			<-delivered
 		})
 	})
@@ -262,6 +338,48 @@ func TestCrossFileNestingRefused(t *testing.T) {
 		close(answered)
 		wg.Wait()
 	})
+	t.Run("a Live forwarder", func(t *testing.T) {
+		l, users := openLive(t, storeOptions())
+		outer := newFixture(t)
+		if l.Path() >= outer.path {
+			t.Fatalf("the Live's path %s does not sort before %s", l.Path(), outer.path)
+		}
+		db, release, err := l.Pin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		oneAnswer := func(t *testing.T, call, text string, viaLive, direct error) {
+			t.Helper()
+			wantCrossFile(t, viaLive, call, text)
+			if viaLive == nil || direct == nil || viaLive.Error() != direct.Error() {
+				t.Errorf("Live.%s = %v, the DB's %s = %v, want one answer", call, viaLive, call, direct)
+			}
+		}
+		returnsWithin(t, "the Live's calls", func() {
+			_ = outer.db.View(t.Context(), func(r *bolttable.ReadTx) error {
+				ctx := r.Context()
+				oneAnswer(t, "View", inRead, l.View(ctx, viewNothing), db.View(ctx, viewNothing))
+				oneAnswer(t, "Update", inRead, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
+				oneAnswer(t, "Batch", inRead, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
+				return nil
+			})
+			_ = outer.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+				ctx := tx.Context()
+				oneAnswer(t, "Update", outOfOrder, l.Update(ctx, putRow(users, 1, 1)), db.Update(ctx, putRow(users, 1, 1)))
+				oneAnswer(t, "Batch", outOfOrder, l.Batch(ctx, putRow(users, 1, 1)), db.Batch(ctx, putRow(users, 1, 1)))
+				return nil
+			})
+		})
+		if err := l.View(t.Context(), func(r *bolttable.ReadTx) error {
+			if _, ok := bolttable.StoredRow(r, users, u64(1)); ok {
+				t.Error("a refused write through the Live committed")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if a2, b2 := servedID(t, a.db), servedID(t, b.db); a2 != beforeA || b2 != beforeB {
 		t.Errorf("served transaction IDs A %d to %d, B %d to %d, want no commit", beforeA, a2, beforeB, b2)
 	}
@@ -309,7 +427,19 @@ func TestWaitingCallsFromInsideAreReentrant(t *testing.T) {
 		t.Errorf("View after the allowed Close = %v, want ErrClosed", err)
 	}
 	t.Run("from a delivery", waitingCallsFromDelivery)
+	for name, arm := range waitingArms {
+		t.Run(name, arm)
+	}
 }
+
+// waitingArms are TestWaitingCallsFromInsideAreReentrant's arms over the
+// waiting calls of other handles, appended from their test files.
+var waitingArms = map[string]func(*testing.T){}
+
+// leaseArms are TestLeaseWaitOnOwnPath's arms: each makes the lease calls
+// try with ctx, a context of a store holding path's lease, and fails
+// unless every one answers ErrLocked at once.
+var leaseArms []func(t *testing.T, ctx context.Context, path string)
 
 // waitingCallsFromDelivery is TestWaitingCallsFromInsideAreReentrant's
 // arm over the contexts OnCommit and AfterCommit receive.
@@ -324,7 +454,7 @@ func waitingCallsFromDelivery(t *testing.T) {
 		}
 	}
 	o := storeOptions()
-	o.OnCommit = func(ctx context.Context, _ []bolttable.Change) { closeFrom("OnCommit", ctx) }
+	o.OnCommit = func(ctx context.Context, _ bolttable.Change) { closeFrom("OnCommit", ctx) }
 	db, users := callbackStore(t, o)
 	returnsWithin(t, "Close from a delivery", func() {
 		if err := db.Update(t.Context(), afterCommit(users, 1, func(ctx context.Context) { closeFrom("AfterCommit", ctx) })); err != nil {
@@ -344,7 +474,9 @@ func waitingCallsFromDelivery(t *testing.T) {
 func aliasPath(t *testing.T, path string) string {
 	t.Helper()
 	alias := filepath.Join(t.TempDir(), "alias")
-	noErr(t, os.Symlink(filepath.Dir(path), alias))
+	if err := os.Symlink(filepath.Dir(path), alias); err != nil {
+		t.Fatal(err)
+	}
 	return filepath.Join(alias, filepath.Base(path))
 }
 
@@ -364,23 +496,33 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 		o := storeOptions()
 		o.LockWait = time.Hour
 		for what, p := range paths {
-			l, err := bolttable.LockPath(ctx, p)
+			l, err := bolttable.LockPath(ctx, p, nil)
 			if l != nil {
 				_ = l.Release()
 			}
 			wantOnce(t, "LockPath of "+what, err)
-			db, err := bolttable.Open(ctx, p, storeSchema(t), o)
+			db, err := bolttable.Open(ctx, p, readSchema(t), o)
 			closeIfOpen(t, db)
 			wantOnce(t, "Open of "+what, err)
-			if _, err := bolttable.Look(ctx, p); !errors.Is(err, bolttable.ErrLocked) {
-				t.Errorf("Look at %s = %v, want ErrLocked", what, err)
+			db, err = bolttable.Create(ctx, p, readSchema(t), o, nil)
+			closeIfOpen(t, db)
+			wantOnce(t, "Create of "+what, err)
+			for _, arm := range leaseArms {
+				arm(t, ctx, p)
+			}
+			ro, err := bolttable.OpenReadOnly(ctx, p, readSchema(t), bolttable.ReadOptions{})
+			if ro != nil {
+				_ = ro.Close(closeContext(t))
+			}
+			if !errors.Is(err, bolttable.ErrLocked) {
+				t.Errorf("OpenReadOnly of %s = %v, want ErrLocked", what, err)
 			}
 			if ctx.Err() != nil {
 				t.Errorf("the lease calls on %s waited out their context, want an answer at once", what)
 				return
 			}
 		}
-		l, err := bolttable.LockPath(ctx, free)
+		l, err := bolttable.LockPath(ctx, free, nil)
 		if err != nil {
 			t.Errorf("LockPath of a free path = %v, want its lease", err)
 			return
@@ -401,14 +543,14 @@ func TestLeaseWaitOnOwnPath(t *testing.T) {
 			return nil
 		})
 	})
-	returnsWithin(t, "the lease calls from a delivery", func() {
-		if err := f.db.Update(t.Context(), func(tx *bolttable.Tx) error {
-			return tx.AfterCommit(func(ctx context.Context) { try(t, ctx) })
-		}); err != nil {
-			t.Error(err)
-		}
-	})
+	for name, arm := range leaseContexts {
+		returnsWithin(t, "the lease calls from "+name, func() { arm(t, try) })
+	}
 }
+
+// leaseContexts are TestLeaseWaitOnOwnPath's arms over other marked
+// contexts: each runs try with such a context.
+var leaseContexts = map[string]func(t *testing.T, try func(*testing.T, context.Context)){}
 
 func TestBatchMemberRefusesWriteOnAnotherFile(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)
@@ -464,9 +606,11 @@ func TestBatchMemberRefusesWriteOnAnotherFile(t *testing.T) {
 	if after := servedID(t, b.db); after != before {
 		t.Errorf("B's served transaction ID moved from %d to %d, want no commit", before, after)
 	}
-	noErr(t, a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
+	if err := a.db.Update(t.Context(), func(tx *bolttable.Tx) error {
 		return b.db.Update(tx.Context(), func(inner *bolttable.Tx) error { return b.users.Put(inner, 1, &user{Name: "b"}) })
-	}))
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if after := servedID(t, b.db); after != before+1 {
 		t.Errorf("B's served transaction ID moved from %d to %d after an Update's write, want one commit", before, after)
 	}

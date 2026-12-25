@@ -2,33 +2,66 @@ package bolttable_test
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/cplieger/bolttable/v2"
 )
 
+func init() {
+	typedErrors = append(typedErrors, typedRow{
+		name:  "LayoutError",
+		err:   &bolttable.LayoutError{Stored: 4, Served: 3},
+		match: bolttable.ErrNewerBuild, class: bolttable.ClassNewer, outcome: refused,
+		parts: []string{"layout 4", "serves 3"},
+	})
+}
+
+// layoutMarkerArm is one arm of TestLayoutMarker over an open. A unit that
+// adds an open appends its arm from its own test file's init function.
+type layoutMarkerArm struct {
+	name string
+	run  func(t *testing.T)
+}
+
+var layoutMarkerArms []layoutMarkerArm
+
 func TestLayoutMarker(t *testing.T) {
-	if err := bolttable.CheckLayout([]byte{0, 0, 0, 5}, true); bolttable.ServedLayout != 5 || err != nil {
-		t.Errorf("this build serves layout %d and answers %v for 5, want 5 and nil", bolttable.ServedLayout, err)
+	for _, a := range layoutMarkerArms {
+		t.Run(a.name, a.run)
+	}
+	if bolttable.ServedLayout != 3 {
+		t.Errorf("this build serves layout %d, want 3", bolttable.ServedLayout)
+	}
+	if err := bolttable.CheckLayout([]byte{0, 0, 0, 3}, true); err != nil {
+		t.Errorf("the served layout: %v", err)
 	}
 	for _, c := range []struct {
+		name  string
 		value []byte
 		ok    bool
-		want  error
-		says  string
 	}{
-		{nil, false, bolttable.ErrFormat, "no layout record"},
-		{[]byte{0, 0, 0, 0}, true, bolttable.ErrFormat, "layout 0"},
-		{[]byte{0, 0, 0, 4}, true, bolttable.ErrFormat, "layout 4"},
-		{[]byte{0, 0, 0, 6}, true, bolttable.ErrNewerBuild, "layout is 6, this build knows 5"},
-		{[]byte{1, 0, 0, 4}, true, bolttable.ErrNewerBuild, "layout is 16777220"},
-		{[]byte{}, true, bolttable.ErrCorrupt, ""},
-		{[]byte{0, 0, 3}, true, bolttable.ErrCorrupt, ""},
-		{[]byte{0, 0, 0, 0, 4}, true, bolttable.ErrCorrupt, ""},
+		{"absent", nil, false},
+		{"layout 2, the earlier development tags'", []byte{0, 0, 0, 2}, true},
+		{"layout 1", []byte{0, 0, 0, 1}, true},
+		{"layout 0", []byte{0, 0, 0, 0}, true},
 	} {
-		if err := bolttable.CheckLayout(c.value, c.ok); !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.says) {
-			t.Errorf("layout %x: %v, want %v saying %q", c.value, err, c.want, c.says)
+		if err := bolttable.CheckLayout(c.value, c.ok); !errors.Is(err, bolttable.ErrFormat) {
+			t.Errorf("%s: %v, want ErrFormat", c.name, err)
+		}
+	}
+	for _, v := range [][]byte{{0, 0, 0, 4}, {0xff, 0xff, 0xff, 0xff}, {1, 0, 0, 3}} {
+		err := bolttable.CheckLayout(v, true)
+		le, ok := errors.AsType[*bolttable.LayoutError](err)
+		stored := uint32(v[0])<<24 | uint32(v[1])<<16 | uint32(v[2])<<8 | uint32(v[3])
+		if !ok || le.Stored != stored || le.Served != 3 || !errors.Is(err, bolttable.ErrNewerBuild) {
+			t.Errorf("layout %x: %v, want *LayoutError{Stored: %d, Served: 3}", v, err, stored)
+		}
+	}
+	for _, v := range [][]byte{{}, {0, 0, 3}, {0, 0, 0, 0, 3}} {
+		err := bolttable.CheckLayout(v, true)
+		ce, ok := errors.AsType[*bolttable.CorruptError](err)
+		if !ok || ce.What != bolttable.CorruptRecord || ce.Namespace != "bolttable" {
+			t.Errorf("a layout of %d bytes: %v, want CorruptRecord", len(v), err)
 		}
 	}
 }

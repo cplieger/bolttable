@@ -125,7 +125,7 @@ func checkType(t reflect.Type, seen map[reflect.Type]bool) error { //nolint:goco
 		}
 		if m.Type == secretType {
 			for _, name := range targets(m) {
-				if !slices.ContainsFunc(all, func(o member) bool { return o.name == name && o.Type != secretType }) {
+				if !slices.ContainsFunc(all, func(o member) bool { return o.name == name && o.name != m.name }) {
 					return fmt.Errorf("%s.%s is for %q, which is no field beside it", t, m.Name, name)
 				}
 			}
@@ -196,6 +196,7 @@ func (p *pass) value(path string, old, next reflect.Value) { //nolint:gocognit,g
 	}
 	switch next.Kind() {
 	case reflect.Struct:
+		moved := movedSecrets(old, next) // before any of them is settled, as they were sent
 		for _, m := range members(next.Type()) {
 			var was reflect.Value
 			if old.IsValid() {
@@ -206,13 +207,7 @@ func (p *pass) value(path string, old, next reflect.Value) { //nolint:gocognit,g
 				p.value(at, was, next.FieldByIndex(m.Index))
 				continue
 			}
-			moved := !old.IsValid()
-			for _, name := range targets(m) {
-				for _, o := range members(next.Type()) {
-					moved = moved || o.name == name && !reflect.DeepEqual(old.FieldByIndex(o.Index).Interface(), next.FieldByIndex(o.Index).Interface())
-				}
-			}
-			p.secret(at, was, next.FieldByIndex(m.Index), moved)
+			p.secret(at, was, next.FieldByIndex(m.Index), moved[m.name])
 		}
 	case reflect.Slice:
 		seen := map[string]bool{}
@@ -251,6 +246,43 @@ func (p *pass) value(path string, old, next reflect.Value) { //nolint:gocognit,g
 			p.value(path, was, next.Elem())
 		}
 	}
+}
+
+// movedSecrets names the secrets in the struct next that would go to another
+// address than the stored ones in old, all of them for something new.
+func movedSecrets(old, next reflect.Value) map[string]bool {
+	moved := map[string]bool{}
+	all := members(next.Type())
+	for _, m := range all {
+		if m.Type != secretType {
+			continue
+		}
+		moved[m.name] = !old.IsValid()
+		for _, o := range all {
+			if old.IsValid() && slices.Contains(targets(m), o.name) && differs(old.FieldByIndex(o.Index), next.FieldByIndex(o.Index)) {
+				moved[m.name] = true
+			}
+		}
+	}
+	return moved
+}
+
+// differs reports whether the field next, as it was sent for the stored old, is
+// another value. A secret that is only marked as set, or left out, is the
+// stored one.
+func differs(old, next reflect.Value) bool {
+	if next.Type() != secretType {
+		return !reflect.DeepEqual(old.Interface(), next.Interface())
+	}
+	was, _ := reflect.TypeAssert[Secret](old)
+	sent, _ := reflect.TypeAssert[Secret](next)
+	switch {
+	case sent.Clear:
+		return was.Set
+	case sent.Value != nil:
+		return *sent.Value != was.Text()
+	}
+	return false
 }
 
 // secret settles one secret: moved says that it would go to another address

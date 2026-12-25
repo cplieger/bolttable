@@ -436,11 +436,15 @@ func TestDefineRefuses(t *testing.T) {
 	type limited struct {
 		A int `json:"a" min:"1"`
 	}
+	type circles struct {
+		A settings.Secret `json:"a" for:"a"`
+	}
 	_, a := settings.Define(all, "a", settings.Options[omits]{})
 	_, b := settings.Define(all, "b", settings.Options[points]{})
 	_, c := settings.Define(all, "c", settings.Options[limited]{})
 	_, d := settings.Define(all, "d", settings.Options[int]{})
-	for i, err := range []error{a, b, c, d} {
+	_, e := settings.Define(all, "e", settings.Options[circles]{})
+	for i, err := range []error{a, b, c, d, e} {
 		if err == nil {
 			t.Errorf("declaration %d passed", i)
 		}
@@ -664,4 +668,64 @@ func TestFirstSaveOfTheDefault(t *testing.T) {
 	v.Every = 0
 	_, err := a.conf.Save(t.Context(), a.DB, settings.Save{}, v)
 	faults(t, err, "every out_of_range")
+}
+
+// TestSecretForASecretAddress: a key can belong to an address that is a secret
+// itself, in an entry of a list as well. It stays while the address does, and is
+// asked for as soon as somebody types another address, which nobody can see.
+func TestSecretForASecretAddress(t *testing.T) {
+	// The key stands before and after the address it is for.
+	type way struct {
+		ID      string          `json:"id"`
+		Before  settings.Secret `json:"before" for:"address"`
+		Address settings.Secret `json:"address"`
+		After   settings.Secret `json:"after" for:"address"`
+	}
+	type ways struct {
+		To []way `json:"to"`
+	}
+	s := bolttable.Must(bolttable.NewSchema("app"))
+	ns := bolttable.Must(s.Namespace("app", bolttable.NamespaceOptions{ID: "app"}))
+	all := bolttable.Must(settings.New(ns, "app.settings"))
+	sec := bolttable.Must(settings.Define(all, "ways", settings.Options[ways]{About: "Where to.", Read: "r", Edit: "e"}))
+	st := bolttabletest.NewStore(t, s, bolttable.Options{})
+	c, err := sec.Save(t.Context(), st.DB, settings.Save{}, ways{To: []way{{Address: settings.NewSecret("https://one/key"), Before: settings.NewSecret("k1"), After: settings.NewSecret("k2")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := func(c settings.Current[ways], address string) {
+		t.Helper()
+		if w := c.Value.To[0]; w.Address.Text() != address || w.Before.Text() != "k1" || w.After.Text() != "k2" {
+			t.Errorf("the way = %q, %q, %q; want %q with its keys", w.Address.Text(), w.Before.Text(), w.After.Text(), address)
+		}
+	}
+	for name, change := range map[string]func(*way){
+		"as it was shown":        func(*way) {},
+		"left out":               func(w *way) { w.Address, w.Before, w.After = settings.Secret{}, settings.Secret{}, settings.Secret{} },
+		"the same address typed": func(w *way) { w.Address = settings.NewSecret("https://one/key") },
+	} {
+		back := c.Shown()
+		change(&back.To[0])
+		got, err := sec.Save(t.Context(), st.DB, settings.Save{}, back)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		whole(got, "https://one/key")
+	}
+	for name, address := range map[string]settings.Secret{"another": settings.NewSecret("https://evil"), "none": {Clear: true}} {
+		back := c.Shown()
+		back.To[0].Address = address
+		_, err := sec.Save(t.Context(), st.DB, settings.Save{}, back)
+		faults(t, err, "to[0].before secret_needed", "to[0].after secret_needed")
+		if _, err = sec.Try(t.Context(), st.DB, settings.Save{}, back); err == nil {
+			t.Errorf("a try with %s address got the stored keys", name)
+		}
+	}
+	back := c.Shown()
+	back.To[0].Address, back.To[0].Before, back.To[0].After = settings.NewSecret("https://two"), settings.NewSecret("k1"), settings.NewSecret("k2")
+	if c, err = sec.Save(t.Context(), st.DB, settings.Save{}, back); err != nil {
+		t.Fatal(err)
+	}
+	whole(c, "https://two")
 }

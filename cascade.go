@@ -10,8 +10,6 @@ import (
 )
 
 // CascadeOptions configures a cascade.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type CascadeOptions[PK, CK, CV any] struct {
 	// Revision is never empty. It changes whenever prefix, Owner or
 	// OwnerKey changes which children a parent owns, and when Owner or

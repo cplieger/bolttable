@@ -46,7 +46,7 @@ type Removed struct {
 // another table answers ErrMisuse; stored bytes that do not decode answer
 // a *CorruptError. A Removed with Header set answers ErrMisuse:
 // DecodeRemovedBlob reads it.
-func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error) { //nolint:gocritic // hugeParam: Removed is the exported signature
+func (t *Table[K, V]) DecodeRemoved(r Removed) (key K, value *V, err error) {
 	var zero K
 	d := t.table()
 	switch {

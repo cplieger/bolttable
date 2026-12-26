@@ -72,7 +72,7 @@ func (w *workload) openLive(hookOp bool) (*store, error) {
 	return s, nil
 }
 
-func (w *workload) markLiveOpen(_ context.Context, _ *bolttable.DB, r bolttable.Report) error { //nolint:gocritic // hugeParam: Report by value is the open hook's exported signature
+func (w *workload) markLiveOpen(_ context.Context, _ *bolttable.DB, r bolttable.Report) error {
 	if liveOpenHook != nil {
 		liveOpenHook(r.Cause)
 	}

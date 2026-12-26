@@ -193,8 +193,6 @@ var ErrNoSpace = errors.New("bolttable: not enough free space")
 // the build's declaration there, or "[*]" where the build declares none.
 // Subject holds the row's prefix and stored key and is never formatted. It
 // does not wrap the codec's error.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type CorruptError struct {
 	Namespace string      // namespace name; "bolttable" for the library's own records
 	Table     string      // table name; empty for a namespace or library record
@@ -308,8 +306,6 @@ const (
 // CallbackError reports a declared function that returned an error or
 // panicked. It matches ErrCallback and unwraps to Err. It is a plain
 // struct, so a package outside may build one with its fields.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type CallbackError struct {
 	Kind CallbackKind
 	Name string // the declaration's qualified name

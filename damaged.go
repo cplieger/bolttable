@@ -152,7 +152,7 @@ func (w *rowWrite) flagCounters(code string) error {
 // rebuilds the indexes and recounts the counters, a sum outside int64
 // keeping its drift flag; cascade children stay. An undecodable row, or a
 // unique key two kept rows produce, answers its *CorruptError, writing nothing.
-func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options, table string) (deleted int, err error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func DeleteUnparsableRows(ctx context.Context, path string, s *Schema, o Options, table string) (deleted int, err error) {
 	if o.Lock == nil {
 		return 0, fmt.Errorf("%w: DeleteUnparsableRows needs Options.Lock", ErrMisuse)
 	}

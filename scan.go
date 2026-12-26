@@ -15,7 +15,7 @@ import (
 // ErrInvalidFile. When r's context ends, Scan stops within 256 rows and
 // answers its error. Inside a write transaction fn may write: the scan goes
 // on after the last key it visited, in the transaction's current state.
-func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
+func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error {
 	if r == nil || !r.state.enter() {
 		return ErrTxDone
 	}
@@ -73,7 +73,7 @@ func scanRows[K, V any](c *cursor, d *tableDef, fn func(k K, v *V) (bool, error)
 // CorruptIndexEntry, and a row key that does not parse with
 // CorruptIndexRowKey. Errors, the context and writes in fn follow Table.Scan;
 // an fn moving a row's entry ahead in the scan's direction meets it again.
-func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
+func (ix *Index[K, V]) Scan(r *ReadTx, rg Range, fn func(hit IndexHit[K]) (bool, error)) error {
 	if r == nil || !r.state.enter() {
 		return ErrTxDone
 	}

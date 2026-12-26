@@ -126,8 +126,6 @@ var closeKeyFile = (*sealed.KeyFile).Close
 // it finishes or abandons an interrupted install (Finished), answering
 // ErrDamaged for a damaged marker or a staged entry that is no regular
 // file, and empties work/. An error frees all. No error names a path.
-//
-//nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func OpenOffline(ctx context.Context, c OfflineConfig) (*Offline, error) {
 	if err := c.check(); err != nil {
 		return nil, err

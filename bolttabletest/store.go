@@ -35,7 +35,7 @@ type Store struct {
 // already runs the app's hooks. The current handle closes in t.Cleanup. A
 // failure, setup's included, fails the test. An empty o.Name is set to
 // "bolttabletest", as NewDB does.
-func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func NewStore(t testing.TB, s *bolttable.Schema, o bolttable.Options, setup func(l *bolttable.Live) error) *Store {
 	t.Helper()
 	o = kitOptions(o)
 	path := filepath.Join(t.TempDir(), "store.db")
@@ -120,9 +120,9 @@ func (st *Store) start(t testing.TB) {
 // NewDB is NewStore for a plain DB: it creates a new store under
 // t.TempDir() with Create (no open creates a file) and closes it in
 // t.Cleanup with a two-minute context, returning the DB and its path.
-func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (db *bolttable.DB, path string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "store.db")
+	path = filepath.Join(t.TempDir(), "store.db")
 	ctx, cancel := kitContext()
 	defer cancel()
 	db, err := bolttable.Create(ctx, path, s, kitOptions(o), nil)
@@ -154,7 +154,7 @@ func Crash[H *bolttable.DB | *bolttable.Live](t testing.TB, h H) {
 	}
 }
 
-func kitOptions(o bolttable.Options) bolttable.Options { //nolint:gocritic // hugeParam: Options by value, as the exported calls take it
+func kitOptions(o bolttable.Options) bolttable.Options {
 	if o.Name == "" {
 		o.Name = kitName
 	}

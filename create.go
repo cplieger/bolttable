@@ -16,7 +16,7 @@ import (
 // a poisoned Tx's answer as Update gives it, and its panic as a
 // *CallbackError of kind CallbackCreate, each linking nothing. A failure
 // after the link leaves a complete store for Open.
-func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func Create(ctx context.Context, path string, s *Schema, o Options, init func(*Tx) error) (*DB, error) {
 	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err

@@ -106,12 +106,12 @@ type ReadDB struct {
 // (ErrReentrant lists the cases), and ErrClosed after Close; a fenced open
 // whose engine can begin no transaction answers its *WriteFenceError.
 func (db *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
-	return db.view(ctx, fn, db.pin)
+	return db.view(ctx, fn, db.pin, db.onRead)
 }
 
 // View is DB.View on a read-only open.
 func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error {
-	return db.view(ctx, fn, nil)
+	return db.view(ctx, fn, nil, db.onRead)
 }
 
 // Close stops admission, waits for the calls, pins and callbacks in
@@ -163,6 +163,7 @@ type handle struct {
 	path     string                                     // the data file's absolute path, which orders writes on two files
 	stop     chan struct{}                              // closed when a drain begins; a fresh one once a failed drain reopens admission
 	data     *dataFile
+	onRead   readFault
 	name     string
 	epoch    [16]byte       // the open's, drawn as it begins
 	fp       fingerprintKey // the file's, read by the open's library read
@@ -228,7 +229,8 @@ func (h *handle) leave(c *holder) {
 	}
 }
 
-func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState) error {
+// The fault argument lets Report share View's admission.
+func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState, fault readFault) error {
 	if fn == nil {
 		return fmt.Errorf("%w: View of a nil function", ErrMisuse)
 	}
@@ -249,7 +251,7 @@ func (h *handle) view(ctx context.Context, fn func(*ReadTx) error, pin *pinState
 	}
 	r := newReadTx(mark(ctx, marker{open: h, path: h.path, kind: markRead}), tx, h.schema)
 	r.epoch, r.fp = h.epoch, h.fp
-	r.refused, r.damage, r.data = h.refused, h.damage, h.data
+	r.refused, r.damage, r.data, r.fault = h.refused, h.damage, h.data, fault
 	defer func() {
 		r.end()
 		_ = tx.Rollback()

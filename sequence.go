@@ -47,7 +47,7 @@ func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error) {
 	if err != nil || absent {
 		return 0, err
 	}
-	return engineRead(func() (uint64, error) {
+	return engineRead(r, d.readAt("Table.Sequence"), func() (uint64, error) {
 		rows, err := r.rows(d)
 		if err != nil {
 			return 0, err

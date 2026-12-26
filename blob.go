@@ -77,7 +77,7 @@ func GetBlobHeader[K any](t *Table[K, Blob], r *ReadTx, k K) (h BlobHeader, foun
 	if err != nil {
 		return h, false, nil // a key that can hold no row is absent; the key is the caller's input, not stored data
 	}
-	got, err := engineRead(func() (visit, error) {
+	got, err := engineRead(r, d.readAt("GetBlobHeader"), func() (visit, error) {
 		rows, rerr := r.rows(d)
 		if rerr != nil {
 			return visit{}, rerr
@@ -142,7 +142,7 @@ func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range, //nolint:goc
 		return fmt.Errorf("%w: ScanBlobHeaders of a nil function", ErrMisuse)
 	}
 	lo, hi := rg.bounds(false)
-	return scanHeaders(&cursor{r: r, lo: lo, hi: hi, reverse: rg.Reverse, header: true, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
+	return scanHeaders(&cursor{r: r, at: d.readAt("ScanBlobHeaders"), lo: lo, hi: hi, reverse: rg.Reverse, header: true, bucket: func() (*bbolt.Bucket, error) { return r.rows(d) }}, d, fn)
 }
 
 // scanHeaders is ScanBlobHeaders' walk of d's rows through c.

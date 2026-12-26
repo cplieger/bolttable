@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"go.etcd.io/bbolt"
 )
 
@@ -38,7 +39,7 @@ func (ix *Index[K, V]) Lookup(r *ReadTx, key []byte) (hit IndexHit[K], found boo
 	case absent || len(key) == 0 || len(key) > bbolt.MaxKeySize:
 		return hit, false, nil // a key that can hold no entry is absent; the key is the caller's input, not stored data
 	}
-	v, found, err := r.entry(def, key)
+	v, found, err := r.entry(def.readAt("Index.Lookup"), def, key)
 	if err != nil || !found {
 		return hit, false, err
 	}
@@ -74,7 +75,8 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 	if len(rowKey) == 0 || len(rowKey) > bbolt.MaxKeySize {
 		return v, false, nil
 	}
-	stored, ok, err := r.entry(def, def.storedKey(hit.IndexKey, rowKey))
+	at := def.readAt("Index.Row")
+	stored, ok, err := r.entry(at, def, def.storedKey(hit.IndexKey, rowKey))
 	if err != nil || !ok {
 		return v, false, err
 	}
@@ -90,7 +92,7 @@ func rowOf[K, V any](r *ReadTx, def *indexDef, hit IndexHit[K]) (v V, found bool
 			return v, false, nil
 		}
 	}
-	got, err := r.row(d, rowKey)
+	got, err := r.row(at, d, rowKey)
 	if err != nil {
 		return v, false, err
 	}
@@ -134,8 +136,8 @@ func (r *ReadTx) entries(ix *indexDef) (*bbolt.Bucket, error) {
 
 // entry reads the value stored at key in ix's bucket, copied. A nested
 // bucket at key, which no index holds, answers CorruptIndexEntry naming ix.
-func (r *ReadTx) entry(ix *indexDef, key []byte) (value []byte, found bool, err error) {
-	got, err := engineRead(func() (storedRow, error) {
+func (r *ReadTx) entry(at seam.Read, ix *indexDef, key []byte) (value []byte, found bool, err error) {
+	got, err := engineRead(r, at, func() (storedRow, error) {
 		b, berr := r.entries(ix)
 		if berr != nil {
 			return storedRow{}, berr

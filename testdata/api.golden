@@ -1645,6 +1645,8 @@ func (db *ReadDB) View(ctx context.Context, fn func(*ReadTx) error) error
 
 type ReadOptions struct {
 	Logger *slog.Logger
+
+	// Has unexported fields.
 }
     ReadOptions configures OpenReadOnly.
 
@@ -2425,6 +2427,10 @@ func SkipPublicationSyncs() (restore func())
 func WithFaults(o bolttable.Options, f Faults) bolttable.Options
     WithFaults returns o with f set.
 
+func WithReadFault(o bolttable.ReadOptions, read func(ctx context.Context, r Read) error) bolttable.ReadOptions
+    WithReadFault returns o with read set, asked as Faults.Read is by the View
+    calls of the open OpenReadOnly makes with o; a nil read clears it.
+
 
 TYPES
 
@@ -2469,8 +2475,18 @@ type Faults struct {
 	// available; an error is answered as the call's own failure. nil asks
 	// the filesystem.
 	Free func(dir string) (int64, error)
+
+	// Read is asked before each engine access of a read a View, Update or
+	// Batch call makes, an OnOpen hook's included, with the transaction's
+	// context; parallel calls may ask it concurrently, and a Batch rerun
+	// asks again. A non-nil error fails that read as a page the engine
+	// could not read: it answers its zero result, a scan after the visits
+	// it made, and an error errors.Is matches to ErrReadFault and to the
+	// hook's error. It poisons no transaction and fences no open. DB.Report,
+	// Create's init, the Report OnOpen hooks get and library reads never ask.
+	Read func(ctx context.Context, r Read) error
 }
-    Faults fail chosen commits, for tests of an app's write-fault handling.
+    Faults fail chosen commits and reads, for tests of an app's fault handling.
     WithFaults sets them on Options before Open or Create. A group-wide failure
     before the meta write, which fails every member of a Batch group with
     ErrCommit and reruns none, is not among them: only an RLIMIT_FSIZE child
@@ -2482,6 +2498,20 @@ type IndexCase[K, V any] struct {
 	Value V
 }
     IndexCase is one sample row for GoldenIndex, GoldenCounter and GoldenOwner.
+
+type Read struct {
+	Call      string // the method, its type first: "Table.Get", "Index.Row", "Counter.Total", "ReadTx.Since", "GetBlobHeader"
+	Namespace string // the table's namespace as declared; "" for ReadTx.Rev, Since, PendingResets, StampHead and Declarations
+	Table     string // the table as declared; "" where Namespace is
+	Index     string // the index or counter as declared; "" for any other read
+}
+    Read describes one engine access of a read to Faults.Read. A Get, Sequence,
+    Index.Lookup, GetBlobHeader, Rev, Since, TableGeneration, PendingResets,
+    StampHead or Declarations that reaches the engine asks once; Index.Row asks
+    for its entry, then for its row when the entry stands and names it; a Scan,
+    Index.Scan or ScanBlobHeaders asks at each step it reaches, the one that
+    finds the end included; Counter.Total asks once, then at each step of the
+    row sum it runs while the counter's drift flag is set.
 
 type Store struct {
 	Schema *bolttable.Schema
@@ -2683,6 +2713,10 @@ var SetPublishFault func(skip bool)
     sync of a publication is a no-op, the crash suite's red control, which must
     then find a lost name.
 
+var SetReadFault func(o any, read func(ctx context.Context, r Read) error)
+    SetReadFault is assigned by the core: it sets read as the read fault of o,
+    a *bolttable.ReadOptions.
+
 
 TYPES
 
@@ -2712,10 +2746,19 @@ type Faults struct {
 	BeforeMeta func(c Commit)
 	Close      func() error
 	Free       func(dir string) (int64, error)
+	Read       func(ctx context.Context, r Read) error
 }
     Faults are bolttabletest.Faults as the core reads them; Commit
     describes one physical commit attempt to BeforeMeta and AfterMeta, with
     bolttabletest.Commit's fields.
+
+type Read struct {
+	Call      string
+	Namespace string
+	Table     string
+	Index     string
+}
+    Read is bolttabletest.Read.
 
 
 ==> github.com/cplieger/bolttable/v2/ordkey

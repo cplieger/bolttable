@@ -28,7 +28,7 @@ func (r *ReadTx) TableGeneration(t TableRef) (Generation, error) {
 	if _, err := r.admitRead(d, "TableGeneration"); err != nil {
 		return Generation{}, err
 	}
-	gen, err := guardRead(func() (uint64, error) { return storedGeneration(r.tx, d) })
+	gen, err := engineRead(r, d.readAt("ReadTx.TableGeneration"), func() (uint64, error) { return storedGeneration(r.tx, d) })
 	if err != nil {
 		return Generation{}, err
 	}

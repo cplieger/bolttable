@@ -92,6 +92,8 @@ func (p ResetPolicy) keep() int { return max(p.Keep, 1) }
 // ReadOptions configures OpenReadOnly.
 type ReadOptions struct {
 	Logger *slog.Logger
+
+	readFault *readFault // a pointer keeps ReadOptions comparable
 }
 
 // accepted validates o and answers the copy the open keeps: invalid

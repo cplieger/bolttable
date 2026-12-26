@@ -32,7 +32,7 @@ func (r *ReadTx) Rev() (uint64, error) {
 		return 0, ErrTxDone
 	}
 	defer r.state.exit()
-	h, err := engineRead(func() (head, error) { return checkedHead(r.tx) })
+	h, err := engineRead(r, fileRead("ReadTx.Rev"), func() (head, error) { return checkedHead(r.tx) })
 	return h.rev, err
 }
 
@@ -55,7 +55,7 @@ func (r *ReadTx) Since(after uint64, limit int) (ChangePage, error) {
 		page    ChangePage
 		damaged uint64 // the damaged revision the read met, 0 for none
 	}
-	a, err := engineRead(func() (answer, error) {
+	a, err := engineRead(r, fileRead("ReadTx.Since"), func() (answer, error) {
 		p, damaged, err := readSince(r.tx, after, limit)
 		return answer{p, damaged}, err
 	})

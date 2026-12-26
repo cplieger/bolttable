@@ -106,7 +106,7 @@ func (op *opening) newDB(as openAs, epoch [16]byte) *DB {
 		hooks: hooks{before: o.BeforeCommit, onCommit: o.OnCommit, onPanic: o.OnCallbackPanic},
 		cause: OpenStart,
 	}}
-	db.epoch, db.fp, db.reach = epoch, op.fp, op.reach
+	db.epoch, db.fp, db.reach, db.onRead = epoch, op.fp, op.reach, o.faults.Read
 	if as.live != nil {
 		db.cause = as.cause
 	}
@@ -521,7 +521,14 @@ func openReadOnly(ctx context.Context, path string, s *Schema, o ReadOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	return serveReadOnly(ctx, e, &dataFile{f: f, path: abs, pageSize: pages.pageSize()}, s, logger)
+	db, err := serveReadOnly(ctx, e, &dataFile{f: f, path: abs, pageSize: pages.pageSize()}, s, logger)
+	if err != nil {
+		return nil, err
+	}
+	if o.readFault != nil {
+		db.onRead = *o.readFault
+	}
+	return db, nil
 }
 
 // serveReadOnly reads the library of e, the read-only engine on data's

@@ -18,10 +18,10 @@ func SkipPublicationSyncs() (restore func()) {
 	return func() { seam.SetPublishFault(false) }
 }
 
-// Faults fail chosen commits, for tests of an app's write-fault handling.
-// WithFaults sets them on Options before Open or Create. A group-wide
-// failure before the meta write, which fails every member of a Batch
-// group with ErrCommit and reruns none, is not among them: only an
+// Faults fail chosen commits and reads, for tests of an app's fault
+// handling. WithFaults sets them on Options before Open or Create. A
+// group-wide failure before the meta write, which fails every member of a
+// Batch group with ErrCommit and reruns none, is not among them: only an
 // RLIMIT_FSIZE child process reproduces it.
 type Faults struct {
 	// Commit is asked once per run of every Update and Batch call, after
@@ -56,6 +56,31 @@ type Faults struct {
 	// available; an error is answered as the call's own failure. nil asks
 	// the filesystem.
 	Free func(dir string) (int64, error)
+
+	// Read is asked before each engine access of a read a View, Update or
+	// Batch call makes, an OnOpen hook's included, with the transaction's
+	// context; parallel calls may ask it concurrently, and a Batch rerun
+	// asks again. A non-nil error fails that read as a page the engine
+	// could not read: it answers its zero result, a scan after the visits
+	// it made, and an error errors.Is matches to ErrReadFault and to the
+	// hook's error. It poisons no transaction and fences no open. DB.Report,
+	// Create's init, the Report OnOpen hooks get and library reads never ask.
+	Read func(ctx context.Context, r Read) error
+}
+
+// Read describes one engine access of a read to Faults.Read. A Get,
+// Sequence, Index.Lookup, GetBlobHeader, Rev, Since, TableGeneration,
+// PendingResets, StampHead or Declarations that reaches the engine asks
+// once; Index.Row asks for its entry, then for its row when the entry
+// stands and names it; a Scan, Index.Scan or ScanBlobHeaders asks at each
+// step it reaches, the one that finds the end included; Counter.Total
+// asks once, then at each step of the row sum it runs while the
+// counter's drift flag is set.
+type Read struct {
+	Call      string // the method, its type first: "Table.Get", "Index.Row", "Counter.Total", "ReadTx.Since", "GetBlobHeader"
+	Namespace string // the table's namespace as declared; "" for ReadTx.Rev, Since, PendingResets, StampHead and Declarations
+	Table     string // the table as declared; "" where Namespace is
+	Index     string // the index or counter as declared; "" for any other read
 }
 
 // Commit describes one physical commit attempt to Faults.BeforeMeta and
@@ -68,7 +93,7 @@ type Commit struct {
 
 // WithFaults returns o with f set.
 func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocritic // hugeParam: Options by value is the exported signature
-	sf := seam.Faults{Commit: f.Commit, Close: f.Close, Free: f.Free}
+	sf := seam.Faults{Commit: f.Commit, Close: f.Close, Free: f.Free, Read: readFault(f.Read)}
 	if f.AfterMeta != nil {
 		sf.AfterMeta = func(c seam.Commit) bool { return f.AfterMeta(Commit(c)) }
 	}
@@ -77,4 +102,18 @@ func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocr
 	}
 	seam.SetFaults(&o, sf)
 	return o
+}
+
+// WithReadFault returns o with read set, asked as Faults.Read is by the
+// View calls of the open OpenReadOnly makes with o; a nil read clears it.
+func WithReadFault(o bolttable.ReadOptions, read func(ctx context.Context, r Read) error) bolttable.ReadOptions {
+	seam.SetReadFault(&o, readFault(read))
+	return o
+}
+
+func readFault(read func(ctx context.Context, r Read) error) func(ctx context.Context, r seam.Read) error {
+	if read == nil {
+		return nil
+	}
+	return func(ctx context.Context, r seam.Read) error { return read(ctx, Read(r)) }
 }

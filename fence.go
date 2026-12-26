@@ -100,6 +100,15 @@ func init() {
 			opts.faults = f
 		}
 	}
+	seam.SetReadFault = func(o any, read func(ctx context.Context, r seam.Read) error) {
+		if opts, ok := o.(*ReadOptions); ok {
+			opts.readFault = nil
+			if read != nil {
+				f := readFault(read)
+				opts.readFault = &f
+			}
+		}
+	}
 }
 
 // fenced answers h's fence, nil on an open never fenced or a read-only

@@ -39,7 +39,8 @@ type ReadTx struct {
 	// refused, set on a read-only open, answers a read of a table the
 	// open did not admit, or absent for one the file does not hold.
 	refused func(d *tableDef) (absent bool, err error)
-	damage  *logDamage     // the open's, nil outside an open's calls
+	damage  *logDamage // the open's, nil outside an open's calls
+	fault   readFault
 	epoch   [16]byte       // the open's; zero in Create's init
 	fp      fingerprintKey // the file's, read once by the open or written by the birth
 }
@@ -67,7 +68,7 @@ func (r *ReadTx) Declarations() ([]DeclarationDigest, error) {
 		return nil, ErrTxDone
 	}
 	defer r.state.exit()
-	entries, err := guardRead(func() ([]entry, error) { return manifestEntries(r.tx) })
+	entries, err := engineRead(r, fileRead("ReadTx.Declarations"), func() ([]entry, error) { return manifestEntries(r.tx) })
 	if err != nil {
 		return nil, err
 	}

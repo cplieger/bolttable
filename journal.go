@@ -237,7 +237,7 @@ func (r *ReadTx) PendingResets() ([]JournalEntry, error) {
 		return nil, ErrTxDone
 	}
 	defer r.state.exit()
-	return guardRead(func() ([]JournalEntry, error) { return journalEntries(r.tx, r.schema, r.epoch) })
+	return engineRead(r, fileRead("ReadTx.PendingResets"), func() ([]JournalEntry, error) { return journalEntries(r.tx, r.schema, r.epoch) })
 }
 
 // AckClear acknowledges the entry of the table whose table generation is

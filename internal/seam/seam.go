@@ -61,6 +61,15 @@ type Faults struct {
 	BeforeMeta func(c Commit)
 	Close      func() error
 	Free       func(dir string) (int64, error)
+	Read       func(ctx context.Context, r Read) error
+}
+
+// Read is bolttabletest.Read.
+type Read struct {
+	Call      string
+	Namespace string
+	Table     string
+	Index     string
 }
 
 // Commit is bolttabletest.Commit.
@@ -72,6 +81,10 @@ type Commit struct {
 
 // SetFaults is assigned by the core: it sets f on o, a *bolttable.Options.
 var SetFaults func(o any, f Faults)
+
+// SetReadFault is assigned by the core: it sets read as the read fault of
+// o, a *bolttable.ReadOptions.
+var SetReadFault func(o any, read func(ctx context.Context, r Read) error)
 
 // Crash is assigned by the core: it stops h, a *bolttable.DB or
 // *bolttable.Live, as bolttabletest.Crash describes, waiting up to wait for

@@ -2,8 +2,10 @@ package bolttable
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 
+	"github.com/cplieger/bolttable/v2/internal/seam"
 	"github.com/cplieger/bolttable/v2/ordkey"
 	"go.etcd.io/bbolt"
 )
@@ -54,14 +56,21 @@ func (rg *Range) bounds(escaped bool) (lo, hi []byte) {
 	return copied(lo), copied(hi)
 }
 
-// readFaultHook, nil outside tests, runs inside every read's engine
-// access.
+// readFaultHook, nil outside tests, runs inside the guarded engine access
+// of every read engineRead runs.
 var readFaultHook func()
 
-// engineRead runs read, which makes only engine calls and copies, under
-// guardRead; app code (a codec, a declared function, a scan's fn) runs
-// outside it.
-func engineRead[T any](read func() (T, error)) (T, error) {
+type readFault func(ctx context.Context, at seam.Read) error
+
+// The read fault is asked outside guardRead, so a panic in it stays the
+// test's own.
+func engineRead[T any](r *ReadTx, at seam.Read, read func() (T, error)) (T, error) {
+	if r.fault != nil {
+		if err := r.fault(r.ctx, at); err != nil {
+			var zero T
+			return zero, fmt.Errorf("%w: a test read fault: %w", ErrReadFault, err)
+		}
+	}
 	return guardRead(func() (T, error) {
 		if readFaultHook != nil {
 			readFaultHook()
@@ -69,6 +78,24 @@ func engineRead[T any](read func() (T, error)) (T, error) {
 		return read()
 	})
 }
+
+func (d *tableDef) readAt(call string) seam.Read {
+	return seam.Read{Call: call, Namespace: d.ns.name, Table: d.name}
+}
+
+func (ix *indexDef) readAt(call string) seam.Read {
+	at := ix.table.readAt(call)
+	at.Index = ix.name
+	return at
+}
+
+func (c *counterDef) readAt(call string) seam.Read {
+	at := c.table.readAt(call)
+	at.Index = c.name
+	return at
+}
+
+func fileRead(call string) seam.Read { return seam.Read{Call: call} }
 
 // admitRead admits a read of d by a call that entered r: a declaration
 // of this open's schema. On a read-only open it answers the refusal of a
@@ -104,8 +131,8 @@ type storedRow struct {
 }
 
 // row reads the row at key in d's rows bucket.
-func (r *ReadTx) row(d *tableDef, key []byte) (storedRow, error) {
-	return engineRead(func() (storedRow, error) {
+func (r *ReadTx) row(at seam.Read, d *tableDef, key []byte) (storedRow, error) {
+	return engineRead(r, at, func() (storedRow, error) {
 		rows, err := r.rows(d)
 		if err != nil {
 			return storedRow{}, err
@@ -150,7 +177,7 @@ func (t *Table[K, V]) Get(r *ReadTx, k K) (v V, found bool, err error) {
 	if err != nil {
 		return v, false, nil // a key that can hold no row is absent; the key is the caller's input, not stored data
 	}
-	got, err := r.row(d, key)
+	got, err := r.row(d.readAt("Table.Get"), d, key)
 	if err != nil || !got.found {
 		return v, false, err
 	}

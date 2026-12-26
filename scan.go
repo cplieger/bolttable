@@ -114,9 +114,11 @@ func scanEntries[K any](c *cursor, def *indexDef, fn func(hit IndexHit[K]) (bool
 }
 
 // cursor walks one bucket's stored keys in [lo, hi), each step under
-// engineRead. In a write transaction it seeks again before each step from
-// the last key it visited, because bbolt v1.5.1's Cursor must be
-// repositioned after its bucket changes and fn may write.
+// engineRead. After a write in its transaction it seeks again from the last
+// key it visited, because bbolt v1.5.1's Cursor must be repositioned after
+// its bucket changes, and only then: a step meets every stored key, where a
+// seek skips rows or comes back to old ones on a page whose keys are out of
+// order. A key that does not go on in the cursor's direction refuses the step.
 type cursor struct {
 	r       *ReadTx
 	bucket  func() (*bbolt.Bucket, error)
@@ -124,6 +126,7 @@ type cursor struct {
 	c       *bbolt.Cursor
 	lo, hi  []byte
 	last    []byte // nil before the first step: a stored key is never empty
+	writes  int    // the transaction's when c was last placed by a seek
 	reverse bool
 	header  bool // copy only a Blobs row's header, with the stored length
 }
@@ -147,22 +150,16 @@ func (s *cursor) contextEnded(n int) error {
 
 func (s *cursor) next() (visit, error) {
 	return engineRead(func() (visit, error) {
-		var k, v []byte
-		switch {
-		case s.c == nil || s.r.tx.Writable():
-			b, err := s.bucket()
-			if err != nil {
-				return visit{}, err
-			}
-			s.b, s.c = b, b.Cursor()
-			k, v = s.seek()
-		case s.reverse:
-			k, v = s.c.Prev()
-		default:
-			k, v = s.c.Next()
+		k, v, err := s.step()
+		if err != nil || k == nil || (!s.reverse && s.hi != nil && bytes.Compare(k, s.hi) >= 0) || (s.reverse && s.lo != nil && bytes.Compare(k, s.lo) < 0) {
+			return visit{}, err
 		}
-		if k == nil || (!s.reverse && s.hi != nil && bytes.Compare(k, s.hi) >= 0) || (s.reverse && s.lo != nil && bytes.Compare(k, s.lo) < 0) {
-			return visit{}, nil
+		prev, above := s.last, k
+		if s.reverse && prev != nil {
+			prev, above = k, prev
+		}
+		if err := keyAbove(prev, above); err != nil {
+			return visit{}, err
 		}
 		s.last = bytes.Clone(k)
 		if s.header {
@@ -170,6 +167,24 @@ func (s *cursor) next() (visit, error) {
 		}
 		return visit{key: bytes.Clone(k), value: bytes.Clone(v), nested: nestedAt(s.b, k, v), ok: true}, nil
 	})
+}
+
+// step moves the cursor to the next stored key, by a seek at the first step
+// and after a write.
+func (s *cursor) step() (key, value []byte, err error) {
+	switch {
+	case s.c == nil || s.writes != s.r.writes():
+		if s.b, err = s.bucket(); err != nil {
+			return nil, nil, err
+		}
+		s.c, s.writes = s.b.Cursor(), s.r.writes()
+		key, value = s.seek()
+	case s.reverse:
+		key, value = s.c.Prev()
+	default:
+		key, value = s.c.Next()
+	}
+	return key, value, nil
 }
 
 // seek places the cursor at the first key to visit: the range's first

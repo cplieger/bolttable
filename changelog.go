@@ -120,17 +120,24 @@ func (p *physical) logChange(c *Change) error {
 // trimFirst is the commit's trim after p logged rev: the first stored
 // entry goes when it is at or below rev − keep, so one logged revision
 // deletes at most one entry and the log stays contiguous from its first
-// key, whatever retention an earlier open kept.
+// key, whatever retention an earlier open kept. An entry the deletion left
+// (keyLeft) is recorded as damage of the log and never fails the commit,
+// whose rows it does not touch.
 func (p *physical) trimFirst(lb *bbolt.Bucket, rev uint64) error {
 	if rev <= p.keep {
 		return nil
 	}
 	c := lb.Cursor()
-	if first, ok := keyRev(firstKey(c)); !ok || first > rev-p.keep {
+	first, ok := keyRev(firstKey(c))
+	if !ok || first > rev-p.keep {
 		return nil
 	}
 	if err := c.Delete(); err != nil {
 		return engineFault("trim the change log", err)
+	}
+	if keyLeft(revKey(first), firstKey(c)) != nil {
+		p.damage.record(first)
+		return nil
 	}
 	p.writes++
 	return nil

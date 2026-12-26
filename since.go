@@ -180,8 +180,8 @@ func decodeEntry(b []byte) (Change, bool) {
 	return c, r.end()
 }
 
-// logDamage is an open's record of the change-log damage its reads met:
-// the first damaged revision, 0 for none, logged once.
+// logDamage is an open's record of the change-log damage it met: the first
+// damaged revision, 0 for none, logged once.
 type logDamage struct {
 	logger *slog.Logger
 	first  atomic.Uint64

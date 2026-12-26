@@ -1,6 +1,7 @@
 package bolttable
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -363,28 +364,52 @@ func (c *retiredChunk) retire(lib *bbolt.Bucket) (bool, error) {
 // has emptied it, deepest first, since bbolt's DeleteBucket walks every
 // page of a non-empty subtree in one transaction; it answers whether b is
 // empty. The cursor seeks the first key again after each deletion, since
-// bbolt's Cursor.Delete leaves Next skipping the following key.
+// bbolt's Cursor.Delete leaves Next skipping the following key, and stops at
+// a key its deletion left (keyLeft).
 func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 	cur := b.Cursor()
+	var last []byte
 	for k, v := cur.First(); k != nil; k, v = cur.First() {
 		if child := b.Bucket(k); child != nil {
-			gone, err := c.empty(child)
-			if err != nil || !gone {
+			if gone, err := c.drop(b, child, k); err != nil || !gone {
 				return false, err
 			}
-			if err := b.DeleteBucket(k); err != nil {
-				return false, engineFault("delete a retired bucket", err)
-			}
-			c.writes++
 			continue
+		}
+		if err := keyLeft(last, k); err != nil {
+			return false, err
 		}
 		if c.full() {
 			return false, nil
 		}
+		last = append(last[:0], k...)
 		if err := cur.Delete(); err != nil {
 			return false, engineFault("delete a retired key", err)
 		}
 		c.keys, c.bytes, c.writes = c.keys+1, c.bytes+len(k)+len(v), c.writes+1
 	}
 	return true, nil
+}
+
+// drop deletes b's child bucket k once empty has emptied it, answering
+// whether it is gone.
+func (c *retiredChunk) drop(b, child *bbolt.Bucket, k []byte) (bool, error) {
+	if gone, err := c.empty(child); err != nil || !gone {
+		return false, err
+	}
+	if err := b.DeleteBucket(k); err != nil {
+		return false, engineFault("delete a retired bucket", err)
+	}
+	c.writes++
+	return true, nil
+}
+
+// keyLeft refuses k when it is last, the key just deleted: bbolt v1.5.1's
+// Delete searches the page for its key and, where a damaged page's keys are
+// out of order, misses it without an error, so the loop would never end.
+func keyLeft(last, k []byte) error {
+	if bytes.Equal(last, k) {
+		return fmt.Errorf("%w: key order", ErrInvalidFile)
+	}
+	return nil
 }

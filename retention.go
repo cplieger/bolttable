@@ -28,9 +28,9 @@ var logTrimTxHook func(id int, from, through uint64)
 var logTrimStopHook func(err error)
 
 // logTrimRun is an open's trim of the change log after a retention cut:
-// at most one goroutine. It logs nothing: a trim that stops leaves a
-// contiguous log from a higher first key, which every read answers from,
-// and the next open finishes it.
+// at most one goroutine. A trim that stops leaves a contiguous log from a
+// higher first key, which every read answers from, and the next open
+// finishes it, so it logs only the damage that stopped it.
 type logTrimRun struct {
 	done    chan struct{} // closed when the last goroutine started stopped; nil when none started
 	err     error         // why it stopped: nil when it finished
@@ -166,7 +166,7 @@ func (db *DB) logTrimTx() (_ *delivery, _ logTrimTx, err error) {
 		err = p.answer(err)
 	}()
 	c := logTrimTx{id: p.tx.ID()}
-	if err := guardFault("log trim", func() error { return c.trim(p.tx, db.keep) }); err != nil {
+	if err := guardFault("log trim", func() error { return c.trim(p.tx, db.keep, db.damage) }); err != nil {
 		return nil, logTrimTx{}, err
 	}
 	p.writes = c.keys
@@ -178,8 +178,10 @@ func (db *DB) logTrimTx() (_ *delivery, _ logTrimTx, err error) {
 
 // trim deletes up to logTrimChunkKeys entries of tx's log at or below
 // head − keep. The cursor seeks the first key again after each deletion,
-// since bbolt's Cursor.Delete leaves Next skipping the following key.
-func (c *logTrimTx) trim(tx *bbolt.Tx, keep uint64) error {
+// since bbolt's Cursor.Delete leaves Next skipping the following key, and
+// stops at a key its deletion left (keyLeft), which it records as damage of
+// the log.
+func (c *logTrimTx) trim(tx *bbolt.Tx, keep uint64, damage *logDamage) error {
 	h, err := readHead(tx)
 	if err != nil || h.rev <= keep {
 		return err
@@ -189,11 +191,17 @@ func (c *logTrimTx) trim(tx *bbolt.Tx, keep uint64) error {
 		return nil
 	}
 	cur := lb.Cursor()
+	var last []byte
 	for k, _ := cur.First(); k != nil && c.keys < logTrimChunkKeys; k, _ = cur.First() {
 		rev, ok := keyRev(k)
 		if !ok || rev > h.rev-keep {
 			break
 		}
+		if err := keyLeft(last, k); err != nil {
+			damage.record(rev)
+			return err
+		}
+		last = append(last[:0], k...)
 		if err := cur.Delete(); err != nil {
 			return engineFault("trim the change log", err)
 		}

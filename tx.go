@@ -40,6 +40,7 @@ type ReadTx struct {
 	// open did not admit, or absent for one the file does not hold.
 	refused func(d *tableDef) (absent bool, err error)
 	damage  *logDamage     // the open's, nil outside an open's calls
+	phys    *physical      // the engine transaction of the Tx it belongs to; nil in a View
 	epoch   [16]byte       // the open's; zero in Create's init
 	fp      fingerprintKey // the file's, read once by the open or written by the birth
 }
@@ -47,11 +48,19 @@ type ReadTx struct {
 // newTx is a write transaction over p whose Context is ctx, already
 // marked.
 func newTx(ctx context.Context, p *physical, s *Schema) *Tx {
-	return &Tx{phys: p, read: ReadTx{ctx: ctx, tx: p.tx, schema: s, state: new(txState)}}
+	return &Tx{phys: p, read: ReadTx{ctx: ctx, tx: p.tx, phys: p, schema: s, state: new(txState)}}
 }
 
 func newReadTx(ctx context.Context, tx *bbolt.Tx, s *Schema) *ReadTx {
 	return &ReadTx{ctx: ctx, tx: tx, schema: s, state: new(txState)}
+}
+
+// writes answers how many bucket writes r's transaction made, 0 in a View.
+func (r *ReadTx) writes() int {
+	if r.phys == nil {
+		return 0
+	}
+	return r.phys.writes
 }
 
 // end ends the transaction for every later call, once the calls in

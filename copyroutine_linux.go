@@ -322,7 +322,7 @@ func (w *copyWriter) rollback() *PanicError {
 }
 
 // keyAbove refuses k when it is not above prev, so a damaged page never
-// folds two stored keys into one Put.
+// folds two stored keys into one Put, nor leads a scan astray.
 func keyAbove(prev, k []byte) error {
 	if prev != nil && bytes.Compare(k, prev) <= 0 {
 		return fmt.Errorf("%w: key order", ErrInvalidFile)

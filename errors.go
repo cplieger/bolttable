@@ -135,7 +135,8 @@ var ErrLocked = errors.New("bolttable: store is locked by another holder")
 // length shorter than the meta records, or a page the engine would
 // misread; the open leaves the file exactly as it found it. At open or in
 // a read: an engine panic reading the file that is no memory fault, such
-// as on a page of no valid type.
+// as on a page of no valid type. In a scan or a copy: a page whose keys are
+// out of order.
 var ErrInvalidFile = errors.New("bolttable: not a valid store file")
 
 // ErrReadFault reports a page of the store file that could not be read. At

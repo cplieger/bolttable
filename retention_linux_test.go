@@ -400,6 +400,47 @@ func TestLogStartIsStored(t *testing.T) {
 	})
 }
 
+// TestRetentionTrimStopsAtKeysOutOfOrder changes a revision in the middle of
+// the change log's page, where the engine's Delete misses keys without an
+// error: the open's trim would write transactions for ever, and a commit's
+// would count an entry it left as deleted. Each names the damage in the log.
+func TestRetentionTrimStopsAtKeysOutOfOrder(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		retention int
+		trim      error
+	}{
+		{"the open's trim", 2, bolttable.ErrInvalidFile},
+		{"a commit's trim", 100, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, s, users := liveStore(t)
+			db := openSchema(t, path, s)
+			growLog(t, db, users, 100)
+			handEdit(t, db, func(tx *bolttable.Tx) error { return bolttable.PutLogEntry(tx, 51, []byte("\x00\x00entry 51")) })
+			closeDB(t, db)
+			patchOnce(t, path, string(u64(51))+"\x00\x00entry 51", string(u64(0))+"\x00\x00entry 51")
+			rec, logger := newRecorder()
+			o := storeOptions()
+			o.Logger, o.Retention = logger, c.retention
+			db, err := bolttable.Open(t.Context(), path, s, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
+			if err := join(t, "the log trim", bolttable.WaitLogTrim, db); !errors.Is(err, c.trim) {
+				t.Errorf("the open's trim stopped with %v, want %v", err, c.trim)
+			}
+			if c.trim == nil {
+				commitRange(t, db, users, 101, 102)
+			}
+			if got := damagedRevs(rec); !slices.Equal(got, []string{"1"}) {
+				t.Errorf("damage lines name %q, want one line naming revision 1", got)
+			}
+		})
+	}
+}
+
 func TestRetentionTrimRollbackPanicFencesTheOpen(t *testing.T) {
 	path, s, users := liveStore(t)
 	db := openRetention(t, path, s, 5)

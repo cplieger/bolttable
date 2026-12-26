@@ -105,7 +105,7 @@ var ErrInvalidFile = errors.New("bolttable: not a valid store file")
     than the meta records, or a page the engine would misread; the open leaves
     the file exactly as it found it. At open or in a read: an engine panic
     reading the file that is no memory fault, such as on a page of no valid
-    type.
+    type. In a scan or a copy: a page whose keys are out of order.
 
 var ErrLocked = errors.New("bolttable: store is locked by another holder")
     ErrLocked reports a store path another holder has: the exclusive lease on

@@ -17,6 +17,7 @@ import (
 type physical struct {
 	tx       *bbolt.Tx
 	last     *lastStamp
+	damage   *logDamage        // the open's, nil outside a DB's writer
 	panicked func(*PanicError) // abandons the engine when its rollback panics; a DB's also fences the open
 	rolled   *PanicError       // that panic: the call that owns p answers it, a DB's fence carries it
 	flagged  []driftFlag       // the tables whose drift flags this transaction wrote, each once
@@ -75,7 +76,7 @@ func (db *DB) beginWrite() (*physical, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.last, p.panicked = &db.writer.last, db.rollbackPanicked
+	p.last, p.damage, p.panicked = &db.writer.last, db.damage, db.rollbackPanicked
 	return p, nil
 }
 

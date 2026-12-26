@@ -67,7 +67,7 @@ type Commit struct {
 }
 
 // WithFaults returns o with f set.
-func WithFaults(o bolttable.Options, f Faults) bolttable.Options { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func WithFaults(o bolttable.Options, f Faults) bolttable.Options {
 	sf := seam.Faults{Commit: f.Commit, Close: f.Close, Free: f.Free}
 	if f.AfterMeta != nil {
 		sf.AfterMeta = func(c seam.Commit) bool { return f.AfterMeta(Commit(c)) }

@@ -66,7 +66,7 @@ var errNeverOpened = errors.New("bolttable: the handle was never opened")
 // takes, waiting up to o.LockWait bounded by ctx, which Close releases. It
 // checks o as Open does and opens nothing: the handle is closed until Open
 // opens it.
-func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func NewLive(ctx context.Context, path string, s *Schema, o Options) (*Live, error) {
 	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err

@@ -92,8 +92,6 @@ type goldenCodec[T any] struct {
 }
 
 // goldenFile is the keys and values kinds' file.
-//
-//nolint:govet // fieldalignment: the field order is the file's member order.
 type goldenFile struct {
 	Version  int        `json:"version"`
 	Kind     string     `json:"kind"`
@@ -349,8 +347,6 @@ func freshRevision() string {
 
 // IndexCase is one sample row for GoldenIndex, GoldenCounter and
 // GoldenOwner.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type IndexCase[K, V any] struct {
 	Name  string
 	Key   K
@@ -604,8 +600,6 @@ func (c counterCase) caseName() string { return c.Name }
 
 // ownerCase is an owner file's case: its child row's key and the parent
 // key its owner function names, nil for none.
-//
-//nolint:govet // fieldalignment: the field order is the file's member order.
 type ownerCase struct {
 	Name  string    `json:"name"`
 	Key   hexBytes  `json:"key"`
@@ -644,8 +638,6 @@ func (d *decimal) UnmarshalJSON(data []byte) error {
 type declCase interface{ caseName() string }
 
 // declFile is the counter and owner kinds' file.
-//
-//nolint:govet // fieldalignment: the field order is the file's member order.
 type declFile[C declCase] struct {
 	Version  int    `json:"version"`
 	Kind     string `json:"kind"`

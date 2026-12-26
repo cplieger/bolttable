@@ -1926,7 +1926,7 @@ func (t *Table[K, V]) Corrupt(r *ReadTx, k K) *CorruptError
     row for the owner's own repair. r is the transaction that read the row;
     a nil r, or a k no row can have, leaves Subject and Key empty.
 
-func (t *Table[K, V]) DecodeRemoved(r Removed) (K, *V, error)
+func (t *Table[K, V]) DecodeRemoved(r Removed) (key K, value *V, err error)
     DecodeRemoved decodes r into a fresh key and value. A Removed of
     another table answers ErrMisuse; stored bytes that do not decode
     answer a *CorruptError. A Removed with Header set answers ErrMisuse:
@@ -2413,7 +2413,7 @@ func GoldenValuesEqual[V any](t testing.TB, c bolttable.Codec[V], path string, c
     GoldenValuesEqual is GoldenValues comparing values with equal, for a type
     reflect.DeepEqual misjudges.
 
-func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (*bolttable.DB, string)
+func NewDB(t testing.TB, s *bolttable.Schema, o bolttable.Options) (db *bolttable.DB, path string)
     NewDB is NewStore for a plain DB: it creates a new store under t.TempDir()
     with Create (no open creates a file) and closes it in t.Cleanup with a
     two-minute context, returning the DB and its path.

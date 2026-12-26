@@ -44,8 +44,6 @@ var openOffline = snapshot.OpenOffline
 // finished or abandoned and then the command's outcome, and to stderr a
 // refusal's cause, and answers its exit code. ctx needs no deadline:
 // main's signal context is the intended one.
-//
-//nolint:gocritic // hugeParam: the API takes the configuration by value, so the caller keeps its own
 func Run(ctx context.Context, c Config, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return usage(stderr, "no command")

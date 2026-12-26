@@ -87,7 +87,7 @@ func expiresKey(ms int64) []byte {
 // answers bolttable.ErrMisuse, and with no Op bound bolttable.ErrNoOp.
 // Its method value is the Keep function a package that runs a Keyed row's
 // effect in its own write transaction takes.
-func (k *Keyed) Insert(tx *bolttable.Tx, ans httpwire.KeptAnswer) error { //nolint:gocritic // hugeParam: KeptAnswer by value is the Keep signature
+func (k *Keyed) Insert(tx *bolttable.Tx, ans httpwire.KeptAnswer) error {
 	call, ok := httpwire.Idempotency(tx.Context())
 	if !ok {
 		return fmt.Errorf("boltwire: Keyed.Insert outside a Keyed row's handler: %w", bolttable.ErrMisuse)
@@ -193,7 +193,7 @@ func (s *KeyedStore) Load(ctx context.Context, k httpwire.IdempotencyKey) (ans h
 // Confirm reads k's record in one write transaction with op() bound first:
 // a record before its Expires is answered; with none and insert set, it
 // writes a as Insert does and answers it; else it answers not found.
-func (s *KeyedStore) Confirm(ctx context.Context, k httpwire.IdempotencyKey, a httpwire.KeptAnswer, insert bool) (ans httpwire.KeptAnswer, found bool, err error) { //nolint:gocritic // hugeParam: KeptAnswer by value is the interface's signature
+func (s *KeyedStore) Confirm(ctx context.Context, k httpwire.IdempotencyKey, a httpwire.KeptAnswer, insert bool) (ans httpwire.KeptAnswer, found bool, err error) {
 	sum := k.Sum()
 	err = s.live.Update(ctx, func(tx *bolttable.Tx) error {
 		ans, found = httpwire.KeptAnswer{}, false

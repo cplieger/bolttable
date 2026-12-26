@@ -123,7 +123,7 @@ func (s *visit) header(d *tableDef, r *ReadTx) (BlobHeader, error) {
 // GetBlobHeader does, and the context as Table.Scan does (before the
 // first row and after every 256). It answers ErrMisuse unless t's value
 // codec is one returned by Blobs.
-func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range, //nolint:gocritic // hugeParam: the Range is the exported signature
+func ScanBlobHeaders[K any](t *Table[K, Blob], r *ReadTx, rg Range,
 	fn func(k K, h BlobHeader) (bool, error),
 ) error {
 	if r == nil || !r.state.enter() {
@@ -176,7 +176,7 @@ func scanHeaders[K any](c *cursor, d *tableDef, fn func(k K, h BlobHeader) (bool
 // header alone, with Header set. A Removed of another table or without
 // Header set, or a t whose value codec is not one returned by Blobs,
 // answers ErrMisuse; a header that does not parse answers a *CorruptError.
-func DecodeRemovedBlob[K any](t *Table[K, Blob], r Removed) (K, BlobHeader, error) { //nolint:gocritic // hugeParam: Removed is the exported signature
+func DecodeRemovedBlob[K any](t *Table[K, Blob], r Removed) (K, BlobHeader, error) {
 	var zero K
 	d := t.table()
 	if err := needBlobs(d, "DecodeRemovedBlob", ""); err != nil {

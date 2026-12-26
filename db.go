@@ -24,7 +24,7 @@ import (
 // locked descriptor and reads every manifest before it answers. ctx
 // bounds the whole open; a failed open closes what it opened, in reverse
 // order, and releases a lease it took.
-func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) { //nolint:gocritic // hugeParam: Options by value is the exported signature
+func Open(ctx context.Context, path string, s *Schema, o Options) (*DB, error) {
 	o, err := admitOpen(s, &o)
 	if err != nil {
 		return nil, err

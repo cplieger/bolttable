@@ -20,8 +20,6 @@ type Entry struct {
 }
 
 // IndexOptions configures an index.
-//
-//nolint:govet // fieldalignment: the field order is the documented API's.
 type IndexOptions struct {
 	Unique   bool   // each index key names at most one row
 	Revision string // never empty; changes whenever entries changes what it returns for a stored row

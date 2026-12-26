@@ -10,10 +10,13 @@ import (
 
 // NextID allocates the table's next sequence value, starting at 1. It
 // never returns 0, never returns a value twice for the table, and never
-// wraps. It records no subject. The value is provisional until the call's
-// transaction commits: a rolled-back run, a Batch rerun included, gives it
-// back, so a value is quoted outside the transaction only from AfterCommit.
-// At the top of the range it answers ErrSequenceExhausted, a fault.
+// wraps. The engine keeps the sequence without a checksum: should damage
+// lower it until the next value is a stored row's ID in a table keyed by
+// Uint64Key, NextID goes on above the table's highest ID. It records no
+// subject. The value is provisional until the call's transaction commits: a
+// rolled-back run, a Batch rerun included, gives it back, so a value is
+// quoted outside the transaction only from AfterCommit. At the top of the
+// range it answers ErrSequenceExhausted, a fault.
 func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 	var id uint64
 	err := tx.mutate(func() error {
@@ -22,7 +25,7 @@ func (t *Table[K, V]) NextID(tx *Tx) (uint64, error) {
 		if err != nil {
 			return err
 		}
-		seq := rows.Sequence()
+		seq := d.freeSequence(rows)
 		if seq == math.MaxUint64 {
 			return fmt.Errorf("%w: table %s", ErrSequenceExhausted, d.qualified())
 		}
@@ -81,6 +84,24 @@ func (tx *Tx) sequenceRows(d *tableDef) (*bbolt.Bucket, error) {
 		return nil, err
 	}
 	return tableBucket(tx.read.tx, d).Bucket(rowsBucket), nil
+}
+
+// freeSequence is the sequence NextID counts from: rows' own, or the highest
+// stored ID when the next one is a stored row's. A write of a higher ID
+// raises the sequence to it, so only damage gets there: the engine stores a
+// sequence without a checksum.
+func (d *tableDef) freeSequence(rows *bbolt.Bucket) uint64 {
+	seq := rows.Sequence()
+	for d.intKey() && seq < math.MaxUint64 {
+		if _, taken := seekExact(rows, binary.BigEndian.AppendUint64(nil, seq+1)); !taken {
+			break
+		}
+		seq++
+		if last, _ := rows.Cursor().Last(); len(last) == 8 {
+			seq = max(seq, binary.BigEndian.Uint64(last))
+		}
+	}
+	return seq
 }
 
 // setSequence writes a table's sequence, a pending output of the

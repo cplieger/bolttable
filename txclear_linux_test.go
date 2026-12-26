@@ -762,6 +762,31 @@ func testTxClearCommitUnknown(t *testing.T) {
 	wantUncleared(t, db, tables)
 }
 
+// TestTxClearDeletionStopsAtKeysOutOfOrder clears a table with a changed key
+// in the middle of its page, where the engine's Delete misses keys without an
+// error, so the deletion would write transactions for ever.
+func TestTxClearDeletionStopsAtKeysOutOfOrder(t *testing.T) {
+	c := clearable()
+	path := createContract(t, c)
+	putRows(t, path, "app", "app.t", manyRows(100))
+	patchOnce(t, path, string(rowKey(50))+`{"n":50}`, string(rowKey(0))+`{"n":50}`)
+	db, tables := openUnder(t, path, c)
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		if err := bind(tx, time.Now()); err != nil {
+			return err
+		}
+		if err := tx.Clear(tables["app.t"]); err != nil {
+			return err
+		}
+		return ackAll(tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := join(t, "the retired area's deletion", bolttable.WaitRetiredDeletion, db); !errors.Is(err, bolttable.ErrInvalidFile) {
+		t.Errorf("the deletion stopped with %v, want ErrInvalidFile", err)
+	}
+}
+
 func TestTxClearContexts(t *testing.T) {
 	t.Run("an OnOpen hook", func(t *testing.T) {
 		h := &clearHooks{}

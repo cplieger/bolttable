@@ -12,6 +12,7 @@ import (
 
 	"github.com/cplieger/bolttable/v2"
 	"github.com/cplieger/bolttable/v2/ordkey"
+	"go.etcd.io/bbolt"
 )
 
 func init() {
@@ -1326,5 +1327,107 @@ func TestComponentPrefixRange(t *testing.T) {
 	})
 	if strings.Join(got, ",") != "a/1,a/2" {
 		t.Errorf("a component prefix scan = %v, want [a/1 a/2]", got)
+	}
+}
+
+// TestScanStopsAtKeysOutOfOrder changes the first key of a table's second
+// page to one below the whole table. A scan in a write goes on by seeking
+// past its last key, so it would come back to the first page for ever.
+func TestScanStopsAtKeysOutOfOrder(t *testing.T) {
+	const rows, base = 200, uint64(0x5A5A5A5A5A5A0000)
+	path := newStore(t)
+	value := func(k uint64) []byte { return fmt.Appendf(nil, `{"n":%d}%100s`, k, "") }
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		for k := range uint64(rows) {
+			if err := usersRows(tx).Put(u64(base+k), value(k)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	second := uint64(1) // a page's first key also stands in the branch page above it
+	for b := fileBytes(t, path); bytes.Count(b, u64(base+second)) != 2; second++ {
+		if second == rows {
+			t.Fatal("the rows fill no second page")
+		}
+	}
+	patchOnce(t, path, string(append(u64(base+second), value(second)...)), string(append(u64(1), value(second)...)))
+	s, users, err := newStoreTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAtEnd(t, db)
+	scan := func(where string, r *bolttable.ReadTx, reverse bool, each func(n int) error) {
+		n := 0
+		err := users.Scan(r, bolttable.Range{Reverse: reverse}, func(uint64, *row) (bool, error) {
+			if n++; n > rows {
+				return false, errors.New("the scan does not end")
+			}
+			return true, each(n)
+		})
+		if !errors.Is(err, bolttable.ErrInvalidFile) || !strings.Contains(err.Error(), "key order") {
+			t.Errorf("Scan in %s, reverse %v, after %d of %d rows = %v, want ErrInvalidFile naming the key order", where, reverse, n, rows, err)
+		}
+	}
+	only := func(int) error { return nil }
+	view(t, db, func(r *bolttable.ReadTx) {
+		scan("a View", r, false, only)
+		scan("a View", r, true, only)
+	})
+	if err := update(t, db, func(tx *bolttable.Tx) error {
+		scan("an Update", tx.Read(), false, only)
+		scan("an Update that writes", tx.Read(), false, func(n int) error { return users.RaiseSequence(tx, uint64(n)) })
+		return nil
+	}); err != nil {
+		t.Errorf("Update = %v", err)
+	}
+}
+
+// TestScanInAWriteMeetsEveryKey changes one key in the middle of a table's
+// page, where a seek by key would skip rows without a word. A scan that reads
+// inside a write meets every stored key, so it names the damage.
+func TestScanInAWriteMeetsEveryKey(t *testing.T) {
+	const rows, base = 50, uint64(0x5A5A5A5A5A5A0000)
+	for _, c := range []struct {
+		name string
+		key  uint64
+	}{{"a key below its page", 1}, {"a key above its page", base + rows}} {
+		t.Run(c.name, func(t *testing.T) {
+			path := newStore(t)
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				for k := range uint64(rows) {
+					if err := usersRows(tx).Put(u64(base+k), fmt.Appendf(nil, `{"n":%d}`, k)); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			patchOnce(t, path, string(u64(base+25))+`{"n":25}`, string(u64(c.key))+`{"n":25}`)
+			s, users, err := newStoreTables()
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
+			for _, reverse := range []bool{false, true} {
+				n := 0
+				err := update(t, db, func(tx *bolttable.Tx) error {
+					return users.Scan(tx.Read(), bolttable.Range{Reverse: reverse}, func(uint64, *row) (bool, error) {
+						n++
+						return true, nil
+					})
+				})
+				if !errors.Is(err, bolttable.ErrInvalidFile) {
+					t.Errorf("Scan, reverse %v, answered %v after %d of %d rows, want ErrInvalidFile", reverse, err, n, rows)
+				}
+			}
+		})
 	}
 }

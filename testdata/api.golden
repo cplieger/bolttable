@@ -105,7 +105,7 @@ var ErrInvalidFile = errors.New("bolttable: not a valid store file")
     than the meta records, or a page the engine would misread; the open leaves
     the file exactly as it found it. At open or in a read: an engine panic
     reading the file that is no memory fault, such as on a page of no valid
-    type.
+    type. In a scan or a copy: a page whose keys are out of order.
 
 var ErrLocked = errors.New("bolttable: store is locked by another holder")
     ErrLocked reports a store path another holder has: the exclusive lease on
@@ -1978,10 +1978,13 @@ func (t *Table[K, V]) KeyIn(r *ReadTx, s Subject) (K, error)
 func (t *Table[K, V]) NextID(tx *Tx) (uint64, error)
     NextID allocates the table's next sequence value, starting at 1. It never
     returns 0, never returns a value twice for the table, and never wraps.
-    It records no subject. The value is provisional until the call's transaction
-    commits: a rolled-back run, a Batch rerun included, gives it back, so a
-    value is quoted outside the transaction only from AfterCommit. At the top of
-    the range it answers ErrSequenceExhausted, a fault.
+    The engine keeps the sequence without a checksum: should damage lower it
+    until the next value is a stored row's ID in a table keyed by Uint64Key,
+    NextID goes on above the table's highest ID. It records no subject.
+    The value is provisional until the call's transaction commits: a rolled-back
+    run, a Batch rerun included, gives it back, so a value is quoted outside
+    the transaction only from AfterCommit. At the top of the range it answers
+    ErrSequenceExhausted, a fault.
 
 func (t *Table[K, V]) Put(tx *Tx, k K, v *V) error
     Put writes v at k, replacing a stored row (an upsert), with every derived
@@ -2007,9 +2010,10 @@ func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)
     or an error, and returns fn's error as is. fn receives the row's key and a
     value decoded into a fresh V, which fn may keep. A key that does not parse,
     a value that does not decode or a nested bucket at a key stops the scan with
-    its *CorruptError. When r's context ends, Scan stops within 256 rows and
-    answers its error. Inside a write transaction fn may write: the scan goes on
-    after the last key it visited, in the transaction's current state.
+    its *CorruptError. A key it meets out of order stops it with ErrInvalidFile.
+    When r's context ends, Scan stops within 256 rows and answers its error.
+    Inside a write transaction fn may write: the scan goes on after the last key
+    it visited, in the transaction's current state.
 
 func (t *Table[K, V]) Sequence(r *ReadTx) (uint64, error)
     Sequence answers the table's sequence in r's snapshot: the last value NextID

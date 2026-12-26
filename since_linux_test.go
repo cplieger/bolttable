@@ -169,6 +169,17 @@ func TestSinceReturnsCopies(t *testing.T) {
 	}
 }
 
+// damagedRevs answers the revision of each change-log damage line in rec.
+func damagedRevs(rec *recorder) []string {
+	var revs []string
+	for _, r := range rec.all() {
+		if r.Message == "bolttable.changelog.damaged" {
+			revs = append(revs, attrs(r)["rev"].String())
+		}
+	}
+	return revs
+}
+
 func TestSinceRefusesAHoleInsideAPage(t *testing.T) {
 	rec, logger := newRecorder()
 	o := storeOptions()
@@ -180,14 +191,8 @@ func TestSinceRefusesAHoleInsideAPage(t *testing.T) {
 	wantPage(t, "Since(4, 2), which ends before the hole", since(t, db, 4, 2), []uint64{5, 6}, true)
 	wantFull(t, "Since(6, 2), the continuation that meets the hole", since(t, db, 6, 2))
 	wantPage(t, "Since(7, 10), past the hole", since(t, db, 7, 10), []uint64{8, 9}, false)
-	var damaged []string
-	for _, r := range rec.all() {
-		if r.Message == "bolttable.changelog.damaged" {
-			damaged = append(damaged, attrs(r)["rev"].String())
-		}
-	}
-	if !slices.Equal(damaged, []string{"7"}) {
-		t.Errorf("damage lines name %q, want one line naming revision 7", damaged)
+	if got := damagedRevs(rec); !slices.Equal(got, []string{"7"}) {
+		t.Errorf("damage lines name %q, want one line naming revision 7", got)
 	}
 }
 

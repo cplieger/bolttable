@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cplieger/bolttable/v2"
+	"go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
@@ -418,4 +419,45 @@ func TestOnlyUint64KeyRaisesSequence(t *testing.T) {
 		mustPut(t, f, 5, user{Email: "a@x"})
 		wantNext(t, f.db, f.users, 6)
 	})
+}
+
+// TestNextIDNeverMeetsARow: the stored sequence has no checksum, so one
+// changed bit of it never hands out the ID of a row that is there. A changed
+// bit in a row's key does not carry the numbers away.
+func TestNextIDNeverMeetsARow(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rows []uint64
+		seq  uint64
+		want []uint64
+	}{
+		{"a sequence below its rows", []uint64{28, 29, 30, 60}, 60 ^ 1<<5, []uint64{61, 62}},
+		{"a sequence below a gap", []uint64{30, 60}, 60 ^ 1<<5, []uint64{29, 61}},
+		{"a key above its sequence", []uint64{59, 60 ^ 1<<62}, 60, []uint64{61, 62}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := newStore(t)
+			writeEngine(t, path, func(tx *bbolt.Tx) error {
+				rows := usersRows(tx)
+				for _, k := range c.rows {
+					if err := rows.Put(u64(k), []byte(`{"n":1}`)); err != nil {
+						return err
+					}
+				}
+				return rows.SetSequence(c.seq)
+			})
+			s, users, err := newStoreTables()
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := bolttable.Open(t.Context(), path, s, storeOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeAtEnd(t, db)
+			for _, want := range c.want {
+				wantNext(t, db, users, want)
+			}
+		})
+	}
 }

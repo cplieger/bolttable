@@ -1086,3 +1086,29 @@ func panicValues(err error) []any {
 	}
 	return vs
 }
+
+// TestOpenRefusesAPageThatHidesRows changes one bit of a stored page's
+// element count: the open refuses the file, untouched, where a read would
+// answer that the row is not stored and the next write would lose it.
+func TestOpenRefusesAPageThatHidesRows(t *testing.T) {
+	path := newStore(t)
+	writeEngine(t, path, func(tx *bbolt.Tx) error {
+		for k := range uint64(3) {
+			if err := usersRows(tx).Put(u64(k), []byte(`{"n":1}`)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	header := func(count byte) string {
+		return "\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00" + string(count) + "\x00\x00\x00\x00\x00"
+	}
+	patchOnce(t, path, header(3), header(2))
+	before := snapshot(t, path)
+	db, err := bolttable.Open(t.Context(), path, storeSchema(t), storeOptions())
+	closeIfOpen(t, db)
+	if !errors.Is(err, bolttable.ErrInvalidFile) {
+		t.Errorf("Open = %v, want ErrInvalidFile", err)
+	}
+	sameTree(t, path, before)
+}

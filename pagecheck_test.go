@@ -2,10 +2,12 @@ package bolttable_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,5 +597,129 @@ func TestLayoutReadThroughCheckedPages(t *testing.T) {
 				t.Errorf("ReadLayout = %x, %v, want %x, %v", got, ok, layout, c.found)
 			}
 		})
+	}
+}
+
+// TestCheckRefusesAPageThatHidesElements: a changed element count refuses the
+// file, where the engine would answer that the elements are not stored.
+func TestCheckRefusesAPageThatHidesElements(t *testing.T) {
+	kv := func(k string) elem { return elem{key: []byte(k), value: []byte("v")} }
+	for _, c := range []struct {
+		name  string
+		build func(count uint16) *craft
+		have  uint16
+	}{
+		{"a leaf page", func(count uint16) *craft {
+			c := baseCraft()
+			c.leaf(3, 0, kv("a"), kv("b"))
+			le.PutUint16(c.pages[3][10:], count)
+			return c
+		}, 2},
+		{"a branch page", func(count uint16) *craft {
+			c := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 6}
+			c.freelistPage(2, 0)
+			c.branch(3, child{[]byte("a"), 4}, child{[]byte("m"), 5})
+			c.leaf(4, 0, kv("a"))
+			c.leaf(5, 0, kv("m"))
+			le.PutUint16(c.pages[3][10:], count)
+			return c
+		}, 2},
+		{"an inline page", func(count uint16) *craft {
+			c := baseCraft()
+			v := bucketValue(0, kv("k"))
+			le.PutUint16(v[16+10:], count)
+			c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
+			return c
+		}, 1},
+	} {
+		for count := range c.have + 2 {
+			t.Run(fmt.Sprintf("%s of %d that lists %d", c.name, c.have, count), func(t *testing.T) {
+				err := checkFile(t, c.build(count).bytes())
+				if count != c.have {
+					refusedNaming(t, err, "element past its page")
+				} else if err != nil {
+					t.Errorf("the undamaged file: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestCheckRefusesAShortenedLastElement: a page's last element that lists
+// fewer bytes than it holds refuses the file, where a read would answer a cut
+// value. An inline page ends with its last element, so there even a cut that
+// leaves only zeros behind is seen.
+func TestCheckRefusesAShortenedLastElement(t *testing.T) {
+	inline := func(value string) *craft {
+		c := baseCraft()
+		v := bucketValue(0, elem{key: []byte("k"), value: []byte(value)})
+		le.PutUint32(v[16+16+12:], uint32(len(value)-1))
+		c.leaf(3, 0, elem{bucket: true, key: []byte("sub"), value: v})
+		return c
+	}
+	leaf := baseCraft()
+	leaf.leaf(3, 0, elem{key: []byte("a"), value: []byte("v")}, elem{key: []byte("b"), value: []byte("4242")})
+	le.PutUint32(leaf.pages[3][16+16+12:], 3)
+	branch := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
+	branch.freelistPage(2, 0)
+	branch.branch(3, child{[]byte("aa"), 4})
+	branch.leaf(4, 0, elem{key: []byte("aa"), value: []byte("v")})
+	le.PutUint32(branch.pages[3][16+4:], 1)
+	for _, c := range []struct {
+		name string
+		file *craft
+	}{
+		{"a leaf page", leaf},
+		{"a branch page", branch},
+		{"an inline page", inline("4242")},
+		{"an inline page whose value ends in a zero", inline("424\x00")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			refusedNaming(t, checkFile(t, c.file.bytes()), "element past its page")
+		})
+	}
+}
+
+// TestCheckAcceptsWhatTheEngineWrites: whatever is put and deleted, no file
+// of the engine's own is refused.
+func TestCheckAcceptsWhatTheEngineWrites(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 1))
+	path := filepath.Join(t.TempDir(), "x.db")
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for round := range 120 {
+		if err := db.Update(func(tx *bbolt.Tx) error {
+			b, err := tx.CreateBucketIfNotExists([]byte{'a' + byte(r.IntN(3))})
+			if err != nil {
+				return err
+			}
+			for range r.IntN(600) {
+				k := binary.BigEndian.AppendUint64(nil, uint64(r.IntN(5000)))
+				if r.IntN(5) == 0 {
+					k = append(k, make([]byte, r.IntN(900))...)
+				}
+				if r.IntN(100) < 30+round%60 {
+					err = b.Delete(k)
+				} else {
+					err = b.Put(k, bytes.Repeat([]byte{0xA5}, r.IntN(300)))
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bolttable.CheckPages(bytes.NewReader(b), int64(len(b))); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
 	}
 }

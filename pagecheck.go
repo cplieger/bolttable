@@ -401,14 +401,29 @@ func elementCount(page []byte) (int, error) {
 	return n, nil
 }
 
-// span answers page[at+pos : at+pos+n], or false when it leaves the page.
-func span(page []byte, at int, pos, n uint64) ([]byte, bool) {
+// span answers page[at+pos : at+pos+n] and moves next past it, or false when
+// it leaves the page or does not begin at next. The engine writes the bytes
+// of a page's elements one after the other behind its last element (bbolt
+// v1.5.1 internal/common/inode.go, WriteInodeToPage), so a changed count,
+// place or length refuses the page instead of hiding elements it holds.
+func span(page []byte, at int, pos, n uint64, next *uint64) ([]byte, bool) {
 	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
-	if start > uint64(len(page)) || n > uint64(len(page))-start {
+	if start != *next || start > uint64(len(page)) || n > uint64(len(page))-start {
 		return nil, false
 	}
+	*next = start + n
 	return page[start : start+n], true
 }
+
+// zeros answers whether b holds only zeros. The engine writes a page from a
+// zeroed buffer (bbolt v1.5.1 db.go allocate, tx.go write), so a byte behind
+// a page's last element belongs to an element the page no longer lists whole.
+func zeros(b []byte) bool {
+	return !slices.ContainsFunc(b, func(c byte) bool { return c != 0 })
+}
+
+// elementData is where the bytes of the first of a page's n elements begin.
+func elementData(n int) uint64 { return pageHeaderSize + uint64(n)*elementSize } //nolint:gosec // G115: n is a page's 16-bit element count
 
 // branchChildren pushes every child of the branch page id. A branch with
 // no elements is refused, because bbolt's cursor reads its first element
@@ -421,12 +436,16 @@ func branchChildren(id uint64, page []byte, stack []walkItem) ([]walkItem, error
 	if n == 0 {
 		return nil, invalidFile(faultElement, "branch page %d has no elements", id)
 	}
+	next := elementData(n)
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		if _, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:]))); !ok {
+		if _, ok := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])), &next); !ok {
 			return nil, invalidFile(faultElement, "page %d element %d", id, i)
 		}
 		stack = append(stack, walkItem{id: le.Uint64(page[at+8:])})
+	}
+	if !zeros(page[next:]) {
+		return nil, invalidFile(faultElement, "branch page %d holds data behind its last element", id)
 	}
 	return stack, nil
 }
@@ -437,33 +456,39 @@ type leafElement struct {
 	flags      uint32
 }
 
-// leafElements answers page's elements once each lies inside it, its keys
-// strictly increasing when ordered is set.
-func leafElements(page []byte, ordered bool) ([]leafElement, error) {
+// leafElements answers page's elements once each lies inside it with only
+// zeros behind the last. An inline page's keys are strictly increasing too,
+// and its last element ends it, since the engine cuts the page to its size
+// (bbolt v1.5.1 bucket.go, write).
+func leafElements(page []byte, inline bool) ([]leafElement, error) {
 	n, err := elementCount(page)
 	if err != nil {
 		return nil, err
 	}
 	elems := make([]leafElement, n)
+	next := elementData(n)
 	for i := range elems {
 		at := pageHeaderSize + i*elementSize
 		pos, ksize, vsize := uint64(le.Uint32(page[at+4:])), uint64(le.Uint32(page[at+8:])), uint64(le.Uint32(page[at+12:]))
-		kv, ok := span(page, at, pos, ksize+vsize)
+		kv, ok := span(page, at, pos, ksize+vsize, &next)
 		if !ok {
 			return nil, invalidFile(faultElement, "leaf element %d", i)
 		}
 		elems[i] = leafElement{key: kv[:ksize], value: kv[ksize:], flags: le.Uint32(page[at:])}
-		if ordered && i > 0 && bytes.Compare(elems[i-1].key, elems[i].key) >= 0 {
+		if inline && i > 0 && bytes.Compare(elems[i-1].key, elems[i].key) >= 0 {
 			return nil, invalidFile(faultKeyOrder, "inline page keys %d and %d", i-1, i)
 		}
+	}
+	if !zeros(page[next:]) || (inline && next != uint64(len(page))) {
+		return nil, invalidFile(faultElement, "a leaf page of %d elements holds data behind the last", n)
 	}
 	return elems, nil
 }
 
 // leafBuckets pushes the root page or inline page of every sub-bucket
 // element of the leaf page.
-func leafBuckets(page []byte, stack []walkItem, ordered bool) ([]walkItem, error) {
-	elems, err := leafElements(page, ordered)
+func leafBuckets(page []byte, stack []walkItem, inline bool) ([]walkItem, error) {
+	elems, err := leafElements(page, inline)
 	if err != nil {
 		return nil, err
 	}
@@ -553,9 +578,10 @@ func branchChild(page, key []byte) (child uint64, ok bool) {
 		return 0, false
 	}
 	child = le.Uint64(page[pageHeaderSize+8:])
+	next := elementData(n)
 	for i := range n {
 		at := pageHeaderSize + i*elementSize
-		k, _ := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])))
+		k, _ := span(page, at, uint64(le.Uint32(page[at:])), uint64(le.Uint32(page[at+4:])), &next)
 		if bytes.Compare(k, key) > 0 {
 			break
 		}

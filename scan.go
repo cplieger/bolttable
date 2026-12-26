@@ -11,10 +11,10 @@ import (
 // an error, and returns fn's error as is. fn receives the row's key and a
 // value decoded into a fresh V, which fn may keep. A key that does not
 // parse, a value that does not decode or a nested bucket at a key stops the
-// scan with its *CorruptError. When r's context ends, Scan stops within
-// 256 rows and answers its error. Inside a write transaction fn may write: the
-// scan goes on after the last key it visited, in the transaction's current
-// state.
+// scan with its *CorruptError. A key it meets out of order stops it with
+// ErrInvalidFile. When r's context ends, Scan stops within 256 rows and
+// answers its error. Inside a write transaction fn may write: the scan goes
+// on after the last key it visited, in the transaction's current state.
 func (t *Table[K, V]) Scan(r *ReadTx, rg Range, fn func(k K, v *V) (bool, error)) error { //nolint:gocritic // hugeParam: the Range and the callback are the exported signature
 	if r == nil || !r.state.enter() {
 		return ErrTxDone

@@ -645,11 +645,11 @@ func TestCheckRefusesAPageThatHidesElements(t *testing.T) {
 	}
 }
 
-// TestCheckRefusesAShortenedLastElement: a page's last element that lists
-// fewer bytes than it holds refuses the file, where a read would answer a cut
-// value. An inline page ends with its last element, so there even a cut that
-// leaves only zeros behind is seen.
-func TestCheckRefusesAShortenedLastElement(t *testing.T) {
+// TestCheckRefusesAShortenedElement: a page's element that lists fewer bytes
+// than it holds refuses the file, where a read would answer a cut value. An
+// inline page ends with its last element, so there even a cut that leaves
+// only zeros behind is seen.
+func TestCheckRefusesAShortenedElement(t *testing.T) {
 	inline := func(value string) *craft {
 		c := baseCraft()
 		v := bucketValue(0, elem{key: []byte("k"), value: []byte(value)})
@@ -660,6 +660,9 @@ func TestCheckRefusesAShortenedLastElement(t *testing.T) {
 	leaf := baseCraft()
 	leaf.leaf(3, 0, elem{key: []byte("a"), value: []byte("v")}, elem{key: []byte("b"), value: []byte("4242")})
 	le.PutUint32(leaf.pages[3][16+16+12:], 3)
+	middle := baseCraft()
+	middle.leaf(3, 0, elem{key: []byte("a"), value: []byte("4242")}, elem{key: []byte("b"), value: []byte("v")})
+	le.PutUint32(middle.pages[3][16+12:], 3)
 	branch := &craft{pages: map[uint64][]byte{}, root: 3, freelist: 2, pgid: 5}
 	branch.freelistPage(2, 0)
 	branch.branch(3, child{[]byte("aa"), 4})
@@ -670,6 +673,7 @@ func TestCheckRefusesAShortenedLastElement(t *testing.T) {
 		file *craft
 	}{
 		{"a leaf page", leaf},
+		{"an element before the last", middle},
 		{"a branch page", branch},
 		{"an inline page", inline("4242")},
 		{"an inline page whose value ends in a zero", inline("424\x00")},

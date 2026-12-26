@@ -370,8 +370,8 @@ func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 	cur := b.Cursor()
 	var last []byte
 	for k, v := cur.First(); k != nil; k, v = cur.First() {
-		if child := b.Bucket(k); child != nil {
-			if gone, err := c.drop(b, child, k); err != nil || !gone {
+		if b.Bucket(k) != nil {
+			if gone, err := c.drop(b, k); err != nil || !gone {
 				return false, err
 			}
 			continue
@@ -393,8 +393,8 @@ func (c *retiredChunk) empty(b *bbolt.Bucket) (bool, error) {
 
 // drop deletes b's child bucket k once empty has emptied it, answering
 // whether it is gone.
-func (c *retiredChunk) drop(b, child *bbolt.Bucket, k []byte) (bool, error) {
-	if gone, err := c.empty(child); err != nil || !gone {
+func (c *retiredChunk) drop(b *bbolt.Bucket, k []byte) (bool, error) {
+	if gone, err := c.empty(b.Bucket(k)); err != nil || !gone {
 		return false, err
 	}
 	if err := b.DeleteBucket(k); err != nil {

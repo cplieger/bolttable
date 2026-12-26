@@ -405,7 +405,9 @@ func elementCount(page []byte) (int, error) {
 // it leaves the page or does not begin at next. The engine writes the bytes
 // of a page's elements one after the other behind its last element (bbolt
 // v1.5.1 internal/common/inode.go, WriteInodeToPage), so a changed count,
-// place or length refuses the page instead of hiding elements it holds.
+// place or length refuses the page instead of hiding elements it holds. In
+// an ordinary page's last element, a cut end of zeros or a longer length
+// goes unseen.
 func span(page []byte, at int, pos, n uint64, next *uint64) ([]byte, bool) {
 	start := uint64(at) + pos //nolint:gosec // at is an element's offset inside page
 	if start != *next || start > uint64(len(page)) || n > uint64(len(page))-start {
@@ -418,8 +420,9 @@ func span(page []byte, at int, pos, n uint64, next *uint64) ([]byte, bool) {
 // zeros answers whether b holds only zeros. The engine writes a page from a
 // zeroed buffer (bbolt v1.5.1 db.go allocate, tx.go write), so a byte behind
 // a page's last element belongs to an element the page no longer lists whole.
+// It compares b with itself one byte on: a call per byte slows every open.
 func zeros(b []byte) bool {
-	return !slices.ContainsFunc(b, func(c byte) bool { return c != 0 })
+	return len(b) == 0 || b[0] == 0 && bytes.Equal(b[1:], b[:len(b)-1])
 }
 
 // elementData is where the bytes of the first of a page's n elements begin.

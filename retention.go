@@ -28,9 +28,10 @@ var logTrimTxHook func(id int, from, through uint64)
 var logTrimStopHook func(err error)
 
 // logTrimRun is an open's trim of the change log after a retention cut:
-// at most one goroutine. A trim that stops leaves a contiguous log from a
-// higher first key, which every read answers from, and the next open
-// finishes it, so it logs only the damage that stopped it.
+// at most one goroutine. A trim that stops early leaves a contiguous log
+// from a higher first key, which every read answers from, and the next open
+// finishes it. One that meets damage takes its chunk back and logs the
+// damage.
 type logTrimRun struct {
 	done    chan struct{} // closed when the last goroutine started stopped; nil when none started
 	err     error         // why it stopped: nil when it finished

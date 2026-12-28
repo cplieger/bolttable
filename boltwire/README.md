@@ -1,6 +1,6 @@
 # boltwire
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/bolttable/boltwire.svg)](https://pkg.go.dev/github.com/cplieger/bolttable/boltwire) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/bolttable?filename=boltwire%2Fgo.mod)](https://github.com/cplieger/bolttable/blob/main/boltwire/go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/bolttable/boltwire.svg)](https://pkg.go.dev/github.com/cplieger/bolttable/boltwire) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/bolttable?filename=boltwire%2Fgo.mod)](https://github.com/cplieger/bolttable/blob/dev/boltwire/go.mod)
 
 boltwire answers your HTTP API's [bolttable](../README.md) errors: one [`httpwire`](https://pkg.go.dev/github.com/cplieger/go/httpwire) adapter that maps each error the store returns to a declared error code, with its status, retry advice and remediation. Its Keyed records store keeps the answers of httpwire's Keyed rows in your own bolttable store, committed with each write's effect.
 

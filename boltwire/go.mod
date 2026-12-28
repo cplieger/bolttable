@@ -3,12 +3,12 @@ module github.com/cplieger/bolttable/boltwire
 go 1.27.5
 
 require (
-	github.com/cplieger/bolttable/v2 v2.0.0-dev.27
+	github.com/cplieger/bolttable/v2 v2.0.0-dev.42
 	github.com/cplieger/go/apptest v1.0.0-dev.22
 	github.com/cplieger/go/errcode v1.0.0-dev.9
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.71
 	github.com/cplieger/go/httpwire v1.0.0-dev.83
-	github.com/cplieger/go/sse/v3 v3.0.0-dev.34
+	github.com/cplieger/go/sse/v3 v3.0.0-dev.46
 )
 
 require (

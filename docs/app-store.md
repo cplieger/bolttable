@@ -329,9 +329,9 @@ A settings import is a save, not a restore, and the [settings guide](settings.md
 [std-logging]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#logging-and-what-errors-carry
 [std-outages]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/app-security-standard.md#outages-and-store-failure
 [access-storage]: https://github.com/cplieger/access/blob/ee5dbb1c/docs/storage.md
-[api-guide]: https://github.com/cplieger/go/blob/dev/httpwire/docs/app-api-layer.md
-[callgate-acts]: https://github.com/cplieger/go/blob/dev/callgate/docs/app-upstreams.md#8-a-write-whose-answer-was-lost-is-settled-before-any-resend
-[app-jobs]: https://github.com/cplieger/go/blob/dev/scheduler/docs/app-jobs.md#3-starting-work
+[api-guide]: https://github.com/cplieger/go/blob/1556c75f29dedaf3ca0fff54af31599209bbc757/httpwire/docs/app-api-layer.md
+[callgate-acts]: https://github.com/cplieger/go/blob/1556c75f29dedaf3ca0fff54af31599209bbc757/callgate/docs/app-upstreams.md#8-a-write-whose-answer-was-lost-is-settled-before-any-resend
+[app-jobs]: https://github.com/cplieger/go/blob/1556c75f29dedaf3ca0fff54af31599209bbc757/scheduler/docs/app-jobs.md#3-starting-work
 [sched-Daily]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v3@v3.0.0-dev.11#Daily
 [docker-bind]: https://docs.docker.com/engine/storage/bind-mounts/
 [compose-volumes]: https://github.com/compose-spec/compose-spec/blob/main/spec.md#volumes

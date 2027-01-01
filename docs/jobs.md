@@ -92,8 +92,8 @@ API: the kinds are go/jobs', which has no tag yet. They do their work through bo
 - [ ] [Store maintenance jobs](#store-maintenance-jobs): the section's requirements (rule 8.5).
 
 [executor]: https://github.com/cplieger/go/blob/scheduler/v2.0.0/scheduler/docs/executor.md
-[app-jobs]: https://github.com/cplieger/go/blob/dev/scheduler/docs/app-jobs.md
-[api-guide]: https://github.com/cplieger/go/blob/dev/httpwire/docs/app-api-layer.md
+[app-jobs]: https://github.com/cplieger/go/blob/1556c75f29dedaf3ca0fff54af31599209bbc757/scheduler/docs/app-jobs.md
+[api-guide]: https://github.com/cplieger/go/blob/1556c75f29dedaf3ca0fff54af31599209bbc757/httpwire/docs/app-api-layer.md
 [Records]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#Records
 [Key]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#Key
 [KindSpec]: https://pkg.go.dev/github.com/cplieger/go/scheduler/v2@v2.0.0#KindSpec
